@@ -2665,10 +2665,27 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
     on_rooms(r, move |r| r.delete(&room)).await
 }
 
-/// A single-use invite link (it carries the room key: show it, never log it).
+/// A single-use invite link for someone who joins as `role`, Collaborator when not given
+/// (it carries the room key: show it, never log it).
 #[tauri::command]
-async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
+async fn room_invite(
+    r: RoomsState<'_>,
+    id: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
+}
+
+/// The role the window asked an invite for, Collaborator when it named none.
+fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+    match role {
+        None => Ok(room::RoomRole::default()),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+        }),
+    }
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -3682,6 +3699,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+        use crate::room::RoomRole;
+        assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
+        assert_eq!(
+            super::invite_role(Some("viewer")).unwrap(),
+            RoomRole::Viewer
+        );
+        assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
+        for bad in ["admin", "Viewer", ""] {
+            assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     /// A Sparkle that takes every line and finds nothing yet.
     struct QuietSparkle;

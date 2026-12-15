@@ -291,6 +291,30 @@ pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, St
     Err(refused.into())
 }
 
+/// The relay's answer to an invite for `role`. A relay from before roles answers with no role and
+/// makes every invite Collaborator, so any other role it didn't confirm is refused.
+fn invite_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+) -> Result<(String, String), String> {
+    match r.get("role") {
+        None if role != crate::room::RoomRole::Collaborator => {
+            return Err(format!(
+                "Sharing can't make {} invites yet. Try Collaborator.",
+                role.label()
+            ))
+        }
+        Some(v) if v.as_str().and_then(crate::room::RoomRole::parse) != Some(role) => {
+            return Err("Sharing made a different invite than asked. Try again.".into())
+        }
+        _ => {}
+    }
+    match (r["id"].as_str(), r["secret"].as_str()) {
+        (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
+        _ => Err("the relay sent no invite".into()),
+    }
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
 pub struct Api {
     url: String,
@@ -309,19 +333,21 @@ impl Api {
         }
     }
 
-    /// A single-use invite: its id, and its secret for the link's fragment.
-    pub fn invite(&self) -> Result<(String, String), String> {
+    /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
+    pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
-            .send_json(serde_json::json!({}))
+            .send_json(serde_json::json!({ "role": role }))
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        match (r["id"].as_str(), r["secret"].as_str()) {
-            (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-            _ => Err("the relay sent no invite".into()),
-        }
+        invite_answer(&r, role).inspect_err(|_| {
+            // The relay made an invite nobody will hold the link to: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
     }
 
     /// Withdraw an invite; one already gone is fine.
@@ -688,6 +714,29 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn an_invite_is_used_only_when_the_relay_made_the_role_asked_for() {
+        use crate::room::RoomRole::*;
+        let made = |v: serde_json::Value, role| invite_answer(&v, role);
+        let ok = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer"});
+        assert_eq!(made(ok, Viewer), Ok(("i1".into(), "s1".into())));
+        // A relay from before roles makes Collaborator invites only.
+        let old = serde_json::json!({"id": "i1", "secret": "s1"});
+        assert!(made(old.clone(), Collaborator).is_ok());
+        assert_eq!(
+            made(old, Viewer),
+            Err("Sharing can't make Viewer invites yet. Try Collaborator.".into())
+        );
+        for other in ["owner", "admin"] {
+            let v = serde_json::json!({"id": "i1", "secret": "s1", "role": other});
+            assert_eq!(
+                made(v, Viewer),
+                Err("Sharing made a different invite than asked. Try again.".into()),
+                "{other}"
+            );
+        }
+    }
 
     #[test]
     fn sharing_throttle_is_explained_without_raw_http_details() {
@@ -1294,11 +1343,13 @@ mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m5".into(),
                 name: "Lee".into(),
                 admitted: false,
+                ..Default::default()
             },
         ]);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

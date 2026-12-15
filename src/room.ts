@@ -9,10 +9,20 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
 
+/** A guest's role in the room, set by the invite they opened. */
+export type RoomRole = "owner" | "collaborator" | "viewer";
+export const ROLES: readonly { role: RoomRole; label: string }[] = [
+  { role: "owner", label: "Owner" },
+  { role: "collaborator", label: "Collaborator" },
+  { role: "viewer", label: "Viewer" },
+];
+const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
+
 export interface Member {
   id: string;
   name: string;
   admitted: boolean;
+  role?: RoomRole;
 }
 export interface Held {
   member: string;
@@ -103,12 +113,27 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     return v;
   });
 
+/** The role the next invite for each project carries; Collaborator until the host picks another. */
+const inviteRoles = new Map<string, RoomRole>();
+
 async function invite(p: Project, bead?: string) {
+  const role = inviteRoles.get(p.id) ?? "collaborator";
   await run(p, async () => {
-    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead } : { id: p.id }));
+    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead, role } : { id: p.id, role }));
     const opens = bead ? ` It opens on ${bead} and its canvases.` : "";
-    notes.set(p.id, `Invite link copied.${opens} It works once, within 7 days; you admit whoever opens it.`);
+    notes.set(p.id, `Invite link copied. They join as ${roleLabel(role)}.${opens} Works once, within 7 days; you admit whoever opens it.`);
   });
+}
+
+function rolePicker(p: Project): HTMLSelectElement {
+  const pick = h(
+    "select",
+    { class: "room-role", "aria-label": "Invite as" },
+    ...ROLES.map((r) => h("option", { value: r.role }, r.label)),
+  ) as HTMLSelectElement;
+  pick.value = inviteRoles.get(p.id) ?? "collaborator";
+  pick.addEventListener("change", () => inviteRoles.set(p.id, pick.value as RoomRole));
+  return pick;
 }
 
 /** Check the relay at launch and hourly, and redraw when that changes what shows. While it
@@ -196,6 +221,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
         : [
             r.online ? "Open · " : "Connecting… · ",
+            rolePicker(p),
+            " ",
             tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
             " · ",
             button("Check for guests", () => act(p, "refresh"), "link"),
@@ -217,7 +244,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       h(
         "div",
         {},
-        m.admitted ? m.name : `${m.name} is waiting · `,
+        m.admitted ? `${m.name} · ${roleLabel(m.role)}` : `${m.name} · ${roleLabel(m.role)} · waiting · `,
         m.admitted ? " · " : null,
         m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
         m.admitted ? null : " · ",

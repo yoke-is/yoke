@@ -414,12 +414,17 @@ impl Rooms {
 
     /// A single-use invite link for the room (it carries the room key), opening on
     /// `bead`'s card when given.
-    pub fn invite(&self, project: &str, bead: Option<&str>) -> Result<String, String> {
+    pub fn invite(
+        &self,
+        project: &str,
+        bead: Option<&str>,
+        role: crate::room::RoomRole,
+    ) -> Result<String, String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
         }
         self.with(project, |h, _, api| {
-            let link = api.invite().and_then(|(id, secret)| {
+            let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
                 room::invite_link_on(&h.room, &secret, bead)
             });

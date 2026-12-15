@@ -2038,7 +2038,7 @@ mod tests {
         let room_id = relay::create(&base, &host_token, &org).unwrap();
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
-        let (_, secret) = api.invite().unwrap();
+        let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();
         let link = invite_link(&room, &secret);
         let host = Arc::new(Mutex::new(
             HostRoom::new(&d.path().join("host"), room).unwrap(),
