@@ -345,6 +345,17 @@ describe("toolbar", () => {
     } finally { vi.doUnmock("../room"); }
   });
 
+  it("puts Build's bar at the top of Chat and Board only, and only in a project's view", async () => {
+    const { withBuildBar } = await import("./toolbar");
+    const main = (cls: string) => { const m = document.createElement("main"); m.className = cls; m.append(document.createElement("div")); return m; };
+    const first = (m: HTMLElement) => m.firstElementChild?.className ?? "";
+    expect([first(withBuildBar(main("chat"), p)), first(withBuildBar(main("board"), p))]).toEqual(["sub-bar build-bar", "sub-bar build-bar"]);
+    expect(["memory", "deploy", "shipped", "library", "empty"].map((c) => first(withBuildBar(main(c), p)))).toEqual(["", "", "", "", ""]);
+    expect(first(withBuildBar(main("chat"), undefined))).toBe("");
+    app.state.mode = { kind: "kitchens" };
+    try { expect(first(withBuildBar(main("chat"), p))).toBe(""); } finally { app.state.mode = { kind: "view" }; }
+  });
+
   it("gives a guest Build alone: Deploy and Shipped are the host's", async () => {
     app.state.role = "guest";
     const { buildBar, toolbar } = await import("./toolbar");

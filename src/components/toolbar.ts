@@ -117,6 +117,12 @@ export function buildBar(p: Project): HTMLElement {
   return h("div", { class: "sub-bar build-bar" }, seg, count, stepper);
 }
 
+/** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */
+export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
+  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
+  return main;
+}
+
 /** Opens and closes the agent-to-agent chat log beside the current view. */
 // One button per project, kept across redraws so keyboard focus stays on it.
 const logButtons = new Map<string, HTMLButtonElement>();
