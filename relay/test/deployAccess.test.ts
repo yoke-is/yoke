@@ -20,6 +20,35 @@ beforeEach(async () => {
 });
 
 describe("preview access", () => {
+  it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
+    const fresh = await scriptName(owner, "fresh");
+    const freshMeter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(fresh));
+    const account = env.CREDITS.get(env.CREDITS.idFromName(owner));
+    const before = (await account.account()).balance_units;
+    expect(await freshMeter.beforeDeploy(owner, "fresh", fresh, Date.now(), "f".repeat(32))).toEqual({ ok: false, error: "not_project_owner" });
+    expect((await account.account()).balance_units).toBe(before);
+    const room = "b".repeat(31) + String(sequence % 10);
+    await env.ROOMS.get(env.ROOMS.idFromName(room)).init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
+    expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    await meter().beforeDeploy(owner, "site", name);
+    await runInDurableObject(meter(), async (_, state) => { expect(await state.storage.get("access_room")).toBeUndefined(); });
+  });
+
+  it("does not let repeated opens fill the global grant cap or lock out the owner", async () => {
+    for (let n = 0; n < 12; n++) expect(await meter().issueGrant(owner)).not.toBeNull();
+    await runInDurableObject(meter(), async (_, state) => {
+      const grants = await state.storage.get<unknown[]>("access_grants");
+      expect(grants).toHaveLength(5);
+    });
+    expect(await meter().issueGrant(owner)).not.toBeNull();
+  });
+
+  it("does not expose the internal access-check route on a public hostname", async () => {
+    const external = await worker.fetch(new Request(`https://relay.test/api/preview-access/${name}`), env as Env);
+    expect(external.status).toBe(404);
+    const internal = await worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}`), env as Env);
+    expect(internal.status).toBe(403);
+  });
   it("accepts a browser session only for preview grants, with the relay authorized party pinned", async () => {
     const key = await importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
     const session = (azp: string) => new SignJWT({ azp, sid: "sess_preview" }).setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(owner).setIssuer(env.CLERK_ISSUER).setExpirationTime("1m").sign(key);

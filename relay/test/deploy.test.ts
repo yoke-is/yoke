@@ -97,6 +97,29 @@ function call(method: string, project: string, body?: unknown, auth: string | nu
 
 const metadataOf = () => (calls.find((c) => c.method === "PUT")!.body as { metadata: { assets: { jwt: string } } }).metadata;
 
+describe("access routes", () => {
+  it("reads and switches access, validates input, issues an owner grant, and respects a block", async () => {
+    expect((await call("POST", "access-site", site())).status).toBe(200);
+    expect(await (await call("GET", "access-site/access")).json()).toEqual({ access: "permissioned" });
+    expect(await (await call("PUT", "access-site/access", { access: "public" })).json()).toEqual({ access: "public", before: "permissioned" });
+    expect(await (await call("GET", "access-site/access")).json()).toEqual({ access: "public" });
+    expect((await call("PUT", "access-site/access", { access: ["public"] })).status).toBe(400);
+    expect((await call("PUT", "access-site/access", { access: "permissioned", room: "f".repeat(32) })).status).toBe(403);
+    expect((await call("POST", "access-site/grant")).status).toBe(200);
+    expect((await call("POST", "access-site/grant", undefined, null)).status).toBe(401);
+    await settings.CREDITS.get(settings.CREDITS.idFromName(subject)).setDeployBlocked(true);
+    expect((await call("PUT", "access-site/access", { access: "permissioned" })).status).toBe(403);
+  });
+
+  it("refuses access switches on legacy previews until redeployed and fails closed on missing access config", async () => {
+    expect((await call("PUT", "legacy/access", { access: "public" })).status).toBe(409);
+    expect(await (await call("GET", "legacy/access")).json()).toEqual({ access: null });
+    settings.DEPLOY_ACCESS_SERVICE = undefined;
+    expect((await call("POST", "missing-config", site())).status).toBe(502);
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("POST /api/deploys/<project>", () => {
   it("uploads the site as a ydp- Worker with its assets and answers its workers.dev URL", async () => {
     const res = await call("POST", "proj_1", site([{ path: "/app.js", data: b64("console.log(1)") }]));

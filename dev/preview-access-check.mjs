@@ -1,8 +1,10 @@
 import { chromium } from "playwright-core";
 import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const out = process.env.YOKE_SCREENSHOTS ?? "/private/tmp/claude-501/s/469266511607/scratchpad/aspen/preview-access";
+const out = process.env.YOKE_SCREENSHOTS ?? join(tmpdir(), "yoke-preview-access");
 await mkdir(out, { recursive: true });
 const browser = await chromium.launch({ headless: true });
 try {
