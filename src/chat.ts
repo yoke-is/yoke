@@ -542,7 +542,6 @@ function tookBackendCopy(id: string, events: ChatEvent[]): boolean {
   return !was || was.length !== events.length || (events.length > 0 && eventKey(was[was.length - 1]) !== eventKey(events[events.length - 1]));
 }
 
-
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
  *  snapshot is history, never counted: what it shows before then may be only local lines. */
 function countRoomConversations(id: string, events: ChatEvent[]) {
