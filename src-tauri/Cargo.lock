@@ -5962,6 +5962,8 @@ dependencies = [
  "portable-pty",
  "qrcode",
  "regex",
+ "reqwest",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",

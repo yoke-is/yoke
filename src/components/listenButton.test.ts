@@ -111,7 +111,7 @@ describe("listenButton", () => {
     expect(button.getAttribute("aria-label")).toBe("Listen");
     // The hover tip shared with the Copy button reads data-tip; empty, it draws a blank bar.
     expect(button.dataset.tip).toBe("Listen");
-    expect(button.title).toBe("Read this reply aloud (uses your Mac's voice)");
+    expect(button.title).toBe("Read this reply aloud");
   });
 
   it("shows no Listen button once AI Enabled is known to be off, and never speaks", async () => {
@@ -122,9 +122,9 @@ describe("listenButton", () => {
   });
 
   it.each([
-    ["no active credits", { ...ON, active: false, balance_units: 0 }],
-    ["an unreadable status", new Error("offline")],
-  ])("keeps Listen with %s, and a press that the charge refuses shows its notice", async (_, status) => {
+    ["no active credits", { ...ON, active: false, balance_units: 0 }, false],
+    ["an unreadable status", new Error("offline"), true],
+  ])("keeps Listen with %s and shows a notice when playback is refused", async (_, status, attemptsCharge) => {
     const { listenButton } = await load(status);
     const wrap = listenButton("p:t#0", () => body("Hello."))!;
     expect(wrap).not.toBeNull();
@@ -133,7 +133,7 @@ describe("listenButton", () => {
     wrap.click();
     await flush();
     await flush();
-    expect(app.call.mock.calls.map(([cmd]) => cmd)).toContain("tts_charge");
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "tts_charge")).toBe(attemptsCharge);
     expect(spoken()).toEqual([]);
     expect(wrap.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
   });
