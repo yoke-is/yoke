@@ -47,6 +47,20 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
+/// One of `people` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each change a line in the log under their name.
+/// When someone among `people` is still called `old`, it stays as it is.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, people: &[String]) -> Result<()> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if people.iter().any(|p| is(p, old)) || !people.iter().any(|p| is(p, new)) {
+        return Ok(());
+    }
+    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
+        set(dir, project, bead, new, new, people)?;
+    }
+    Ok(())
+}
+
 /// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
