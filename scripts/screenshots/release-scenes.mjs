@@ -739,19 +739,6 @@ export const SCENES = {
       return { selector: 'main.library', pad: 0 };
     },
   },
-  'google-voice': {
-    alt: 'Settings → Read aloud, with the Google natural voice turned on',
-    steps: [
-      { text: 'Turn it on, and a natural Google voice reads replies to you. It uses credits.', at: '[data-release-frame] input[role=switch]' },
-      { text: 'This says what Yoke sends to Google to make the audio.', at: '#read-aloud-natural-help' },
-    ],
-    run: async ({ page }) => {
-      const section = await settings(page, 'Read aloud');
-      await section.getByRole('switch', { name: 'Use Google natural voice' }).check();
-      await section.getByText('Choose a Mac voice for fallback and previews.').waitFor();
-      return { selector: await frame(section), pad: 24 };
-    },
-  },
   'send-now': {
     alt: 'The voice countdown, with Return to send now',
     query: 'voice=1',
