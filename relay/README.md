@@ -63,9 +63,9 @@ one, must include it or the issuer, which Clerk may fill in when the app names
 no resource) and the header `typ: at+jwt`,
 and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
-email) for 5 minutes. A room belongs to one org. Its **host** is the person who
-created it, and no one else: an org admin who didn't create the room is an
-ordinary member of it.
+email) for 5 minutes, for that Clerk instance only. A room belongs to one org.
+Its **host** is the person who created it, and no one else: an org admin who
+didn't create the room is an ordinary member of it.
 
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
