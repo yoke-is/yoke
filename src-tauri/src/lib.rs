@@ -35,6 +35,8 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+mod item_share_snapshots;
+mod item_shares;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -267,6 +269,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_attach_command",
     "room_view",
     "room_create",
+    "item_share_get",
+    "item_share_create",
+    "item_share_visibility",
+    "item_share_revoke",
     "room_invite",
     "room_invite_email",
     "room_link",
@@ -4606,6 +4612,104 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
+
+#[tauri::command]
+async fn item_share_get(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    id: String,
+    target: item_shares::Target,
+) -> R<Option<item_shares::LinkView>> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |r| {
+        let Some((room, _)) = r.item_share_room(&id, false, &|| false)? else {
+            return Ok(None);
+        };
+        shares.get(&id, &target, &room)
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn item_share_create(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    target: item_shares::Target,
+    title: String,
+    text: String,
+    visibility: item_shares::Visibility,
+) -> R<item_shares::LinkView> {
+    let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err("Resume Yoke on the host Mac to share this item.".into());
+        }
+        let snapshot = match target.kind {
+            item_shares::Kind::Message => {
+                item_share_snapshots::message_snapshot(&target, title, text)?
+            }
+            item_shares::Kind::Task | item_shares::Kind::Epic => {
+                item_share_snapshots::task_snapshot(&bridge, &id, &target)?
+            }
+        };
+        let (room, api) = r
+            .item_share_room(&id, true, &may_send)?
+            .ok_or("This project’s sharing is unavailable.")?;
+        shares.create(&id, &target, &snapshot, visibility, &room, &api, &may_send)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn item_share_visibility(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    target: item_shares::Target,
+    visibility: item_shares::Visibility,
+) -> R<item_shares::LinkView> {
+    let shares = Arc::clone(shares.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err("Resume Yoke on the host Mac to change link visibility.".into());
+        }
+        let (room, api) = r
+            .item_share_room(&id, false, &may_send)?
+            .ok_or("This project’s sharing is unavailable.")?;
+        shares.set_visibility(&id, &target, visibility, &room, &api, &may_send)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn item_share_revoke(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+    id: String,
+    target: item_shares::Target,
+) -> R<()> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |r| {
+        let Some((room, api)) = r.item_share_room(&id, false, &|| false)? else {
+            return Ok(());
+        };
+        shares.revoke(&id, &target, &room, &api)
+    })
+    .await
+}
+
 /// The role the window asked an invite for, Collaborator when it named none.
 fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
@@ -5346,6 +5450,16 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    let item_share_refresh = {
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        item_share_snapshots::Refresh::new(
+            Arc::clone(&item_shares),
+            Arc::clone(&rooms),
+            Arc::clone(&bridge),
+            Arc::new(move || !host_work_paused(&s, &g)),
+        )
+    };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
@@ -5518,6 +5632,7 @@ pub fn run() {
         .manage(threads)
         .manage(presence)
         .manage(rooms)
+        .manage(item_shares)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -5574,6 +5689,8 @@ pub fn run() {
                 // one-shot: tells each Concierge a split it hasn't heard yet
                 std::thread::spawn(move || split.announce_split());
             }
+            stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
+            item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
@@ -5849,6 +5966,10 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            item_share_get,
+            item_share_create,
+            item_share_visibility,
+            item_share_revoke,
             room_owned,
             room_delete,
             room_invite,
@@ -6736,6 +6857,7 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
         "lib.rs run == Host",
+        "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
