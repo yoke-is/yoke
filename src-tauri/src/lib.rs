@@ -118,6 +118,8 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_take_down",
     "site_roll_back",
+    "site_access_set",
+    "site_preview_open",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -1082,6 +1084,7 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
 /// has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
+    access: Option<String>,
     local: bool,
     site: Option<String>,
     live: Option<String>,
@@ -1117,6 +1120,9 @@ async fn site_deploy_state(
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
         Ok(SiteState {
+            access: (local && !stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten(),
             local,
             site,
             live: live.as_ref().and_then(|e| e.url.clone()),
@@ -1144,12 +1150,13 @@ async fn site_deploy(
                 reason: "Deploy works for projects on this Mac for now.".into(),
             }
         } else {
-            site_deploy::deploy_at(
+            site_deploy::deploy_for_room_at(
                 &relay::base(),
                 &relay::clerk_token(),
                 &id,
                 std::path::Path::new(&p.folder),
                 &|| stop.is_stopped(),
+                deploy_room(b.store(), &id)?.as_deref(),
             )
         };
         let who = site_deploy::Who {
@@ -1355,6 +1362,62 @@ async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Ent
             &outcome,
             limit_move::now_secs(),
         ))
+    })
+    .await
+}
+
+fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
+    let saved = room::HostRoom::load(store.dir(), id).map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Couldn't read the project's sharing room.".into(),
+    })?;
+    match saved {
+        Some(h) if h.room.relay != relay::base() => Err(UiError {
+            kind: "failed".into(),
+            message: "This project's sharing uses another relay.".into(),
+        }),
+        Some(h) if !h.is_closed() => Ok(Some(h.room.room)),
+        _ => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<()> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let fail = |message: String| UiError {
+            kind: "failed".into(),
+            message,
+        };
+        if project.kitchen.host != "local" {
+            return Err(fail("Change access from the project's Mac.".into()));
+        }
+        let token = relay::clerk_token();
+        let before = site_deploy::set_access_at(
+            &relay::base(),
+            &token,
+            &id,
+            &access,
+            deploy_room(b.store(), &id)?.as_deref(),
+        )
+        .map_err(fail)?;
+        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(fail)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let fail = || UiError {
+            kind: "failed".into(),
+            message: "Couldn't open the preview. Sign in and try again.".into(),
+        };
+        let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
+        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
+            .map_err(|_| fail())?;
+        links::open(&url).map_err(|_| fail())
     })
     .await
 }
@@ -4663,6 +4726,8 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             deploy_inspect,
             site_deploy_state,
+            site_access_set,
+            site_preview_open,
             site_deploy,
             site_take_down,
             site_roll_back,
