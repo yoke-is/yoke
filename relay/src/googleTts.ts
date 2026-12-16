@@ -85,20 +85,24 @@ export function googleChunks(text: string): SpeechChunk[] {
 
 const ENDPOINT = "https://texttospeech.googleapis.com/v1beta1/text:synthesize";
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-async function limitedJson(response: Response): Promise<unknown> {
+async function limitedJson(response: Response, signal: AbortSignal): Promise<unknown> {
   if (!response.body) throw new SpeechFailure("speech_provider_failed");
   const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
   const parts: Uint8Array[] = [];
   let size = 0;
   try {
+    signal.throwIfAborted();
     for (;;) {
       const { value, done } = await reader.read();
+      signal.throwIfAborted();
       if (done) break;
       size += value.length;
       if (size > MAX_RESPONSE_BYTES) throw new SpeechFailure("speech_provider_failed");
       parts.push(value);
     }
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally { signal.removeEventListener("abort", cancel); await reader.cancel().catch(() => {}); }
   const bytes = new Uint8Array(size);
   let at = 0; for (const part of parts) { bytes.set(part, at); at += part.length; }
   return JSON.parse(new TextDecoder().decode(bytes));
@@ -114,7 +118,7 @@ export function mapGoogleWords(chunk: SpeechChunk, points: unknown, duration: nu
     byName.set(p.markName, Math.round(p.timeSeconds * 1000));
   }
   const starts = chunk.words.map(w => byName.get(w.mark));
-  if (!Number.isFinite(duration) || duration <= 0 || starts.some((s, i) => s === undefined || s > duration || (i > 0 && s < starts[i - 1]!)))
+  if (!Number.isFinite(duration) || duration <= 0 || starts.some((s, i) => s === undefined || s >= duration || (i > 0 && s <= starts[i - 1]!)))
     throw new SpeechFailure("speech_alignment_failed");
   return chunk.words.map((w, i) => ({ start_ms: starts[i]!, end_ms: starts[i + 1] ?? duration, text_start: w.start, text_end: w.end }));
 }
@@ -126,21 +130,23 @@ export async function* googleSpeech(text: string, voiceId: string, env: GoogleTt
   const voice = GOOGLE_VOICES.find(v => v.id === voiceId);
   if (!voice) throw new SpeechFailure("invalid_voice");
   const chunks = googleChunks(text);
-  if (!env.GOOGLE_TTS_API_KEY?.trim()) throw new SpeechFailure("speech_unavailable");
+  const key = env.GOOGLE_TTS_API_KEY?.trim();
+  if (!key) throw new SpeechFailure("speech_unavailable");
   let chars = 0;
   for (const chunk of chunks) {
     try {
       signal?.throwIfAborted();
+      const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
       const response = await fetch(ENDPOINT, {
         method: "POST", redirect: "error",
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
-        headers: { "content-type": "application/json", "x-goog-api-key": env.GOOGLE_TTS_API_KEY },
+        signal: deadline,
+        headers: { "content-type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({ input: { ssml: chunk.ssml }, voice: { languageCode: voice.locale, name: voice.provider_voice_id },
           audioConfig: { audioEncoding: "MP3" }, enableTimePointing: ["SSML_MARK"] }),
       });
       if (!response.ok) { await response.body?.cancel(); throw new SpeechFailure("speech_provider_failed"); }
-      const data = await limitedJson(response) as { audioContent?: unknown; timepoints?: unknown };
-      if (typeof data?.audioContent !== "string" || !data.audioContent || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data.audioContent))
+      const data = await limitedJson(response, deadline) as { audioContent?: unknown; timepoints?: unknown };
+      if (typeof data?.audioContent !== "string" || !data.audioContent)
         throw new SpeechFailure("speech_provider_failed");
       const audio = Uint8Array.from(atob(data.audioContent), c => c.charCodeAt(0));
       const words = mapGoogleWords(chunk, data.timepoints, mp3DurationMs(audio));
