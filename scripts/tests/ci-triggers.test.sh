@@ -78,9 +78,21 @@ classify_case() { # event, changed paths, want macOS build, want app-bar fit
     fail=1
   fi
 }
-# A PR or merge group runs the macOS legs only when it changes something they check, compared
-# with the base commit, which the shallow clone has to fetch first.
-for event in pull_request merge_group; do
+# GitHub runs only 5 macOS jobs at once, so a PR never runs them: the merge queue does, before
+# anything lands. ci-gate accepts the skipped legs because they are not wanted.
+for changed in src-tauri/src/lib.rs "src/main.ts src-tauri/Cargo.lock" src/styles.css package-lock.json \
+  scripts/check-app-bar-fit.mjs .github/workflows/ci.yml docs/ci.md; do
+  classify_case pull_request "$changed" false false
+done
+if [ -s "$fetched" ]; then
+  echo "FAIL pull_request fetched a base commit it doesn't need"
+  fail=1
+else
+  echo "ok   pull_request fetches nothing"
+fi
+# A merge group runs the macOS legs only when it changes something they check, compared with the
+# base commit, which the shallow clone has to fetch first.
+for event in merge_group; do
   classify_case $event src-tauri/src/lib.rs true false
   classify_case $event "src/main.ts src-tauri/Cargo.lock" true true
   classify_case $event "src/main.ts docs/ci.md" false true
