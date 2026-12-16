@@ -556,8 +556,14 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
    corner, a PDF tag at the bottom left, and the bottom right kept for the attachment's actions. */
 .attach-chip.attach-image { --tile: 76px; position: relative; padding: 0; width: var(--tile); height: var(--tile); max-width: none; overflow: hidden; border-radius: 6px; background: var(--white); }
 .attach-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rule); pointer-events: none; }
-.attach-strip.sent { padding: 8px 0 0; gap: 8px; }
+.attach-strip.sent { padding: 8px 0 0; gap: 8px; align-items: flex-start; }
 .attach-strip.sent .attach-image { --tile: 120px; }
+/* A sent picture: its thumbnail, then its file name (for the host, a link that shows it in Finder). */
+.attach-sent { display: flex; flex-direction: column; gap: 4px; width: 120px; }
+.attach-caption { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; font: 12px/1.4 system-ui, sans-serif; color: var(--muted); text-align: left; }
+button.attach-caption.link { font-weight: 400; text-decoration: none; cursor: pointer; }
+button.attach-caption.link:hover { color: var(--ink); text-decoration: underline; }
+button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .attach-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: zoom-in; }
 .attach-open:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .attach-thumb { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--white); }
