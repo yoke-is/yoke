@@ -37,7 +37,14 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.thread [data-msg="wait3"]').waitFor({ state: 'attached' });
 
-  const place = () => page.evaluate(() => { const t = document.querySelector('.thread'); return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight) }; });
+  // Where the reader is: the scroll position, and the top visible message (by its text, since a
+  // late note renumbers its turn's replies) with its offset from the view's top.
+  const place = () => page.evaluate(() => {
+    const t = document.querySelector('.thread');
+    const box = t.getBoundingClientRect();
+    const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top + 1);
+    return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && Math.round(m.getBoundingClientRect().top - box.top) };
+  });
   /** Wait until the thread's size, position and content have been still for 400ms. */
   const settled = async (at) => {
     await page.evaluate(() => delete window.__threadSettle);
@@ -49,6 +56,7 @@ try {
       return performance.now() - s.at >= 400;
     }, null, { polling: 'raf', timeout: 20_000 }).catch((e) => { throw new Error(`${at}: the thread kept changing for 20s`, { cause: e }); });
   };
+  const shown = ({ top, fromEnd, msg, offset }) => JSON.stringify({ top, fromEnd, msg, offset });
   const polls = () => page.evaluate(() => (window.__chatBytes ?? []).filter((c) => c.cmd === 'chat_poll').length);
   const afterPolls = async (n) => { const from = await polls(); await page.waitForFunction(([from, n]) => (window.__chatBytes ?? []).filter((c) => c.cmd === 'chat_poll').length >= from + n, [from, n]); };
   const record = (event) => page.evaluate(async ([id, event]) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event }); }, [ID, event]);
@@ -83,8 +91,8 @@ try {
       await run();
       await settled(at);
       const after = await place();
-      console.log(`${at}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-      if (after.top !== before.top) failures.push(`${at}: moved from ${before.top} to ${after.top}`);
+      console.log(`${at}: ${shown(before)} -> ${shown(after)}`);
+      if (after.text !== before.text || Math.abs(after.offset - before.offset) > 1) failures.push(`${at}: the view moved from ${before.msg} at ${before.offset}px to ${after.msg} at ${after.offset}px`);
     }
   }
   // At the end, new turns and a reading are followed.
@@ -94,7 +102,7 @@ try {
     await run();
     await settled(at);
     const after = await place();
-    console.log(`${at}: -> ${JSON.stringify(after)}`);
+    console.log(`${at}: -> ${shown(after)}`);
     if (after.fromEnd > 1) failures.push(`${at}: left ${after.fromEnd}px from the end`);
   }
   {
