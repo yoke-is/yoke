@@ -33,6 +33,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
