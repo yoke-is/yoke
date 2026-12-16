@@ -20,11 +20,11 @@ class PublishTest(unittest.TestCase):
         self.remote = root / "remote.git"
         self.images = root / "images"
         self.images.mkdir()
-        subprocess.run(["git", "init", "--bare", str(self.remote)], check=True, capture_output=True)
-        subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
         hooks = root / "hooks"
         hooks.mkdir()
-        for repo in (self.repo, self.remote):
+        for repo, options in ((self.remote, ["--bare"]), (self.repo, ["-b", "main"])):
+            subprocess.run(["git", "-c", f"core.hooksPath={hooks}", "init", *options, str(repo)],
+                           check=True, capture_output=True)
             publisher.git(repo, "config", "--local", "core.hooksPath", str(hooks))
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
