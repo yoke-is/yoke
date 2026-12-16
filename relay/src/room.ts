@@ -206,9 +206,9 @@ export class Room extends DurableObject<RoomEnv> {
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
-    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer: the first instance (yoke-cz1.18.15).
-    return member?.admitted === 1 && !!await this.person(user, undefined);
+    const member = this.sql.exec<{ admitted: number; issuer: string | null }>("SELECT admitted, issuer FROM members LEFT JOIN people USING (id) WHERE id = ?", user).toArray()[0];
+    // A preview session keeps no issuer of its own: the instance that last vouched for them here.
+    return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
   }
 
   async deployOrganization(owner: string): Promise<string | null> {
