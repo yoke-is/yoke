@@ -55,6 +55,8 @@ function remoteRow(r: Project): HTMLElement {
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  const tone = sous ? agentTone(sous) : null;
+  const status = sous && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(sous)) : null;
   const kind = kindOf(sous?.backend);
   const mark = problem ? h("span", { class: "kind" }, icon(problem.connected ? CircleAlert : Unplug)) : kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${problem ? `, ${problem.label}` : sous ? `, ${stateWord(sous)}` : checking ? ", checking connection" : ", no Concierge in swarm"}`);
@@ -82,9 +84,9 @@ function remoteRow(r: Project): HTMLElement {
       : null;
   return h(
     "li",
-    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${tone} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
     mark,
-    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, status, h("span", { class: "badge" }, "remote")),
     more ? h("span", { class: "acts" }, more.button) : null,
     more?.menu,
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),

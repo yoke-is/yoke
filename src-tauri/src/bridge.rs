@@ -970,6 +970,75 @@ impl KitchenBridge {
         self.kitchen_call_within(host, kitchen, args, CALL_TIMEOUT)
     }
 
+    /// `kitchen_call`, given up as soon as `cancelled` says so; on another Mac the SSH call is
+    /// killed then, and the answer is a failure.
+    pub(crate) fn kitchen_call_until(
+        &self,
+        host: &str,
+        kitchen: &str,
+        args: &[&str],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        let stopped = || BridgeError::Failed("Everything is stopped.".into());
+        if cancelled() {
+            return Err(stopped());
+        }
+        if host == LOCAL {
+            return self.kitchen_call(host, kitchen, args);
+        }
+        let (sub, rest) = args.split_first().expect("subcommand");
+        let mut argv = vec![self.tool(host, "kitchen")?, sub.to_string()];
+        if cancelled() {
+            return Err(stopped());
+        }
+        if !kitchen.is_empty() {
+            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
+        }
+        argv.extend(rest.iter().map(|s| s.to_string()));
+        let ssh = self
+            .config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into());
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let script = login_script(&remote_script("/", &argv));
+        let (out, _) = self.ssh_resolving(host, CALL_TIMEOUT, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|e| match e {
+                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                other => BridgeError::Unreachable(format!("{host}: {other}")),
+            })?
+            .ok_or_else(stopped)
+        })?;
+        if out.code == Some(STALE_TOOL) {
+            // The cached path went stale: look it up again on the next call.
+            let mut c = self.config.lock().unwrap();
+            c.remote_tools.remove(host);
+            let _ = self.save_config(&c);
+            return Err(BridgeError::MissingTool(format!(
+                "kitchen on {host} (moved or removed)"
+            )));
+        }
+        if !out.success() {
+            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
+        }
+        Ok(out.stdout)
+    }
+
     fn kitchen_call_within(
         &self,
         host: &str,
@@ -3197,6 +3266,52 @@ HOME={root} exec /bin/sh -s
             matches!(&err, BridgeError::Failed(m) if m == "Worker setup stopped."),
             "{err}"
         );
+    }
+
+    #[test]
+    fn stop_ends_a_remote_kitchen_read_in_flight() {
+        let rig = Rig::new();
+        let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
+        let started = Instant::now();
+        let stop_after = |t: Duration| move || started.elapsed() > t;
+        let err = rig
+            .bridge
+            .kitchen_call_until(
+                "slow",
+                "k",
+                &["status", "--full"],
+                &stop_after(Duration::from_millis(300)),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the SSH call was killed, not waited out"
+        );
+        let err = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| true)
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(rig.calls().is_empty(), "nothing starts while stopped");
+        let out = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| false)
+            .unwrap();
+        assert!(!out.is_empty());
+        assert_eq!(rig.calls()[0][..3], ["status", "--kitchen", "k"]);
     }
 
     #[test]

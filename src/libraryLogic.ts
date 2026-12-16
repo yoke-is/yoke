@@ -32,6 +32,25 @@ export const DENSITIES: { key: Density; label: string }[] = [
 /** The largest item the core keeps; checked here too so a huge file is never read into memory. */
 export const MAX_BYTES = 25 * 1024 * 1024;
 
+export const MEMORY_MAX_CHARS = 8_000;
+const MEMORY_MAX_BYTES = MEMORY_MAX_CHARS * 4;
+
+/** The chooser accepts only files that could hold supported UTF-8 text. */
+export function isMemoryTextFile(name: string, size: number): boolean {
+  return size > 0 && size <= MEMORY_MAX_BYTES && /\.(txt|md)$/i.test(name);
+}
+
+/** The saved name records the type, even if someone edits the Library title. */
+export function isMemorySource(item: Pick<LibraryItem, "kind" | "file" | "size">): boolean {
+  if (!item.file) return false;
+  return item.kind === "text" ? item.size > 0 && item.size <= MEMORY_MAX_BYTES
+    : item.kind === "file" && isMemoryTextFile(item.file, item.size);
+}
+
+export function isMemoryText(text: string): boolean {
+  return !!text.trim() && [...text].length <= MEMORY_MAX_CHARS && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text);
+}
+
 export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }

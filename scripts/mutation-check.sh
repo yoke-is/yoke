@@ -61,7 +61,7 @@ trap 'interrupt INT 130' INT
 trap 'interrupt TERM 143' TERM
 
 git -C "$repo" worktree add --quiet --detach "$checkout" "$revision"
-git -C "$checkout" apply - < "$patch"
+git -C "$checkout" apply - < "$patch" || { printf 'Patch does not apply to HEAD\n' >&2; exit 2; }
 cd "$checkout"
 # Job control gives the test and its children a group that can be signalled together.
 set -m
