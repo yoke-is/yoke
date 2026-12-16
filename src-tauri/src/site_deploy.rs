@@ -11,8 +11,10 @@ use crate::store::{Project, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::collections::HashSet;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The relay's limits: more files or bytes than this are refused there, so they're refused here first.
@@ -439,6 +441,7 @@ struct Answer {
     url: Option<String>,
     error: Option<String>,
     path: Option<String>,
+    ok: Option<bool>,
 }
 
 fn agent() -> ureq::Agent {
@@ -736,7 +739,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
         .set("Authorization", &format!("Bearer {token}"))
         .call()
     {
-        Ok(_) => Outcome::TakenDown,
+        Ok(response) => {
+            let status = response.status();
+            if status == 200 && read(response).ok == Some(true) {
+                Outcome::TakenDown
+            } else {
+                refused(takedown_reason(status))
+            }
+        }
         Err(ureq::Error::Status(code, _)) => refused(takedown_reason(code)),
         Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
     }
@@ -786,6 +796,36 @@ pub struct Who {
     pub product: Option<Named>,
 }
 
+/// The same credential that is sent to the relay identifies who published the preview.
+#[derive(Default)]
+pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
+
+impl DeployAccount {
+    pub(crate) fn token(&self) -> Token {
+        let cached = Arc::clone(&self.0);
+        Arc::new(move || {
+            cached
+                .get_or_init(|| crate::auth::access_token().map_err(|e| e.to_string()))
+                .clone()
+        })
+    }
+
+    pub(crate) fn origin<'a>(&self, relay: &'a str) -> Origin<'a> {
+        Origin {
+            relay,
+            account: self
+                .0
+                .get()
+                .and_then(|t| crate::auth::sub_claim(t.as_ref().ok()?)),
+        }
+    }
+}
+
+pub(crate) struct Origin<'a> {
+    pub relay: &'a str,
+    pub account: Option<String>,
+}
+
 /// One line of `deploys.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -815,6 +855,14 @@ pub struct Entry {
     /// The project's commit when it was deployed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The relay that published this preview, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) relay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<String>,
+    /// Which address an automatic takedown removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed_url: Option<String>,
 }
 
 /// Log what was done to preview `project` and return the line written.
@@ -831,7 +879,38 @@ pub fn log_by(
     at: i64,
     who: &Who,
 ) -> Entry {
-    let entry = Entry {
+    let entry = entry_for(store, project, action, outcome, at, who);
+    let _ = append_log(store, &entry);
+    entry
+}
+
+pub(crate) fn log_on(
+    store: &Store,
+    project: &str,
+    action: &str,
+    outcome: &Outcome,
+    at: i64,
+    who: &Who,
+    origin: Origin<'_>,
+) -> Entry {
+    let mut entry = entry_for(store, project, action, outcome, at, who);
+    if entry.ok {
+        entry.relay = Some(origin.relay.into());
+        entry.account = origin.account;
+    }
+    let _ = append_log(store, &entry);
+    entry
+}
+
+fn entry_for(
+    store: &Store,
+    project: &str,
+    action: &str,
+    outcome: &Outcome,
+    at: i64,
+    who: &Who,
+) -> Entry {
+    Entry {
         at,
         project: project.into(),
         product: who.product.clone().or_else(|| product_of(store, project)),
@@ -856,16 +935,105 @@ pub fn log_by(
         },
         by: who.by.clone(),
         commit: who.commit.clone(),
-    };
+        relay: None,
+        account: None,
+        removed_url: None,
+    }
+}
+
+fn append_log(store: &Store, entry: &Entry) -> io::Result<()> {
     let _g = store.lock();
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    write_log(store, entry)
+}
+
+/// Append while holding the store lock.
+fn write_log(store: &Store, entry: &Entry) -> io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(store.dir().join(LOG))
-    {
-        let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
+        .open(store.dir().join(LOG))?;
+    writeln!(f, "{}", serde_json::to_string(entry)?)
+}
+
+/// Keep the pending intent until the result is durably recorded.
+pub(crate) fn log_forgotten(
+    store: &Store,
+    preview: &Entry,
+    relay: &str,
+    outcome: &Outcome,
+) -> io::Result<()> {
+    let mut entry = entry_for(
+        store,
+        &preview.project,
+        "take_down",
+        outcome,
+        crate::limit_move::now_secs(),
+        &Who {
+            by: preview.by.clone(),
+            commit: preview.commit.clone(),
+            product: preview.product.clone(),
+        },
+    );
+    entry.relay = Some(relay.into());
+    entry.removed_url = preview.url.clone();
+    let _g = store.lock();
+    if !entry.ok {
+        let text = read_log(store)?;
+        let repeated = text
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+            .find(|last| {
+                last.action == "take_down"
+                    && last.project == entry.project
+                    && last.removed_url == entry.removed_url
+                    && last.relay == entry.relay
+            })
+            .is_some_and(|last| !last.ok && last.reason == entry.reason);
+        if repeated {
+            return Ok(());
+        }
     }
-    entry
+    write_log(store, &entry)
+}
+
+fn read_log(store: &Store) -> io::Result<String> {
+    match std::fs::read_to_string(store.dir().join(LOG)) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The latest live record per preview address. Two accounts can deploy the same project id.
+pub(crate) fn live_previews(store: &Store) -> io::Result<Vec<Entry>> {
+    let _guard = store.lock();
+    let text = read_log(store)?;
+    let mut addresses = HashSet::new();
+    let mut taken_down = HashSet::new();
+    let mut live = Vec::new();
+    for entry in text
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+    {
+        if !entry.ok || taken_down.contains(&entry.project) {
+            continue;
+        }
+        if entry.action == "take_down" {
+            if let Some(url) = entry.removed_url {
+                addresses.insert((entry.project, url));
+            } else {
+                // Older takedowns recorded only the id.
+                taken_down.insert(entry.project);
+            }
+        } else if let Some(url) = &entry.url {
+            if addresses.insert((entry.project.clone(), url.clone())) {
+                live.push(entry);
+            }
+        }
+    }
+    Ok(live)
 }
 
 fn log_text(store: &Store) -> String {
@@ -1683,6 +1851,17 @@ pub(crate) mod tests {
         assert!(seen.lock().unwrap()[0]
             .0
             .starts_with("DELETE /api/deploys/01PROJECT "));
+    }
+
+    #[test]
+    fn takedown_requires_the_relays_success_receipt() {
+        for status in ["302 Found", "200 OK"] {
+            let (base, _) = relay(vec![(status, "{}")]);
+            assert!(matches!(
+                take_down_at(&base, &token(), "01PROJECT"),
+                Outcome::Refused { .. }
+            ));
+        }
     }
 
     #[test]
