@@ -139,7 +139,8 @@ export function installDragToChat(): void {
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
     const items = collect(sel);
-    const block = contextBlock(selectionFor(items, items.length ? "" : visibleText(sel)), where());
+    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    const block = picked.length ? contextBlock(picked, where()) : null;
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -156,16 +157,17 @@ export function installDragToChat(): void {
     try {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(picture, "Yoke selection.png", () => {
+      const chat = block === null ? undefined : () => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
-        document.body.append(outline);
-        const pop = openPopover(current, sel, block, () => {
+        if (rect.left < window.innerWidth && rect.top < window.innerHeight) document.body.append(outline);
+        const pop = openPopover(current, rect, block, () => {
           outline.remove();
           if (popover === pop) popover = null;
         });
         popover = pop;
-      }));
+      };
+      openViewer({ name: "Selection", picture }, opener, pngViewerActions(picture, "Yoke selection.png", chat));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {
