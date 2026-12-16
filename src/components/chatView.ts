@@ -14,7 +14,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { button, h, type Child } from "../dom";
+import { button, focusKeyed, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -93,8 +93,14 @@ let shown: { project: string; key: string; until: number } | null = null;
 export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
-export function showInChat(project: string, key: string) {
-  jump = { project, key, until: Date.now() + JUMP_MS };
+export function showInChat(project: string, key: string, onMissing?: () => void) {
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS };
+  jump = requested;
+  if (onMissing) setTimeout(() => {
+    if (jump !== requested) return;
+    jump = null;
+    if (state.selected === project && state.mode.kind === "view" && state.view === "chat") onMissing();
+  }, 10_000);
   setView("chat");
 }
 
@@ -733,9 +739,9 @@ function startHere(p: Project): HTMLElement | null {
     h(
       "div",
       { class: "actions" },
-      withContext(button("Add agent", () => openDialog("bots", p.id), "btn primary"), controlContext(`Add an agent to ${p.name}`, p)),
+      withContext(focusKeyed(button("Add agent", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add an agent to ${p.name}`, p)),
       // Until the room relay answers, an invite could only fail.
-      state.relayUp ? withContext(button("Invite people", () => openDialog("invite", p.id), "btn"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+      state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
     ),
   );
 }

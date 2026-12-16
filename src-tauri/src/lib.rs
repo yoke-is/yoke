@@ -58,6 +58,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
@@ -77,6 +78,7 @@ mod secrets;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
@@ -137,6 +139,9 @@ const HOST_ONLY: &[&str] = &[
     "page_preview_share",
     "products",
     "product_thumbnail",
+    "product_links",
+    "product_link_make",
+    "product_link_remove",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -264,6 +269,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invite_email",
     "room_link",
     "room_links",
+    "room_invites",
     "room_link_revoke",
     "room_owned",
     "room_delete",
@@ -380,6 +386,7 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     "take_join_link",
+    "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
     "library_list",
     "library_add",
@@ -448,7 +455,11 @@ fn host_only_refusal(
         // Without a project in the request, a host with a joined room can't identify the target.
         tauri::ipc::InvokeBody::Raw(_) => !g.hosts(""),
     };
-    (!guest_may(cmd) && (g.mode() != guest::Mode::Host || theirs())).then(|| UiError {
+    mode_refusal(g.mode(), cmd, theirs)
+}
+
+fn mode_refusal(mode: guest::Mode, cmd: &str, theirs: impl FnOnce() -> bool) -> Option<UiError> {
+    (!guest_may(cmd) && (mode != guest::Mode::Host || theirs())).then(|| UiError {
         kind: "host_only".into(),
         message: "Only the host's Mac can do that.".into(),
     })
@@ -952,6 +963,53 @@ fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(link);
         drop(app.emit("join-link", ""));
+    }
+}
+
+#[derive(Default)]
+struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Link>>);
+
+/// Take an opened item link once and resolve it in this Mac's existing projects.
+#[tauri::command]
+async fn take_shared_item_link(
+    pending: State<'_, SharedItemLink>,
+    guest: GuestState<'_>,
+    rooms: RoomsState<'_>,
+) -> R<Option<shared_item_link::Destination>> {
+    let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return Ok(None);
+    };
+    let guest = Arc::clone(guest.inner());
+    let rooms = Arc::clone(rooms.inner());
+    on_auth(move || {
+        let Some(person) = auth::person()? else {
+            return Ok(None);
+        };
+        let project = match guest.mode_in(&link.room) {
+            guest::Mode::Host => rooms.project_for_shared_item(&link.room),
+            guest::Mode::Guest => guest
+                .may_open_shared_item(&link.room, &person.user_id)
+                .then_some(link.room),
+            guest::Mode::Fresh => None,
+        };
+        Ok(project.map(|project| shared_item_link::Destination {
+            project,
+            kind: link.kind,
+            id: link.id,
+        }))
+    })
+    .await
+}
+
+fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    use tauri::{Emitter, Manager};
+    keep_join_link(app, urls);
+    if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
+        *app.state::<SharedItemLink>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(link);
+        drop(app.emit("shared-item-link", ""));
     }
 }
 
@@ -1612,17 +1670,26 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     }
 }
 
+fn failed(message: String) -> UiError {
+    UiError {
+        kind: "failed".into(),
+        message,
+    }
+}
+
+/// Refuses to change who can open a preview from a Mac that doesn't hold its project, whose
+/// `deploy-access.jsonl` has every change.
+fn on_its_mac(store: &Store, id: &str) -> R<()> {
+    if preview_project(store, id)?.kitchen.host != "local" {
+        return Err(failed("Change access from the project's Mac.".into()));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<()> {
     blocking(&b, move |b| {
-        let project = preview_project(b.store(), &id)?;
-        let fail = |message: String| UiError {
-            kind: "failed".into(),
-            message,
-        };
-        if project.kitchen.host != "local" {
-            return Err(fail("Change access from the project's Mac.".into()));
-        }
+        on_its_mac(b.store(), &id)?;
         let token = relay::clerk_token();
         let before = site_deploy::set_access_at(
             &relay::base(),
@@ -1631,8 +1698,46 @@ async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<
             &access,
             deploy_room(b.store(), &id)?.as_deref(),
         )
-        .map_err(fail)?;
-        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(fail)
+        .map_err(failed)?;
+        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// The links that let people outside the project open its private product, with who each is for.
+#[tauri::command]
+async fn product_links(b: State<'_, Bridge>, id: String) -> R<Vec<product_links::Link>> {
+    blocking(&b, move |b| {
+        preview_project(b.store(), &id)?;
+        product_links::list(b.store(), &relay::base(), &relay::clerk_token(), &id).ok_or_else(
+            || UiError {
+                kind: "failed".into(),
+                message: "Couldn't read this product's links.".into(),
+            },
+        )
+    })
+    .await
+}
+
+/// Make a link that lets one person outside the project open its private product. `name` is who
+/// it's for; the answer is the link, for the window to copy.
+#[tauri::command]
+async fn product_link_make(b: State<'_, Bridge>, id: String, name: String) -> R<String> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        product_links::make(b.store(), &base, &token, &id, &name, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// Take back a link, with the access it gave: the undo for `product_link_make`.
+#[tauri::command]
+async fn product_link_remove(b: State<'_, Bridge>, id: String, link: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        product_links::remove(b.store(), &base, &token, &id, &link, deployer()).map_err(failed)
     })
     .await
 }
@@ -4402,11 +4507,17 @@ async fn room_link(
 #[tauri::command]
 async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
     let name = name.unwrap_or_default();
-    on_rooms(r, move |r| {
-        r.links(&id)
-            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
-    })
-    .await
+    on_rooms(r, move |r| r.sharing(&id, &name).map(|v| v.links)).await
+}
+
+/// The project room's secret links, for the role cards, and its invite history: every invite
+/// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
+/// who joined through it. One read of the relay's invites, so the two agree. Each link names
+/// the project `name` for the join page.
+#[tauri::command]
+async fn room_invites(r: RoomsState<'_>, id: String, name: Option<String>) -> R<room::SharingView> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.sharing(&id, &name)).await
 }
 
 /// Revoke one of the project room's secret links, or withdraw an invite to it: nobody else joins
@@ -5313,6 +5424,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
         .manage(presence)
@@ -5326,13 +5438,13 @@ pub fn run() {
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
-            // An invite opened Yoke, or reached it while it runs.
+            // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                keep_join_link(app.handle(), &urls);
+                keep_opened_links(app.handle(), &urls);
             }
             let opened = app.handle().clone();
             app.deep_link()
-                .on_open_url(move |e| keep_join_link(&opened, &e.urls()));
+                .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             let held = Arc::clone(&stop);
             updater::spawn_checks(
@@ -5432,6 +5544,9 @@ pub fn run() {
             site_roll_back,
             products,
             product_thumbnail,
+            product_links,
+            product_link_make,
+            product_link_remove,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -5650,6 +5765,7 @@ pub fn run() {
             room_invite_email,
             room_link,
             room_links,
+            room_invites,
             room_link_revoke,
             room_act,
             app_mode,
@@ -5671,6 +5787,7 @@ pub fn run() {
             guest_canvas_ask,
             guest_canvas_cursor,
             take_join_link,
+            take_shared_item_link,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,
@@ -5755,6 +5872,26 @@ mod tests {
         for id in ["P", "P.786b15ecd0f3da6e"] {
             assert_eq!(room(id), Ok(Some("r1".into())), "{id}");
         }
+    }
+
+    #[test]
+    fn who_can_open_a_product_changes_only_on_its_projects_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let on = |host: &str| {
+            let name = String::new();
+            let host = host.into();
+            let kitchen = crate::store::KitchenRef { host, name };
+            store.add_project("P", "/p", kitchen).unwrap().id
+        };
+        let check = |id: &str| super::on_its_mac(&store, id).map_err(|e| e.message);
+        let (here, there) = (on("local"), on("imac"));
+        let refused = Err("Change access from the project's Mac.".to_string());
+        for product in ["", ".786b15ecd0f3da6e"] {
+            assert_eq!(check(&format!("{here}{product}")), Ok(()));
+            assert_eq!(check(&format!("{there}{product}")), refused);
+        }
+        assert!(check("nobody").is_err() && check(&format!("{here}/../x")).is_err());
     }
 
     /// A Sparkle that takes every line and finds nothing yet.
@@ -6075,6 +6212,14 @@ mod tests {
             .find(".invoke_handler(move |invoke|")
             .expect("invoke handler")..];
         let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        // Every command meets the mode gate first, and a refusal ends it before any route runs.
+        let gate = router
+            .find("mode_refusal(modes.mode(), invoke.message.command())")
+            .expect("the invoke handler checks mode_refusal");
+        let refused = &router[gate..router[gate..].find("return true;").unwrap() + gate];
+        assert!(refused.contains("invoke.resolver.reject(e);"));
+        assert!(gate < router.find("stopped_refusal(").unwrap());
+        assert!(gate < router.find("starts_with(\"").unwrap());
         let mut routed: Vec<&str> = router
             .split("starts_with(\"")
             .skip(1)
@@ -6222,7 +6367,12 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_delete",
+            "room_links",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {
@@ -6377,6 +6527,75 @@ mod tests {
             }
         }
         assert!(projects > 50, "only {projects} commands were read");
+    }
+
+    #[test]
+    fn a_guest_or_unchosen_window_is_refused_every_host_only_command_but_never_stop() {
+        use crate::guest::Mode;
+        for mode in [Mode::Guest, Mode::Fresh] {
+            for cmd in HOST_ONLY {
+                let e = super::mode_refusal(mode, cmd, || false)
+                    .unwrap_or_else(|| panic!("{mode:?} {cmd}"));
+                assert_eq!(e.kind, "host_only", "{cmd}");
+            }
+            for cmd in GUEST_SAFE {
+                assert!(
+                    super::mode_refusal(mode, cmd, || false).is_none(),
+                    "{mode:?} {cmd}"
+                );
+            }
+            assert!(super::mode_refusal(mode, "a_command_nobody_classified", || false).is_some());
+            // The global stop works on every Mac, whatever it is.
+            for cmd in ["stop_state", "stop_all", "resume_all"] {
+                assert!(
+                    super::mode_refusal(mode, cmd, || false).is_none(),
+                    "{mode:?} {cmd}"
+                );
+            }
+        }
+        for cmd in HOST_ONLY.iter().chain(GUEST_SAFE) {
+            assert!(
+                super::mode_refusal(Mode::Host, cmd, || false).is_none(),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_command_that_runs_the_hosts_tools_or_sends_its_data_is_guest_safe() {
+        // Terminals, workers, deploys, CI, 1Password, reviews, screenshots, Memory, Here/Away,
+        // staffing, sign-ins to agent accounts and the host's rooms.
+        let host_tools = [
+            "terminal_",
+            "worker_",
+            "nearby_",
+            "deploy_",
+            "site_",
+            "starter_ci",
+            "env_",
+            "op_",
+            "knightwatch_",
+            "screenshot_",
+            "memory_",
+            "presence_",
+            "autoscale_",
+            "account_",
+            "bead_",
+            "session_",
+            "phone_",
+        ];
+        for cmd in GUEST_SAFE {
+            if let Some(family) = host_tools.iter().find(|f| cmd.starts_with(*f)) {
+                panic!("{cmd} is guest safe, but {family} commands use the host's own tools");
+            }
+        }
+        // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
+        for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
+            assert!(
+                ["room_accountable", "room_task_changes"].contains(cmd),
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

@@ -429,7 +429,8 @@ impl Api {
     }
 
     /// Withdraw an invite; one already gone is fine.
-    pub fn drop_invite(&self, id: &str) -> Result<(), String> {
+    /// True when the relay says the invite (or its room) was already gone.
+    pub fn drop_invite(&self, id: &str) -> Result<bool, String> {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
@@ -437,7 +438,6 @@ impl Api {
                 .call(),
             &["no_invite", "no_room"],
         )
-        .map(drop)
     }
 }
 
@@ -493,11 +493,7 @@ impl crate::room::Links for Api {
         })
     }
 
-    fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
-        #[derive(serde::Deserialize)]
-        struct List {
-            invites: Vec<crate::room::RelayInvite>,
-        }
+    fn invites(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -508,11 +504,7 @@ impl crate::room::Links for Api {
                 Err(_) => NO_LINKS.into(),
             });
         }
-        let r: List = r
-            .map_err(identity)?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        Ok(r.invites)
+        r.map_err(identity)?.into_json().map_err(|e| e.to_string())
     }
 }
 
@@ -556,7 +548,7 @@ impl Members for Api {
         )
         .map(drop)
     }
-    fn drop_invite(&self, invite: &str) -> Result<(), String> {
+    fn drop_invite(&self, invite: &str) -> Result<bool, String> {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {

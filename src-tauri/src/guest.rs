@@ -1992,6 +1992,13 @@ impl Guest {
         self.with("", |r| r.project()).into_iter().collect()
     }
 
+    pub(crate) fn may_open_shared_item(&self, room: &str, user: &str) -> bool {
+        self.with(room, |r| {
+            r.j.member == user && !r.closed && !r.j.removed && r.let_in().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
     /// Canvas parts from the host since the last call.
     pub fn take_canvas(&self, room: &str) -> CanvasTake {
         self.with(room, |r| r.take_canvas()).unwrap_or_default()
@@ -5134,9 +5141,12 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (base, t) = http_once(500, r#"{"error":"down"}"#);
         room.j.relay = base;
         let g = Guest::new(d.path().join("guest"));
+        assert_eq!(g.mode(), Mode::Guest);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        // A folder that never hosted goes back to choosing.
+        assert_eq!(g.mode(), Mode::Fresh);
         let req = t.join().unwrap();
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
@@ -5145,6 +5155,28 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
         assert!(g.view().is_none());
         assert!(!d.path().join("guest").join(FILE).exists());
+    }
+
+    #[test]
+    fn shared_item_link_needs_the_admitted_guest_in_the_matching_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.j.admitted = true;
+        let g = Guest::new(d.path().join("guest"));
+        g.halted.store(true, Ordering::SeqCst);
+        g.connect(room);
+
+        assert!(g.may_open_shared_item(ROOM, "m1"));
+        assert!(!g.may_open_shared_item(ROOM, "another-account"));
+        assert!(!g.may_open_shared_item("another-room", "m1"));
+        g.with(ROOM, |r| r.j.admitted = false).unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
+        g.with(ROOM, |r| {
+            r.j.admitted = true;
+            r.j.removed = true;
+        })
+        .unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
     }
 
     #[test]
@@ -5172,6 +5204,64 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (_, again) = pair(&d.path().join("second"));
         g.connect(again);
         assert_eq!(stop(&g), Some(true));
+    }
+
+    #[test]
+    fn leaving_a_room_in_a_folder_that_also_hosts_goes_back_to_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(200, "{}");
+        room.j.relay = base;
+        let dir = d.path().join("guest");
+        choose_host(&dir).unwrap();
+        let g = Guest::new(dir);
+        assert_eq!(g.mode(), Mode::Guest, "the joined room outranks hosting");
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        t.join().unwrap();
+        assert_eq!(g.mode(), Mode::Host);
+    }
+
+    #[test]
+    fn the_global_stop_disconnects_a_joined_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        // Nothing listens here, so the test reaches no relay.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Arc::new(Guest::new(d.path().join("guest")));
+        g.connect(room);
+        let stop = Arc::new(crate::stop::Stop::load(&d.path().join("stop")));
+        stop.govern(Arc::clone(&g) as Arc<dyn crate::stop::Halt>);
+        stop.stop("key");
+        let live = g.live.lock().unwrap();
+        assert!(live.as_ref().unwrap().1.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_hosting_mac_refuses_an_invite_and_joins_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        choose_host(d.path()).unwrap();
+        let g = Guest::new(d.path().to_path_buf());
+        assert_eq!(g.mode(), Mode::Host);
+        // Refused before the link is read, so no relay is asked.
+        let e = g.join("https://relay.test/join/room#k=key&s=secret", "Sam");
+        assert_eq!(
+            e.unwrap_err(),
+            "This Yoke hosts projects; join a project from another Mac or user."
+        );
+        assert_eq!(g.mode(), Mode::Host);
+        assert!(g.live.lock().unwrap().is_none());
+        assert!(!d.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_joined_room_on_disk_makes_a_guest_even_beside_hosted_projects() {
+        let d = tempfile::tempdir().unwrap();
+        choose_host(d.path()).unwrap();
+        std::fs::write(d.path().join("projects.json"), "[]").unwrap();
+        std::fs::write(d.path().join(FILE), "{}").unwrap();
+        assert_eq!(launch_mode(d.path()), Mode::Guest);
     }
 
     #[test]
@@ -5418,6 +5508,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             h.room.invites,
             ["00000000000000aa"],
             "Close room withdraws it"
+        );
+        // The invite history credits the Owner who asked for it, not the host.
+        assert_eq!(
+            h.room.invited_by.get("00000000000000aa"),
+            Some(&crate::room::Maker::Owner("m1".into()))
         );
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
@@ -6091,7 +6186,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         fn revoke(&self, m: &str) -> Result<(), String> {
             self.people.revoke(m)
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
             crate::room::Members::drop_invite(&self.links, id)
         }
         fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -6165,7 +6260,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
         assert!(h.room.links.is_empty());
         assert!(
-            relay.links.invites().unwrap().is_empty(),
+            relay.links.invites().unwrap().invites.is_empty(),
             "gone on the relay"
         );
         // The host's link log has both, naming who asked, never the link.
@@ -6200,7 +6295,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         g.hello(true, None, Some(Owner));
         h.link(Viewer, &relay.links).unwrap();
         // A single-use invite the host holds is no secret link: its id isn't taken.
-        h.add_invite("00000000000000bb");
+        h.keyless_invite("00000000000000bb", "s");
         let mut seq = 0;
         for other in ["00000000000000bb", "m2", "../members/m2"] {
             let (id, _) = ask_through(
@@ -6216,7 +6311,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 "{other}"
             );
         }
-        assert_eq!(relay.links.invites().unwrap().len(), 1, "nothing dropped");
+        assert_eq!(
+            relay.links.invites().unwrap().invites.len(),
+            1,
+            "nothing dropped"
+        );
         assert_eq!(h.room.invites.len(), 2);
         // A Collaborator is told no, and the host's link stays.
         let relay = LinkingRelay {
