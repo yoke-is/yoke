@@ -35,7 +35,7 @@ export function authLogo(): Response {
 }
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
-export function signInPage(env: SignInEnv, home = "https://yoke.is/", search = ""): Response {
+export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "" }: { home?: string; search?: string } = {}): Response {
   const { issuer, client, publishable } = instanceFor(env, search);
   let origin: string;
   try {
