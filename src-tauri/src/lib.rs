@@ -139,6 +139,8 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "orphan_previews",
+    "orphan_take_down",
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
@@ -1891,6 +1893,74 @@ async fn site_take_down(
                 kind: "invalid".into(),
                 message,
             });
+        }
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        let entry = site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
+    })
+    .await
+}
+
+/// The signed-in account's previews that are up but whose project is no longer in Yoke; None when
+/// the relay can't say.
+#[tauri::command]
+async fn orphan_previews(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Option<Vec<site_deploy::Hosted>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_previews") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        Ok(
+            site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                .map(|hosted| site_deploy::orphaned(&ids, hosted)),
+        )
+    })
+    .await
+}
+
+/// Take down preview `id` of a project no longer in Yoke, logged in `deploys.jsonl`. A project
+/// still in Yoke takes its previews down from its Deploy tab.
+#[tauri::command]
+async fn orphan_take_down(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
+        let invalid = |message: &str| UiError {
+            kind: "invalid".into(),
+            message: message.into(),
+        };
+        if !site_deploy::valid_id(&id) {
+            return Err(invalid("This preview has an invalid ID."));
+        }
+        let project = site_deploy::project_of(&id);
+        let write = b.preview_write(project);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_take_down") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        if projects.iter().any(|p| p.id == project) {
+            return Err(invalid(
+                "This preview's project is in Yoke. Take it down from its Deploy tab.",
+            ));
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
@@ -5817,6 +5887,8 @@ pub fn run() {
             site_deploy,
             page_preview_share,
             site_take_down,
+            orphan_previews,
+            orphan_take_down,
             site_roll_back,
             products,
             product_thumbnail,
