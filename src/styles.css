@@ -104,6 +104,13 @@ input, select { font: inherit; color: inherit; }
 .btn.danger:disabled { opacity: 0.55; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
+.profile-photo { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; }
+.profile-photo .avatar { width: 64px; height: 64px; font-size: 26px; }
+.profile-name { display: grid; gap: 4px; }
+.profile-name > span { color: var(--muted); font-size: 12px; font-weight: 600; }
+.profile-name input { min-width: 0; padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); }
+.edit-profile .help { margin: 8px 0 0; }
+.edit-profile button:disabled { opacity: 0.55; }
 .update-note { color: var(--faint); }
 .side .account { position: relative; display: flex; flex-direction: column; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); }
 .side .account-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: var(--radius-control); text-align: left; font-weight: 500; }
@@ -115,7 +122,7 @@ input, select { font: inherit; color: inherit; }
 .side .account-row .sign-in { flex: 1; }
 .side .account-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .account-more:hover, .side .account-more[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.side .avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
+.avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
 .side .update-dot { position: absolute; top: 6px; left: 28px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--side); }
 .side .account-row.signed-out .update-dot { top: 2px; left: auto; right: 2px; }
 .account-menu { position: absolute; left: 0; bottom: calc(100% + 4px); min-width: 100%; width: max-content; max-width: 320px; z-index: 30; display: flex; flex-direction: column; padding: 6px; border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
@@ -871,7 +878,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-state.waiting::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--amber); }
 .shipped-state.idle { color: var(--muted); }
 .shipped-by { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.shipped-by .member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+.member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+/* A person's photo, in place of their letters. */
+:is(.avatar, .member-avatar) > .face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.facts .member-avatar { vertical-align: middle; margin: 2px 4px 2px 0; }
 .shipped-visibility { flex: none; }
 .shipped-visibility button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 12px; }
 .shipped-visibility button:disabled { opacity: 0.55; cursor: not-allowed; }

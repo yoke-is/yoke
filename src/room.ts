@@ -10,6 +10,7 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
+import { memberAvatar, photoAt } from "./photos";
 import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { Check, Copy, Link, Mail, Users, X } from "lucide";
@@ -26,6 +27,8 @@ const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.
 export interface Member {
   id: string;
   name: string;
+  /** Where their photo is, when they have one. */
+  photo?: string | null;
   admitted: boolean;
   role?: RoomRole;
 }
@@ -505,6 +508,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             h(
               "div",
               { class: "share-person" },
+              memberAvatar(initials(m.name), m.name, photoAt(m.photo)),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
@@ -592,11 +596,10 @@ export function memberAvatars(p: Project): HTMLElement | null {
   if (r === undefined && state.relayUp) void peek(p.id);
   const { shown, more } = avatarRow(r?.members ?? []);
   if (!shown.length) return null;
-  const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => circle(initials(m.name), m.name)),
-    more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
+    ...shown.map((m) => memberAvatar(initials(m.name), m.name, photoAt(m.photo))),
+    more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

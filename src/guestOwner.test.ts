@@ -68,6 +68,18 @@ describe("an Owner guest's people", () => {
     }
   });
 
+  it("calls you by the name in your profile now, not the one you joined under", async () => {
+    const { loadPerson } = await import("./signin");
+    app.state.joined = view({ member: "user_1", name: "drodio" });
+    expect(guestFacts(project).textContent).toContain("drodio, a guest");
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "DROdio", email: "", org: null, org_name: null } : null));
+    await loadPerson();
+    expect(guestFacts(project).textContent).toContain("DROdio, a guest");
+    // Someone else is signed in on this Mac now: this room was still joined as the one before.
+    app.state.joined = view({ member: "user_2", name: "Sam" });
+    expect(guestFacts(project).textContent).toContain("Sam, a guest");
+  });
+
   it("copies the link the host's app made for the picked role, naming the project", async () => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -86,12 +98,17 @@ describe("an Owner guest's people", () => {
   it("lists others as the host's app answers, with Admit for those waiting, and says why an ask failed", async () => {
     app.call.mockResolvedValueOnce([
       { id: "m1", name: "Sam", admitted: true, role: "owner" },
-      { id: "m2", name: "Kim", admitted: false, role: "viewer" },
+      { id: "m2", name: "Kim", admitted: false, role: "viewer", photo: "https://img.clerk.com/kim" },
     ]);
     [...ownerPeople(yoke, "m1").querySelectorAll("button")].find((b) => b.textContent === "See who's here")!.click();
     await settle();
     expect(app.call).toHaveBeenLastCalledWith("guest_members", { act: "list" });
+    app.call.mockResolvedValueOnce("data:kim");
     let el = ownerPeople(yoke, "m1");
+    expect(app.call).toHaveBeenLastCalledWith("person_photo", { photo: "https://img.clerk.com/kim" });
+    await settle();
+    el = ownerPeople(yoke, "m1");
+    expect(el.querySelector(".member-avatar img")!.getAttribute("src")).toBe("data:kim");
     expect(el.textContent).not.toContain("Sam ·");
     expect(el.textContent).toContain("Kim · Viewer · waiting");
     app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
