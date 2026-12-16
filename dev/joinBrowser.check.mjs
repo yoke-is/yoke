@@ -19,17 +19,19 @@ const dir = process.env.JOIN_SCREENSHOTS || '/tmp/yoke-join-screenshots';
 await mkdir(dir,{recursive:true});
 const browser = await chromium.launch({headless:true});
 try {
-  for (const [ready,source,relay,width,height,role,available] of [
+  // The browser app can't ask for a room key, so a single-use invite (w=, no k=) is Mac-only.
+  for (const [ready,source,relay,width,height,role,available,secret='k=MOCK'] of [
     [staging,staging,'https://custom.example',1280,800,'viewer',false],
     [staging,'https://custom.example',null,1280,800,'viewer',false],
     [undefined,staging,null,390,844,'viewer',false],
+    [staging,staging,null,1280,800,'collaborator',false,'w=MOCK'],
     [staging,staging,null,1280,800,'collaborator',true],
     [staging,staging,null,390,844,'viewer',true],
   ]) {
     const page = await browser.newPage({viewport:{width,height}}), errors = [];
     page.on('console',m=>{if(m.type()==='error') errors.push(m.text());});
     await page.route('**/join/**',route=>route.fulfill(pages.get(ready)));
-    const room='0123456789abcdef0123456789abcdef', raw=`k=MOCK&i=MOCK&n=Arcanist&r=${role}${relay ? '&relay='+relay : ''}`;
+    const room='0123456789abcdef0123456789abcdef', raw=`${secret}&i=MOCK&n=Arcanist&r=${role}${relay ? '&relay='+relay : ''}`;
     const fragment = raw + (relay ? '' : '&relay='+source);
     await page.goto(`${source}/join/${room}#${raw}`);
     await page.locator('#invite').waitFor({state:'visible'});

@@ -547,6 +547,11 @@ pub(crate) fn reviewed_text(
         return Ok(Some(format!("<!-- yoke:urgent -->\n{ask}{candidate}")));
     }
     if has_action {
+        let candidate = candidate.trim_start();
+        let candidate = candidate
+            .strip_prefix("<!-- yoke:needs-answer -->")
+            .unwrap_or(candidate)
+            .trim_start();
         return Ok(Some(format!(
             "<!-- yoke:quiet -->\n{candidate}\n\n_Added to your Hands list._"
         )));
@@ -569,24 +574,22 @@ mod hands_review_tests {
     use super::*;
     #[test]
     fn human_actions_are_collected_and_urgent_actions_keep_their_attention_marker() {
-        for urgent in [false, true] {
+        for (urgent, candidate) in [
+            (false, "Please finish sign-in."),
+            (false, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
+            (true, "Please finish sign-in."),
+            (true, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
+        ] {
             let rig = crate::bridge::tests::Rig::new();
             rig.review_replies();
             let project = rig.project("box", "chef", "/work/chef");
             let threads = Threads::new(rig.bridge.store().dir());
             let source = "~/.yoke/replies/candidate.md";
-            assert!(reviewed_text(
-                &rig.bridge,
-                &threads,
-                &project,
-                source,
-                "Please finish sign-in."
-            )
-            .is_err());
+            assert!(reviewed_text(&rig.bridge, &threads, &project, source, candidate).is_err());
             let policy = risk::for_ticket(rig.bridge.store().dir())
                 .unwrap()
                 .preamble();
-            let hash = key(&project.id, source, "Please finish sign-in.", &policy);
+            let hash = key(&project.id, source, candidate, &policy);
             let review: Review = store::read_json(
                 &rig.bridge
                     .store()
@@ -599,15 +602,9 @@ mod hands_review_tests {
             let dir = rig.dir.path().join(".yoke/replies");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(format!("{}.md", review.id)), serde_json::json!({"review_id":review.id,"candidate_hash":hash,"allow":true,"reason":"human-only","urgent":urgent,"human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}).to_string()).unwrap();
-            let text = reviewed_text(
-                &rig.bridge,
-                &threads,
-                &project,
-                source,
-                "Please finish sign-in.",
-            )
-            .unwrap()
-            .unwrap();
+            let text = reviewed_text(&rig.bridge, &threads, &project, source, candidate)
+                .unwrap()
+                .unwrap();
             assert!(text.starts_with(if urgent {
                 "<!-- yoke:urgent -->"
             } else {
@@ -624,14 +621,7 @@ mod hands_review_tests {
                 );
             }
             assert_eq!(crate::hands::read(&rig.bridge).unwrap().items.len(), 1);
-            reviewed_text(
-                &rig.bridge,
-                &threads,
-                &project,
-                source,
-                "Please finish sign-in.",
-            )
-            .unwrap();
+            reviewed_text(&rig.bridge, &threads, &project, source, candidate).unwrap();
             assert_eq!(crate::hands::read(&rig.bridge).unwrap().items.len(), 1);
         }
     }

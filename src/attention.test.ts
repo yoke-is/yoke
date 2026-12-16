@@ -74,6 +74,13 @@ describe("daily checklist interruptions", () => {
   });
 });
 
+it("keeps a preserved Hands reply quiet without requesting an immediate answer", async () => {
+  const { isQuiet, needsAnswer } = await import("./thread");
+  const text = "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._";
+  expect(isQuiet(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
+  expect(itemsIn([sent("hands"), reply("hands", text)], HOST)).toEqual([]);
+});
+
 it("urgent warnings override quiet without pretending to require a reply", async () => {
   const { isQuiet, isUrgent, needsAnswer } = await import("./thread");
   const text = "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\nUrgent warning.";

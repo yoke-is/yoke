@@ -19,8 +19,8 @@ const throttle = { kind: "sharing_throttled", message };
 const openRoom = { online: true, hold: false, members: [], held: [] };
 const project = (id: string): Project => ({ id, name: "Site", folder: "/work", kitchen: { host: "local", name: "site" } });
 const find = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
-function mount(p: Project, bead?: string) {
-  const draw = () => document.body.replaceChildren(roomFacts(p, bead));
+function mount(p: Project, bead?: string, canvas?: string) {
+  const draw = () => document.body.replaceChildren(roomFacts(p, bead, canvas));
   app.render.mockImplementation(draw);
   draw();
 }
@@ -246,7 +246,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Create secret link")).toBeUndefined();
 });
@@ -276,9 +276,9 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   );
   // A member listed before roles existed reads as Collaborator; only one still waiting can be admitted.
   expect(people).toEqual([
-    ["Ada", "Viewer", "Remove"],
-    ["Bo", "Owner", "Admit Bo", "Remove"],
-    ["Cy", "Collaborator", "Remove"],
+    ["A", "Ada", "Viewer", "Remove"],
+    ["B", "Bo", "Owner", "Admit Bo", "Remove"],
+    ["C", "Cy", "Collaborator", "Remove"],
   ]);
   expect(controlContext).toHaveBeenCalledWith("Admit Bo as Owner", p);
 });
@@ -334,6 +334,21 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   document.querySelector<HTMLButtonElement>("button[aria-label='Forget Ada@Example.com']")!.click();
   expect(invited()).toEqual([["bo@example.com", "Owner", "Mail opened", ""]]);
   expect(sent()).toBeUndefined();
+});
+
+it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  app.call.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  const p = project("sharing-canvas");
+  mount(p, "card-2", "c2");
+  await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
+  inCard("Collaborator", "Create secret link")!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
+  await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {

@@ -2,7 +2,7 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, h, img } from "../dom";
+import { button, focusKeyed, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
@@ -145,7 +145,7 @@ function agentConversations(navigate: Navigate): HTMLElement | null {
         openAgentChatLog(p.id);
       }), "add");
       if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
-      return h("li", {}, withContext(row, controlContext(`Show what ${p.name}'s agents said to each other`, p)));
+      return h("li", {}, withContext(focusKeyed(row, `agent-talk:${p.id}`), controlContext(`Show what ${p.name}'s agents said to each other`, p)));
     })),
   );
 }

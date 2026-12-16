@@ -33,6 +33,7 @@ pub(crate) fn note(
                 name: "Yoke".into(),
                 project: thread.into(),
                 mac: None,
+                session: false,
             },
             to: AgentPeer {
                 name: if cook == "sous" && !p.chief.is_empty() {
@@ -44,6 +45,7 @@ pub(crate) fn note(
                 },
                 project: p.id.clone(),
                 mac: None,
+                session: false,
             },
             text: text.into(),
             file: None,

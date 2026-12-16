@@ -84,6 +84,10 @@ pub fn public_page(text: &str) -> bool {
     target(text).is_ok_and(|url| !host_only(&url))
 }
 
+pub fn local_page(text: &str) -> bool {
+    target(text).is_ok_and(|url| host_only(&url))
+}
+
 /// A guest's window runs on the guest's own Mac, so a page on the host's machine or intranet
 /// would load from the guest's network instead: refused for a guest, allowed for the host.
 pub fn viewer_may_open(guest: bool, text: &str) -> Result<()> {
