@@ -107,16 +107,19 @@ pub enum Reply {
 }
 
 impl Reply {
-    /// The reply as a guest receives it: without whether an item is still the host's own
-    /// ([`crate::library::Item::host_added`]), which only the host's agents use.
+    /// The reply as a guest receives it: without whether an item is still the host's own or its
+    /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
+    /// agents use.
     pub fn for_guests(mut self) -> Self {
         match &mut self {
             Reply::Items { items } => {
                 for item in items {
-                    item.host_added = false;
+                    (item.host_added, item.titled) = (false, false);
                 }
             }
-            Reply::Added { item } | Reply::Changed { item } => item.host_added = false,
+            Reply::Added { item } | Reply::Changed { item } => {
+                (item.host_added, item.titled) = (false, false);
+            }
             _ => {}
         }
         self
@@ -432,13 +435,15 @@ mod tests {
                 crate::library::NewItem {
                     kind: Some(crate::library::Kind::Url),
                     url: Some("https://example.com".into()),
+                    title: "Site".into(),
+                    titled: true,
                     ..Default::default()
                 },
                 "Pat",
                 1,
             )
             .unwrap();
-        assert!(item.host_added);
+        assert!(item.host_added && item.titled);
         for reply in [
             Reply::Items {
                 items: vec![item.clone()],
@@ -447,7 +452,10 @@ mod tests {
             Reply::Changed { item: item.clone() },
         ] {
             let sent = serde_json::to_string(&reply.for_guests()).unwrap();
-            assert!(!sent.contains("host_added"), "{sent}");
+            assert!(
+                !sent.contains("host_added") && !sent.contains("titled"),
+                "{sent}"
+            );
             assert!(sent.contains("https://example.com"), "{sent}");
         }
     }

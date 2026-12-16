@@ -86,6 +86,9 @@ pub struct NewItem {
     pub data: Option<String>,
     pub text: Option<String>,
     pub url: Option<String>,
+    /// A person typed `title` (or chose it, as a file's name), rather than the window making it.
+    #[serde(default)]
+    pub titled: bool,
 }
 
 /// A change to an item: a new title, and for a text item new words.
@@ -332,7 +335,7 @@ impl Library {
             added_at: now,
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
-            titled: !new.title.trim().is_empty(),
+            titled: new.titled && !new.title.trim().is_empty(),
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -667,6 +670,7 @@ impl Library {
             NewItem {
                 kind: Some(Kind::File),
                 mime: mime_of(&title).into(),
+                titled: true,
                 title,
                 data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
                 ..Default::default()
@@ -1281,6 +1285,20 @@ mod tests {
         let pasted = add_text(&l, "", "https://yoke.is/join/R2#k=PASTEDMARK");
         assert!(pasted.title.contains("PASTEDMARK") && signed_in.title.contains("PASSWORDMARK"));
         let notes = add_text(&l, "", "NOTESMARK and more");
+        // Keeping an agent's reply titles it from its opening words, which no one typed.
+        let reply = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    title: "REPLYMARK opening words".into(),
+                    text: Some("REPLYMARK opening words, then the rest".into()),
+                    ..Default::default()
+                },
+                "AD",
+                6,
+            )
+            .unwrap();
+        assert!(!reply.titled);
         let line = |id: &str| -> String {
             let brief = l.agents_brief().unwrap();
             let start = brief.find(&format!("lib-{id}: ")).unwrap();
@@ -1366,24 +1384,12 @@ mod tests {
         let ids: Vec<String> = (0..BRIEF_MAX + 2)
             .map(|n| add_url(&l, &format!("https://example.com/{n}"), "", n as u64).id)
             .collect();
-        let brief = l.agents_brief().unwrap();
-        let listed: Vec<&str> = brief
-            .lines()
-            .filter_map(|l| l.strip_prefix("  - lib-"))
-            .map(|l| l.split(':').next().unwrap())
-            .collect();
-        let newest: Vec<&str> = ids
-            .iter()
-            .rev()
-            .take(BRIEF_MAX)
-            .map(String::as_str)
-            .collect();
-        assert_eq!(listed, newest, "the newest, newest first");
-        assert!(
-            brief.starts_with("\n  - lib-"),
-            "no files folder for links alone"
-        );
-        assert!(brief.ends_with("2 older items aren't listed; a message can name them."));
+        let mut expected = String::new();
+        for id in ids.iter().rev().take(BRIEF_MAX) {
+            expected.push_str(&format!("\n  - lib-{id}: link on example.com"));
+        }
+        expected.push_str("\n  2 older items aren't listed; a message can name them.");
+        assert_eq!(l.agents_brief().unwrap(), expected);
     }
 
     #[test]
@@ -1443,6 +1449,7 @@ mod tests {
                 kind: Some(Kind::Url),
                 url: Some(url.into()),
                 title: title.into(),
+                titled: true,
                 ..Default::default()
             },
             "AD",
@@ -1456,6 +1463,7 @@ mod tests {
             NewItem {
                 kind: Some(Kind::Text),
                 title: title.into(),
+                titled: true,
                 text: Some(text.into()),
                 ..Default::default()
             },

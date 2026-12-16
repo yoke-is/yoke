@@ -129,7 +129,7 @@ async function addFiles(p: Project, list: FileList | File[]) {
   const problems: string[] = [];
   for (const f of Array.from(list)) {
     if (f.size > MAX_BYTES) problems.push(`${f.name} is too big for the Library (25 MB at most).`);
-    else if (!(await add(p, f.name, { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f) }))) problems.push(shelf(p.id).error ?? "");
+    else if (!(await add(p, f.name, { kind: "file", title: f.name, titled: true, mime: f.type, data: await blobToBase64(f) }))) problems.push(shelf(p.id).error ?? "");
   }
   if (problems.length) {
     shelf(p.id).error = problems.filter(Boolean).join(" ");
@@ -347,7 +347,7 @@ async function addPaste(p: Project) {
     render();
     return;
   }
-  if (await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, text })) {
+  if (await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, titled: true, text })) {
     f.paste.value = "";
     f.pasteTitle.value = "";
     shelf(p.id).adder = null;
