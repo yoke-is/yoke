@@ -3830,7 +3830,7 @@ esac
     #[test]
     fn a_library_reference_is_expanded_only_for_a_persons_message_to_an_agent_on_this_mac() {
         for host in [LOCAL, "box"] {
-            for role in [Role::Host, Role::Guest] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
                 let rig = Rig::new();
                 let p = rig.project(host, "chef", "/work/chef");
                 let item = crate::library::Library::of(rig.bridge.store().dir(), &p.id)
@@ -3858,7 +3858,7 @@ esac
                 let calls = rig.calls();
                 let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
                 assert!(body.contains(&text), "{host} {role:?}: {body}");
-                let expanded = host == LOCAL && role == Role::Host;
+                let expanded = host == LOCAL && role != Role::Guest;
                 assert_eq!(
                     body.contains("\"Brief\", pasted text"),
                     expanded,
