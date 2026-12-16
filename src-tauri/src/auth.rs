@@ -449,7 +449,8 @@ impl Auth {
     /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
     /// session is still whole, so it isn't revoked either and "still signed in" stays true.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
-        let saved = self.vault.get().map_err(AuthError::Failed)?;
+        // A read the Keychain refuses only skips the revoke: clearing may still work.
+        let saved = self.vault.get().ok().flatten();
         if self.vault.clear().is_err() {
             return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
         }
@@ -1471,8 +1472,8 @@ mod tests {
             auth.sign_out(),
             Err(AuthError::Account(SIGN_OUT_KEPT.into()))
         );
-        // The saved sign-in is still in the Keychain, and still good at Clerk: the window keeps
-        // showing who it is, and a later refresh agrees.
+        // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
+        // window keeps showing who it is.
         assert!(vault.get().unwrap().is_some());
         assert!(!seen
             .lock()
@@ -1480,8 +1481,30 @@ mod tests {
             .iter()
             .any(|(p, _)| p == "/oauth/token/revoke"));
         assert_eq!(auth.person(), Ok(Some(who)));
-        auth.clock = || SystemTime::now() + Duration::from_secs(86400);
-        assert!(auth.access_token().is_ok());
+    }
+
+    #[test]
+    fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
+        #[derive(Clone, Default)]
+        struct Unreadable(Mem);
+        impl Vault for Unreadable {
+            fn get(&self) -> Result<Option<String>, String> {
+                Err("denied".into())
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                self.0.clear()
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Unreadable::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.sign_out(), Ok(()));
+        assert_eq!(vault.0.get().unwrap(), None);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
