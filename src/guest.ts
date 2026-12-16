@@ -49,7 +49,7 @@ let hosting = false;
 let busy = false;
 /** Yoke was opened with an invite: its Join form shows without waiting for the relay check. */
 let invited = false;
-// Built once, so a render (the version label, an update check) keeps what was typed.
+// Built once, so a render (an update check) keeps what was typed.
 let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {

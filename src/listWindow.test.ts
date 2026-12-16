@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart } from "./listWindow";
+import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart } from "./listWindow";
 
 const ids = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `r${from + i}`);
 
@@ -51,4 +51,45 @@ it("says once, after the press that drew every row, that focus needs a new home"
   showEarlier(w);
   expect(drewAllAfterPress(w, 0)).toBe(true);
   expect(drewAllAfterPress(w, 0)).toBe(false);
+});
+
+it("shows a row far from the end with a page of its own, and grows it downward", () => {
+  const w = listWindow(10);
+  windowStart(w, ids(100));
+  showAround(w, ids(100), "r40");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([35, 45]);
+  // Rows arriving at the end don't move it.
+  expect([windowStart(w, ids(103)), windowEnd(w, ids(103))]).toEqual([35, 45]);
+  showLater(w, ids(103));
+  expect(windowEnd(w, ids(103))).toBe(55);
+  expect(laterLabel(w, 103 - 55)).toBe("Show 10 later (48 more)");
+  // Back at the bottom (sending a message, scrolling to the end of the whole list), it follows the newest again.
+  w.atBottom = true;
+  expect([windowStart(w, ids(103)), windowEnd(w, ids(103))]).toEqual([93, 103]);
+});
+
+it("leaves a row already drawn, or in the newest page, to the plain window", () => {
+  const w = listWindow(10);
+  windowStart(w, ids(100));
+  showAround(w, ids(100), "r95");
+  expect([w.last, w.atBottom]).toEqual([null, true]);
+  showAround(w, ids(100), "r92");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([90, 100]);
+  showAround(w, ids(100), "r3");
+  showAround(w, ids(100), "r6");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([0, 10]);
+  // The last page down reaches the end and stops being bounded.
+  showAround(w, ids(100), "r86");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100)), w.last]).toEqual([81, 91, "r90"]);
+  showLater(w, ids(100));
+  expect([windowEnd(w, ids(100)), w.last]).toEqual([100, null]);
+});
+
+it("moves to a row the window has scrolled past, even in the newest page", () => {
+  const w = listWindow(10);
+  windowStart(w, ids(100));
+  w.atBottom = false;
+  w.first = "r98";
+  showAround(w, ids(100), "r93");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([88, 98]);
 });

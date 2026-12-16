@@ -166,9 +166,28 @@ pub(crate) fn candidate_text(
     let review: Option<Review> = store::read_json(&path)?;
     Ok(Some(match review.and_then(|r| r.verdict) {
         Some(v) if !v.allow => {
-            let reason = v.reason.chars().take(240).collect::<String>();
-            match v.replacement.filter(|r| !r.trim().is_empty() && r.chars().count() <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))) {
-                Some(replacement) => format!("{replacement}\n\n_Reviewer edit: {reason}_\n\n<details><summary>Original reply</summary>\n\n{text}\n\n</details>"),
+            let reason = v
+                .reason
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(240)
+                .fold(String::new(), |mut out, c| {
+                    if "\\`*_{}[]()<>#!|".contains(c) {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                    out
+                });
+            match v.replacement.filter(|r| {
+                !r.trim().is_empty()
+                    && r.chars().count()
+                        <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))
+            }) {
+                Some(replacement) => format!(
+                    "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{text}"
+                ),
                 None => format!("_Reviewer objected: {reason}_\n\n{text}"),
             }
         }
@@ -317,6 +336,15 @@ mod failure_tests {
         assert!(polled.events.iter().any(
             |e| matches!(e, Event::Posted {text,..} if text.starts_with("The tests still need to run.") && text.contains("Original reply") && text.contains("Will you run the tests?"))
         ));
+        let repeated = threads.outbox(&rig.bridge, &project.id).unwrap();
+        assert_eq!(
+            repeated
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Posted { .. }))
+                .count(),
+            1
+        );
         assert_eq!(
             fs::read_to_string(dir.join("sent/a.md")).unwrap(),
             "Will you run the tests?"
@@ -459,5 +487,34 @@ mod objection_tests {
         .unwrap()
         .unwrap();
         assert!(text.contains("Reviewer objected") && !text.contains("Unreviewed"));
+        let mut review: Review = store::read_json(&path).unwrap().unwrap();
+        for replacement in ["   ".to_string(), "x".repeat(16_001)] {
+            review.verdict.as_mut().unwrap().replacement = Some(replacement);
+            store::write_json(&path, &review).unwrap();
+            let text = candidate_text(
+                &rig.bridge,
+                &threads,
+                &project,
+                "warning",
+                "An urgent warning.",
+            )
+            .unwrap()
+            .unwrap();
+            assert!(text.starts_with("_Reviewer objected:") && text.contains("An urgent warning."));
+        }
+        review.verdict.as_mut().unwrap().allow = true;
+        store::write_json(&path, &review).unwrap();
+        assert_eq!(
+            candidate_text(
+                &rig.bridge,
+                &threads,
+                &project,
+                "warning",
+                "An urgent warning."
+            )
+            .unwrap()
+            .unwrap(),
+            "An urgent warning."
+        );
     }
 }

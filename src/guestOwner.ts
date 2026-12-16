@@ -3,6 +3,7 @@
 // own sign-in.
 
 import { call, render } from "./app";
+import { writeClipboard } from "./components/copyButton";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { ROLES, type Member, type RoomRole } from "./room";
@@ -63,10 +64,31 @@ async function ask(room: string, f: (s: Sharing) => Promise<void>, about: "peopl
   }
 }
 
+const REFUSED = "Couldn't copy the link. Try again.";
+
+/** Copy a link, maybe one the host's app is still making. The app's webview refuses a clipboard
+ *  write that starts after an await, so the write starts now, within the click, and fills in when
+ *  the host answers. When the host fails, its reason is what's thrown, not the clipboard's; when
+ *  the clipboard refuses or is missing, `refused` says so in plain words. */
+async function copy(text: string | Promise<string>, refused: (text: string) => string = () => REFUSED) {
+  let written: Promise<void>;
+  try {
+    written = writeClipboard(text);
+  } catch (e) {
+    written = Promise.reject(e);
+  }
+  written.catch(() => {});
+  const t = await text;
+  await written.catch(() => {
+    throw new Error(refused(t));
+  });
+}
+
 const invite = (at: At) =>
   ask(at.room, async (s) => {
     const role = s.role;
-    await navigator.clipboard.writeText(await call<string>("guest_invite", { name: at.name, role }));
+    // The invite works once, so a refused copy shows it rather than losing it.
+    await copy(call<string>("guest_invite", { name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
     s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
   });
 
@@ -123,16 +145,19 @@ const listLinks = (at: At) =>
 
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
-    s.links = await call<LinkView[]>("guest_link", { name: at.name, role: r });
-    const l = linkFor(s.links, r);
-    if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
-    await navigator.clipboard.writeText(l.url);
+    const url = call<LinkView[]>("guest_link", { name: at.name, role: r }).then((links) => {
+      s.links = links;
+      const l = linkFor(links, r);
+      if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
+      return l.url;
+    });
+    await copy(url);
     s.linkNote = `${label(r)} link copied. Anyone who opens it joins as ${label(r)} at once, until it's revoked.`;
   });
 
 const copyLink = (at: At, l: LinkView) =>
   linkAsk(at, async (s) => {
-    await navigator.clipboard.writeText(l.url);
+    await copy(l.url);
     s.linkNote = `${label(l.role)} link copied.`;
   });
 

@@ -16,9 +16,9 @@ export function copyableReply(text: string): string {
 
 /** Put `text` on the clipboard. Text still being prepared goes as a pending clipboard item, so
  *  the write stays part of the click that asked for it. */
-function writeClipboard(text: string | Promise<string>): Promise<void> {
+export function writeClipboard(text: string | Promise<string>): Promise<void> {
   if (typeof text === "string") return navigator.clipboard.writeText(text);
-  if (typeof ClipboardItem !== "undefined") return navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) return navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
   return text.then((t) => navigator.clipboard.writeText(t));
 }
 

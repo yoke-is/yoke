@@ -993,6 +993,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ..Author::default()
         };
         let e = Event::Sent {
+            ticket: None,
             id: id.into(),
             at,
             text: "ok".into(),

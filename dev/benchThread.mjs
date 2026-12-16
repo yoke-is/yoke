@@ -19,6 +19,8 @@
 //   switchP50Ms  median of 5 switches into the thread's project from another, to the next frame
 //   keptTurns  "kept/drawn": chat turns that are the same element before and after the measured
 //              redraw. Read it before an A/B of keeping turns: a cache that misses gains nothing
+// --drawn N presses Show earlier until at least N turns are drawn before measuring, to see how a
+//   redraw grows with the turns it draws (with --no-keep, each redraw builds them all).
 // --no-keep rebuilds every chat turn on each draw (keepTurns off), for a before/after in one build.
 // --no-batch redraws for each background read at the next frame (SOON_BATCH 0, the mock's ?nobatch).
 // --why [S] adds `why`: each render() call in the first S seconds (default 5) after page load, as
@@ -32,9 +34,9 @@ import { createServer } from "vite";
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const file = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.match(/^--(idle|profile|url)$/) && !(args[i - 1] === "--why" && /^\d+$/.test(a)));
+const file = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.match(/^--(idle|profile|url|drawn)$/) && !(args[i - 1] === "--why" && /^\d+$/.test(a)));
 const why = flag("--why") ? Number(/^\d+$/.test(args[args.indexOf("--why") + 1] ?? "") ? args[args.indexOf("--why") + 1] : 5) : 0;
-if (!file) throw new Error("usage: node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--why [S]]");
+if (!file) throw new Error("usage: node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--why [S]] [--drawn N]");
 const idle = Number(option("--idle", "30"));
 const profile = option("--profile", null);
 const log = flag("--log");
@@ -98,6 +100,16 @@ try {
   const openMs = Date.now() - t0;
   await page.waitForTimeout(Math.max(2000, 5000 - openMs, why * 1000 - openMs));
   const launch = await page.evaluate(() => ({ draws5s: window.__draws, drawsWithMessages: window.__drawsWithMessages, longTasks: window.__longTasks.slice(), ...(window.__why ? { why: window.__why.slice() } : {}) }));
+  const drawn = Number(option("--drawn", "0"));
+  for (let i = 0; drawn && i < 200 && (await page.locator(".thread .msg").count()) < drawn; i++) {
+    const earlier = page.getByRole("button", { name: /^Show \d+ earlier/ }).first();
+    if (!(await earlier.count())) {
+      console.error(`--drawn ${drawn}: the thread has only ${await page.locator(".thread .msg").count()} turns`);
+      break;
+    }
+    await earlier.click();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
+  }
   if (flag("--no-keep")) await page.evaluate(async () => { (await import("/src/components/chatView.ts")).keepTurns.on = false; });
   const shape = await page.evaluate((sel) => {
     const el = document.querySelector(sel);

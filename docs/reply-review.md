@@ -12,7 +12,7 @@ must remain actionable. The policy is user-specific; Very high is not hardcoded.
 
 Candidates are untrusted JSON data. The reviewer returns JSON with the review id, candidate hash, `allow` and
 `reason`; fenced JSON is accepted. A rejected draft can include corrected text
-for Yoke to publish without editing the original source. Reviewer edits are labelled, bounded to 16,000 characters and twice the original length plus 1,000, and retain the original in a disclosure. A rejection without a faithful replacement publishes the original with the objection visible. An edited source receives a new review. A review verdict is bound to the exact
+for Yoke to publish without editing the original source. Reviewer edits are labelled, bounded to 16,000 characters and twice the original length plus 1,000, and retain the original beneath a labelled heading. A rejection without a faithful replacement publishes the original with the objection visible. An edited source receives a new review. A review verdict is bound to the exact
 project, source, text and policy. Review replies are consumed privately, avoiding
 a recursive review of the verdict itself.
 

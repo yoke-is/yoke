@@ -4,7 +4,7 @@
 export type Shares = Record<string, number>;
 
 /** What's kept between launches: the split, and the last estimate of how many agents the Macs can run. */
-export type Allocation = { shares: Shares; agents: number | null; macs?: number };
+export type Allocation = { shares: Shares; agents: number | null; macs?: number; hosts?: Record<string, number> };
 
 /** An equal split; the first projects take the remainder, one point each. */
 export function equalShares(ids: readonly string[]): Shares {
@@ -93,18 +93,39 @@ export function placeLabels(labels: readonly { center: number; width: number }[]
   });
 }
 
-/** One capacity_estimate answer, as the dialog reads it. */
-export type CapacityAnswer = { capacity?: number; hosts?: { capacity?: number | null }[] } | null | undefined;
+/** capacity.rs::read lists every configured host (failed probes have null capacity),
+ * and its aggregate capacity is the plain sum of those host capacities. */
+export type CapacityAnswer = { capacity?: number; hosts?: { host?: string; capacity?: number | null }[] } | null | undefined;
 
-/** The total and Mac count to keep after an estimate arrives, or null to keep what's saved:
+/** Named host answers merge with their saved capacities, using the current roster.
+ * Older answers without host identities use the aggregate fallback below.
+ * The total and Mac count to keep after an estimate arrives, or null to keep what's saved:
  * when no Mac answered, the answer is malformed, or some Mac had no capacity and the rest add
  * up to no more than what's saved (a Mac that missed one probe shouldn't shrink every
  * Concierge's budget). A partial answer that's higher is taken, so one Mac that stays off
  * can't freeze the total; it keeps the larger Mac count. Partial is judged from the hosts'
  * capacities, the numbers that are summed. */
-export function nextCapacity(last: { agents: number | null; macs?: number }, r: CapacityAnswer): { agents: number; macs: number } | null {
+export function nextCapacity(last: { agents: number | null; macs?: number; hosts?: Record<string, number> }, r: CapacityAnswer): { agents: number; macs: number; hosts?: Record<string, number> } | null {
   const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1;
   const hosts = r?.hosts ?? [];
+  // Named hosts let a missed probe reuse only that Mac's estimate. The current
+  // roster drops departed Macs, while successful probes replace older capacities.
+  if ((last.hosts || last.agents === null || hosts.every(h => whole(h?.capacity)))
+      && hosts.length && hosts.every(h => typeof h?.host === "string" && h.host.length > 0)
+      && new Set(hosts.map(h => h.host)).size === hosts.length) {
+    const known: Record<string, number> = Object.fromEntries(hosts.flatMap(h => {
+      const capacity = whole(h.capacity) ? h.capacity : last.hosts?.[h.host!];
+      return whole(capacity) ? [[h.host!, capacity]] : [];
+    }));
+    const values = Object.values(known);
+    if (values.length) {
+      const agents = values.reduce((sum, n) => sum + n, 0);
+      const sameHosts = Object.keys(last.hosts ?? {}).length === values.length
+        && Object.entries(known).every(([host, capacity]) => last.hosts?.[host] === capacity);
+      return agents === last.agents && values.length === last.macs && sameHosts
+        ? null : { agents, macs: values.length, hosts: known };
+    }
+  }
   const macs = hosts.filter((h) => whole(h?.capacity)).length;
   if (!macs || !whole(r?.capacity)) return null;
   const partial = macs < hosts.length && last.agents !== null;
