@@ -6,6 +6,8 @@ import { call, render } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
+import { initials } from "./memberAvatarsLogic";
+import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
 import { ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
 
@@ -117,7 +119,8 @@ export function ownerPeople(at: At, me: string): HTMLElement {
         h(
           "div",
           {},
-          `${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
+          memberAvatar(initials(m.name), m.name, photoAt(m.photo)),
+          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
           m.admitted ? null : button(`Admit ${m.name}`, () => void members(at, "admit", m.id), "link"),
           m.admitted ? null : " · ",
           removing === m.id
