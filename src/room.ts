@@ -479,7 +479,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     }
   }
   const linkError = linkErrors.get(p.id);
-  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone you invited";
+  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone who joined";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);

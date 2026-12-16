@@ -140,3 +140,10 @@ describe("unreadIn", () => {
     expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);
   });
 });
+
+it("names a mention from someone invited with no name as an invited person", () => {
+  const nameless = { id: "m-x", name: "", role: "guest" as const };
+  const ev: ChatEvent[] = [{ type: "sent", id: "n1", at: 10, text: "@DROdio look", to: "p", label: "AD", author: nameless }];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["DROdio"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => i.who)).toEqual(["Invited person"]);
+});

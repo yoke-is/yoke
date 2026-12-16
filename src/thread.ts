@@ -88,6 +88,11 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Host" : "Invited person");
 }
 
+/** How a message's header names its author's place: the host, or someone invited to the project. */
+export function authorPlace(a: Author): string {
+  return a.role === "host" ? "host" : "invited";
+}
+
 /**
  * The message `mine` waits behind: the earliest unanswered one someone else
  * sent before it (the sous takes tickets in order). Older than a day doesn't count.
