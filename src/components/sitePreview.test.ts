@@ -58,11 +58,12 @@ it("never claims a preview is permissioned when its access could not be read", (
   expect([select.selectedOptions[0].textContent, select.disabled]).toEqual(["Unknown", true]);
 });
 it("says a preview is down when the relay does, though this Mac's log has it up", () => {
-  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null, pack: { state: "down", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null, can_roll_back: true, pack: { state: "down", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
   expect(view.textContent).toContain("This preview is down. Deploy again to bring it back as Permissioned.");
   expect(view.textContent).not.toContain("couldn't be read");
   const select = view.querySelector<HTMLSelectElement>("select")!;
   expect([select.value, select.disabled]).toEqual(["permissioned", true]);
+  expect(view.querySelector(".deploy-roll-back"), "the relay refuses it").toBeNull();
 });
 import { call, render } from "../app";
 import type { Project } from "../logic";
@@ -159,6 +160,44 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
+it("stops saying who can open a preview when the read after a change fails", async () => {
+  const p = { id: "site-unread" } as Project;
+  let offline = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy_state" && offline) throw new Error("offline");
+    return cmd === "site_deploy_state" ? { local: true, site: "dist", live: "https://ydp-5.yoke-is.workers.dev", access: "permissioned" } : null;
+  });
+  sitePreview(p);
+  const access = () => sitePreview(p)!.querySelector<HTMLSelectElement>("select")!;
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector("select")?.disabled).toBe(false));
+  const select = access();
+  select.value = "public";
+  select.dispatchEvent(new Event("change"));
+  offline = true;
+  [...sitePreview(p)!.querySelectorAll("button")].find(b => b.textContent === "Make public")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")).toBeTruthy());
+  expect(call).toHaveBeenCalledWith("site_access_set", { id: "site-unread", access: "public" });
+  expect(sitePreview(p)!.textContent).toContain("Preview access couldn't be read.");
+  expect(sitePreview(p)!.textContent).not.toContain("project members");
+  expect([access().selectedOptions[0].textContent, access().disabled]).toEqual(["Unknown", true]);
+});
+
+it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
+  const p = { id: `site-${state}-${fails}` } as Project;
+  const url = "https://ydp-6.yoke-is.workers.dev";
+  let deployed = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy") { deployed = true; return { at: 1, project: p.id, action: "deploy", ok: true, url }; }
+    if (deployed && fails) throw new Error("offline");
+    return { local: true, site: "dist", live: url, access: deployed ? "permissioned" : null, pack: { state: deployed ? "live" : state, paid_until: null, price_credits: 5 } };
+  });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.textContent).toContain(state === "down" ? "This preview is down." : "Preview paused."));
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "only signed-in project members can open it."));
+  expect(sitePreview(p)!.textContent).not.toMatch(/is down|paused/i);
+});
+
 it("shows the Deploy pack's price before the first deploy, and why a preview is paused", () => {
   const pack = { state: "none" as const, paid_until: null, price_credits: 5 };
   const fresh = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack } }, vi.fn(), vi.fn())!;

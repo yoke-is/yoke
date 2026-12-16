@@ -20,23 +20,26 @@ const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down:
 export type Preview = { value?: SiteState; loading: boolean; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
 
+/** A read that failed can't vouch for what the relay said before it: that may have just changed. */
+const unread = (s: Preview) => { if (s.value) s.value = { ...s.value, access: null, pack: null }; };
+
 async function load(p: Project, s: Preview) {
   s.loading = true;
   s.asking = false;
   render();
   try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.skipped = s.value.skipped; s.error = undefined; }
-  catch { s.error = "Couldn't read this project's site. Try again."; }
+  catch { s.error = "Couldn't read this project's site. Try again."; unread(s); }
   finally { s.loading = false; render(); }
 }
 
-/** After an action: the history and whether Roll back has somewhere to go come from the log.
- * The action's own answer already set the address. */
+/** After an action: the history and whether Roll back has somewhere to go come from the log, and
+ * the preview's state and access from the relay. The action's own answer already set the address. */
 async function refreshHistory(p: Project, s: Preview) {
   try {
-    const { history, can_roll_back, access } = await call<SiteState>("site_deploy_state", { id: p.id });
-    if (s.value) s.value = { ...s.value, history, can_roll_back, access };
-    render();
-  } catch { /* the next Refresh reads it */ }
+    const { history, can_roll_back, access, pack } = await call<SiteState>("site_deploy_state", { id: p.id });
+    if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack };
+  } catch { unread(s); }
+  render();
 }
 
 async function act(p: Project, s: Preview, busy: Action) {
@@ -133,8 +136,8 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   // Rolling back again returns to the newer upload, so after a rollback the button says so.
   const undoing = undoesRollBack(v.history ?? []);
   // A paused preview is never offered Roll back: the upload before its paused page is the site
-  // that went unpaid, and the relay refuses it.
-  const backBtn = live && v.can_roll_back && !paused ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
+  // that went unpaid, and the relay refuses it, as it does for one that is down.
+  const backBtn = live && v.can_roll_back && !paused && !down ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
   if (backBtn) backBtn.disabled = !!s.busy || !!s.accessBusy || s.loading;
   const now = Date.now();
   const history = v.history?.length
