@@ -5,8 +5,8 @@ export interface RoomRecord {
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
   outbox?: Pending[]; admitted?: boolean; access?: string;
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
-   * X25519 secret for the host's app to wrap the key to. Both go once the key comes. */
-  key_token?: string; key_ask?: string;
+   * X25519 secret for the host's app to wrap the key to, and when it last asked. All go once the key comes. */
+  key_token?: string; key_ask?: string; key_asked?: number;
 }
 export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; ack?: { status: string; error?: string; message?: string } }
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
@@ -73,8 +73,8 @@ export class BrowserStore {
       if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return; }
       tx.objectStore('browser').put({ ...r, signedIn: false }, 'person');
       for (const room of rooms) {
-        const { room: id, relay, key, member, name, secret, key_token, key_ask } = room;
-        tx.objectStore('rooms').put({ room: id, relay, key, member, name, ...(secret ? { secret } : {}), ...(key_ask ? { key_token, key_ask } : {}) });
+        const { room: id, relay, key, member, name, secret, key_token, key_ask, key_asked } = room;
+        tx.objectStore('rooms').put({ room: id, relay, key, member, name, ...(secret ? { secret } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
       }
     });
   }

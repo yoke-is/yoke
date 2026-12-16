@@ -48,7 +48,7 @@ export class GuestRoom {
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false; private askedAt: number | null = null;
+  private frames = Promise.resolve(); private rejoin = false;
   constructor(readonly store: BrowserStore, readonly sub: string, public record: RoomRecord, readonly env: GuestEnv) {}
   async save() { try { await this.store.write(this.sub, this.record); } catch (e) { this.stop(); this.env.stale(); throw e; } }
   async redeem(persist = true) {
@@ -81,6 +81,8 @@ export class GuestRoom {
       this.heartbeat = setInterval(() => {
         // Web browsers cannot send protocol ping frames. Reconnect after silence to probe the relay.
         if (this.env.now() - this.heard >= 60000) ws.close();
+        // A guest let in by the relay hears the host and never reconnects, so it asks again from here.
+        else if (this.connected && this.waiting()) void this.ask();
         this.env.changed();
       }, 20000);
     } catch { this.retry(refresh); }
@@ -112,7 +114,7 @@ export class GuestRoom {
         if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
       }
       if (this.record.secret) { delete this.record.secret; await this.env.persist(); }
-      await this.save(); this.ask(); await this.flush(); this.env.changed(); return;
+      await this.save(); await this.ask(); await this.flush(); this.env.changed(); return;
     }
     if (!this.host || f.from !== this.host || (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0))) return;
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
@@ -139,12 +141,15 @@ export class GuestRoom {
   /** Without the key only the ask for it goes. The host keeps it and wraps the key at Admit. A
    * browser reconnects after a minute's silence and the relay holds 20 asks a day, so it goes again
    * only every two hours: enough for one lost on the way, or one the relay let go after a day. */
-  private ask() {
-    const { key_ask, key_token, room, member } = this.record;
+  private async ask() {
+    const { key_ask, key_token, room, member, key_asked } = this.record;
     if (!key_ask || !key_token || !member || !this.socket) return;
-    if (this.askedAt !== null && this.env.now() - this.askedAt < ASK_EVERY) return;
+    // Kept with the room, so a reload or a second tab doesn't ask sooner.
+    if (key_asked !== undefined && this.env.now() - key_asked < ASK_EVERY) return;
     const body = askBody(key_ask, key_token, room, member);
-    if (body) { this.socket.send(JSON.stringify({ v: 1, type: 'send', body })); this.askedAt = this.env.now(); }
+    if (!body) return;
+    this.socket.send(JSON.stringify({ v: 1, type: 'send', body }));
+    this.record.key_asked = this.env.now(); await this.save();
   }
   /** The room key, wrapped to this guest's one-time key. Another guest's, or one after the key came, is passed over. */
   private async onKey(body: string, seq?: number) {
@@ -155,7 +160,7 @@ export class GuestRoom {
     }
     const key = unwrap(key_ask, key_token, body, room, member);
     if (!key) return;
-    this.record.key = key; delete this.record.key_ask; delete this.record.key_token;
+    this.record.key = key; delete this.record.key_ask; delete this.record.key_token; delete this.record.key_asked;
     await this.save(); await this.env.persist();
     // Frames already queued on this socket are dropped, so `last_seq` stays where the wait began.
     const old = this.socket; this.socket = null; this.connected = false;
@@ -187,5 +192,5 @@ export class GuestRoom {
   stop() { this.stopped = true; clearTimeout(this.timer); clearInterval(this.heartbeat); this.socket?.close(); this.socket = null; this.connected = false; }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
 }
