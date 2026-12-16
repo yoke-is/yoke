@@ -31,7 +31,8 @@ and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/
 same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
 
-Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
+Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
+the ones that use what you changed and leaves the rest to CI.
 For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
 run `nvm install` once and `nvm use` from the checkout before running `npm test`.
 
