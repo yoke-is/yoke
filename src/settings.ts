@@ -48,6 +48,7 @@ interface SettingsData {
   auto_update: boolean;
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
+  backlog_sweep: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -172,6 +173,7 @@ export function settingsView(call: Call): HTMLElement {
   };
   let data: SettingsData | null = null;
   let status = "";
+  let pendingSweep: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -477,6 +479,17 @@ export function settingsView(call: Call): HTMLElement {
     retireBox.addEventListener("change", saveRetire);
     delay.addEventListener("change", saveRetire);
 
+    const sweepBox = h("input", { type: "checkbox", name: "backlog_sweep" });
+    sweepBox.checked = pendingSweep ?? d?.backlog_sweep ?? false;
+    sweepBox.disabled = d === null || pendingSweep !== null;
+    sweepBox.addEventListener("change", () => {
+      if (!d || pendingSweep !== null) return;
+      const enabled = sweepBox.checked;
+      pendingSweep = enabled;
+      sweepBox.disabled = true;
+      void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
+    });
+
     const sendBoxes = state.projects.map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -613,6 +626,8 @@ export function settingsView(call: Call): HTMLElement {
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
         settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
+        h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
       h(
         "section",
