@@ -89,4 +89,21 @@ describe("@-mentions in the composer", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver please look");
   });
+  it("shows code between backticks as code while it's written, leaves a name inside it plain, and sends the words as typed", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector("textarea")!;
+    text.value = "@improver run `npm test -- @reviewer18` please";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const draft = document.querySelector(".vc-ghost-draft")!;
+    expect([...draft.querySelectorAll(".vc-code")].map((c) => c.textContent)).toEqual(["`npm test -- @reviewer18`"]);
+    expect([...draft.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(draft.textContent).toBe(text.value);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver run `npm test -- @reviewer18` please");
+  });
 });
