@@ -11,7 +11,8 @@ const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.
  * element, so return a stable class selector for those, after waiting for what loads.
  */
 const frame = async (locator) => {
-  await locator.evaluate((el) => el.setAttribute('data-release-frame', ''));
+  // The window remembers it marked something, so a mark a redraw drops can be told from none.
+  await locator.evaluate((el) => { el.setAttribute('data-release-frame', ''); window.__releaseFramed = true; });
   return '[data-release-frame]';
 };
 
