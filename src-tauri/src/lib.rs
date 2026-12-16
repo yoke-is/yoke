@@ -134,6 +134,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "deploy_note_save",
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
@@ -1292,6 +1293,17 @@ async fn remove_project(
             }
         });
         Ok(library)
+    })
+    .await
+}
+
+/// Write the deployment note the person typed as the project's `.yoke/deploy.md`, when it has
+/// none. Project guidance only: nothing is deployed.
+#[tauri::command]
+async fn deploy_note_save(b: State<'_, Bridge>, id: String, text: String) -> R<()> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        deploy::save_note(b, &p, &text).map_err(|e| BridgeError::Invalid(e).into())
     })
     .await
 }
@@ -5768,6 +5780,7 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            deploy_note_save,
             site_deploy_state,
             site_access_set,
             site_preview_open,

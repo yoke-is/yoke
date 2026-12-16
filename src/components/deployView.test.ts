@@ -5,7 +5,7 @@ vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
-import { discoveryView, deployView, knightwatchSection } from "./deployView";
+import { discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import { sitePreview } from "./sitePreview";
@@ -162,4 +162,73 @@ it("leaves out a missing review time rather than a dangling separator", () => {
 });
 it("draws no Knightwatch section when nothing is saved", () => {
  expect(knightwatchSection([])).toBeNull();
+});
+
+it("shows the Concierge's note in the tab once it is written, without a Refresh", async () => {
+ vi.useFakeTimers();
+ try {
+  const p = {...project,id:"note-arrives"};
+  const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+  vi.mocked(call).mockResolvedValue(empty);
+  vi.mocked(sendMessage).mockResolvedValue(true);
+  deployView(p);
+  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
+  expect(deployView(p).querySelector("pre")).toBeNull();
+  vi.mocked(call).mockResolvedValue({...empty,instructions:"Ships through the release workflow.",needs_instructions:false});
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
+  expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through the release workflow.");
+  const reads = vi.mocked(call).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
+  expect(vi.mocked(call).mock.calls.length).toBe(reads);
+ } finally { vi.useRealTimers(); }
+});
+it("lets the person write the note, and shows it after saving", async () => {
+ const p = {...project,id:"note-by-hand"};
+ const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+ let saved: string | null = null;
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  if (cmd === "deploy_note_save") { saved = (a as {text:string}).text; return null; }
+  return saved ? {...empty,instructions:saved,needs_instructions:false} : empty;
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-text")).not.toBeNull());
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ box.value = "  Ships through https://github.com/hooli/search/actions/workflows/release.yml  ";
+ box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through https://github.com/hooli/search/actions/workflows/release.yml"));
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-by-hand",text:"Ships through https://github.com/hooli/search/actions/workflows/release.yml"});
+});
+it("says why a typed note couldn't be saved, and keeps it", async () => {
+ const p = {...project,id:"note-refused"};
+ const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+ vi.mocked(call).mockImplementation(async (cmd: string) => { if (cmd === "deploy_note_save") throw { message: "Couldn't write .yoke/deploy.md: the project already has one." }; return empty; });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-text")).not.toBeNull());
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ box.value = "Ships by hand"; box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector("[role=alert]")?.textContent).toContain("already has one"));
+ expect(deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!.value).toBe("Ships by hand");
+});
+it("stops looking for the note when everything is stopped", async () => {
+ vi.useFakeTimers();
+ const { stop } = await import("../stop");
+ const was = stop.state;
+ try {
+  const p = {...project,id:"note-stopped"};
+  vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
+  vi.mocked(sendMessage).mockResolvedValue(true);
+  deployView(p);
+  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  stop.state = { stopped: true } as typeof stop.state;
+  const reads = vi.mocked(call).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
+  expect(vi.mocked(call).mock.calls.length).toBe(reads);
+ } finally { stop.state = was; vi.useRealTimers(); }
 });
