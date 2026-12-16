@@ -87,9 +87,11 @@ pub(crate) fn collect(
     }
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
-    if saved.items.contains_key(id) {
+    if saved.items.get(id).is_some_and(|i| i.active) {
         return Ok(());
     }
+    // A superseded request that comes back is asked again: its old acknowledgement
+    // belonged to an earlier revision. Only the current revision's done state carries over.
     let handled = saved.items.values().any(|i| {
         i.project == project && i.source == source && i.active && i.need == need && i.done
     });
@@ -176,6 +178,57 @@ mod tests {
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }
+    fn need(step: &str) -> Need {
+        Need {
+            title: "Sign in".into(),
+            steps: vec![step.into()],
+        }
+    }
+
+    fn active(bridge: &KitchenBridge) -> Vec<(String, bool)> {
+        read(bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|i| i.active)
+            .map(|i| (i.id, i.done))
+            .collect()
+    }
+
+    #[test]
+    fn a_request_that_changes_back_asks_again_and_keeps_its_source() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = "task/p/yoke-human";
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        set_done(&rig.bridge, "a", true).unwrap();
+        collect(&rig.bridge, "b", "p", source, need("Open the portal.")).unwrap();
+        assert_eq!(active(&rig.bridge), [("b".into(), false)]);
+
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        assert_eq!(
+            active(&rig.bridge),
+            [("a".into(), false)],
+            "the earlier acknowledgement belonged to an older request"
+        );
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        assert!(set_done(&rig.bridge, "a", true).unwrap().items[0].done);
+        let undone = set_done(&rig.bridge, "a", false).unwrap();
+        let item = undone.items.iter().find(|i| i.id == "a").unwrap();
+        assert!(!item.done && item.active);
+        assert_eq!((item.project.as_str(), item.source.as_str()), ("p", source));
+    }
+
+    #[test]
+    fn a_changed_back_request_keeps_a_handled_identical_need() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = "task/p/yoke-human";
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        set_done(&rig.bridge, "a", true).unwrap();
+        collect(&rig.bridge, "b", "p", source, need("Open Accounts.")).unwrap();
+        collect(&rig.bridge, "a", "p", source, need("Open Accounts.")).unwrap();
+        assert_eq!(active(&rig.bridge), [("a".into(), true)]);
+    }
+
     #[test]
     fn incomplete_items_and_unknown_completions_do_not_invent_work() {
         let rig = crate::bridge::tests::Rig::new();
