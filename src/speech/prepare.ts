@@ -33,9 +33,9 @@ const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO
 const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:${DOMAIN_ENDINGS}))(?::\d{1,5})?`;
 // Before a path or query, hosting addresses too: a name with two or more dots
 // (myapp.vercel.app/reset) or a common hosting ending (notion.so/page). Only before a real path
-// ("/" and a name) or a "name=" query or fragment, so a file name asked about ("prepare.test.ts?")
+// ("/" and a name), a "#/" route or a "name=" query or fragment, so a file name asked about ("prepare.test.ts?")
 // or imported with a suffix ("vite.config.ts?raw", "install.so#L3") stays a word.
-const HOSTED = String.raw`(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2,}[a-z]{2,}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:app|so|run|info|to))(?::\d{1,5})?(?=\/[\p{L}\p{N}]|[?#][\w-]+=)`;
+const HOSTED = String.raw`(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2,}[a-z]{2,}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:app|so|run|info|to))(?::\d{1,5})?(?=\/[\p{L}\p{N}_@~%-]|#\/|[?#][\w.\[\]-]+=)`;
 // A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
 // continue a name, path or email.
 const URL_RUN = new RegExp(String.raw`https?:\/\/[^\s<>"'\x60]+|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})[^\s<>"'\x60]+`, "giu");
