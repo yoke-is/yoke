@@ -1017,6 +1017,8 @@ impl Stop {
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
+    // Read in the background as people are drawn; until Resume they show as their initials.
+    ("person_photo", "load people's photos"),
     ("capacity_estimate", "estimate available room"),
     ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
@@ -1144,6 +1146,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
+    // The signed-in person's own name and photo, which they read and change like their sign-in.
+    "auth_photo",
+    "auth_set_name",
+    "auth_set_photo",
+    "auth_remove_photo",
     "set_badge",
     "notify",
     "list_projects",
