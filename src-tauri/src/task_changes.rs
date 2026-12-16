@@ -296,19 +296,32 @@ mod tests {
             author,
             ticket: None,
         };
+        let steer = Event::Steered {
+            id: "01STEER".into(),
+            at: 2,
+            text: "Make it red.".into(),
+            to: "P".into(),
+            label: "fern".into(),
+            cook: "fern".into(),
+            entered: true,
+            author: Author::guest("m1", "Ana"),
+        };
         // A message recorded without an author is the host's.
         host.events = vec![
             sent("01DAN", Author::default()),
             sent("01ANA", Author::guest("m1", "Ana")),
+            steer,
         ];
         let tasks = |status: &str| {
             json!([
                 {"id": "hers", "status": status, "created_by": "fern", "description": "From msg-01ANA."},
+                {"id": "steered", "status": status, "created_by": "fern", "description": "From msg-01STEER."},
                 {"id": "dans", "status": status, "created_by": "fern", "description": "From msg-01DAN, then msg-01ANA."},
             ])
         };
         host.look(&tasks("open"));
-        assert_eq!(host.look(&tasks("closed")), [("hers", State::Done)]);
+        let hers = [("hers", State::Done), ("steered", State::Done)];
+        assert_eq!(host.look(&tasks("closed")), hers);
     }
 
     #[test]
