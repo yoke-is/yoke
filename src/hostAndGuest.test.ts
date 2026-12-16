@@ -27,6 +27,13 @@ const reply = (id: string, text: string): ChatEvent => ({ type: "reply", id, at:
 
 let joined = false;
 let opened: string | null = null;
+/** Each project's Concierge is stopped at a numbered choice on its screen. */
+let asking = false;
+const busy = (worker: string) => {
+  const st = agents(worker);
+  st.agents[0].state = "busy";
+  return st;
+};
 /** This Mac's projects listed before "Harbor". */
 const more: unknown[] = [];
 /** Every command the window asked for, with what it named. */
@@ -62,7 +69,8 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "list_projects": return [...more, own, ...(joined ? [shared] : [])];
     // As the backend's report does, it lists only this Mac's own projects.
     case "ensure_project_swarms": return { projects: [...more, own], ready: [...more, own], failed: [], blocked: [], message: null };
-    case "kitchen_status": return agents(id === ROOM ? "comet" : "gull");
+    case "kitchen_status": return (asking ? busy : agents)(id === ROOM ? "comet" : "gull");
+    case "agent_prompts": return asking ? [{ id: `ask-${id}`, project: id, agent: "sous", question: "Do you want to proceed?", options: ["Yes", "No"] }] : [];
     case "has_beads": return true;
     case "chat_history": return [...threads[id]];
     case "chat_poll":
@@ -311,5 +319,56 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
       more.pop();
       await app.loadProjects();
     }
+  });
+});
+
+describe("a Mac that hosts a project, joined to someone else's as a Viewer", () => {
+  beforeAll(async () => {
+    Object.assign(room, { access: "viewer" });
+    joined = true;
+    asking = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { access: "owner" });
+    asking = false;
+  });
+
+  it("can only view the shared project: no message box, steer, attachments or prompt cards", async () => {
+    await open("Rocket");
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Viewer"]);
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
+    expect([box.disabled, box.placeholder]).toEqual([true, "You can view only"]);
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, false]);
+    await (await import("./agentPrompts")).readPrompts(shared, busy("comet") as never);
+    expect(asked.some((a) => a.cmd === "agent_prompts" && a.args.id === ROOM)).toBe(false);
+    expect(root().querySelector(".agent-prompt")).toBeNull();
+  });
+
+  it("still writes, steers, attaches and answers prompts in its own project", async () => {
+    await open("Harbor");
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    expect(box.disabled).toBe(false);
+    expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
+    for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
+    await (await import("./agentPrompts")).readPrompts(own, busy("gull") as never);
+    await vi.waitFor(() => expect(texts(".agent-prompt .question")).toEqual(["Do you want to proceed?"]));
+    expect(await say("Still writing here")).toMatchObject({ id: "own", to: "own" });
+  });
+
+  it("counts words left in its own message box while the shared project is open", async () => {
+    const { hasComposerDrafts } = await import("./components/composer");
+    await open("Harbor");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    box().value = "half a thought";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    await open("Rocket");
+    expect(hasComposerDrafts()).toBe(true);
+    await open("Harbor");
+    expect(box().value).toBe("half a thought");
+    box().value = "";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    expect(hasComposerDrafts()).toBe(false);
   });
 });
