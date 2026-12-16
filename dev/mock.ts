@@ -89,6 +89,12 @@ let shots = 0;
 let mockCiOpen = false;
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
+const mockOpenPulls = [
+  { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", author: "wren", hours: 2 },
+  { number: 131, title: "Log slow queries", head: "c92d8104e1", author: "ada", hours: 25 },
+  { number: 129, title: "Cache the index", head: "f03b2c19d4", author: "wren", hours: 72 },
+  { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", author: "sam", hours: 120 },
+].map(({ hours, ...pull }) => ({ ...pull, created_at: new Date(Date.now() - hours * 3_600_000).toISOString() }));
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -2263,12 +2269,9 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
     // `?kwsetup=1`: the CLI isn't installed yet; `?kwmode=off|on-request`. A review asked for runs for 20 s.
     case "knightwatch_pulls":
-      return { mode: params.get("kwmode") ?? "automatic", pulls: [
-        { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", review: null },
-        { number: 131, title: "Log slow queries", head: "c92d8104e1", review: null },
-        { number: 129, title: "Cache the index", head: "f03b2c19d4", review: null },
-        { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", review: null },
-      ].map((p) => ({ ...p, review: Date.now() - (mockReviews.get(p.number) ?? 0) < 20_000 ? "running" : null })) };
+      return { mode: params.get("kwmode") ?? "automatic", pulls: mockOpenPulls.map(({ number, title, head }) => ({
+        number, title, head, review: Date.now() - (mockReviews.get(number) ?? 0) < 20_000 ? "running" : null,
+      })) };
     case "knightwatch_review":
       mockReviews.set(Number(a.pr), Date.now());
       return null;
@@ -2281,10 +2284,13 @@ mockIPC(async (cmd, args) => {
     case "deploy_note_save":
       mockDeployNote = String(a.text).trim();
       return null;
+    case "deploy_merged_count":
+      return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
         repository: params.get("shipping") === "unknown" ? null : "hooli/search",
+        open_pulls: params.get("shipping") === "unknown" ? null : mockOpenPulls,
         methods: params.get("shipping") === "unknown" ? [] : [
           { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
