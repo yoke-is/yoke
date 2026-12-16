@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
+import { jsonWithin } from "./body";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -302,7 +303,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const body = await request.json<{ role?: unknown; reusable?: unknown }>().catch(() => null);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
       if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const reusable = body?.reusable === undefined ? false : body.reusable;
@@ -388,7 +391,9 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private async redeem(request: Request): Promise<Response> {
-    const body = await request.json<{ invite?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ invite?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
     const hash = await sha256(body.invite);
     const invite = this.sql
@@ -482,7 +487,9 @@ export class Room extends DurableObject<RoomEnv> {
   private async devices(request: Request, pathname: string): Promise<Response> {
     const method = request.method;
     if (pathname === "/devices" && method === "POST") {
-      const b = await request.json<{ token?: unknown; name?: unknown; env?: unknown }>().catch(() => null);
+      const readB = await jsonWithin<{ token?: unknown; name?: unknown; env?: unknown }>(request);
+      if (readB instanceof Response) return readB;
+      const b = readB.body;
       if (typeof b?.token !== "string" || !/^[0-9a-f]{64,200}$/.test(b.token)) return error("bad_token", 400);
       if (b.env !== "sandbox" && b.env !== "production") return error("bad_env", 400);
       if (typeof b.name !== "string") return error("bad_name", 400);

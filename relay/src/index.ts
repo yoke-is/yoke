@@ -13,6 +13,7 @@ import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
+import { jsonWithin } from "./body";
 
 export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
 
@@ -42,7 +43,9 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
+  const readBody = await jsonWithin<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>(request);
+  if (readBody instanceof Response) return readBody;
+  const body = readBody.body;
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";

@@ -1,5 +1,6 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
+import { jsonWithin } from "./body";
 
 export interface SparkleEnv {
   /** Worker secret; never sent to a device or kept in a room. */
@@ -20,7 +21,9 @@ export async function memory(request: Request, env: Env, path: string): Promise<
 
   const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
-    const body = await request.json<{ operation?: unknown; seconds?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ operation?: unknown; seconds?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     if (typeof body?.operation !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(body.operation)) return json({ error: "invalid_operation" }, 400);
     if (path === "/authorize" && (typeof body.seconds !== "number" || !Number.isSafeInteger(body.seconds) || body.seconds < 1 || body.seconds > 2000)) return json({ error: "invalid_allowance" }, 400);
     try {
