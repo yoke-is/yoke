@@ -176,8 +176,6 @@ pub const WAITING_FOR_KEY: &str =
     "Waiting for the host's Yoke to hand over this project's key. It will once the host is online.";
 /// The id the ask for the room key goes by in `outgoing`'s sent set.
 const KEY_ASK_ID: &str = "keyask";
-/// The host's frames held while waiting for the key; past this they wait for the relay's replay.
-const KEYLESS_FRAMES_MAX: usize = 2000;
 
 /// The relay refused the access token on redeem; the window asks the person to sign in again.
 pub const REDEEM_SIGN_IN_REFUSED: &str =
@@ -518,6 +516,11 @@ impl GuestRoom {
             ),
             (k, _, _) => (RoomKey::decode(k).ok_or_else(bad)?, None),
         };
+        let mut j = j;
+        if key_ask.is_none() {
+            j.key_ask = None;
+            j.key_token = None;
+        }
         Ok(GuestRoom {
             j,
             key,
@@ -907,9 +910,8 @@ impl GuestRoom {
         }
         if self.key_ask.is_some() {
             // Read once the key comes; `last_seq` stays put, so a restart asks the relay again.
-            if self.keyless_frames.len() < KEYLESS_FRAMES_MAX {
-                self.keyless_frames.push(f);
-            }
+            // No more come than the relay's backlog holds, and what the host sends meanwhile.
+            self.keyless_frames.push(f);
             return;
         }
         if matches!(
@@ -1014,7 +1016,6 @@ impl GuestRoom {
         self.key = key;
         self.key_ask = None;
         self.canvas_resync = true;
-        self.persist();
         for f in std::mem::take(&mut self.keyless_frames) {
             self.on_frame(f, now);
         }
@@ -3017,17 +3018,60 @@ mod tests {
         let again = h.on_frame(ask(first, &token, &mut seq), &sous, &sam());
         let again = again[0].body.as_deref().unwrap();
         assert!(crate::keywrap::unwrap(first, &token, again, ROOM, "m1").is_some());
-        // A member admitted without ever asking (a link with the key) can't start asking now.
+        // Admitted before the ask came: the ask, once it proves a token, gets the key at once;
+        // one that proves none gets nothing.
         let (mut h2, _) = pair(&d.path().join("p2"));
         let t2 = crate::room::tests::link_token(&mut h2);
         h2.admit("m1", &sous, &sam()).1.unwrap();
         assert!(h2
-            .on_frame(ask(&other, &t2, &mut seq), &sous, &sam())
+            .on_frame(ask(&other, &forged, &mut seq), &sous, &sam())
             .is_empty());
+        let late = h2.on_frame(ask(&other, &t2, &mut seq), &sous, &sam());
+        let late = late[0].body.as_deref().unwrap();
+        assert!(crate::keywrap::unwrap(&other, &t2, late, ROOM, "m1").is_some());
         // Closing the room forgets the tokens of the invites it withdrew.
         let (mut h3, _) = keyless_pair(&d.path().join("p3"));
         h3.shut(&sam(), true).unwrap();
         assert!(crate::room::tests::link_token_count(&h3) == 0);
+    }
+
+    #[test]
+    fn a_guest_waiting_for_the_key_still_waits_after_a_restart_and_then_reads_the_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g) = keyless_pair(d.path());
+        let sous = FakeSous::default();
+        let now = Instant::now();
+        drop(g);
+        let mut g = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        assert!(g.j.key.is_empty() && g.key_ask.is_some());
+        g.hello(true, Some(HOST), None);
+        let mut seq = 0;
+        let out = g.outgoing(&HashSet::new());
+        // Admitted first, asked after: the key comes back with the answer to the ask.
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let back = h.on_frame(
+            relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0),
+            &sous,
+            &sam(),
+        );
+        for f in relayed(back, HOST, &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert_eq!(g.j.key, h.room.key);
+        let saved = std::fs::read_to_string(d.path().join("guest").join(FILE)).unwrap();
+        assert!(
+            !saved.contains("key_ask") && !saved.contains("key_token"),
+            "forgotten once used"
+        );
+        // Removing the member forgets its pinned ask.
+        h.revoke("m1", &sam()).unwrap();
+        assert!(h
+            .on_frame(
+                relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0),
+                &sous,
+                &sam()
+            )
+            .is_empty());
     }
 
     #[test]
