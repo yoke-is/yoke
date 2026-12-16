@@ -577,7 +577,17 @@ mod tests {
             text.contains("> Agent request from AD: @Dragon check the site"),
             "{text}"
         );
-        // The swarm's Concierge hears of neither: its one ticket is AP's from `setup`.
+
+        // It may have had this one and cleared it away, so it is told.
+        let unsure = ask(&rig, &p, &t, "app.md", "@Dragon check the app");
+        uncertain(&t, &unsure);
+        take(&rig, &p, "Dragon", &format!("{unsure}.json"));
+        let read = rig.dir.path().join(".yoke/sessions").join(&p.id);
+        fs::remove_file(read.join(format!("Dragon/inbox/read/{unsure}.json"))).unwrap();
+        assert_eq!(cancel(&unsure), "cancel_requested");
+        let left = inbox(&rig, &p, "Dragon");
+        assert_eq!(left.last().unwrap().0, format!("{unsure}.cancelled.json"));
+        // The swarm's Concierge hears of none of them: its one ticket is AP's from `setup`.
         assert_eq!(tickets(&rig), 1);
 
         let unreachable = ask(&rig, &p, &t, "docs.md", "@Dragon check the docs");
