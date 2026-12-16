@@ -1078,6 +1078,97 @@ mod tests {
         browser(None);
     }
 
+    /// Use a fresh test-mode desktop session from scripts/clerk-sign-in-e2e.mjs.
+    #[test]
+    #[ignore = "requires a disposable staging Clerk session and headless Chromium"]
+    fn a_mac_message_opens_signed_out_on_staging() {
+        use crate::item_shares::{Kind, Shares, Target, Visibility};
+
+        #[derive(serde::Deserialize)]
+        struct StagingHost {
+            org: String,
+            token: String,
+        }
+        let credentials = PathBuf::from(
+            std::env::var_os("YOKE_STAGING_SHARE_HOST_FILE").expect("private test-mode host file"),
+        );
+        let screenshot = PathBuf::from(
+            std::env::var_os("YOKE_STAGING_SHARE_SCREENSHOT").expect("screenshot output path"),
+        );
+        let StagingHost { org, token } =
+            serde_json::from_slice(&std::fs::read(credentials).unwrap()).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut r = rooms(d.path());
+        r.relay = relay::STAGING_RELAY.into();
+        r.token = Arc::new(move || Ok(token.clone()));
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        let (room, api) = r
+            .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
+            .expect("create disposable staging item-share room")
+            .unwrap();
+
+        struct Cleanup<'a>(&'a Rooms, &'a room::Room);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let removed = relay::delete_room(&self.1.relay, &self.0.token, &self.1.room);
+                if let Err(error) = removed {
+                    if std::thread::panicking() {
+                        eprintln!("Could not remove the disposable staging room: {error}");
+                    } else {
+                        panic!("Could not remove the disposable staging room: {error}");
+                    }
+                }
+            }
+        }
+        let cleanup = Cleanup(&r, &room);
+        assert!(room.item_shares_only);
+        assert!(r.view("p").is_none());
+        let target = Target {
+            kind: Kind::Message,
+            id: "staging-message".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "One shared chat message".into(),
+            "This is one chat message from a disposable Yoke staging project.".into(),
+        )
+        .unwrap();
+        let shares = Shares::new(d.path().to_path_buf());
+        let link = shares
+            .create(
+                "p",
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .expect("publish the synthetic message via the Mac item publisher");
+        let manifest = d.path().join("browser-link.json");
+        crate::setup::write_private(
+            &manifest,
+            &serde_json::json!({"link": link.url, "title": snapshot.title, "text": snapshot.text}),
+        )
+        .unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let browser = std::process::Command::new("node")
+            .arg(root.join("dev/itemShareStaging.check.mjs"))
+            .arg(manifest)
+            .arg(screenshot)
+            .current_dir(root)
+            .status()
+            .expect("run signed-out Chromium");
+        shares
+            .revoke("p", &target, &room, &api)
+            .expect("revoke the disposable staging link");
+        drop(cleanup);
+        assert!(
+            browser.success(),
+            "signed-out Chromium opened the staging share"
+        );
+    }
+
     /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
     /// to email it with `sent`. Its address, and each request it got, whole.
     fn mailing_relay(
