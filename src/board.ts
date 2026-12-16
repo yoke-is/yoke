@@ -1723,7 +1723,8 @@ class Board {
   }
 }
 
-/** A failure that the next read may not have: bd too slow, or its Mac out of reach. */
+/** A failure that the next read may not have: bd too slow, or its Mac out of reach. These are the
+ *  bridge's own kinds; anything bd itself reports is shown as it is, since its wording isn't ours. */
 function passing(e: UiError): boolean {
   return isUnreachable(e);
 }

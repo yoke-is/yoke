@@ -54,6 +54,9 @@ it("shows a posted comment even while a poll's slower read of the task is still 
     await openBead(beads[0].id);
     await vi.advanceTimersByTimeAsync(4001);
     await vi.waitFor(() => expect(pollRead).not.toBeNull());
+    // Another poll while that read is out doesn't start a second one.
+    await vi.advanceTimersByTimeAsync(4001);
+    expect(shows).toBe(2);
     const box = el.querySelector<HTMLTextAreaElement>(".drawer .comment-box textarea")!;
     box.value = "Just posted";
     box.dispatchEvent(new Event("input"));
