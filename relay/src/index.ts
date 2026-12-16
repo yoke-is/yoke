@@ -4,6 +4,7 @@ import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
+import { ownProfile } from "./profile";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
@@ -162,7 +163,8 @@ const handler = {
 
     if (pathname === "/api/credits") return credits(request, env);
 
-    if (pathname === "/api/account") return deleteAccount(request, env);
+    if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 

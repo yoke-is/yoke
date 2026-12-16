@@ -47,6 +47,23 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
+/// Someone in `project` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each a line in the log that says they were renamed. Their
+/// role doesn't matter: as when only that changes, a Viewer's choices are kept and
+/// count again once they may be Accountable. It is left as it was when one of
+/// `others`, the rest of the project's people, goes by either name: whose is
+/// whose couldn't be told.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if others.iter().any(|p| is(p, old) || is(p, new)) {
+        return Ok(());
+    }
+    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
+        record(dir, project, bead, Some(new.into()), new.into(), true)?;
+    }
+    Ok(())
+}
+
 /// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
@@ -60,6 +77,9 @@ pub struct Change {
     pub by: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// The same person, who goes by another name now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
 }
 
 /// A line of `accountable.jsonl`.
@@ -101,6 +121,19 @@ pub fn set(
             ))
         })?)
     };
+    record(dir, project, bead, after, by, false)
+}
+
+/// Keep `after` as the person Accountable for `bead`, or the default when there is
+/// none, and log it as `by`'s change.
+fn record(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    after: Option<String>,
+    by: String,
+    renamed: bool,
+) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
@@ -124,6 +157,7 @@ pub fn set(
             by,
             before,
             after,
+            renamed,
         },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
@@ -161,6 +195,7 @@ mod tests {
             name: name.into(),
             admitted,
             role,
+            ..Default::default()
         }
     }
 

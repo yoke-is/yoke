@@ -559,6 +559,8 @@ export interface AccountableChange {
   by: string;
   before: string | null;
   after: string | null;
+  /** The same person, who goes by another name now. */
+  renamed?: boolean;
 }
 
 /** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
@@ -588,7 +590,8 @@ export function splitComments(all: readonly Comment[]): { comments: Comment[]; n
 /** A task's audit log, newest first: its log notes and each change of who is Accountable. */
 export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
   const accountable = (c: AccountableChange) =>
-    c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+    c.renamed ? `Changed their name from ${c.before}`
+    : c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
   const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
     ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
