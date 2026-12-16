@@ -290,6 +290,10 @@ describe("the attachment viewer", () => {
     await flush();
     expect(viewer.querySelectorAll(".blog-result p")).toHaveLength(2);
     expect([...viewer.querySelectorAll(".blog-result button")].filter((b) => b.textContent === "Undo")).toHaveLength(2);
+    // Undoing the older draft leaves the post on screen saved there.
+    [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!.click();
+    await flush();
+    expect(save.disabled).toBe(true);
   });
 
   it("saves a post once on each blog: ticking another blog saves it only there", async () => {

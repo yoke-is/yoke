@@ -64,7 +64,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         saved.push(blog.name);
         // A line about a deleted draft gives way; one about a draft still there keeps its Undo.
         result.querySelector(`[data-blog="${CSS.escape(blog.id)}"][data-deleted]`)?.remove();
-        result.append(draftRow(blog, drafted));
+        result.append(draftRow(blog, drafted, now));
       }
     } finally {
       sync();
@@ -86,7 +86,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     save.disabled = !any || !title.value.trim() || unsaved().length === 0;
   }
 
-  function draftRow(blog: Blog, drafted: Drafted): HTMLElement {
+  /** A line for a saved draft; `key` is the post it holds. */
+  function draftRow(blog: Blog, drafted: Drafted, key: string): HTMLElement {
     const row = h("p", { "data-blog": blog.id }, `Draft on ${blog.name}.`);
     if (drafted.preview) row.append(" ", button("Open draft", () => void run(async () => {
       await (await call())("open_url", { url: drafted.preview });
@@ -100,7 +101,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         } finally {
           undo.disabled = false;
         }
-        savedAs.delete(blog.id);
+        // Only deleting the draft of the post on screen lets that post be saved there again.
+        if (savedAs.get(blog.id) === key) savedAs.delete(blog.id);
         sync();
         row.replaceChildren(`Draft on ${blog.name} deleted.`);
         row.dataset.deleted = "";
