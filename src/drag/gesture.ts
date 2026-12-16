@@ -12,6 +12,7 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
+import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
@@ -156,14 +157,16 @@ export function installDragToChat(): void {
     try {
       const picture = await call<string>("selection_capture", { rect });
       if (capture !== rect || !stillHere()) return;
-      openViewer({ name: "Selection", picture }, opener, pngViewerActions(picture, "Yoke selection.png", () => {
+      const name = "Yoke selection.png";
+      openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
         document.body.append(outline);
+        const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         const pop = openPopover(current, sel, block, () => {
           outline.remove();
           if (popover === pop) popover = null;
-        });
+        }, attachment);
         popover = pop;
       }));
     } catch {

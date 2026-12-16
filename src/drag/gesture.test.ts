@@ -73,14 +73,21 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   expect(ask).toHaveBeenCalledTimes(1);
   expect(app.call).toHaveBeenCalledWith("selection_capture", { rect: { left: 205, top: 205, right: 280, bottom: 250 } });
   expect(document.querySelector(".yk-box")).toBeNull();
-  const actions = view.mock.calls[0]?.[2] as { chat: () => void; download: () => Promise<boolean> };
+  const actions = view.mock.calls[0]?.[2] as { chat: (shown: string) => void; download: (shown: string) => Promise<boolean> };
   app.call.mockResolvedValueOnce(null);
-  expect(await actions.download()).toBe(false);
+  expect(await actions.download(picture)).toBe(false);
   expect(app.call).toHaveBeenLastCalledWith("canvas_export", { name: "Yoke selection.png", png: "cGljdHVyZQ==" });
   expect(ask).toHaveBeenCalledTimes(1);
-  actions.chat();
+  actions.chat(picture);
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask.mock.calls[1]?.[2]).toContain("non-text target");
+  expect(ask.mock.calls[1]?.[4]).toBeUndefined();
+  const edited = "data:image/png;base64,ZWRpdGVk";
+  actions.chat(edited);
+  const prepare = ask.mock.calls[2]?.[4] as ((text: string) => Promise<string>) | undefined;
+  app.call.mockResolvedValueOnce("/tmp/drawing.png").mockResolvedValueOnce({ path: "/tmp/drawing.png", image: edited });
+  expect(await prepare?.("Tell me about this.")).toContain(`![Yoke selection.png](${edited})`);
+  expect(app.call).toHaveBeenCalledWith("drawing_save", { png: "ZWRpdGVk" });
 });
 
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
