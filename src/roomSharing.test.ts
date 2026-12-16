@@ -879,3 +879,21 @@ it("a guest removed from the room leaves the card's count and the history at onc
   expect(reads()).toBe(before + 1);
   expect(document.querySelector(".share-invite")?.textContent).not.toContain("Dee");
 });
+
+it("opening Share again after a failed read drops the error and reads once more", async () => {
+  let failing = true;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_history" && failing) throw { message: "Sharing is busy right now." };
+    return [];
+  });
+  const p = project("sharing-reopen-after-failure");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  failing = false;
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")).toBeNull());
+  await vi.waitFor(() => expect(reads()).toBe(before + 1));
+});
