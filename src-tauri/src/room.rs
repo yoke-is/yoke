@@ -2298,11 +2298,18 @@ impl HostRoom {
                 .iter()
                 .any(|i| &i.id == id && i.mime.starts_with("image/"))
         };
+        // The media type is the sender's word; the saved file's own name must say picture too.
+        let saved = |id: &String| {
+            lib.openable(id)
+                .ok()
+                .filter(|p| crate::library::mime_of(&p.to_string_lossy()).starts_with("image/"))
+        };
         files
             .iter()
-            .map(|id| match picture(id) {
-                true => lib.openable(id).map_err(|e| e.to_string()),
-                false => Err("Only pictures in this project's Library can be attached.".into()),
+            .map(|id| {
+                picture(id).then(|| saved(id)).flatten().ok_or_else(|| {
+                    "Only pictures in this project's Library can be attached.".to_string()
+                })
             })
             .collect()
     }
@@ -4138,6 +4145,13 @@ pub(crate) mod tests {
             mime: mime.into(),
             url: None,
         };
+        // A document that says it is a picture.
+        let posing = Ask::Add {
+            kind: Kind::File,
+            title: "plan.docx".into(),
+            mime: "image/png".into(),
+            url: None,
+        };
         for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
             let dir = tempfile::tempdir().unwrap();
             let sous = FakeSous::default();
@@ -4168,10 +4182,22 @@ pub(crate) mod tests {
             else {
                 panic!("not added");
             };
-            // Only pictures in this project's Library: never a path, a missing item or a text.
-            for (n, bad) in ["../../etc/passwd", "nope", words.id.as_str()]
-                .into_iter()
-                .enumerate()
+            let (Reply::Added { item: docx }, _) = h
+                .library_answer("m1", posing.clone(), b"PK".to_vec(), &members)
+                .unwrap()
+            else {
+                panic!("not added");
+            };
+            // Only pictures in this project's Library: never a path, a missing item, a text, or a
+            // document that says it is a picture.
+            for (n, bad) in [
+                "../../etc/passwd",
+                "nope",
+                words.id.as_str(),
+                docx.id.as_str(),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let body = serde_json::json!({"text": "look", "files": [bad]});
                 let out = h.on_frame(
