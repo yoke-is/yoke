@@ -455,6 +455,14 @@ const LIBRARY_NO_ANSWER: &str =
     "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
 
 /// Why a guest's Library can't be shown or added to.
+/// Where a guest's Library ask stands in its room.
+#[derive(Debug, PartialEq)]
+pub enum LibraryAsk {
+    Sending,
+    Sent(Instant),
+    Unknown,
+}
+
 /// How long the socket's read waits between Library parts.
 const LIBRARY_READ: Duration = Duration::from_millis(5);
 /// Why a Library ask ends when everything is stopped.
@@ -1253,9 +1261,14 @@ impl GuestRoom {
         self.library_out.retain(|(r, _)| r != req);
     }
 
-    /// When request `req`'s last part left; None while some of it is still to send.
-    pub fn library_sent(&self, req: &str) -> Option<Instant> {
-        self.library_sent.get(req).copied()
+    /// Where request `req` stands: some of it still to send, all of it sent (when its last part
+    /// left), or unknown to this room, as after the room was opened again since it was asked.
+    pub fn library_state(&self, req: &str) -> LibraryAsk {
+        match self.library_sent.get(req) {
+            Some(&at) => LibraryAsk::Sent(at),
+            None if self.library_waiting.contains(req) => LibraryAsk::Sending,
+            None => LibraryAsk::Unknown,
+        }
     }
 
     /// Whether Library parts wait to be sent: the socket then reads only briefly between them.
@@ -1934,9 +1947,14 @@ impl Guest {
             }
             // The host can't answer before it has the whole ask: the wait starts once the last
             // part has left, however long a slow upload takes.
-            let Some(sent) = self.with(id, |r| r.library_sent(&req))? else {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
+            let sent = match self.with(id, |r| r.library_state(&req))? {
+                LibraryAsk::Sent(at) => at,
+                LibraryAsk::Sending => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                // Not this room's ask any more: no answer can come for it.
+                LibraryAsk::Unknown => return Err(LIBRARY_OFFLINE.into()),
             };
             let heard = self.with(id, |r| r.library_seen)?.filter(|&t| t > start);
             if heard.map_or(sent, |h| h.max(sent)).elapsed() >= LIBRARY_QUIET {
@@ -2840,7 +2858,7 @@ mod tests {
             }
         }
         assert!(
-            g.library_sent(&req).is_some(),
+            matches!(g.library_state(&req), LibraryAsk::Sent(_)),
             "the last part's time is kept"
         );
         for f in relayed(parts, "m1", &mut 0) {
@@ -3153,7 +3171,9 @@ mod tests {
         assert_eq!(second.len(), 2, "the message, then one part");
         assert!(g.library_pending());
         // Still sending: its wait for an answer hasn't started.
-        assert_eq!(g.library_sent(&req), None);
+        assert_eq!(g.library_state(&req), LibraryAsk::Sending);
+        // A room that doesn't know the ask (opened again since) can't answer it.
+        assert_eq!(g.library_state("another"), LibraryAsk::Unknown);
         // Stop: nothing more of it leaves, and the wait ends at once.
         g.stop_library();
         assert!(!g.library_pending());
