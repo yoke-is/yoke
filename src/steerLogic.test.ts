@@ -66,6 +66,9 @@ describe("mayCancel", () => {
   ])("doesn't offer it to %s", (_, change) => {
     expect(mayCancel("guest", { ...room, ...change })).toBe(false);
   });
+  it("doesn't offer it in the browser, which can't ask the project owner's Yoke yet", () => {
+    expect(mayCancel("guest", room, true)).toBe(false);
+  });
   it("doesn't offer it before the Mac has chosen to host or join", () => {
     expect(mayCancel("fresh", room)).toBe(false);
   });

@@ -413,6 +413,9 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
+    /// Messages the host's app said it cancelled, and when, shown cancelled until its own
+    /// `cancelled` line comes with the next events (seconds later). Kept in memory only.
+    cancelled: Vec<(String, u64)>,
     /// Library asks' parts with their request, until the socket sends them: one per pass,
     /// after everything else, so a big add never holds up chat, canvas, pings or Stop.
     library_out: std::collections::VecDeque<(String, Frame)>,
@@ -660,6 +663,7 @@ impl GuestRoom {
             library_done: HashMap::new(),
             library_seen: None,
             asks: Vec::new(),
+            cancelled: Vec::new(),
         })
     }
 
@@ -1495,10 +1499,21 @@ impl GuestRoom {
     /// go by the name they share now, not the one each was sent under.
     pub fn thread(&self) -> Vec<Event> {
         let host = self.shared_host();
+        let came = |c: &str| {
+            self.j
+                .events
+                .values()
+                .any(|e| matches!(e, Event::Cancelled { id, .. } if id == c))
+        };
+        let cancelled = self.cancelled.iter().filter(|(id, _)| !came(id));
         self.j
             .events
             .values()
             .cloned()
+            .chain(cancelled.map(|(id, at)| Event::Cancelled {
+                id: id.clone(),
+                at: *at,
+            }))
             .map(|mut e| {
                 if let Event::Sent { to, .. } = &mut e {
                     *to = self.j.room.clone();
@@ -2190,7 +2205,9 @@ impl Guest {
             message: message.into(),
         };
         match self.ask_host(room, ask, ASK_WAIT)? {
-            Answer::Cancelled => Ok(()),
+            Answer::Cancelled => self.with(room, |r| {
+                r.cancelled.push((message.into(), crate::chat::now_ms()))
+            }),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -5814,6 +5831,21 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
         );
         assert_eq!(sous.cancelled.borrow().len(), 2);
+        // A cancel the host's app confirmed shows at once, and once its own line comes, only that.
+        let cancels = |g: &GuestRoom| {
+            g.thread()
+                .iter()
+                .filter(|e| matches!(e, Event::Cancelled { id, .. } if id == "01MSG"))
+                .count()
+        };
+        g.cancelled.push(("01MSG".into(), 5));
+        assert_eq!(cancels(&g), 1);
+        let line = Event::Cancelled {
+            id: "01MSG".into(),
+            at: 6,
+        };
+        g.j.events.insert(99, line);
+        assert_eq!(cancels(&g), 1);
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
