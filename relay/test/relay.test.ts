@@ -766,6 +766,22 @@ describe("invites", () => {
     expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
   });
 
+  it("someone removed who leaves while waiting to come back is still removed", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(403);
+    // A new invite still lets them wait, marked as returning.
+    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
+  });
+
   it("lists single-use invites beside reusable links, with what each has let in", async () => {
     const r = await createRoom();
     const mint = async (body: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
