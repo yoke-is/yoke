@@ -111,10 +111,23 @@ try {
   await screenshot('secret-share-narrow.png');
 
   await control('Revoke link').click();
+  const confirmation = page.getByRole('dialog', { name: 'Revoke this link?', exact: true });
+  await confirmation.waitFor();
+  await confirmation.getByText('Anyone who has it loses access.', { exact: true }).waitFor();
+  const focused = (locator) => locator.evaluate((element) => element === document.activeElement);
+  assert.ok(await focused(confirmation.getByRole('button', { name: 'Cancel', exact: true })));
+  assert.equal((await calls()).length, 3, 'Opening the confirmation does not revoke');
+  await screenshot('secret-share-revoke.png');
+  await page.keyboard.press('Escape');
+  await confirmation.waitFor({ state: 'hidden' });
+  assert.ok(await focused(control('Revoke link')), 'Cancel returns focus to Revoke link');
+  assert.equal((await calls()).length, 3, 'Cancel leaves the link live');
+  await control('Revoke link').press('Enter');
+  await confirmation.getByRole('button', { name: 'Revoke', exact: true }).press('Enter');
   await waitForCall('revoke');
   assert.deepEqual((await calls()).at(-1), { action: 'revoke', link: { url, visibility: 'members' } });
   await dialog.getByText('Link revoked.', { exact: true }).waitFor();
-  await control('Create link').waitFor();
+  assert.ok(await focused(control('Create link')), 'Successful revoke moves focus to Create link');
   await control('Close').click();
   await dialog.waitFor({ state: 'hidden' });
 

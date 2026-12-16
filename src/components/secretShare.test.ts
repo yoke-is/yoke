@@ -169,7 +169,7 @@ it("copies only the selected link, text block or headers for the chosen action",
   expect(actions.revokeLink).not.toHaveBeenCalled();
 });
 
-it("sends and revokes only the current confirmed link when explicitly asked", async () => {
+it("sends the current link and revokes it only after confirmation", async () => {
   const actions = service();
   const link: Link = { url, visibility: "members" };
   const dialog = open({ ...item, link }, actions);
@@ -183,9 +183,33 @@ it("sends and revokes only the current confirmed link when explicitly asked", as
   await vi.waitFor(() => expect(button(dialog, "Revoke link").disabled).toBe(false));
   expect(actions.revokeLink).not.toHaveBeenCalled();
   button(dialog, "Revoke link").click();
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  const confirmation = dialog.querySelector('dialog[open][aria-label="Revoke this link?"]');
+  expect(confirmation?.textContent).toContain("Anyone who has it loses access.");
+  button(dialog, "Cancel").click();
+  expect(dialog.querySelector("dialog[open]")).toBeNull();
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  button(dialog, "Revoke link").click();
+  button(dialog, "Revoke").click();
   await vi.waitFor(() => expect(actions.revokeLink).toHaveBeenCalledExactlyOnceWith(link, expect.any(AbortSignal)));
   await vi.waitFor(() => expect(button(dialog, "Create link").disabled).toBe(false));
+  expect(document.activeElement).toBe(button(dialog, "Create link"));
   expect(actions.createLink).not.toHaveBeenCalled();
+});
+
+it("restores keyboard focus after an action temporarily disables its control", async () => {
+  const dialog = open(item, service());
+  const create = button(dialog, "Create link");
+  create.focus();
+  create.click();
+  expect(create.disabled).toBe(true);
+  // Browsers blur the active control when it becomes disabled.
+  document.body.tabIndex = -1;
+  document.body.focus();
+  document.body.removeAttribute("tabindex");
+  expect(document.activeElement).toBe(document.body);
+  await vi.waitFor(() => expect(button(dialog, "Copy link").disabled).toBe(false));
+  expect(document.activeElement).toBe(create);
 });
 
 it("closes on Stop without exposing a link from an in-flight request", async () => {
