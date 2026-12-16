@@ -181,6 +181,20 @@ it("a held message from someone not listed yet reads who has joined, once", asyn
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_act")).toHaveLength(1);
 });
 
+it("names the stored recipient before sending a held message", async () => {
+  const p = project("sharing-held-recipient");
+  app.call.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+    ...openRoom, hold: true,
+    members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
+    held: [{ member: "user_sam", id: "m1", text: "Please review the chart.", cook: "app" }],
+  } : cmd === "room_links" ? [] : null);
+  mount(p);
+  await vi.waitFor(() => expect(find("Send to @app")).toBeDefined());
+  expect(document.querySelector(".room-held")?.textContent).toContain("Sam → @app");
+  find("Send to @app")!.click();
+  expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "approve", member: "user_sam", msg: "m1" });
+});
+
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
   let listed = false;
   const view = () => ({ ...openRoom, members: listed ? [{ id: "user_both", name: "Bo", role: "collaborator", admitted: false }] : [], held: [{ member: "user_both", id: "c1", text: "hi" }] });

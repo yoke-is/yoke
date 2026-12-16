@@ -1,12 +1,10 @@
-//! The host's side of a room (multiplayer). The host app is the room's only
-//! authority: guests reach the sous only through `send` frames, which this turns
-//! into tickets as that guest (with the guest preamble) on the room's own
-//! project, and it broadcasts the thread, beads and agents back.
+//! The host's side of a room (multiplayer). The host app turns `send` frames
+//! into tickets for the room project's Concierge or an agent in that project.
+//! It carries the member's identity on the ticket and broadcasts the thread, beads and agents back.
 //!
 //! Identity comes from the relay, never the frame: `from` is the member id the
 //! relay authenticated, and the name is the host's own record of that member.
-//! A guest can ask for nothing but a message: other frame types, and any field
-//! in a `send` beyond its text and context, are refused.
+//! The host checks membership and role before sending a message or carrying out a room action.
 
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
@@ -1988,14 +1986,42 @@ impl AppSous<'_> {
             .get_project(&self.project)
             .map_err(|e| e.to_string())
     }
+
+    fn send_in_room(
+        &self,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        self.project()
+            .and_then(|p| {
+                match cook {
+                    Some(cook) => self.threads.send_to_cook_as(
+                        self.bridge,
+                        &p.id,
+                        &p,
+                        cook,
+                        text,
+                        context,
+                        author,
+                    ),
+                    None => self
+                        .threads
+                        .send_with(self.bridge, &p.id, &p, text, context, author),
+                }
+                .map_err(|e| e.to_string())
+            })
+            .map_err(|detail| {
+                eprintln!("yoke: room message failed: {detail}");
+                "The host's Yoke couldn't send this message. Try again.".into()
+            })
+    }
 }
 
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
-        let p = self.project()?;
-        self.threads
-            .send_with(self.bridge, &p.id, &p, text, context, author)
-            .map_err(|e| e.to_string())
+        self.send_in_room(None, text, context, author)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -2014,10 +2040,7 @@ impl Sous for AppSous<'_> {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event, String> {
-        let p = self.project()?;
-        self.threads
-            .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
-            .map_err(|e| e.to_string())
+        self.send_in_room(Some(cook), text, context, author)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
@@ -3121,6 +3144,32 @@ pub(crate) mod tests {
             &thread[..],
             [Event::Sent { author, cook: Some(c), .. }] if author.role == Role::Guest && c == "app"
         ));
+    }
+
+    #[test]
+    fn a_room_send_hides_host_transport_diagnostics_when_the_roster_is_unreachable() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "The host's Yoke couldn't send this message. Try again."
+        );
+        assert!(threads.load(&p.id).unwrap().is_empty());
     }
 
     #[test]

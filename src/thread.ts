@@ -220,13 +220,17 @@ export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 
 const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
 
+export function leadingMention(text: string): RegExpMatchArray | null {
+  return /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text);
+}
+
 /**
  * A leading mention of a chief of staff wins; then a leading @bot; otherwise
  * the first @-mention of a chief of staff anywhere, else the thread's own.
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
   const known = mentionables(projects, here);
-  const leadMatch = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text);
+  const leadMatch = leadingMention(text);
   const lead = leadMatch?.[1].toLowerCase();
   if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.

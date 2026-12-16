@@ -1083,12 +1083,20 @@ impl Threads {
                 None
             }
             // The words stay in the thread, so nobody is invited to send them a second time.
-            Err(BridgeError::Unconfirmed(detail)) => Some(Event::Posted {
-                id: crate::store::new_id(),
-                at: now_ms(),
-                file: format!("send-unconfirmed-{id}.md"),
-                text: format!("Yoke couldn't confirm that {label} got this message ({detail}). It may have arrived: check before sending it again."),
-            }),
+            Err(BridgeError::Unconfirmed(detail)) => {
+                let diagnostic = if author.role == Role::Guest {
+                    eprintln!("yoke: room message was unconfirmed: {detail}");
+                    String::new()
+                } else {
+                    format!(" ({detail})")
+                };
+                Some(Event::Posted {
+                    id: crate::store::new_id(),
+                    at: now_ms(),
+                    file: format!("send-unconfirmed-{id}.md"),
+                    text: format!("Yoke couldn't confirm that {label} got this message{diagnostic}. It may have arrived: check before sending it again."),
+                })
+            }
             Err(e) => return Err(e),
         };
         let e = Event::Sent {
@@ -2584,6 +2592,28 @@ mod tests {
             "{thread:?}"
         );
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn an_unconfirmed_room_send_records_a_note_without_host_diagnostics() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        t.send_with(
+            &rig.bridge,
+            &p.id,
+            &p,
+            "Please check the chart.",
+            None,
+            &Author::guest("m1", "Sam"),
+        )
+        .unwrap();
+        assert!(matches!(
+            &t.load(&p.id).unwrap()[..],
+            [Event::Sent { .. }, Event::Posted { text, .. }]
+                if text.contains("got this message. It may have arrived")
+        ));
     }
 
     #[test]
