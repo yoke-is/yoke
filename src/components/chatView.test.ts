@@ -70,6 +70,28 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a sent message's attachments", () => {
+  const pic = "data:image/png;base64,AAAA";
+  const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
+
+  it("show the host a Finder link under their own picture, and a guest's file name as plain text", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const sent = { type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" } as const;
+    chat.threads.set("p", [sent]);
+    let view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")?.textContent).toBe("Shot-1.png");
+    expect(view.textContent).not.toContain("/private");
+    // A guest chose the path their message names: the host's Finder doesn't go there.
+    chat.threads.set("p", [{ ...sent, author: { id: "g1", name: "Sam", role: "guest" } }]);
+    view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")).toBeNull();
+    expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+});
+
 describe("the user's own message bubble", () => {
   it("renders Markdown, keeping @-mentions and links", async () => {
     const { chat } = await import("../chat");

@@ -1781,12 +1781,12 @@ mockIPC(async (cmd, args) => {
       if (/\.pdf$/i.test(path)) return { path, name: path.split("/").pop(), thumb: mockPdfPage(0, 160), image: mockPdfPage(0, 792) };
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
-    // Every PDF in the mock has MOCK_PDF_PAGES pages; ?pdf=fail: none can be read on this Mac.
     case "reveal_file": {
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to show a file in Finder." };
       ((window as unknown as { __revealed?: unknown[] }).__revealed ??= []).push(a.path);
       return null;
     }
+    // Every PDF in the mock has MOCK_PDF_PAGES pages; ?pdf=fail: none can be read on this Mac.
     case "pdf_pages": {
       if (params.get("pdf") === "fail") throw { kind: "invalid", message: `${a.path} isn't on this Mac.` };
       const from = Number(a.from), count = Math.min(4, Number(a.count));
