@@ -14,7 +14,18 @@ describe("changesBetween", () => {
       bead({ id: "d", status: "closed" }),
       bead({ id: "e", issue_type: "epic", status: "closed" }),
     ];
-    expect(changesBetween(before, after).map((c) => [c.id, c.to, c.key])).toEqual([["a", "blocked", "a|blocked|u2"], ["b", "done", "b|done|c1"]]);
+    expect(changesBetween(before, after).map((c) => [c.id, c.to, c.key])).toEqual([["a", "blocked", "blocked|u2|"], ["b", "done", "done|c1|"]]);
+  });
+
+  it("blocked again by a reopened blocker is a new change; a late read of the same block isn't", () => {
+    const dep = { depends_on_id: "x", type: "blocks" };
+    const open = (u: string) => [bead({ id: "x", updated_at: u }), bead({ id: "t", dependencies: [dep] })];
+    const shut = (u: string) => [bead({ id: "x", status: "closed", updated_at: u }), bead({ id: "t", dependencies: [dep] })];
+    const first = changesBetween(shut("x1"), open("x2"));
+    const again = changesBetween(shut("x3"), open("x4"));
+    expect(first.map((c) => [c.id, c.to])).toEqual([["t", "blocked"]]);
+    expect(again[0].key).not.toBe(first[0].key);
+    expect(changesBetween(shut("x1"), open("x2"))[0].key).toBe(first[0].key);
   });
 
   it("a task with the blocked label counts as blocked", () => {
@@ -48,7 +59,7 @@ it("the notice names the change and why the host hears it, and several changes s
   expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
   expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
   expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
-    .toEqual({ title: "2 tasks changed", body: "Done: Ship it\nBlocked: Test it" });
+    .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
 });
 
 describe("informedNote", () => {

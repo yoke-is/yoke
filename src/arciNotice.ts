@@ -29,7 +29,10 @@ export function changesBetween(before: readonly Bead[], after: readonly Bead[]):
     if (!prior) continue;
     const to = state(b, byId);
     if (!to || state(prior, was) === to) continue;
-    out.push({ id: b.id, title: b.title, to, key: `${b.id}|${to}|${b.closed_at ?? b.updated_at ?? ""}` });
+    // A blocker reopened later changes its own time, not this task's: each blocker's time is in
+    // the key, so blocked again counts as new while a late read of the same block doesn't.
+    const blockers = to === "blocked" ? b.dependencies.map((d) => `${d.depends_on_id}@${byId.get(d.depends_on_id)?.updated_at ?? ""}`).sort().join(",") : "";
+    out.push({ id: b.id, title: b.title, to, key: `${to}|${b.closed_at ?? b.updated_at ?? ""}|${blockers}` });
   }
   return out;
 }
@@ -59,7 +62,7 @@ export function noticeFor(told: readonly { change: TaskChange; why: "accountable
     const { change, why } = told[0];
     return { title: line(change), body: why === "accountable" ? "You're Accountable for it." : "You're on its Informed list." };
   }
-  return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("\n") };
+  return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("; ") };
 }
 
 /** Under Informed, who is really told when the task is blocked or done. Only this Mac's own person
