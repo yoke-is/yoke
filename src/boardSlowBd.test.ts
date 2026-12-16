@@ -179,4 +179,6 @@ it("a task opened while another's read is still running is read too", async () =
   await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
   expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value).toBe("Make the logo round");
   expect(el.querySelector(".drawer .task-updating")).toBeNull();
+  // demo-1's read ends before the test does.
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
 });
