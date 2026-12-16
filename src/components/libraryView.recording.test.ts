@@ -100,7 +100,10 @@ describe("Library recording and Stop", () => {
     await flush();
     expect(recorders).toHaveLength(0);
     expect(tracks.every((t) => t.stopped)).toBe(true);
-    expect(show().textContent).toContain("Stopped. Resume before recording.");
+    const view = show().textContent;
+    expect(view).not.toContain("Waiting for the microphone");
+    expect(view).toContain("Start recording");
+    expect(view).toContain("Stopped. Resume before recording.");
   });
 
   it("doesn't ask for the microphone while stopped, and says why", async () => {
@@ -108,6 +111,7 @@ describe("Library recording and Stop", () => {
     pressStart();
     await flush();
     expect(getUserMedia).not.toHaveBeenCalled();
+    expect(show().querySelector<HTMLButtonElement>(".lib-panel button.primary")!.disabled).toBe(true);
     expect(show().textContent).toContain("Stopped. Resume before recording.");
     // The note is about now: Resume takes it away.
     observeStop(false);
