@@ -1,6 +1,128 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
-// can be exercised. `?unreachable=1` makes remote hosts unreachable.
+// can be exercised.
+//
+// URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
+// adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
+// mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
+//   access=ROLE         a guest's role (mode=guest; default collaborator)
+//   accounts            Settings lists saved Claude and Codex accounts, with limit meters
+//   agentactivity       routine agent activity in chat, collapsible, plus a permission question
+//   agentchats          an agent-to-agent exchange among the human-facing messages
+//   agentcontrols       two @AP requests, one whose delivery is uncertain
+//   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
+//   apps=missing        Add agent: neither the Codex nor the Grok desktop app is installed
+//   arci                a reply addressing people with all four ARCI letters
+//   asked               task-7k2.6 was filed from a chat message: Accountable defaults to the host
+//   asks                a Concierge question needing an answer (DROdio's project with shared)
+//   attach              the next message has a file and a screenshot attached
+//   attach=fail-once    the first drawing's attach fails, to show the retry
+//   autonomy-unreadable Settings can't read the saved autonomy instructions
+//   calm                HIDES every blocked agent from status, so a blocked agent looks gone
+//                       and can't be routed to or listed in @-menus
+//   capacity-unavailable  no Mac's agent capacity could be read
+//   chats=empty|noplow|signedout|error  Add agent's Plow chat list
+//   checks=failing|pending  the Deploy tab's checks for the checked-out commit
+//   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
+//   claude-md           every local project already points CLAUDE.md at AGENTS.md
+//   code                a Concierge post with inline code and a code block
+//   credits=N           the person's credit balance (default 100)
+//   credits-unavailable the relay can't say the credit balance
+//   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   deploy=1            mounts the deploy-tab mock instead of the app
+//   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
+//   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
+//   epics               more epics to rank, short and long titles
+//   filed               a task filed from a chat message names that message
+//   firstsignin         the person is DROdio in a 'Yoke project' organization
+//   folder              a Claude login in its own folder, not yet asked about your projects
+//   grok                a Plow alias for Grok is configured
+//   hands               the Hands list has items
+//   hire=signedout|missing|error  Add agent's Claude and Codex tiles; default: the agent is hired
+//   hooli               Hooli's tasks and moments replace the sample tasks
+//   instructions=old    app, mock and reviewer can't take changed instructions
+//   invite              the Join form starts with an invite link
+//   joined              this Mac has already joined Sam's room
+//   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
+//   knightwatch=unreadable  Knightwatch's settings can't be read
+//   kwmode=MODE         a project's Knightwatch mode (default automatic)
+//   kwsetup             Knightwatch isn't installed yet
+//   library=demo        the Library starts with demo items
+//   lifecycle           history from a short-lived agent that is gone
+//   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
+//   limitpause          every agent but the Concierge is paused on a spend limit
+//   links=two|fail      a room's reusable links: two used ones, or the read fails
+//   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   media               a reply carries pictures
+//   members=N           the first room is open with N admitted people and one waiting; the Share
+//                       dialog also needs relay=up, and update=none keeps the update toast away
+//   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   mode=fresh          a first run: no projects until Host setup opens one
+//   mode=guest          this Mac is a guest in every project
+//   movefail            moving a limit-paused agent to another account fails
+//   needs=N             N more needs-you tasks, for a wide count in the app bar
+//   noauto              automatic updates are off
+//   nobatch             background reads redraw at the next frame (benchmarks)
+//   nocred              Plow has no agent credential on this Mac
+//   nokey               Memory has no saved global Sparkle key
+//   noname              the person never set a name
+//   noscreen            Screen Recording isn't granted until the person grants it
+//   nosignin            Yoke isn't signed in
+//   noteam              the person has no organization
+//   notpickedup         a message and an agent's request that nobody has picked up
+//   one-mac             agent capacity comes from this Mac alone
+//   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   othermemory         Memory files from two other accounts are on this Mac
+//   ownphoto            the signed-in person has a photo
+//   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
+//   pdf=fail            a dropped PDF isn't on this Mac
+//   people              the People page as a host sees it, with two guests in the first room
+//   photos              every other room member has a photo
+//   posted              the local Concierge posts unasked, as from its outbox
+//   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
+//                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
+//   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
+//   project=NAME        the name of the room a guest sees
+//   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
+//   prompts=N           the local thread starts with N answered prompts
+//   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   quota=full          sharing a project fails: 50 are shared already
+//   realthread          the local thread is read from dev/thread.local.jsonl
+//   relay=up            the relay answers, so Share and Invite people show
+//   release=VERSION     What's new shows the bundled release notes for VERSION
+//   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
+//                       local-key, login, refused, dns or swarm-down; otherwise no route to host
+//   remote-recovery     a remote permission recovery, with no network calls
+//   remotecooks         the remote project shows AP and four agents
+//   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   shared              a second local project, DROdio's
+//   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
+//   shipping=error|unknown  how the project ships can't be read, or isn't known
+//   signedin            starts signed in
+//   signin=fail|noemail Add agent's account sign-in fails, or asks for a name
+//   silent              STOPS every canned chat reply and progress note: no agent ever answers
+//   site=live|paused|several  the local project's preview site
+//   slow                kitchen_status takes 1.5 s and add_project 4 s
+//   solo                the first account is the only Claude account (with accounts)
+//   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   unreachable         remote hosts are unreachable
+//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   updated             the page reloaded after an update (the mock sets it)
+//   visual-work         the production media renderer fixture
+//   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
+//                       the person's or not checked
+//   waiting=NAME:N,...  N people waiting to join each project, beside anyone members admitted;
+//                       with members, waiting=viewer makes the waiting person a Viewer
+//   worker-cleanup-pending  Worker setup: a cleanup needs attention
+//   worker-code-fail    Worker setup: the Claude code exchange fails once
+//   worker-history-unreadable  Worker setup: its cleanup history can't be read
+//   worker-low-disk     Worker setup: the worker is low on disk
+//   worker-no-macs      Worker setup finds no other Macs
+//   worker-one-mac      Worker setup finds one other Mac
+//   worker-slow         Worker setup: sign-in answers take 3 s
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
