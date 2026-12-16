@@ -1634,14 +1634,22 @@ impl HostRoom {
         self.room.members.iter().find(|m| m.id == id)
     }
 
-    /// Take in the relay's member list: new members (not admitted) and names.
+    /// Take in the relay's member list: new members (not admitted), names, and who stopped waiting.
     pub fn refresh(&mut self, members: &dyn Members) -> Result<(), String> {
         self.merge(members.list()?);
         Ok(())
     }
 
-    /// Take in a member list read from the relay.
+    /// Take in a member list read from the relay. Someone waiting whom it no longer lists left
+    /// while the host was away longer than the frame saying so was kept.
     pub fn merge(&mut self, list: Vec<Member>) {
+        let gone: Vec<String> = (self.room.members.iter())
+            .filter(|m| !m.admitted && !list.iter().any(|l| l.id == m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        for id in gone {
+            self.left(&id);
+        }
         for m in list {
             self.joined(&m.id, &m.name, m.photo, m.role);
         }
@@ -4046,6 +4054,64 @@ pub(crate) mod tests {
             &sam(),
         );
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+    }
+
+    #[test]
+    fn a_waiting_guest_the_relay_no_longer_lists_is_no_longer_waiting() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let none = FakeMembers(vec![]);
+        let joined = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada"}"#;
+        h.on_frame(relay_frame(joined), &sous, &none);
+        h.on_frame(
+            send(&h, 2, "m8", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &none,
+        );
+        // Someone the relay doesn't list yet: what they sent waits for them.
+        h.on_frame(
+            send(&h, 3, "m3", "c2", serde_json::json!({"text": "early"})),
+            &sous,
+            &none,
+        );
+        h.room.asking.push(Held {
+            member: "m8".into(),
+            ..h.room.held[0].clone()
+        });
+        h.room.key_asks.insert(
+            "m8".into(),
+            KeyAsk {
+                pk: "pk".into(),
+                token: "t".into(),
+            },
+        );
+        assert_eq!((h.room.members.len(), h.room.held.len()), (2, 2));
+        // Ada left while the host was away, longer than the relay keeps the frame that said so.
+        h.merge(sam().list().unwrap());
+        let ids = |h: &HostRoom| {
+            h.room
+                .members
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&h), ["m1"]);
+        let held: Vec<_> = h.room.held.iter().map(|x| x.member.as_str()).collect();
+        assert_eq!(held, ["m3"]);
+        assert!(h.room.asking.is_empty() && h.room.key_asks.is_empty());
+        assert_eq!(
+            ids(&HostRoom::load(d.path(), "P").unwrap().unwrap()),
+            ["m1"]
+        );
+        // Someone admitted stays until the host removes them, listed or not.
+        h.merge(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(ids(&h), ["m1", "m2"]);
+        assert!(h.room.members[0].admitted);
     }
 
     #[test]
