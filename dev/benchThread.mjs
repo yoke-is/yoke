@@ -92,7 +92,7 @@ try {
   await page.locator(".thread .msg").first().waitFor({ state: "attached" });
   let list = ".thread";
   if (log) {
-    await page.locator(".agent-log-toggle").click();
+    await page.locator(".agent-log-button").first().click();
     await page.locator(".agent-chat-log details").first().waitFor({ state: "attached" });
     list = ".agent-chat-log";
   }

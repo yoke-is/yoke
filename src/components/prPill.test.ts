@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { prPill, prText } from "./prPill";
+import { prPill, prText, rereadPrPills } from "./prPill";
 import { markdown } from "./markdownView";
 const app = vi.hoisted(() => ({ call: vi.fn(async () => null), state: { role: "host" } }));
 vi.mock("../app", () => app);
@@ -128,6 +128,46 @@ it("refreshes an expired state instead of retaining it indefinitely", async () =
     const pill = prPill(r, "p", invoke as never);
     await vi.waitFor(() => expect(pill.dataset.state).toBe("open"));
     expect(invoke).toHaveBeenCalledTimes(2);
+  } finally { clock.mockRestore(); }
+});
+it("reads the pills a list keeps again after a minute, except merged ones, which can't change", async () => {
+  const states: Record<number, string> = { 41: "open", 42: "merged" };
+  const invoke = vi.fn(async (_: string, args?: Record<string, unknown>) => ({ repo: "team/app", url: `https://github.com/team/app/pull/${args!.number}`, state: states[args!.number as number] }));
+  const [open, merged] = [41, 42].map(number => prPill({ ...ref, repo: "team/app", number }, "p", invoke as never));
+  const list = document.createElement("div");
+  list.append(open, merged);
+  await vi.waitFor(() => expect([open.dataset.state, merged.dataset.state]).toEqual(["open", "merged"]));
+  const icon = open.querySelector("svg");
+  rereadPrPills(list);
+  await new Promise(r => setTimeout(r));
+  expect(invoke).toHaveBeenCalledTimes(2);
+  // Nothing new, so nothing under the pointer is replaced: that would lose a click.
+  expect(open.querySelector("svg")).toBe(icon);
+  states[41] = "closed";
+  const realNow = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_001);
+  try {
+    const mark = open.querySelector("svg")!.innerHTML;
+    // Nobody can see a hidden window, so it reads nothing.
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    rereadPrPills(list);
+    await new Promise(r => setTimeout(r));
+    expect(invoke).toHaveBeenCalledTimes(2);
+    hidden.mockRestore();
+    rereadPrPills(list);
+    await vi.waitFor(() => expect(open.dataset.state).toBe("closed"));
+    expect(open.querySelector("svg")!.innerHTML).not.toBe(mark);
+    // A new pill for the merged one is drawn from the first read too.
+    const again = prPill({ ...ref, repo: "team/app", number: 42 }, "p", invoke as never);
+    await vi.waitFor(() => expect(again.dataset.state).toBe("merged"));
+    expect(invoke.mock.calls.map(([, args]) => args!.number)).toEqual([41, 42, 41]);
+    // One that can't be read any more says so, instead of keeping the state it had.
+    invoke.mockRejectedValue(new Error("offline"));
+    clock.mockImplementation(() => realNow() + 120_002);
+    rereadPrPills(list);
+    await vi.waitFor(() => expect(open.textContent).toContain("state unavailable"));
+    expect(open.dataset.state).toBeUndefined();
+    expect(open.querySelector("svg")!.innerHTML).toBe(mark);
   } finally { clock.mockRestore(); }
 });
 it("opens resolved shorthand even when GitHub cannot report a state", async () => {

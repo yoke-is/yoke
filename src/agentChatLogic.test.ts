@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, agentChatMac, agentChatMacs, agentChatRuns, agentRunLabel, interleaveByTime, placeRuns, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -13,41 +13,31 @@ const here = new Set(["AD", "Cook A", "Cook B"]);
 
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
 
-describe("agent chat summary rows", () => {
-  const line = (id: string, at: number): AgentChat => ({ ...agent, id, at });
-  it("sums each run of hidden agent lines, ended by a human-facing event or a line kept in the chat", () => {
-    const events: ChatEvent[] = [line("x1", 1), line("x2", 2), sent, line("x3", 5), line("ask", 6), line("x4", 7), line("x5", 8)];
-    expect(agentChatRuns(events, new Set(["a", "ask"]))).toEqual([
-      { id: "x1", at: 1, count: 2 },
-      { id: "x3", at: 5, count: 1 },
-      { id: "x4", at: 7, count: 2 },
-    ]);
+describe("log rows", () => {
+  const known = new Set(["yoke-7k2.4", "yoke-ab1"]);
+  const row = (text: string, activity?: AgentChat["activity"]) => logRow({ ...agent, text, activity }, known);
+
+  it("takes a ticket's task out of the text it opens with, by its id or its shown name", () => {
+    expect(row("yoke-7k2.4: Detect **when** speech starts", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect when speech starts" });
+    expect(row("task-7k2.4 · Detect speech", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect speech" });
   });
-  it("counts only lines within the span of the turns drawn, and no roster changes", () => {
-    const events: ChatEvent[] = [line("old", 1), sent, line("x1", 5), { ...line("hire", 6), activity: "hired" }, line("x2", 7), line("late", 20)];
-    expect(agentChatRuns(events, new Set(), 4, 10)).toEqual([{ id: "x1", at: 5, count: 2 }]);
-    expect(agentChatRuns([{ ...line("hire", 6), activity: "hired" }], new Set())).toEqual([]);
+  it("finds the one task a ticket names later, and guesses at none when it names several or no known one", () => {
+    expect(row(`Review the change. ${"Read it all. ".repeat(30)}Bead yoke-ab1.`, "ticket").task).toBe("yoke-ab1");
+    expect(row("After yoke-ab1, build yoke-7k2.4", "ticket").task).toBeNull();
+    expect(row("yoke-zzz: not on this board", "ticket")).toEqual({ task: null, text: "yoke-zzz: not on this board" });
   });
-  it("has no row without agent lines, or when every one is shown", () => {
-    expect(agentChatRuns([sent, reply], new Set())).toEqual([]);
-    expect(agentChatRuns([line("x", 1)], new Set(["x"]))).toEqual([]);
+  it("leaves a message or a report as it is, since only a ticket is about one task", () => {
+    expect(row("yoke-ab1 is done")).toEqual({ task: null, text: "yoke-ab1 is done" });
+    expect(row("yoke-ab1 is done", "report").task).toBeNull();
   });
-  it("puts a summary at a turn boundary, never between a message and its reply, and merges rows that meet", () => {
-    const rows = [
-      { at: 1, start: true, id: "q1" },
-      { at: 5, start: false, id: "q1#0" },
-      { at: 3, start: true, id: "q2" },
-      { at: 9, start: true, id: "post" },
-    ];
-    const placed = placeRuns(rows, [{ id: "r1", at: 2, count: 1 }, { id: "r2", at: 4, count: 2 }, { id: "r3", at: 10, count: 1 }]);
-    expect(placed.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q1", "q1#0", "r1x1", "q2", "r2x2", "post", "r3x1"]);
-    // Two stretches split only by a reply drawn elsewhere read as one row.
-    const merged = placeRuns([{ at: 1, start: true, id: "q" }, { at: 3, start: false, id: "q#0" }], [{ id: "a", at: 2, count: 1 }, { id: "b", at: 4, count: 1 }]);
-    expect(merged.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q", "q#0", "ax2"]);
+  it("shortens a pull request's address to its name, whatever part of the page it points at", () => {
+    expect(row("Look at https://github.com/team/app/pull/12#issuecomment-99, then (https://github.com/team/site/pull/3/files).").text).toBe("Look at team/app#12, then (team/site#3).");
+    expect(row("See https://github.com/team/app/issues/12").text).toBe("See https://github.com/team/app/issues/12");
   });
-  it("counts in words a person reads", () => {
-    expect(agentRunLabel(1)).toBe("Agents exchanged 1 message");
-    expect(agentRunLabel(3)).toBe("Agents exchanged 3 messages");
+  it("cuts a long text between words, so no number is cut into another", () => {
+    expect(row(`${"x".repeat(152)} PR #1012 is next`).text).toBe(`${"x".repeat(152)} PR…`);
+    expect(row(`${"x".repeat(150)} PR #1012 is next`).text).toBe(`${"x".repeat(150)} PR #1012…`);
+    expect(row("y".repeat(400)).text).toBe(`${"y".repeat(160)}…`);
   });
 });
 
