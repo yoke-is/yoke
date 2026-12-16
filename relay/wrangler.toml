@@ -4,8 +4,6 @@
 # The top level is the staging Worker on its own hostname, so a bare `wrangler deploy`
 # never touches yoke.is itself. Production is `--env production` (routes on yoke.is).
 name = "yoke-relay-staging"
-vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay-staging", DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is" }
-# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
@@ -22,6 +20,8 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
 # `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
+# SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
 # SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
@@ -30,6 +30,15 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # partner account's payer and owner have been decided.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
+
+[vars]
+DEPLOY_ACCESS_SERVICE = "yoke-relay-staging"
+DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is"
+# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
+# Bound staging provider use while testing the proposed price.
+SPEECH_ENABLED = "true"
+SPEECH_MONTHLY_CHARS = "100000"
+SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
@@ -78,6 +87,11 @@ name = "ROOMS_RL"
 namespace_id = "1002"
 simple = { limit = 10, period = 60 }
 
+[[ratelimits]]
+name = "SPEECH_RL"
+namespace_id = "1004"
+simple = { limit = 30, period = 60 }
+
 [env.production]
 name = "yoke-relay"
 vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
@@ -92,6 +106,7 @@ routes = [
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/speech", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/speech/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/account", zone_name = "yoke.is" },
   # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
@@ -111,4 +126,7 @@ durable_objects.bindings = [
   { name = "MAILBOX", class_name = "Mailbox" },
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
 ]
-ratelimits = [{ name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } }]
+ratelimits = [
+  { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },
+  { name = "SPEECH_RL", namespace_id = "1005", simple = { limit = 30, period = 60 } },
+]
