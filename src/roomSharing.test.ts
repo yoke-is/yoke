@@ -12,7 +12,7 @@ vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
   signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
 }));
-const { roomFacts, prepareInvite, watchRooms, shareClosed, COPIED_MS } = await import("./room");
+const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
@@ -713,13 +713,10 @@ it("shows each person as the room has them now, and forgets the history when the
   const p = project("sharing-history-live");
   mount(p);
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyWaiting for Admit"));
-  // Admitted: the room's view changes, and the history follows it without another read.
+  // Admitted: the row names them as the room has them now, from the room's members.
   room = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: true }] as never[] };
-  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
-  const before = reads();
   find("Admit Cy")!.click();
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyIn the project"));
-  expect(reads()).toBe(before);
   // Sharing stopped, then shared again: the new room's history is still being read, and
   // nothing of the old room's shows meanwhile.
   const old = [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }];
@@ -775,31 +772,27 @@ it("reads the history again when someone joins, and hides it while a read is fai
   });
   const p = project("sharing-history-joined");
   mount(p);
-  // Opened as the app opens Share, so room changes read its invites again.
   await prepareInvite(p);
   await vi.waitFor(() => expect(document.querySelector(".share-invite-state")?.textContent).toBe("Open · expires Dec 21"));
   // Dee opens the invite: the room tells the window, which reads the room, and so the history.
   watchRooms();
   const changed = events.listen.mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
-  // A guest's message changes the room but not its invites: no read.
-  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
-  let before = reads();
-  room = { ...openRoom, members: [] as never[], held: [{ member: "user_x", id: "c1", text: "hi" }] as never[] };
-  await changed({ payload: p.id });
-  expect(reads()).toBe(before);
   used = true;
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[], invites: 1 } as typeof room;
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[] };
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("UsedMade by you · Dec 14DeeWaiting for Admit"));
-  // Closed, Share stops reading on every room change; opened again, it reads at once.
-  shareClosed();
-  before = reads();
-  room = { ...room, invites: 2 } as typeof room;
+  // With Share closed nothing draws it, so a room change reads nothing; opened again, it reads.
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  app.render.mockImplementation(() => {});
   await changed({ payload: p.id });
+  await new Promise((r) => setTimeout(r));
   expect(reads()).toBe(before);
-  await prepareInvite(p);
+  app.render.mockImplementation(() => document.body.replaceChildren(roomFacts(p)));
+  app.render();
+  await vi.waitFor(() => expect(reads()).toBe(before + 1));
   failing = true;
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[], invites: 3 } as typeof room;
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[] };
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
   expect(document.querySelector(".share-invite")).toBeNull();
@@ -827,17 +820,17 @@ it("reads the history again when someone joins, and hides it while a read is fai
       ];
     return [];
   });
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[], invites: 4 } as typeof room;
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("EveWaiting for Admit"));
 });
 
 it("a room made from Share reads its invites again when someone joins it", async () => {
-  let room: (typeof openRoom & { invites?: number }) | null = null;
+  let room: typeof openRoom | null = null;
   let joined = false;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return room;
-    if (cmd === "room_create") return (room = { ...openRoom, invites: 0 });
+    if (cmd === "room_create") return (room = { ...openRoom });
     if (cmd === "room_history") return joined ? [{ id: "l", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_fay"] }] : [];
     return null;
   });
@@ -848,7 +841,30 @@ it("a room made from Share reads its invites again when someone joins it", async
   watchRooms();
   const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
   joined = true;
-  room = { ...openRoom, members: [{ id: "user_fay", name: "Fay", admitted: true }] as never[], invites: 1 };
+  room = { ...openRoom, members: [{ id: "user_fay", name: "Fay", admitted: true }] as never[] };
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
+});
+
+it("a guest removed from the room leaves the card's count and the history at once", async () => {
+  let removed = false;
+  const row = { id: "l-viewer", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null };
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return { ...openRoom, members: removed ? [] : [{ id: "user_dee", name: "Dee", admitted: true }] };
+    if (cmd === "room_links") return [link("viewer", removed ? 0 : 1)];
+    if (cmd === "room_history") return [{ ...row, people: removed ? [] : ["user_dee"] }];
+    return null;
+  });
+  const p = project("sharing-history-removed");
+  mount(p);
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-joined")?.textContent).toBe("1 joined"));
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  // Dee is removed (here, or while the host was away): the room tells the window, and Share
+  // reads the invites again with the room.
+  removed = true;
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-joined")?.textContent).toBe("No one yet"));
+  expect(document.querySelector(".share-invite")?.textContent).not.toContain("Dee");
 });
