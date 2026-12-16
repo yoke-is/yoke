@@ -11,6 +11,7 @@ import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
@@ -82,6 +83,7 @@ let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
+let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -201,6 +203,8 @@ export function settingsView(call: Call): HTMLElement {
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call);
+  const macs = macsSection(call);
+  stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, () => state.projects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
@@ -561,6 +565,7 @@ export function settingsView(call: Call): HTMLElement {
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. It never cuts off an agent that's working: it waits until the agent is idle with nothing queued. A new agent may take its place under a new name, without the old one's conversation. Agents already paused on a limit move at any setting."),
       ),
+      macs.element,
       h(
         "section",
         {},
@@ -596,6 +601,8 @@ export function settingsView(call: Call): HTMLElement {
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
+  stopMacs?.();
+  stopMacs = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();
