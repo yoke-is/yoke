@@ -1,0 +1,204 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index";
+import { scriptName } from "../src/deploy";
+import { GRANT_MS, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
+import { SignJWT, importPKCS8 } from "jose";
+
+let sequence = 0;
+let name: string;
+let owner: string;
+const meter = () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
+beforeEach(async () => {
+  vi.useRealTimers();
+  owner = `user_access${sequence++}`;
+  name = await scriptName(owner, "site");
+  await runInDurableObject(meter(), async (_, state) => {
+    await state.storage.put("meter", { user: owner, project: "site", name, period: 1, paid_until: Date.now() + GRANT_MS * 2, state: "live" });
+    await state.storage.put("guarded", true);
+  });
+});
+
+describe("preview access", () => {
+  it("exchanges a one-use five-minute link for a bounded browser session", async () => {
+    const bootstrap = await meter().issueGrant(owner);
+    expect(await meter().checkAccess(bootstrap!)).toBe(false);
+    const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
+    const response = await exchange(bootstrap!);
+    expect(response.status).toBe(200);
+    const answer = await response.json<{ session: string; expires_in: number }>();
+    expect(answer.session).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}$/);
+    expect(answer.session).not.toBe(bootstrap);
+    expect(answer.expires_in).toBe(8 * 60 * 60);
+    expect(await meter().checkAccess(bootstrap!)).toBe(false);
+    expect((await exchange(bootstrap!)).status).toBe(403);
+    expect((await exchange(answer.session)).status).toBe(403);
+    expect(await meter().checkAccess(answer.session)).toBe(true);
+    await meter().setAccess(owner, "public"); await meter().setAccess(owner, "permissioned");
+    expect(await meter().checkAccess(answer.session)).toBe(false);
+  });
+  it("keeps an active browser session when repeated opens abandon their bootstrap links", async () => {
+    const session = await meter().exchangeGrant((await meter().issueGrant(owner))!);
+    for (let n = 0; n < 12; n++) await meter().issueGrant(owner);
+    expect(await meter().checkAccess(session!)).toBe(true);
+    await runInDurableObject(meter(), async (_, state) => {
+      const rows = await state.storage.get<{ kind: string }[]>("access_grants");
+      expect(rows!.filter(g => g.kind === "bootstrap")).toHaveLength(5);
+      expect(rows!.filter(g => g.kind === "session")).toHaveLength(1);
+    });
+  });
+  it("rejects forged exchanges even on public previews and expires browser sessions on the server", async () => {
+    await meter().setAccess(owner, "public");
+    const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
+    expect((await exchange("a".repeat(64) + "." + "b".repeat(64))).status).toBe(403);
+    await meter().setAccess(owner, "permissioned");
+    const session = await meter().exchangeGrant((await meter().issueGrant(owner))!);
+    await runInDurableObject(meter(), async (_, state) => {
+      const grants = await state.storage.get<{ expires: number; kind: string }[]>("access_grants");
+      expect(grants).toHaveLength(1); expect(grants![0].kind).toBe("session");
+      expect(grants![0].expires - Date.now()).toBeGreaterThan(PREVIEW_SESSION_MS - 5000);
+      await state.storage.put("access_grants", grants!.map(g => ({ ...g, expires: Date.now() - 1 })));
+    });
+    expect(await meter().checkAccess(session!)).toBe(false);
+  });
+  it("keeps only same-origin relative return paths", () => {
+    expect(previewReturn("/settings/profile?tab=security#section")).toBe("/settings/profile?tab=security#section");
+    for (const value of [null, "https://evil.example", "//evil.example/path", "/\\evil.example", "/.//evil.example", "/a/..//evil.example", "/__yoke/access?grant=x"]) expect(previewReturn(value)).toBe("/");
+  });
+  it("uses the same nonce in the login CSP and scripts and allows only the existing sign-in sources", async () => {
+    const issuer = new URL(env.CLERK_ISSUER).hostname;
+    const configured = { ...env, CLERK_PUBLISHABLE_KEY: "pk_test_" + btoa(issuer + "$").replace(/=+$/, "") } as Env;
+    const page = previewLogin(configured, name, true);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    const nonces = [...html.matchAll(/nonce="([^"]+)"/g)].map(m => m[1]);
+    expect(nonces).toHaveLength(2);
+    expect(new Set(nonces).size).toBe(1);
+    const policy = page.headers.get("content-security-policy")!;
+    expect(policy).toContain(`'nonce-${nonces[0]}'`);
+    expect(policy).toContain("connect-src 'self' " + env.CLERK_ISSUER);
+    expect(policy).toContain("worker-src 'self' blob:");
+    expect(previewLogin({ ...configured, CLERK_PUBLISHABLE_KEY: undefined }, name, true).status).toBe(503);
+    const signIn = previewLogin(configured, name, false);
+    const signInBody = await signIn.text();
+    const captureNonce = /'nonce-([^']+)'/.exec(signIn.headers.get("content-security-policy")!)![1];
+    expect(signInBody).toContain(`<script nonce="${captureNonce}">try{const value=new URLSearchParams(location.hash`);
+    expect(signInBody.indexOf("history.replaceState")).toBeLessThan(signInBody.indexOf(`${env.CLERK_ISSUER}/npm/@clerk/`));
+  });
+  it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
+    const fresh = await scriptName(owner, "fresh");
+    const freshMeter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(fresh));
+    const account = env.CREDITS.get(env.CREDITS.idFromName(owner));
+    const before = (await account.account()).balance_units;
+    expect(await freshMeter.beforeDeploy(owner, "fresh", fresh, Date.now(), "f".repeat(32))).toEqual({ ok: false, error: "not_project_owner" });
+    expect((await account.account()).balance_units).toBe(before);
+    const room = "b".repeat(31) + String(sequence % 10);
+    await env.ROOMS.get(env.ROOMS.idFromName(room)).init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
+    expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    await meter().beforeDeploy(owner, "site", name);
+    await runInDurableObject(meter(), async (_, state) => { expect(await state.storage.get("access_room")).toBe(room); });
+    await meter().commitRoom();
+    await runInDurableObject(meter(), async (_, state) => { expect(await state.storage.get("access_room")).toBeUndefined(); });
+  });
+
+  it("does not let repeated opens fill the global grant cap or lock out the owner", async () => {
+    for (let n = 0; n < 12; n++) expect(await meter().issueGrant(owner)).not.toBeNull();
+    await runInDurableObject(meter(), async (_, state) => {
+      const grants = await state.storage.get<unknown[]>("access_grants");
+      expect(grants).toHaveLength(5);
+    });
+    expect(await meter().issueGrant(owner)).not.toBeNull();
+  });
+
+  it("does not expose the internal access-check route on a public hostname", async () => {
+    const external = await worker.fetch(new Request(`https://relay.test/api/preview-access/${name}`), env as Env);
+    expect(external.status).toBe(404);
+    const internal = await worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}`), env as Env);
+    expect(internal.status).toBe(403);
+  });
+  it("accepts a browser session only for preview grants, with the relay authorized party pinned", async () => {
+    const key = await importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
+    const session = (azp: string) => new SignJWT({ azp, sid: "sess_preview" }).setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(owner).setIssuer(env.CLERK_ISSUER).setExpirationTime("1m").sign(key);
+    const ask = (token: string, path = `/api/preview-grants/${name}`) => worker.fetch(new Request("https://relay.test" + path, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env as Env);
+    expect((await ask(await session("https://evil.example"))).status).toBe(401);
+    const valid = await session("https://relay-staging.yoke.is");
+    expect((await ask(valid)).status).toBe(200);
+    expect((await ask(valid, "/api/deploys/site/grant")).status).toBe(401);
+  });
+  it("defaults to permissioned and never accepts an arbitrary token or unsigned identity", async () => {
+    expect(await meter().access()).toBe("permissioned");
+    expect(await meter().checkAccess("")).toBe(false);
+    expect(await meter().checkAccess("a".repeat(64))).toBe(false);
+    expect(await meter().issueGrant("user_stranger")).toBeNull();
+    const r = await worker.fetch(new Request(`https://relay.test/api/preview-grants/${name}`, { method: "POST", headers: { authorization: "Bearer user_owner" } }), env as Env);
+    expect(r.status).toBe(401);
+  });
+
+  it("scopes an owner's short-lived grant to one preview and expires it", async () => {
+    const grant = await meter().issueGrant(owner);
+    expect(grant).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}$/);
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    const tampered = grant!.slice(0, -1) + (grant!.endsWith("0") ? "1" : "0");
+    expect(await meter().checkAccess(tampered)).toBe(false);
+    expect(await meter().exchangeGrant(tampered)).toBeNull();
+    const another = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(owner, "another")));
+    expect(await another.checkAccess(grant!)).toBe(false);
+    expect(await another.exchangeGrant(grant!)).toBeNull();
+    await runInDurableObject(meter(), async (_, state) => {
+      const rows = await state.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants");
+      expect(JSON.stringify(rows)).not.toContain(grant);
+      await state.storage.put("access_grants", rows!.map(g => ({ ...g, expires: Date.now() - 1 })));
+    });
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    expect(await meter().exchangeGrant(grant!)).toBeNull();
+  });
+
+  it("only lets the owner switch access, invalidates old grants, and fails closed after takedown", async () => {
+    const grant = await meter().issueGrant(owner);
+    expect(await meter().setAccess("user_stranger", "public")).toBe(false);
+    expect(await meter().checkAccess("")).toBe(false);
+    expect(await meter().setAccess(owner, "public")).toBe(true);
+    expect(await meter().checkAccess("")).toBe(true);
+    expect(await meter().setAccess(owner, "permissioned")).toBe(true);
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    await meter().setAccess(owner, "public");
+    await meter().takenDown();
+    expect(await meter().checkAccess("")).toBe(false);
+  });
+
+  it("never binds another owner's room and a block revokes both public and granted access", async () => {
+    expect(await meter().setAccess(owner, "permissioned", "f".repeat(32))).toBe(false);
+    const grant = await meter().issueGrant(owner);
+    const session = await meter().exchangeGrant(grant!);
+    await env.CREDITS.get(env.CREDITS.idFromName(owner)).setDeployBlocked(true);
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    expect(await meter().checkAccess(session!)).toBe(false);
+    expect(await meter().issueGrant(owner)).toBeNull();
+    await meter().setAccess(owner, "public");
+    expect(await meter().checkAccess("")).toBe(false);
+  });
+
+  it("checks admitted project membership again after a guest is removed", async () => {
+    const room = "a".repeat(31) + String(sequence % 10);
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "owner@example.test" }, "project", room, true);
+    await runInDurableObject(stub, async (_, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 0, ?, 'viewer')", "user_guest", Date.now());
+      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES (?, 'project:member', 'Guest', '', ?)", "user_guest", Date.now());
+    });
+    expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    expect(await meter().issueGrant("user_guest")).toBeNull();
+    await runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", "user_guest"); });
+    const grant = await meter().issueGrant("user_guest");
+    expect(grant).not.toBeNull();
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    const session = await meter().exchangeGrant(grant!);
+    expect(await meter().checkAccess(session!)).toBe(true);
+    const pending = await meter().issueGrant("user_guest");
+    await runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("DELETE FROM members WHERE id = ?", "user_guest"); });
+    expect(await meter().checkAccess(grant!)).toBe(false);
+    expect(await meter().checkAccess(session!)).toBe(false);
+    expect(await meter().exchangeGrant(pending!)).toBeNull();
+    expect(await meter().issueGrant("user_guest")).toBeNull();
+  });
+});

@@ -768,11 +768,29 @@ pub fn for_agents(s: &Snapshot) -> String {
     serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
 }
 
+/// How old `~/.yoke/presence.json` may be before agents stop trusting it: Yoke rewrites it every
+/// `AGENT_REFRESH`, so an older one means Yoke quit, the Mac slept, everything is stopped or the
+/// writes are failing, and agents take it as Here.
+pub const AGENT_STALE_SECS: u64 = 120;
+
+/// What an agent runs to learn Here or Away: it prints `away` only for a presence file that says
+/// so and was written within `AGENT_STALE_SECS`, and `here` for anything else (missing, unknown
+/// or stale), so a stale Away never makes an agent count on an iMessage copy. The age is the
+/// file's own modification time on the agent's Mac, which the write there sets, so the two Macs'
+/// clocks never have to agree; and it needs only `sh`, `stat` (GNU's or BSD's) and `grep`.
+pub fn agent_read() -> String {
+    format!(
+        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ] && grep -q '"mode":"away"' "$f" && echo away || echo here"#
+    )
+}
+
 /// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
 /// one asleep Mac doesn't cost an SSH timeout every tick.
 pub const AGENT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
-/// How often an unchanged presence file is written again, in case something removed or changed it.
-pub const AGENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
+/// How often an unchanged presence file is written again: its modification time is the heartbeat
+/// agents check against `AGENT_STALE_SECS`, so a live Yoke never looks stale, even with one
+/// failed write and its `AGENT_RETRY` inside the window.
+pub const AGENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Keeps each agent Mac's presence file in step with Here/Away, writing only what changed.
 #[derive(Default)]
@@ -936,6 +954,112 @@ mod tests {
             .filter(|(_, r)| r.is_err())
             .map(|(h, _)| h)
             .collect()
+    }
+
+    #[test]
+    fn a_live_yoke_never_looks_stale_even_after_one_failed_write() {
+        // With one Mac that can't be reached: due a tick late, the write fails after its whole
+        // timeout, the retry waits out its back-off, is taken a tick late too and takes its whole
+        // timeout to land. Several Macs failing at once can take longer: the safe direction,
+        // since a late file reads as Here.
+        let t = crate::bridge::PRESENCE_TIMEOUT;
+        let worst = TICK_EVERY + AGENT_REFRESH + t + AGENT_RETRY + TICK_EVERY + t;
+        assert!(
+            worst < std::time::Duration::from_secs(AGENT_STALE_SECS),
+            "{worst:?}"
+        );
+        assert!(agent_read().contains(&format!("-le {AGENT_STALE_SECS} ")));
+    }
+
+    /// What `agent_read` prints with `file` (or none) as `~/.yoke/presence.json`, written
+    /// `age` seconds ago.
+    fn agent_reads(file: Option<&str>, age: i64) -> String {
+        agent_reads_with(file, age, "/usr/bin:/bin")
+    }
+
+    fn agent_reads_with(file: Option<&str>, age: i64, path: &str) -> String {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(text) = file {
+            let path = home.path().join(".yoke/presence.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let now = std::time::SystemTime::now();
+            let at = if age >= 0 {
+                now - std::time::Duration::from_secs(age as u64)
+            } else {
+                now + std::time::Duration::from_secs((-age) as u64)
+            };
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(agent_read())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn an_agent_reads_away_only_from_a_fresh_file_and_here_from_anything_else() {
+        let away = Some(r#"{"automatic":false,"mode":"away"}"#);
+        assert_eq!(agent_reads(away, 0), "away");
+        assert_eq!(agent_reads(away, 60), "away");
+        // Stale: Yoke quit, the Mac slept, everything is stopped or the writes failed.
+        assert_eq!(agent_reads(away, AGENT_STALE_SECS as i64 + 30), "here");
+        // Written "in the future" by more than a moment: not trusted either.
+        assert_eq!(agent_reads(away, -600), "here");
+        // Missing, or anything but a fresh Away.
+        assert_eq!(agent_reads(None, 0), "here");
+        assert_eq!(
+            agent_reads(Some(r#"{"automatic":false,"mode":"gone"}"#), 0),
+            "here"
+        );
+        assert_eq!(agent_reads(Some("not json"), 0), "here");
+        assert_eq!(agent_reads(Some(""), 0), "here");
+        assert_eq!(
+            agent_reads(Some(r#"{"automatic":true,"mode":"here"}"#), 0),
+            "here"
+        );
+        // Exactly what Yoke writes reads as Away.
+        let mut snap = snapshot(&Saved::new(0), false);
+        snap.mode = Mode::Away;
+        assert_eq!(agent_reads(Some(&for_agents(&snap)), 0), "away");
+    }
+
+    #[test]
+    fn the_reader_works_with_gnus_stat_first_on_path_and_says_here_for_an_odd_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let away = Some(r#"{"automatic":false,"mode":"away"}"#);
+        let fake = |body: &str| {
+            let bin = tempfile::tempdir().unwrap();
+            let stat = bin.path().join("stat");
+            std::fs::write(&stat, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        // GNU: `-c %Y FILE` prints the time; `-f` reports on the file system and fails.
+        let gnu = fake(
+            r#"if [ "$1" = -c ]; then exec /usr/bin/stat -f %m "$3"; fi
+echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
+        );
+        let path = format!("{}:/usr/bin:/bin", gnu.path().display());
+        assert_eq!(agent_reads_with(away, 0, &path), "away");
+        assert_eq!(
+            agent_reads_with(away, AGENT_STALE_SECS as i64 + 30, &path),
+            "here"
+        );
+        // A stat that answers with something other than a number: here, never an error.
+        let odd = fake("echo soon");
+        let path = format!("{}:/usr/bin:/bin", odd.path().display());
+        assert_eq!(agent_reads_with(away, 0, &path), "here");
     }
 
     #[test]
