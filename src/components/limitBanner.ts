@@ -1,27 +1,42 @@
 // The plan-limit banner across the top of every screen, from the same readings as
 // Settings → Accounts. It polls once a minute on a host, and not while everything is stopped.
-import { call, refreshProject, render, state } from "../app";
+import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
 import type { AccountView } from "../accounts";
-import { button, h } from "../dom";
-import { announcement, type HeldCook, type LastMove, limitBanner, type LimitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
+import { button, focusKeyed, h } from "../dom";
+import { announcement, type HeldCook, type LastMove, limitBanner, type LimitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type UsageLimitBanner } from "../limitBannerLogic";
+import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
 let accounts: AccountView[] = [];
 let lastMove: LastMove | null = null;
 let held: HeldCook[] = [];
+let switchAt: number | null = null;
+let switchRevision = 0;
+let expanded = false;
+
+/** Use a saved Settings change immediately, even if an older poll is still running. */
+export function setLimitSwitchAt(percent: number): void {
+  switchRevision++;
+  switchAt = percent;
+  render(SOON);
+}
 
 /** Read the accounts now; a failed read keeps the last good list. */
 export async function refreshLimits(): Promise<void> {
+  const revision = switchRevision;
   try {
     accounts = await call<AccountView[]>("accounts_list");
   } catch {
     return;
   }
   // A failed read of the move log keeps the last one: the accounts still drew.
-  const log = await call<{ last: LastMove | null; held: HeldCook[] }>("agent_last_move").catch(() => null);
-  if (log) ({ last: lastMove, held } = log);
+  const log = await call<{ last: LastMove | null; held: HeldCook[]; switch_at: number }>("agent_last_move").catch(() => null);
+  if (log) {
+    ({ last: lastMove, held } = log);
+    if (revision === switchRevision && typeof log.switch_at === "number") switchAt = log.switch_at;
+  }
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
   const nowSec = Math.floor(Date.now() / 1000);
   if (!pauseBanner(accounts, pausedCooks(), nowSec, held) && !movedLine(lastMove, nowSec)) problem = null;
@@ -36,21 +51,55 @@ export function watchLimits(): void {
 }
 
 export function limitBar(now = Date.now()): HTMLElement | null {
-  if (state.role !== "host") return null;
+  if (state.role !== "host") {
+    expanded = false;
+    if (live.textContent) live.textContent = "";
+    return null;
+  }
   const nowSec = Math.floor(now / 1000);
-  const b = pauseBanner(accounts, pausedCooks(), nowSec, held) ?? limitBanner(accounts, nowSec);
+  const paused = pauseBanner(accounts, pausedCooks(), nowSec, held);
+  const usage = paused ? null : limitBanner(accounts, nowSec, switchAt, Boolean(stop.state?.stopped));
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
   const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
-  announce(b, moved);
-  if (!b) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
+  announce(paused ?? usage, moved);
+  if (usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
+  expanded = false;
+  if (!paused) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
   return h(
     "div",
-    { class: `limit-bar limit-${b.level}` },
-    h("div", { class: "limit-main" }, h("span", {}, b.text), b.moveTo ? moveButton() : null),
+    { class: `limit-bar limit-${paused.level}` },
+    h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null),
     back,
     why,
   );
+}
+
+function usageDetails(b: UsageLimitBanner): HTMLElement[] {
+  const tone = `limit-${b.level}`;
+  const chip = focusKeyed(button(b.count, () => {
+    expanded = !expanded;
+    render();
+  }, `limit-chip ${tone}`), "limit-chip");
+  chip.setAttribute("aria-expanded", String(expanded));
+  chip.setAttribute("aria-controls", "limit-details");
+  const settings = focusKeyed(button("Open Settings", () => {
+    setMode({ kind: "settings" });
+    focusSettingsSection("Accounts");
+  }, "btn limit-settings"), "limit-settings", "limit-chip");
+  const reading = [b.reset, b.room].filter(Boolean).join(" · ");
+  const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
+    h("div", { class: "limit-copy" },
+      h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
+      h("div", { class: "limit-plan" },
+        h("span", {}, h("strong", {}, "What Yoke will do"), ` · ${b.plan}`),
+        h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action}`),
+      ),
+    ),
+    settings,
+  );
+  details.hidden = !expanded;
+  return [chip, details];
 }
 
 let moving = false;

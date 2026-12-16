@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
 import limitPauseCases from "./limitPauseCases.json";
-import { limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
+import { announcement, limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -41,52 +41,66 @@ describe("limitBanner", () => {
     const spend = (used_percent: number | null) => ({ spend: { used_percent, as_of: NOW } });
     const b = limitBanner([acct("a", "Main", [["5h", 10]], spend(91)), acct("w", "Work", [["5h", 5]])], NOW)!;
     expect(b.level).toBe("warn");
-    expect(b.text).toBe("Claude account “Main” is at 91% of its monthly spend limit. Agents on it pause at 100% and stay paused until someone resumes them. “Work” is also signed in and has room.");
+    expect(b.text).toBe("Claude account “Main” is at 91% of its monthly spend limit.");
+    expect(b.reset).toBeUndefined();
     expect(limitBanner([acct("a", "Main", null, spend(96))], NOW)?.level).toBe("danger");
     expect(limitBanner([acct("a", "Main", [["5h", 10]], spend(null))], NOW)).toBeNull();
     expect(limitBanner([acct("a", "Main", [["5h", 85]], spend(50))], NOW)!.text).toContain("of its 5-hour limit");
     // A full cap leaves no room to move agents to.
     const full = limitBanner([acct("a", "Main", [["5h", 96]]), acct("w", "Work", [["5h", 5]], spend(99))], NOW)!;
-    expect(full.text).not.toContain("“Work” is also signed in and has room");
+    expect(full.action).toBe("Add another Claude account.");
   });
 
-  it("says Yoke will stop soon when there is no other account to use", () => {
-    const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]])], NOW);
-    expect(b).toEqual({
+  it("counts accounts near their limits and asks for another Claude account when none can take the work", () => {
+    const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]]), acct("b", "Work", [["7d", 86]])], NOW);
+    expect(b).toMatchObject({
       level: "danger",
-      text: "Claude account “Main” is at 96% of its weekly limit. Agents on it pause at 100% and stay paused until someone resumes them. The limit resets in 2h. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
+      count: "2 of 2 accounts near limit",
+      text: "Claude account “Main” is at 96% of its weekly limit.",
+      reset: "Resets in 2h",
+      room: "No other Claude account has room",
+      plan: "Keep agents on their current accounts.",
+      action: "Add another Claude account.",
     });
   });
 
-  it("at 80% says agents keep working, without warning of a stop", () => {
-    const b = limitBanner([acct("a", "Main", [["5h", 81]])], NOW)!;
-    expect(b.text).toContain("Agents keep working; at 100% they pause until someone resumes them. The limit resets in 2h.");
-    expect(b.text).not.toContain("stop working");
-    expect(b.text).not.toContain("until it resets");
-    expect(b.text).toContain("There's no other Claude account signed in: add one in Settings → Accounts.");
-  });
-
-  it("at 80% doesn't say no other account is signed in when the others are just as full", () => {
-    const b = limitBanner([acct("a", "Main", [["5h", 81]]), acct("b", "Work", [["5h", 88]])], NOW)!;
-    expect(b.level).toBe("info");
-    expect(b.text).toContain("Other signed-in Claude accounts are at 80% or more too.");
-    expect(b.text).not.toContain("no other Claude account signed in");
-  });
-
-  it("names another signed-in account of the same kind that has room", () => {
-    const b = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work Max", [["5h", 30]])], NOW)!;
-    expect(b.text).toContain("“Work Max” is also signed in and has room.");
-    expect(b.text).not.toContain("stop working");
+  it("shows the 90% hand-off at 80%, names the least-used eligible account, and keeps reset time out of announcements", () => {
+    const accounts = [
+      acct("a", "Main", [["5h", 80]]), acct("b", "Work", [["5h", 34]]), acct("c", "Spare", [["5h", 12]]),
+      acct("d", "Warned", [["5h", 1]], { warning: "different account" }),
+      acct("e", "Capped", [["5h", 1]], { spend: { used_percent: 80, as_of: NOW } }),
+      acct("x", "Signed out", [["5h", 99]], { logged_in: false }),
+    ];
+    const b = limitBanner(accounts, NOW)!;
+    expect(b).toMatchObject({ level: "info", count: "2 of 5 accounts near limit", room: "2 accounts have room",
+      plan: "At 90%, move eligible agents to “Spare” as they become idle.", action: "Nothing." });
+    expect(announcement(b)).toContain(b.plan);
+    expect(announcement(b)).toBe(announcement(limitBanner(accounts, NOW + 120)));
+    expect(announcement(b)).not.toContain("Resets in");
   });
 
   it("doesn't claim room it can't see, and ignores other kinds and signed-out accounts", () => {
     const unread = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", null)], NOW)!;
-    expect(unread.text).toContain("“Spare” is also signed in; its usage isn't known yet.");
-    const busy = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", [["5h", 85]])], NOW)!;
-    expect(busy.text).toContain("Yoke will stop working soon");
+    expect(unread.plan).toContain("Its usage is unknown.");
+    expect(unread.room).toBeUndefined();
     const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
     const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
-    expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.text).toContain("Yoke will stop working soon");
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.action).toBe("Add another Claude account.");
+  });
+
+  it("honors a custom or disabled switch threshold and the global stop", () => {
+    const accounts = [acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 75]])];
+    expect(limitBanner(accounts, NOW, 70)!.action).toBe("Add another Claude account.");
+    expect(limitBanner(accounts, NOW, 85)!.plan).toContain("At 85%, move eligible agents to “Work”");
+    expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to “Work” if they pause on a limit.");
+    expect(limitBanner(accounts, NOW, null)!.plan).toBe("The hand-off setting is unavailable.");
+    expect(limitBanner(accounts, NOW, 90, true)!.plan).toBe("Wait until Yoke resumes.");
+  });
+
+  it("does not round into the next threshold or promise automatic Codex moves", () => {
+    const codex = acct("c", "Codex", [["5h", 89.9]], { provider: "codex" });
+    expect(limitBanner([codex], NOW)).toMatchObject({ level: "info", count: "1 account near limit",
+      text: "Codex account “Codex” is at 89% of its 5-hour limit.", plan: "Keep Codex agents on their current accounts.", action: "Nothing." });
   });
 
   it("picks the account closest to its limit and ignores windows that have reset", () => {
