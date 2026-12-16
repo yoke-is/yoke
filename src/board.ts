@@ -291,18 +291,18 @@ class Board {
       this.land(beads);
       this.onBeads(beads);
       // The open card's thread: an agent answers there with `bd comment`.
-      if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
+      this.pollOpenTask();
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
-      // With tasks on screen, a poll that failed because bd was slow, busy or out of reach keeps
+      // With tasks on screen, a poll that failed because bd was too slow or out of reach keeps
       // them and says so in a line; the next poll tries again, and the open task with it.
       if (this.beads && passing(err)) {
         this.listed = null;
         const was = this.refreshProblem;
         this.refreshProblem = err;
         if (was?.message !== err.message) this.render();
-        if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
+        this.pollOpenTask();
         return;
       }
       // A list bd can't confirm isn't offered to the next board either.
@@ -414,22 +414,31 @@ class Board {
     return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Assignee"), pick);
   }
 
-  /** A read of the open card in flight: a slow bd gets one at a time, not one per poll. */
-  private reloading = false;
+  /** The card a poll's read is still waiting on: a slow bd gets one such read, not one per poll. */
+  private polling: string | null = null;
+  /** Counts reads of the open card, so a read that started earlier can't draw over a later one. */
+  private reads = 0;
+
+  /** At each poll, the open card's thread: an agent answers there with `bd comment`. */
+  private pollOpenTask() {
+    const id = this.detail?.id;
+    if (!id || this.room || this.renaming || this.posting || this.polling === id) return;
+    this.polling = id;
+    void this.reload(id).finally(() => {
+      if (this.polling === id) this.polling = null;
+    });
+  }
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
-    if (this.reloading) return;
-    this.reloading = true;
+    const read = ++this.reads;
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
-      if (this.detail?.id !== id || JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
+      if (read !== this.reads || this.detail?.id !== id || JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
       this.detail.data = d;
       this.render();
     } catch {
       /* the last good copy stays; the next poll tries again */
-    } finally {
-      this.reloading = false;
     }
   }
 
@@ -1714,9 +1723,9 @@ class Board {
   }
 }
 
-/** A failure that the next read may not have: bd slow, busy, or its Mac out of reach. */
+/** A failure that the next read may not have: bd too slow, or its Mac out of reach. */
 function passing(e: UiError): boolean {
-  return isUnreachable(e) || /database is locked/i.test(e.message);
+  return isUnreachable(e);
 }
 
 function when(iso: string): string {
