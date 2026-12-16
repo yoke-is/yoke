@@ -30,6 +30,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     const person = sub();
     for (const record of await store.rooms(person)) if (record.secret) await openStored(record, person, !room);
   }
+  async function notifyLeave(leaving: GuestRoom) {
+    const { relay, room, member, admitted } = leaving.record;
+    if (!member || admitted || sub() !== leaving.sub) return;
+    const token = await env.token();
+    if (!await store.valid(leaving.sub) || sub() !== leaving.sub) return;
+    await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
+  }
   async function check() { if (!await store.valid(sub())) { drop(); env.stale(); } }
   const lifecycle = () => void check();
   if (typeof window !== 'undefined') { window.addEventListener('pageshow', lifecycle); document.addEventListener('visibilitychange', lifecycle); }
@@ -61,7 +68,15 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'guest_view': result = room?.view() ?? null; break;
       case 'list_projects': result = records.filter(r => r.member && !r.secret).map(r => ({ id: r.room, name: 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
-      case 'guest_leave': if (room) { const id = room.record.room; drop(); await store.write(sub(), id); } break;
+      case 'guest_leave': {
+        if (!room) break;
+        const leaving = room;
+        drop();
+        await store.write(leaving.sub, leaving.record.room);
+        // The browser has already forgotten the project, even if the relay is offline.
+        void notifyLeave(leaving).catch(() => {});
+        break;
+      }
       case 'chat_send': if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' }; if (!room) throw new Error('Open a project first.'); await room.send(args.text, args.context, args.cook); result = null; break;
       case 'chat_history': result = thread(); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(), errors: [], agent_requests: [], cursor: null, full: true }; break;
