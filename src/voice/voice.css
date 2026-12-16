@@ -40,7 +40,9 @@
 /* With code in the draft the layer draws the words; the box keeps its caret and selection. The code
    background is see-through, because the layer sits over the box's caret. */
 .vc-coded .vc-text, .vc-coded .vc-text::selection { color: transparent; }
-.vc-coded .vc-text { caret-color: var(--vc-ink); }
+/* A scroll bar would narrow the box but not the layer, so the words would wrap apart from the caret. */
+.vc-coded .vc-text { caret-color: var(--vc-ink); scrollbar-width: none; }
+.vc-coded .vc-text::-webkit-scrollbar { display: none; }
 .vc-coded .vc-ghost-draft { color: var(--vc-ink); }
 .vc-ghost-draft .vc-code { border-radius: 4px; color: var(--code-ink, #a3122b); background: rgb(21 20 15 / 0.045); box-shadow: inset 0 0 0 1px rgb(21 20 15 / 0.1); }
 .vc-ghost-draft .vc-tick { color: var(--vc-muted); }
