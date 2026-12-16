@@ -2413,9 +2413,14 @@ mockIPC(async (cmd, args) => {
       mockKwInstalled = true;
       return { ready: true, installed: true, missing: [] };
     // The note the person typed in the Deploy tab, as .yoke/deploy.md would hold it.
-    case "deploy_note_save":
-      mockDeployNote = String(a.text).trim();
+    // With `previous`, the note shown, it replaces that note or, with empty text, clears it.
+    case "deploy_note_save": {
+      const text = String(a.text).trim();
+      const previous = (args as { previous?: string }).previous;
+      if (previous === undefined ? mockDeployNote !== null : previous !== mockDeployNote) throw { kind: "invalid", message: "The deployment note changed since it was shown here, so it was left as it is. Refresh to see it." };
+      mockDeployNote = text ? `${text}\n` : null;
       return null;
+    }
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_inspect":
