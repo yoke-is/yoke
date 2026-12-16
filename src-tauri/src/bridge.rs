@@ -188,9 +188,8 @@ impl Sent {
 }
 
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
-/// Library item it names, from the Library of `thread`'s project. A guest's message, and any
-/// message to an agent on another Mac, goes as written: guests don't see the Library, and the
-/// Library's files stay on this Mac.
+/// Library item it names, from the Library of `thread`'s project. Messages from a room member
+/// go as written. Messages to another Mac also go as written because the files stay here.
 fn with_library(
     store: &Path,
     project: &Project,
@@ -570,6 +569,20 @@ impl KitchenBridge {
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
         next.no_ai_enabled = !on;
+        self.save_config(&next)?;
+        *c = next;
+        Ok(on)
+    }
+
+    pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Natural voices weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.natural_speech = on;
         self.save_config(&next)?;
         *c = next;
         Ok(on)
@@ -1348,8 +1361,13 @@ impl KitchenBridge {
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
         if project.kitchen.host != LOCAL {
-            crate::remote_recovery::running(self)
-                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+            crate::remote_recovery::running(self).map_err(|e| {
+                if author.role == Role::Guest {
+                    BridgeError::Refused(e.to_string())
+                } else {
+                    BridgeError::NotDelivered(e.to_string())
+                }
+            })?;
         }
         // Once kitchen ran, a failure or timeout may come after the supervisor queued the
         // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.

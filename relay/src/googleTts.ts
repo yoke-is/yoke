@@ -129,9 +129,14 @@ export function mapGoogleWords(chunk: SpeechChunk, points: unknown, duration: nu
  * A metered caller must refund a clip that fails before its audio event; earlier emitted clips
  * may have incurred provider usage. Abort/failure ends without done. Never logs text, keys or audio. */
 export async function* googleSpeech(text: string, voiceId: string, env: GoogleTtsEnv, signal?: AbortSignal): AsyncGenerator<SpeechEvent> {
+  if (!GOOGLE_VOICES.some(v => v.id === voiceId)) throw new SpeechFailure("invalid_voice");
+  yield* googleSpeechChunks(googleChunks(text), voiceId, env, signal);
+}
+
+/** The relay prices these same prepared clips before handing them to the provider. */
+export async function* googleSpeechChunks(chunks: SpeechChunk[], voiceId: string, env: GoogleTtsEnv, signal?: AbortSignal): AsyncGenerator<SpeechEvent> {
   const voice = GOOGLE_VOICES.find(v => v.id === voiceId);
   if (!voice) throw new SpeechFailure("invalid_voice");
-  const chunks = googleChunks(text);
   const key = env.GOOGLE_TTS_API_KEY?.trim();
   if (!key) throw new SpeechFailure("speech_unavailable");
   let chars = 0;
@@ -140,13 +145,17 @@ export async function* googleSpeech(text: string, voiceId: string, env: GoogleTt
       signal?.throwIfAborted();
       const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000);
       const response = await fetch(ENDPOINT, {
-        method: "POST", redirect: "error",
+        // Reject redirect responses below so the key never leaves the configured origin.
+        method: "POST", redirect: "manual",
         signal: deadline,
         headers: { "content-type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({ input: { ssml: chunk.ssml }, voice: { languageCode: voice.locale, name: voice.provider_voice_id },
           audioConfig: { audioEncoding: "MP3" }, enableTimePointing: ["SSML_MARK"] }),
       });
-      if (!response.ok) { await response.body?.cancel(); throw new SpeechFailure("speech_provider_failed"); }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw new SpeechFailure("speech_provider_failed");
+      }
       const data = await limitedJson(response, deadline) as { audioContent?: unknown; timepoints?: unknown };
       if (typeof data?.audioContent !== "string" || !data.audioContent)
         throw new SpeechFailure("speech_provider_failed");

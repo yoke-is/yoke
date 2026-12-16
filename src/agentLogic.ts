@@ -16,7 +16,7 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
-export function stateWord(a: AgentState): string {
+export function stateWord(a: Pick<AgentState, "state" | "blocked"> & Partial<AgentState>): string {
   if (a.state === "stopped") return "stopped";
   const tone = agentTone(a);
   if (tone === "ok") return "working";
