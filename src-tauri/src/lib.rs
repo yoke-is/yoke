@@ -238,6 +238,7 @@ const HOST_ONLY: &[&str] = &[
     "bot_poll",
     "set_agent_alias",
     "session_members",
+    "session_helper_path",
     "session_connect",
     "session_disconnect",
     "agent_peek",
@@ -4252,6 +4253,20 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
     blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
 }
 
+/// The session helper ships beside the running executable, including in a moved app bundle.
+#[tauri::command]
+async fn session_helper_path(b: State<'_, Bridge>, project: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&project)?;
+        std::env::current_exe()?
+            .with_file_name("yoke-session")
+            .into_os_string()
+            .into_string()
+            .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))
+    })
+    .await
+}
+
 /// Connect the session `name` to a project, as the host. Returns the project's sessions.
 #[tauri::command]
 async fn session_connect(
@@ -5758,6 +5773,7 @@ pub fn run() {
             agent_aliases,
             set_agent_alias,
             session_members,
+            session_helper_path,
             session_connect,
             session_disconnect,
             agent_peek,
@@ -6481,6 +6497,14 @@ mod tests {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
         }
+        assert_eq!(
+            refused(&g, "session_helper_path", json!({ "project": "mine" })),
+            None
+        );
+        assert_eq!(
+            refused(&g, "session_helper_path", json!({ "project": room })),
+            no
+        );
         // Named as where a message goes, or as a key in the agent split.
         assert_eq!(
             refused(&g, "chat_interrupt", json!({ "id": "mine", "to": room })),

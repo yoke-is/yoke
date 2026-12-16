@@ -24,7 +24,7 @@ import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { openInstructions } from "./dialogs";
+import { openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentChatLogButton } from "./agentChatLogPanel";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
@@ -82,7 +82,7 @@ export function agentsPanel(p: Project): HTMLElement {
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p);
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p), remoteGroup(p, remoteAgentRow));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen

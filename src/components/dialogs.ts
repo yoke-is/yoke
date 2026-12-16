@@ -7,7 +7,7 @@ import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
-import { ownProjects } from "../role";
+import { isGuestIn, ownProjects } from "../role";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
@@ -22,14 +22,17 @@ import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
 import { Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
-import { connectSessionForm, sessionNames } from "./sessionMembers";
+import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
-type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string } | Instructions | null;
+type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
+  | { kind: "session"; project: string; name: string }
+  | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
+let sessionEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
 let opener: HTMLElement | null = null;
@@ -61,9 +64,17 @@ export function openInstructions(project: string, cook: string, shown: string, r
   render();
 }
 
+export function openSessionSetup(project: string, name: string) {
+  noteOpener();
+  open = { kind: "session", project, name };
+  sessionEl = null;
+  render();
+  document.querySelector<HTMLSelectElement>(".dialog .session-setup select")?.focus();
+}
+
 export function closeDialog() {
   if (!open) return;
-  open = botsEl = instructionsEl = null;
+  open = botsEl = instructionsEl = sessionEl = null;
   invite = null;
   const back = opener;
   opener = null;
@@ -97,7 +108,7 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
-  if (!open || !p || p.id !== open.project) {
+  if (!open || !p || p.id !== open.project || (open.kind === "session" && isGuestIn(p.id))) {
     invite = null;
     opener = null;
     return (open = null);
@@ -114,6 +125,7 @@ export function dialogOverlay(): HTMLElement | null {
     const o = open;
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
   }
+  if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
   return (botsEl ??= modal("Add agent", addAgentForm(p)));
 }
 
