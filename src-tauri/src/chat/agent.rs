@@ -84,18 +84,36 @@ struct Route {
     cook: String,
 }
 
-fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
+/// Whether `name` may speak as an agent of `source`: an ASCII roster name of the project's
+/// Concierge, a swarm agent, or a connected session. Ok(true) when it is a session.
+pub(super) fn sender(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<bool> {
     // These names enter the preamble as identity, so reject syntax and invisible
     // characters rather than silently rewriting a claimed sender's name.
-    if request.from.is_empty()
-        || request.from.len() > NAME_MAX
-        || !request
-            .from
+    if name.is_empty()
+        || name.len() > NAME_MAX
+        || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
     {
         return Err(invalid("agent sender must be a roster name"));
     }
+    // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
+    // agent that shares a session's name still has its answer in the chat; the session has a copy.
+    let session = name != chief(source)
+        && crate::session_members::connected(bridge.store(), &source.id, name);
+    if name != chief(source)
+        && !session
+        && !bridge.status(source)?.agents.iter().any(|a| a.name == name)
+    {
+        return Err(invalid(
+            "agent sender is not in this project's roster or connected to it",
+        ));
+    }
+    Ok(session)
+}
+
+fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
+    let session = sender(bridge, source, &request.from)?;
     let connected =
         |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
     let peer = |name: &str, project: &str, session: bool| AgentPeer {
@@ -104,21 +122,6 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
         mac: None,
         session,
     };
-    // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
-    // agent that shares a session's name still has its answer in the chat; the session has a copy.
-    let session = request.from != chief(source) && connected(&request.from);
-    if request.from != chief(source)
-        && !session
-        && !bridge
-            .status(source)?
-            .agents
-            .iter()
-            .any(|a| a.name == request.from)
-    {
-        return Err(invalid(
-            "agent sender is not in this project's roster or connected to it",
-        ));
-    }
     let from = peer(&request.from, &source.id, session);
     let text = request.text.trim();
     let rest = text

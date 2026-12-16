@@ -83,17 +83,24 @@ impl Threads {
         Ok(event)
     }
 
-    /// Record an agent's outbox reaction. One that names no message here, or an emoji Yoke
-    /// doesn't offer, is dropped: it reaches no one either way, and the file is still acked.
-    pub(super) fn agent_reaction(&self, thread: &str, text: &str) -> io::Result<Option<Event>> {
+    /// Record an agent's outbox reaction. `known` says whether its `from` names an agent of the
+    /// project (`agent::sender`), so a chip never names someone who didn't react. One from
+    /// anyone else, naming no message here, or with an emoji Yoke doesn't offer, is dropped: it
+    /// reaches no one either way, and the file is still acked.
+    pub(super) fn agent_reaction(
+        &self,
+        thread: &str,
+        text: &str,
+        known: &dyn Fn(&str) -> bool,
+    ) -> io::Result<Option<Event>> {
         let Some(body) = text.strip_prefix(MARKER) else {
             return Ok(None);
         };
         let Ok(r) = serde_json::from_str::<Request>(body.trim()) else {
             return Ok(None);
         };
-        let name = display_name(&r.from);
-        if name.is_empty() {
+        let name = r.from.trim().to_string();
+        if name.is_empty() || !known(&name) {
             return Ok(None);
         }
         let Some(target) = named(&self.load(thread)?, &r.to) else {
@@ -208,28 +215,38 @@ mod tests {
     #[test]
     fn an_agent_reacts_by_msg_id_through_its_outbox() {
         let (_d, t) = thread();
+        let atlas_only = |name: &str| name == "atlas";
         let file = |to: &str, emoji: &str| {
             format!("{MARKER}\n{{\"from\":\"atlas\",\"to\":\"{to}\",\"emoji\":\"{emoji}\"}}\n")
         };
+        // Only an agent of the project may react: never as the person, or as a stranger.
+        for from in ["You", "Pat", "mallory"] {
+            let spoof =
+                format!("{MARKER}\n{{\"from\":\"{from}\",\"to\":\"msg-m1\",\"emoji\":\"👍\"}}");
+            assert!(t
+                .agent_reaction("P", &spoof, &atlas_only)
+                .unwrap()
+                .is_none());
+        }
         assert!(t
-            .agent_reaction("P", &file("msg-m1", "✅"))
+            .agent_reaction("P", &file("msg-m1", "✅"), &atlas_only)
             .unwrap()
             .is_some());
         assert!(t
-            .agent_reaction("P", &file("msg-p1", "👀"))
+            .agent_reaction("P", &file("msg-p1", "👀"), &atlas_only)
             .unwrap()
             .is_some());
         // Unknown message, unoffered emoji, unreadable JSON: dropped, nothing recorded.
         assert!(t
-            .agent_reaction("P", &file("msg-zz", "✅"))
+            .agent_reaction("P", &file("msg-zz", "✅"), &atlas_only)
             .unwrap()
             .is_none());
         assert!(t
-            .agent_reaction("P", &file("msg-m1", "🍕"))
+            .agent_reaction("P", &file("msg-m1", "🍕"), &atlas_only)
             .unwrap()
             .is_none());
         assert!(t
-            .agent_reaction("P", &format!("{MARKER}\nnot json"))
+            .agent_reaction("P", &format!("{MARKER}\nnot json"), &atlas_only)
             .unwrap()
             .is_none());
         assert_eq!(
@@ -272,7 +289,7 @@ mod tests {
         fs::create_dir_all(&outbox).unwrap();
         fs::write(
             outbox.join("ack.md"),
-            format!("{MARKER}\n{{\"from\":\"atlas\",\"to\":\"msg-p1\",\"emoji\":\"👍\"}}\n"),
+            format!("{MARKER}\n{{\"from\":\"Concierge\",\"to\":\"msg-p1\",\"emoji\":\"👍\"}}\n"),
         )
         .unwrap();
         t.outbox_while(&rig.bridge, &p.id, &|| true).unwrap();
