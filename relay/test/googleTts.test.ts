@@ -221,3 +221,27 @@ it("cancels a stalled provider response body at the actual deadline", async () =
   await expect(collect()).rejects.toThrow("speech_provider_failed");
   expect(cancelled).toBe(true);
 });
+it("does not wait for a stalled cancellation hook after the response deadline", async () => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(5));
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"audioContent":"')); },
+    cancel() { return new Promise(() => {}); },
+  })));
+  const outcome = await Promise.race([
+    collect().then(() => "unexpected_success", e => e.code),
+    new Promise(resolve => setTimeout(() => resolve("deadline_hung"), 100)),
+  ]);
+  expect(outcome).toBe("speech_provider_failed");
+});
+it("refuses an oversized body without waiting for its first cancellation hook", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); },
+    cancel() { return new Promise(() => {}); },
+  })));
+  const outcome = await Promise.race([
+    collect().then(() => "unexpected_success", e => e.code),
+    new Promise(resolve => setTimeout(() => resolve("cleanup_hung"), 100)),
+  ]);
+  expect(outcome).toBe("speech_provider_failed");
+});

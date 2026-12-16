@@ -35,6 +35,6 @@ try {
   if (!clips || !words || !billed) throw Error("Missing speech output");
   console.log(`${mock ? "MOCK" : "LIVE"} adapter smoke passed: ${clips} clip(s), ${words} aligned words, ${billed} billable input characters. ${mock ? "Silent fixture; no Google call or audible-quality claim." : "Synthetic text only; no project data sent."}`);
 } catch (error) {
-  console.error(!ready ? "Adapter build failed. Run npm ci in relay first." : ["invalid_text", "invalid_voice", "speech_unavailable", "speech_provider_failed", "speech_alignment_failed"].includes(error?.code) ? error.code : "Speech smoke failed.");
+  console.error(!ready ? "Adapter build or import failed. Check the relay install and source build." : ["invalid_text", "invalid_voice", "speech_unavailable", "speech_provider_failed", "speech_alignment_failed"].includes(error?.code) ? error.code : "Speech smoke failed.");
   process.exitCode = 1;
 } finally { await rm(dir, { recursive: true, force: true }); }

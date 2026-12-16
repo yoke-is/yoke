@@ -102,7 +102,7 @@ async function limitedJson(response: Response, signal: AbortSignal): Promise<unk
       if (size > MAX_RESPONSE_BYTES) throw new SpeechFailure("speech_provider_failed");
       parts.push(value);
     }
-  } finally { signal.removeEventListener("abort", cancel); await reader.cancel().catch(() => {}); }
+  } finally { signal.removeEventListener("abort", cancel); void reader.cancel().catch(() => {}); }
   const bytes = new Uint8Array(size);
   let at = 0; for (const part of parts) { bytes.set(part, at); at += part.length; }
   return JSON.parse(new TextDecoder().decode(bytes));
@@ -125,7 +125,9 @@ export function mapGoogleWords(chunk: SpeechChunk, points: unknown, duration: nu
 
 /** Emits an audio/words pair per SSML-sized clip, then a single completion. Times are clip-local;
  * text offsets address the full input. Callers must authorize/debit before consuming this generator.
- * Abort or any failure terminates the stream without a done event. Never logs text, keys or audio. */
+ * Alignment is deliberately strict: never invent highlights for missing or zero-length words.
+ * A metered caller must refund a clip that fails before its audio event; earlier emitted clips
+ * may have incurred provider usage. Abort/failure ends without done. Never logs text, keys or audio. */
 export async function* googleSpeech(text: string, voiceId: string, env: GoogleTtsEnv, signal?: AbortSignal): AsyncGenerator<SpeechEvent> {
   const voice = GOOGLE_VOICES.find(v => v.id === voiceId);
   if (!voice) throw new SpeechFailure("invalid_voice");
