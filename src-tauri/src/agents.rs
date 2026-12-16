@@ -327,9 +327,9 @@ pub(crate) fn name_taken(
             .join("-");
         name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
     });
-    let session = crate::session_members::list(store, &project.id)?
+    let session = crate::session_members::names(store, &project.id)
         .iter()
-        .any(|s| s.name.eq_ignore_ascii_case(name));
+        .any(|s| s.eq_ignore_ascii_case(name));
     Ok(name.eq_ignore_ascii_case("sous")
         || name.eq_ignore_ascii_case("Concierge")
         || name.eq_ignore_ascii_case(&project.chief)

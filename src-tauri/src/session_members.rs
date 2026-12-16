@@ -46,9 +46,19 @@ pub fn list(store: &Store, project: &str) -> Result<Vec<Session>> {
     Ok(load(store)?.remove(project).unwrap_or_default())
 }
 
+/// The names of the sessions connected to `project`. None when the list can't be read, so a
+/// damaged file holds up only sessions, never the swarm's own agents.
+pub fn names(store: &Store, project: &str) -> Vec<String> {
+    let sessions = list(store, project).unwrap_or_else(|e| {
+        eprintln!("yoke: couldn't read the connected sessions: {e}");
+        Vec::new()
+    });
+    sessions.into_iter().map(|s| s.name).collect()
+}
+
 /// Whether `name`, spelled exactly so, is a session connected to `project`.
-pub fn connected(store: &Store, project: &str, name: &str) -> Result<bool> {
-    Ok(list(store, project)?.iter().any(|s| s.name == name))
+pub fn connected(store: &Store, project: &str, name: &str) -> bool {
+    names(store, project).iter().any(|n| n == name)
 }
 
 /// An agent's name, kept to what a request may give as its sender and `@name` can address.
@@ -82,8 +92,7 @@ pub fn connect(b: &KitchenBridge, project: &Project, name: &str, by: &str) -> Re
         .entry(project.id.clone())
         .or_default()
         .push(session.clone());
-    write_json(&store.dir().join(FILE), &saved)?;
-    log(store, &project.id, name, "connected", by)?;
+    save(store, &saved, &project.id, name, "connected", by)?;
     Ok(session)
 }
 
@@ -102,8 +111,7 @@ pub fn disconnect(store: &Store, project: &str, name: &str, by: &str) -> Result<
     if sessions.is_empty() {
         saved.remove(project);
     }
-    write_json(&store.dir().join(FILE), &saved)?;
-    log(store, project, name, "disconnected", by)
+    save(store, &saved, project, name, "disconnected", by)
 }
 
 /// Disconnect every session of a project being removed from Yoke.
@@ -114,7 +122,15 @@ pub fn forget_project(store: &Store, project: &str, by: &str) -> Result<()> {
     Ok(())
 }
 
-fn log(store: &Store, project: &str, name: &str, change: &str, by: &str) -> Result<()> {
+/// Log a change, then keep the list it leaves: one that can't be logged isn't made.
+fn save(
+    store: &Store,
+    saved: &Saved,
+    project: &str,
+    name: &str,
+    change: &str,
+    by: &str,
+) -> Result<()> {
     let line = serde_json::to_string(&Line {
         at: now_ms(),
         project,
@@ -128,7 +144,7 @@ fn log(store: &Store, project: &str, name: &str, change: &str, by: &str) -> Resu
         .append(true)
         .open(store.dir().join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    Ok(write_json(&store.dir().join(FILE), saved)?)
 }
 
 #[cfg(test)]
@@ -137,11 +153,7 @@ mod tests {
     use crate::bridge::tests::Rig;
 
     fn names(rig: &Rig, project: &str) -> Vec<String> {
-        list(rig.bridge.store(), project)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.name)
-            .collect()
+        super::names(rig.bridge.store(), project)
     }
 
     /// What the log says was done to which name, and by whom.
@@ -169,7 +181,7 @@ mod tests {
         let store = rig.bridge.store();
         let added = connect(&rig.bridge, &p, " Dragon ", "Ana").unwrap();
         assert_eq!((added.name.as_str(), added.by.as_str()), ("Dragon", "Ana"));
-        assert!(connected(store, &p.id, "Dragon").unwrap());
+        assert!(connected(store, &p.id, "Dragon"));
         // It belongs to the one project it was connected to.
         assert!(names(&rig, &other.id).is_empty());
         disconnect(store, &p.id, "Dragon", "Ana").unwrap();
@@ -219,6 +231,28 @@ mod tests {
         }
         assert_eq!(names(&rig, &p.id), ["Dragon"]);
         assert_eq!(logged(&rig), [line("connected", "Dragon")]);
+    }
+
+    #[test]
+    fn a_damaged_list_holds_up_no_one_else_and_is_never_written_over() {
+        let rig = Rig::new();
+        let p = rig.project("box", "ad", "/");
+        let file = rig.bridge.store().dir().join(FILE);
+        std::fs::write(&file, "{").unwrap();
+        // Adding an agent still works.
+        assert!(!agents::name_taken(rig.bridge.store(), &p, &[], "Dragon").unwrap());
+        assert!(connect(&rig.bridge, &p, "Dragon", "Ana").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+        assert!(logged(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_change_that_cant_be_logged_isnt_made() {
+        let rig = Rig::new();
+        let p = rig.project("box", "ad", "/");
+        std::fs::create_dir(rig.bridge.store().dir().join(LOG)).unwrap();
+        assert!(connect(&rig.bridge, &p, "Dragon", "Ana").is_err());
+        assert!(names(&rig, &p.id).is_empty());
     }
 
     #[test]

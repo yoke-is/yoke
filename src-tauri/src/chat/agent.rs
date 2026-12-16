@@ -67,7 +67,7 @@ fn route(
     }
     // Connected sessions are in a file here; reading the roster can mean asking another Mac.
     if request.from != chief(source)
-        && !crate::session_members::connected(bridge.store(), &source.id, &request.from)?
+        && !crate::session_members::connected(bridge.store(), &source.id, &request.from)
         && !bridge
             .status(source)?
             .agents
@@ -135,7 +135,7 @@ fn route(
         return Ok((agent, peer));
     }
     // Last, so a session never gets what was meant for an agent that shares its name.
-    if crate::session_members::connected(bridge.store(), &source.id, handle)? {
+    if crate::session_members::connected(bridge.store(), &source.id, handle) {
         return Ok((Destination::Session, peer));
     }
     Err(invalid(
@@ -949,6 +949,26 @@ mod tests {
         };
         assert_eq!(text, "Agent request was not sent: Dragon is a connected session, and Yoke can't deliver messages to those yet.");
         assert!(tickets(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_damaged_session_list_stops_sessions_but_not_the_swarms_own_agents() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        fs::write(rig.bridge.store().dir().join("session-members.json"), "{").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "agent.md", "eng1", "@AP hello");
+        request(&rig, &source, "session.md", "Dragon", "@AP hello");
+        let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        assert!(
+            matches!(&events[..], [Event::AgentChat { from, .. }, Event::Posted { text, .. }]
+                if from.name == "eng1" && text.contains("not in this project's roster")),
+            "{events:?}"
+        );
+        assert_eq!(tickets(&rig).len(), 1);
     }
 
     #[test]
