@@ -35,14 +35,18 @@ try {
   assert(ready, "Wrangler did not start:\n" + log);
   for (const path of ["/", "/app.js", "/missing", "/outage/app.js"]) assert.equal((await request(path)).status, 403, path);
   assert.equal((await request("/__yoke/access?grant=forged")).status, 403);
+  const deniedPage = await (await request("/settings/profile?tab=security")).text();
+  assert(deniedPage.includes("#return=" + encodeURIComponent("/settings/profile?tab=security")));
   const opened = await request("/__yoke/access?grant=" + grant + "&return=" + encodeURIComponent("/settings/profile?tab=security"));
   assert.equal(opened.status, 303); assert.equal(opened.headers.get("location"), "/settings/profile?tab=security");
   assert.equal(opened.headers.get("referrer-policy"), "no-referrer");
   const cookie = opened.headers.get("set-cookie");
   for (const flag of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=28800"]) assert(cookie.includes(flag), flag);
   assert(cookie.includes(session)); assert(!cookie.includes(grant));
-  const refusedReturn = await request("/__yoke/access?grant=" + grant + "&return=" + encodeURIComponent("//evil.example"));
-  assert.equal(refusedReturn.headers.get("location"), "/");
+  for (const path of ["//evil.example", "/.//evil.example", "/a/..//evil.example"]) {
+    const refusedReturn = await request("/__yoke/access?grant=" + grant + "&return=" + encodeURIComponent(path));
+    assert.equal(refusedReturn.headers.get("location"), "/");
+  }
   const permitted = await request("/app.js", { headers: { cookie: cookie.split(";")[0] } });
   assert.equal(permitted.status, 200); assert.equal(permitted.headers.get("cache-control"), "private, no-store");
   assert((await permitted.text()).includes("asset reached"));
