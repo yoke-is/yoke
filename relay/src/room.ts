@@ -477,7 +477,15 @@ export class Room extends DurableObject<RoomEnv> {
       ? this.sql.exec("SELECT 1 FROM invites WHERE id = ?", invite.id).toArray().length
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
-    if (!reusable) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
+    if (!reusable) {
+      this.sql.exec("DELETE FROM removed WHERE id = ?", member);
+      // They ask for the room key anew under this invite, so what they asked under one before is void,
+      // and doesn't count against the new ask.
+      this.sql.exec(
+        "DELETE FROM frames WHERE yjs = 0 AND json_extract(frame, '$.from') = ? AND json_extract(frame, '$.body') GLOB 'keyask.*'",
+        member,
+      );
+    }
     this.remember(member, caller.person);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];

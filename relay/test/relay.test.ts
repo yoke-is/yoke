@@ -1086,6 +1086,18 @@ describe("sockets", () => {
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
   });
 
+  it("someone invited again can ask for the key again, however often they asked under the invite before", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const host = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: keyAsk.body });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    expect((await redeem(r.room, await invite(r), g.token)).status).toBe(201);
+    gc.send({ type: "send", body: keyAsk.body });
+    expect((await host.next()).body).toBe(keyAsk.body);
+  });
+
   it("a guest whose role changes while connected is told at once and held to it", async () => {
     const r = await createRoom();
     const v = await guest(r, { name: "Vi", access: "viewer" });
