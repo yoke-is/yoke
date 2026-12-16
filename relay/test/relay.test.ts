@@ -2137,6 +2137,21 @@ describe("invite email", () => {
     expect(resend.sent).toHaveLength(10);
   });
 
+  it("holds the room to its hourly limit when sends arrive at once", async () => {
+    const r = await createRoom();
+    const links = await Promise.all(Array.from({ length: 12 }, () => link(r)));
+    const codes = await Promise.all(links.map((l, i) => send(r, { to: `p${i}@example.com`, link: l }).then((res) => res.status)));
+    expect(codes.filter((c) => c === 200)).toHaveLength(10);
+    expect(codes.filter((c) => c === 429)).toHaveLength(2);
+    expect(resend.sent).toHaveLength(10);
+  });
+
+  it("refuses a control room", async () => {
+    const r = await createControlRoom();
+    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=K&i=I` });
+    expect(res.status).toBe(409);
+  });
+
   it("says Resend failed without saying why, so the app can open the mail app", async () => {
     resend.status = 500;
     const r = await createRoom();

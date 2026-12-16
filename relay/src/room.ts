@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
+import { cleanName } from "./text";
+export { cleanName };
 import {
   LINK_ORIGINS,
   PERSON_SENDS_PER_DAY,
@@ -344,8 +346,6 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
-  /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
-   * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   /** Email one of this room's live invite links to one address, through Resend. The address and
    *  the link are used for this send only; the room keeps when it sent, for its limits. */
   private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
@@ -369,9 +369,15 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
     if (!sends) return error("rate_limited", 429);
-    if (!(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY)))
-      return error("rate_limited", 429);
+    // Counted before the next await, so requests running at once can't all pass the room's limits.
     this.setMeta("email_sends", JSON.stringify([...sends, now]));
+    if (!(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY))) {
+      const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
+      const at = mine.lastIndexOf(now);
+      if (at >= 0) mine.splice(at, 1);
+      this.setMeta("email_sends", JSON.stringify(mine));
+      return error("rate_limited", 429);
+    }
     const mail = inviteMail({
       inviter: person.name,
       project: typeof body?.project === "string" ? body.project : "",
@@ -383,6 +389,8 @@ export class Room extends DurableObject<RoomEnv> {
     return sent.ok ? json({ sent: true }) : error(sent.error, sent.status);
   }
 
+  /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
+   * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
     const owner = this.meta("owner")!;
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
@@ -770,13 +778,3 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }
 
-/** A device name fit to show: one line, no brackets, at most 40 characters. */
-export function cleanName(s: string): string {
-  return s
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/[\p{C}[\]<>{}]/gu, "")
-    .replace(/ +/g, " ")
-    .trim()
-    .slice(0, 40)
-    .trim();
-}
