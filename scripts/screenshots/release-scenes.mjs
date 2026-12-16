@@ -606,11 +606,22 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'board');
-      await page.locator('main.board [data-bead="srch-42"]').click();
+      await page.locator('main.board [data-bead="srch-43"]').click();
       await page.locator('.drawer .assignee-pick').waitFor();
-      const details = page.locator('.drawer details', { has: page.locator('.arci-list') }).first();
-      if (!(await details.evaluate((el) => el.open))) await details.locator('summary').first().click();
       await page.locator('.drawer .arci-consulted .arci-add').waitFor();
+      return { selector: '.drawer dl:has(.arci-list)', pad: 90 };
+    },
+  },
+  'task-page': {
+    alt: 'A task’s page with Details and Comments open, and a High risk chip',
+    steps: [
+      { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
+      { text: 'Details and Comments are always open.', at: '.drawer h3:text-matches("^Comments")' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await page.locator('.drawer dl:has(.arci-list) .risk-pill').waitFor();
       return { selector: '.drawer dl:has(.arci-list)', pad: 110 };
     },
   },
