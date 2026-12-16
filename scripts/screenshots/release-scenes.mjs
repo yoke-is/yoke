@@ -546,11 +546,11 @@ export const SCENES = {
       await page.setViewportSize({ width: 960, height: 540 });
       // Rewind the read marks, so the mock's reply counts as new.
       await page.evaluate(async () => {
-        const { state } = await import('/src/app.ts');
-        localStorage.setItem('yoke.inbox.read', JSON.stringify({ host: Object.fromEntries(state.projects.map((p) => [p.id, { k: '', n: 0 }])) }));
+        const [{ state }, { chat }, { saveCursors }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts'), import('/src/inboxRead.ts')]);
+        saveCursors(chat.viewer, Object.fromEntries(state.projects.map((p) => [p.id, { k: '', n: 0 }])));
       });
       await page.getByRole('button', { name: /^Inbox/ }).click();
-      await page.locator('main.inbox .inbox-section .inbox-item').first().waitFor();
+      for (const name of ['Needs your answer', 'New in your threads']) await page.getByRole('region', { name }).getByRole('button').first().waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
@@ -667,8 +667,20 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
+      // Stop the app's clock once the countdown after the recording's last words shows, so a slow Mac
+      // can't run it out before the picture. An earlier countdown ends when the recording speaks again.
+      await page.evaluate(() => {
+        new MutationObserver((_, seen) => {
+          if (!document.querySelector('.composer-wrap textarea')?.value.includes('like the old portrait')) return;
+          if (!document.querySelector('.vc-listen[data-tone="counting"] .vc-hint kbd')) return;
+          document.documentElement.dataset.clockHeld = '';
+          const now = Date.now();
+          Date.now = () => now;
+          seen.disconnect();
+        }).observe(document.body, { subtree: true, childList: true, attributes: true });
+      });
       await page.locator('.vc [data-mode="speak"]').click();
-      await page.locator('.vc-listen[data-tone="counting"] .vc-hint kbd').waitFor({ timeout: 40000 });
+      await page.locator('html[data-clock-held] .vc-listen[data-tone="counting"] .vc-hint kbd').waitFor({ timeout: 40000 });
       // The mock's recording is a line from a novel; show a request instead.
       await page.locator('.composer-wrap textarea').evaluate((el) => { el.value = 'Ship the new landing page today.'; });
       return { selector: '.composer-wrap', pad: 24 };
