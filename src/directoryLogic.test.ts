@@ -128,7 +128,7 @@ describe("directory", () => {
 
 it("names every role Owner, Collaborator or Viewer; the person who runs the project is its Owner", () => {
   expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleLabel(r)} in Yoke: ${CAN[r]}`)).toEqual([
-    "Owner in Yoke: runs the project and its agents on this Mac, and approves what ships",
+    "Owner in Yoke: runs the project from this Mac and approves what ships",
     "Owner in Yoke: invites people, steers agents and edits the Library",
     "Collaborator in Yoke: messages the agents and adds to the Library",
     "Viewer in Yoke: can look, not act",
