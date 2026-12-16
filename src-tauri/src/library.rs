@@ -281,12 +281,17 @@ impl Library {
     }
 
     pub fn content(&self, item: &str) -> io::Result<Content> {
-        let (found, path) = self.stored(item)?;
-        let bytes = fs::read(path)?;
+        let (mime, bytes) = self.bytes(item)?;
         Ok(Content {
-            mime: found.mime,
+            mime,
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         })
+    }
+
+    /// An item's media type and saved bytes.
+    pub fn bytes(&self, item: &str) -> io::Result<(String, Vec<u8>)> {
+        let (found, path) = self.stored(item)?;
+        Ok((found.mime, fs::read(path)?))
     }
 
     /// A listed item and the path of its saved file.
