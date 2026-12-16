@@ -93,10 +93,10 @@ export function showInChat(project: string, key: string) {
   setView("chat");
 }
 
-/** The @-names drawn as mentions in what `by` writes in `p`'s chat: projects, its agents, Plow
- *  chats and help. A guest's messages all go to `p`'s Concierge, so only that one is. */
+/** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
+ *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = state.role === "guest" ? "guest" : "host"): Mentionable[] {
-  if (by === "guest") return mentionables([p]);
+  if (by === "guest") return [...mentionables([p]), ...cookMentionables(p.id, projectCooks(p))];
   return [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
 }
 
