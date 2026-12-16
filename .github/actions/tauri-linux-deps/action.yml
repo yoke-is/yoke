@@ -1,0 +1,34 @@
+name: Tauri's Linux libraries
+description: >
+  Install the libraries the Rust crate links on Linux. The Ubuntu mirror has served these
+  87 MB in 3 s and in 7 minutes, so the downloaded packages are kept: restored from the newest
+  copy, and saved on main for each runner image.
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "key=apt-tauri-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$ImageVersion" | tee -a "$GITHUB_OUTPUT"
+    - id: apt-cache
+      uses: actions/cache/restore@v4
+      with:
+        # The same path as the save below: a cache is found only under the paths it was saved with.
+        path: ~/apt-archives/*.deb
+        key: ${{ steps.image.outputs.key }}
+        restore-keys: apt-tauri-${{ runner.os }}-${{ runner.arch }}-
+    # Nothing here comes from packages.microsoft.com, so an outage there can't fail the update.
+    - shell: bash
+      run: |
+        sudo find /etc/apt/sources.list.d -type f -exec grep -l packages.microsoft.com {} + | xargs -r sudo rm -f
+        mkdir -p ~/apt-archives
+        # apt downloads into partial/ as its own _apt user.
+        sudo mkdir -p ~/apt-archives/partial
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+        sudo find ~/apt-archives -maxdepth 1 -name '*.deb' -exec chown "$USER" {} +
+        du -sh ~/apt-archives
+    - if: github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/apt-archives/*.deb
+        key: ${{ steps.image.outputs.key }}
