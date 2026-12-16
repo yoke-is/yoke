@@ -1895,6 +1895,16 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
 /// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
 fn fit_event(mut e: Event) -> Option<Event> {
+    if let Event::Posted { file, text, .. } = &mut e {
+        // Saved delivery notes from earlier builds may still contain host diagnostics.
+        if let Some((label, _)) = text
+            .strip_prefix("Yoke couldn't confirm that ")
+            .and_then(|status| status.split_once(" got this message ("))
+            .filter(|_| file.starts_with("send-unconfirmed-"))
+        {
+            *text = crate::chat::unconfirmed_note(label);
+        }
+    }
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
     }
@@ -3139,6 +3149,21 @@ pub(crate) mod tests {
         assert!(matches!(
             &thread[..],
             [Event::Sent { author, cook: Some(c), .. }] if author.role == Role::Guest && c == "app"
+        ));
+    }
+
+    #[test]
+    fn a_legacy_delivery_note_shares_the_status_without_its_private_details() {
+        let event = Event::Posted {
+            id: "m1".into(),
+            at: 1,
+            file: "send-unconfirmed-m1.md".into(),
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(),
+        };
+        assert!(matches!(
+            fit_event(event),
+            Some(Event::Posted { text, .. })
+                if text == "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again."
         ));
     }
 
