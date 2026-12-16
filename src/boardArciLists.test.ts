@@ -12,7 +12,7 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }, { id: "w", name: "Wren", admitted: false, role: "viewer" }];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(guest = false, fail = false, informed: string[] = [], issue_type = "task", people: typeof members = members) {
+async function setup(guest = false, fail = false, informed: ArciEntry[] = [], issue_type = "task", people: typeof members = members) {
   let lists: Record<string, { consulted?: ArciEntry[]; informed?: ArciEntry[] }> = { "demo-1": { consulted: ["fern"], informed } };
   let roomMembers = people;
   const member_names: Record<string, string[]> = {};
@@ -138,4 +138,10 @@ it("tells two people with one name apart in Consulted and Informed, and saves th
   add.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "user_2x1111", name: "Sam" }] }));
   await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Owner)"]));
+});
+
+it("tells a saved person who left apart from a member who has their name", async () => {
+  const people = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "collaborator" }];
+  const { informedNames } = await setup(false, false, [{ id: "user_2x9999", name: "Sam" }, { id: "user_2x1111", name: "Sam" }], "task", people);
+  await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (left)", "Sam (Collaborator)"]));
 });

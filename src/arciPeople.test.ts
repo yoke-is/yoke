@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { arciKey, resolveArci } from "./arciPeople";
+import { describe, expect, it } from "vitest";
+import { arciKey, arciLabeller, resolveArci, type ArciEntry } from "./arciPeople";
 import { accountableFor, memberForIdentity } from "./accountableLogic";
 
 const ana = { id: "a", name: "Anika" };
@@ -74,4 +74,33 @@ it("a pick of a name two members share still stands, naming no one in particular
   const task = { id: "t", created_by: "Dan" };
   const picked = accountableFor(task, new Map([["t", task]]), { t: "sam" }, ["Dan", "Sam"], "Dan", undefined, { members });
   expect(picked).toEqual({ name: "Sam", from: "chosen" });
+});
+
+describe("arciLabeller", () => {
+  const role: Record<string, string> = { u1: "Owner", u2: "Collaborator", u3: "Collaborator", u4: "Collaborator" };
+  const hint = (host: ArciEntry) => (e: ArciEntry) => e === host ? "project owner" : typeof e === "string" ? undefined : role[e.id];
+
+  it("leaves a name no one else has alone", () => {
+    const host = "Ada";
+    const label = arciLabeller([host, { id: "u1", name: "Sam" }], hint(host));
+    expect(label({ id: "u1", name: "Sam" })).toBe("Sam");
+  });
+
+  it("names the project owner who shares a member's name, with or without an id", () => {
+    const host = "Sam";
+    const label = arciLabeller([host, { id: "u1", name: "sam" }], hint(host));
+    expect([label(host), label({ id: "u1", name: "sam" })]).toEqual(["Sam (project owner)", "sam (Owner)"]);
+  });
+
+  it("adds as much of the id's end as it takes when the role is shared too", () => {
+    const a = { id: "user_aa1234", name: "Sam" }, b = { id: "user_bb1234", name: "Sam" };
+    const label = arciLabeller([a, b], (e) => (typeof e === "string" ? undefined : "Collaborator"));
+    expect([label(a), label(b)]).toEqual(["Sam (Collaborator, …a1234)", "Sam (Collaborator, …b1234)"]);
+  });
+
+  it("gives a name-only entry that several people share no hint it can't back", () => {
+    const host = "Ada";
+    const label = arciLabeller([host, { id: "u2", name: "Sam" }, { id: "u3", name: "Sam" }], hint(host));
+    expect(label("Sam")).toBe("Sam");
+  });
 });

@@ -1884,12 +1884,17 @@ class Board {
         : typeof p !== "string" && p.id === entry.id);
       if (!exists) everyone.push(entry);
     }
-    // People who share a name are told apart by their role, so each option names who it saves.
-    const roles = new Map(p.members.map((m) => [m.id, m.role ?? "collaborator"]));
-    const label = arciLabeller(everyone, (entry) => {
+    // People who share a name are told apart by their role, so each option names who it saves;
+    // someone saved on a list who is no longer in the project counts too, as having left.
+    const roles = new Map(p.members.map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const saved = [...(this.lists[b.id]?.consulted ?? []), ...(this.lists[b.id]?.informed ?? [])];
+    const gone: ArciEntry[] = [];
+    for (const e of saved) if (typeof e !== "string" && !resolveArci(e, everyone) && !gone.some((g) => arciKey(g) === arciKey(e))) gone.push(e);
+    const label = arciLabeller([...everyone, ...gone], (entry) => {
       if (entry === host) return "project owner";
-      const role = typeof entry === "string" ? undefined : roles.get(entry.id);
-      return role && role[0].toUpperCase() + role.slice(1);
+      if (typeof entry === "string") return undefined;
+      const role = roles.get(entry.id);
+      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
     });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
