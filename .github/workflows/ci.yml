@@ -150,6 +150,25 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
 
+  rust-clippy-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri's Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: linux-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
+
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
     needs: changes
