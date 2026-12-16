@@ -475,7 +475,8 @@ pub fn render_with_risks(
         ""
     };
     let help = if is_help(text) { HELP } else { "" };
-    let improving = if project.improving {
+    // Background reviews never provision the retro worker or its schedule.
+    let improving = if project.improving && author.role != Role::Automatic {
         fill(
             IMPROVING,
             &[("schedule", &improve_schedule(&project.folder))],
