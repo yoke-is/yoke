@@ -6,10 +6,11 @@ export function assigneeChoices(
   current: string | null | undefined,
   canInvite: boolean,
   roster: readonly string[] = [],
-): { people: string[]; agents: string[]; invite: boolean } {
+): { people: string[]; agents: string[]; others: string[]; invite: boolean } {
   const people: string[] = [];
   const agents: string[] = [];
-  const taken = (n: string) => [...people, ...agents].some((p) => p.toLowerCase() === n.toLowerCase());
+  const others: string[] = [];
+  const taken = (n: string) => [...people, ...agents, ...others].some((p) => p.toLowerCase() === n.toLowerCase());
   const add = (to: string[], name: string | null | undefined) => {
     const n = name?.trim() ?? "";
     if (n && !taken(n)) to.push(n);
@@ -18,7 +19,8 @@ export function assigneeChoices(
   for (const m of members) if (m.admitted) add(people, m.name);
   const persons = people.length;
   for (const a of roster) add(agents, a);
-  // bd may name someone else (an agent no longer running, or a person set by hand): shown as it is.
-  add(people, current);
-  return { people, agents, invite: canInvite && persons <= 1 };
+  // bd may name someone else (an agent no longer running, or a person set by hand): shown as it is,
+  // apart from the people once there are agents to tell them from.
+  add(agents.length ? others : people, current);
+  return { people, agents, others, invite: canInvite && persons <= 1 };
 }
