@@ -901,12 +901,14 @@ pub struct PlanInput {
 /// What [`move_next`] would do with each agent, by the same rules: the Concierge, Codex agents,
 /// someone else's agents and agents on an account Yoke hasn't saved never move; a held agent
 /// waits for the person. A movable agent switches in place when its kitchen can and it is
-/// paused or idle, and is otherwise replaced, as [`Live::apply`] does.
+/// paused or idle, and is otherwise replaced, as [`Live::apply`] does. With `proactive` off a
+/// running agent moves only once it pauses on its limit, so it too switches in place.
 pub fn classify(
     agents: &[PlanInput],
     saved: &BTreeSet<String>,
     me: Option<&Who>,
     held: &BTreeSet<(String, String)>,
+    proactive: bool,
 ) -> Vec<Planned> {
     agents
         .iter()
@@ -930,7 +932,7 @@ pub fn classify(
                 PlanHow::Held
             } else if !c.running && !limit_paused {
                 PlanHow::NotRunning
-            } else if p.in_place && (limit_paused || p.idle) {
+            } else if p.in_place && (limit_paused || p.idle || !proactive) {
                 PlanHow::InPlace
             } else {
                 PlanHow::Replaced
@@ -983,6 +985,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         &saved,
         crate::owners::current(b).as_ref(),
         &held_agents(store)?,
+        b.config().switch_at().is_some(),
     ))
 }
 
@@ -1457,7 +1460,7 @@ mod tests {
         ];
         let saved = ["claude-default".to_string(), "w".to_string()].into();
         let held = [("p".to_string(), "back".to_string())].into();
-        let plan = classify(&agents, &saved, Some(&me()), &held);
+        let plan = classify(&agents, &saved, Some(&me()), &held, true);
         let got: Vec<_> = plan.iter().map(|p| (p.cook.as_str(), p.how)).collect();
         use PlanHow::*;
         assert_eq!(
@@ -1479,7 +1482,12 @@ mod tests {
         );
         assert_eq!(plan[1].account, "codex-default");
         assert_eq!(plan[4].account, "unsaved");
-        assert!(classify(&agents[7..8], &saved, None, &held)
+        // With proactive moves off, a running agent moves only once it pauses on its limit, so it
+        // switches in place where the swarm can; where it can't, it is still replaced.
+        let off = classify(&agents[9..], &saved, Some(&me()), &held, false);
+        let got: Vec<_> = off.iter().map(|p| (p.cook.as_str(), p.how)).collect();
+        assert_eq!(got, [("busy", InPlace), ("old", Replaced)]);
+        assert!(classify(&agents[7..8], &saved, None, &held, true)
             .iter()
             .all(|p| p.how == NotYours));
     }

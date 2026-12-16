@@ -1109,7 +1109,7 @@ mockIPC(async (cmd, args) => {
         : x.owner !== DROdio ? "not_yours"
         : movedBack ? "held"
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
-        : limitPaused || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
+        : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
         : "replaced";
       return { project, cook: x.name, account: x.account ?? `${backend}-default`, how };
     });
