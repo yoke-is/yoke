@@ -16,7 +16,7 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
+import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
@@ -976,11 +976,20 @@ mockIPC(async (cmd, args) => {
       const items = libraryMock("library_list", a, opts) as LibraryItem[];
       const item = items.find((i) => i.id === a.item);
       if (!item || !isMemorySource(item)) {
-        throw { kind: "invalid", message: "Choose a pasted note or a .txt or .md file." };
+        throw { kind: "invalid", message: "Choose a pasted note or a .txt, .md or .pdf file." };
       }
       if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
       const { data } = libraryMock("library_content", a, opts) as { data: string };
-      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      let text: string;
+      if (item.file && isMemoryPdfFile(item.file, item.size)) {
+        // The mock simulates PDFKit only for the explicit browser fixture.
+        if (data !== btoa("%PDF-1.4\n% Yoke mock: selectable text\n")) {
+          throw { kind: "invalid", message: "This PDF has no selectable text." };
+        }
+        text = "Send the signed release checklist to the project owner.";
+      } else {
+        text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      }
       if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
       const id = `library-moment-${item.id}-${item.file}`;
       const found = libraryFinds.get(a.id) ?? [];
@@ -1905,6 +1914,20 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    case "hands_list":
+    case "hands_refresh": return hands();
+    case "hands_set_done": {
+      const next = hands();
+      const item = next.items.find(i => i.id === a.id);
+      if (item) item.done = Boolean(a.done);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
+    case "hands_seen": {
+      const next = hands(); next.last_shown = String(a.day);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -2344,4 +2367,13 @@ if (params.has("attach")) {
   setTimeout(() => {
     for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
   }, 1500);
+}
+
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[]; last_shown: string | null } {
+  const saved = localStorage.getItem("yoke-mock-hands");
+  if (saved) return JSON.parse(saved);
+  return { last_shown: null, items: params.has("hands") ? [
+    { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
+  ] : [] };
 }

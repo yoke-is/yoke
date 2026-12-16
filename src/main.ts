@@ -1,3 +1,4 @@
+import { handsOverlay, startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
 import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
@@ -230,7 +231,7 @@ function draw(top: HTMLElement[]) {
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
       compact ? bar : nav, compact ? nav : bar, main, panel,
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }
@@ -251,6 +252,7 @@ function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
+  startHandsPolling();
   if (state.joined) watchGuest();
   if (state.role !== "guest") {
     startAvailability();

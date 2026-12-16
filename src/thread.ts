@@ -331,11 +331,28 @@ export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER)
 
 /** An agent's message containing this asks the person something it can't go on without.
  *  Until they write in the thread again, it waits on them. It never shows. */
+export const QUIET_MARKER = "<!-- yoke:quiet -->";
+export const URGENT_MARKER = "<!-- yoke:urgent -->";
+export const isUrgent = (text: string) => leadingMarkers(text).markers.includes(URGENT_MARKER);
+export const isQuiet = (text: string) => { const markers = leadingMarkers(text).markers; return markers.includes(QUIET_MARKER) && !markers.includes(URGENT_MARKER) && !markers.includes(NEEDS_ANSWER_MARKER); };
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).some(line => line.trim() === marker);
+
+/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
+function leadingMarkers(text: string): { markers: string[]; rest: string } {
+  const markers: string[] = [];
+  let rest = text;
+  for (;;) {
+    const s = rest.trimStart();
+    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER, QUIET_MARKER, URGENT_MARKER].find((x) => s.startsWith(x));
+    if (!m) return { markers, rest };
+    markers.push(m);
+    rest = s.slice(m.length).trimStart();
+  }
+}
 
 /** The two notices emitted by reply_review are metadata, including in saved quotes. */
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
