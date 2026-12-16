@@ -25,8 +25,8 @@ try {
   const seen = [];
   const failures = [];
   // The window's smallest size (tauri.conf.json minWidth and minHeight) up to a large one.
-  // 739 and 741 sit either side of where rows get denser.
-  for (const [width, height] of [[760, 520], [760, 600], [1024, 739], [1024, 741], [1024, 760], [1280, 820], [1440, 1000]]) {
+  // 559/561 and 779/781 sit either side of where rows get denser.
+  for (const [width, height] of [[760, 520], [760, 559], [760, 561], [760, 600], [1024, 739], [1024, 779], [1024, 781], [1280, 820], [1440, 1000]]) {
     await page.setViewportSize({ width, height });
     const fit = await page.evaluate((sel) => {
       const nav = document.querySelector('nav.settings-nav');

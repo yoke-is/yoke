@@ -103,7 +103,9 @@ export function focusSettingsSearch(): boolean {
   return true;
 }
 
-type Found = SettingEntry & { el: HTMLElement; sectionEl: HTMLElement };
+/** `nth`: how many settings before it in its section share its label. */
+type Found = SettingEntry & { el: HTMLElement; sectionEl: HTMLElement; nth: number };
+const foundTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
 /** A setting's own words: its label's text, without the options, fields or help inside it. */
 function ownText(el: HTMLElement): string {
@@ -120,17 +122,18 @@ function ownText(el: HTMLElement): string {
 function settingEntries(sections: HTMLElement[]): Found[] {
   return sections.flatMap((sectionEl) => {
     const section = sectionEl.querySelector("h2")!.textContent!;
-    const found: Found[] = [{ section, label: section, description: "", isSection: true, el: sectionEl, sectionEl }];
-    const seen = new Set([section]);
+    const found: Found[] = [{ section, label: section, description: "", isSection: true, el: sectionEl, sectionEl, nth: 0 }];
+    const count = new Map<string, number>();
     for (const el of sectionEl.querySelectorAll<HTMLElement>("label, summary, h3")) {
       // "More" folds hold notes, not settings; the notes are found by their section.
       if (el.closest("[hidden]") || el.matches(".settings-more > summary")) continue;
       const label = ownText(el);
-      if (!label || seen.has(label)) continue;
-      seen.add(label);
+      if (!label || label === section) continue;
+      const nth = count.get(label) ?? 0;
+      count.set(label, nth + 1);
       const next = el.nextElementSibling;
       const description = next instanceof HTMLElement && next.matches("p.help") ? next.textContent ?? "" : "";
-      found.push({ section, label, description, el, sectionEl });
+      found.push({ section, label, description, el, sectionEl, nth });
     }
     return found;
   });
@@ -188,8 +191,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           const button = h("button", { type: "button", class: entry.isSection ? "settings-result section" : "settings-result" },
             h("span", { class: "settings-result-label" }, entry.label),
             entry.isSection ? null : h("span", { class: "settings-result-section" }, entry.section));
-          // Settings redraws its fields as it saves and loads: find the setting as it is now.
-          button.addEventListener("click", () => reveal(settingEntries(sections).find((e) => e.section === entry.section && e.label === entry.label) ?? entry));
+          // Settings redraws its fields as it saves and loads: find the setting as it is now, or
+          // list what matches now if it has gone.
+          button.addEventListener("click", () => {
+            const now = settingEntries(sections).find((e) => e.section === entry.section && e.label === entry.label && e.nth === entry.nth);
+            if (now) reveal(now);
+            else drawList();
+          });
           return button;
         })
       : [h("p", { class: "settings-no-match", role: "status" }, "No setting matches.")]));
@@ -197,15 +205,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   /** Bring a found setting into view in its section, opening what folds it away, and mark it a moment. */
   const reveal = (entry: Found) => {
     for (let parent = entry.el.parentElement; parent && parent !== content; parent = parent.parentElement) {
-      if (parent instanceof HTMLDetailsElement && !entry.el.matches("summary")) parent.open = true;
+      // A fold found by its summary stays as it is; the folds around it open.
+      if (parent instanceof HTMLDetailsElement && !(entry.el.matches("summary") && parent === entry.el.parentElement)) parent.open = true;
     }
     entry.el.scrollIntoView({ block: entry.isSection ? "start" : "center" });
     highlight(entry.section);
     if (entry.isSection) return;
-    entry.el.classList.remove("settings-found");
-    void entry.el.offsetWidth;
+    clearTimeout(foundTimers.get(entry.el));
     entry.el.classList.add("settings-found");
-    setTimeout(() => entry.el.classList.remove("settings-found"), 1600);
+    foundTimers.set(entry.el, setTimeout(() => entry.el.classList.remove("settings-found"), 1600));
   };
   search.addEventListener("input", drawList);
   search.addEventListener("keydown", (e) => {
@@ -261,7 +269,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   // Scroll does not bubble; capture observes the main pane even when it is reparented.
   document.addEventListener("scroll", onScroll, true);
   // Integrations can load their headings later or hide unavailable features.
-  const observer = new MutationObserver(updateNav);
+  // Settings fills in and redraws its fields inside the same sections, so a query's results follow.
+  let redrawQueued = false;
+  const observer = new MutationObserver(() => {
+    updateNav();
+    if (!search.value.trim() || redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(() => {
+      redrawQueued = false;
+      if (search.value.trim()) drawList();
+    });
+  });
   observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
