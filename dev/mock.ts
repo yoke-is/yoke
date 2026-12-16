@@ -38,6 +38,9 @@ if (params.has("members")) {
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
+// `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
+const peopleDemo = params.has("people");
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
@@ -401,6 +404,12 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+/** `?people=1`: the first project's agents, named for who holds Hooli's tasks (`?hooli=1`). */
+const peopleAgents: KitchenStatus["agents"] = [
+  { name: "ranker", role: "eng", state: "busy", active: "people-1", backend: "claude", model: "opus" },
+  { name: "tests", role: "eng", state: "busy", active: "people-2", backend: "codex" },
+  { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
+].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
 const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -1087,6 +1096,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
@@ -1298,7 +1308,7 @@ mockIPC(async (cmd, args) => {
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
     case "host_name":
-      return "Me";
+      return peopleDemo ? "Ana Lee" : "Me";
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
