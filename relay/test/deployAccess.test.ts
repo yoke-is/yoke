@@ -184,7 +184,7 @@ describe("preview access", () => {
     await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "owner@example.test" }, "project", room, true);
     await runInDurableObject(stub, async (_, state) => {
       state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 0, ?, 'viewer')", "user_guest", Date.now());
-      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES (?, 'project:member', 'Guest', '', ?)", "user_guest", Date.now());
+      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?, 'project:member', 'Guest', '', ?, ?)", "user_guest", Date.now(), env.CLERK_ISSUER);
     });
     expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
     expect(await meter().issueGrant("user_guest")).toBeNull();
