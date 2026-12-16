@@ -102,13 +102,14 @@ try {
   // Show later adds a page below and leaves the reader where they were, not at its end.
   const stay = await page.evaluate(async () => {
     const t = document.querySelector(".thread");
-    const before = t.scrollTop;
+    const before = t.scrollTop, fromEndBefore = t.scrollHeight - t.scrollTop - t.clientHeight, drawnBefore = document.querySelectorAll(".thread .msg").length;
     document.querySelector(".chat-later").click();
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 300)));
-    return { before, after: t.scrollTop, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, height: t.clientHeight, drawn: document.querySelectorAll(".thread .msg").length };
+    return { before, after: t.scrollTop, fromEndBefore, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, drawnBefore, drawn: document.querySelectorAll(".thread .msg").length };
   });
   console.log(`after Show later: ${JSON.stringify(stay)}`);
-  check(Math.abs(stay.after - stay.before) < 2 && stay.fromEnd > stay.height, "Show later adds a page below and keeps the reader's place");
+  check(stay.drawn > stay.drawnBefore && stay.fromEnd > stay.fromEndBefore, "Show later adds messages below");
+  check(Math.abs(stay.after - stay.before) < 2, "Show later keeps the reader's place");
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join("; ")}` : ""}`);
 } finally {
   await browser.close();

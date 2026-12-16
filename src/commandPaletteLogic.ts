@@ -87,13 +87,13 @@ export function snippet(text: string, query: string, width = 120): { before: str
     for (let k = 0; k < n.length; k++) from.push(i);
     i += ch.length;
   }
+  // Never cut between the two halves of a character outside the BMP.
+  const whole = (at: number) => (at > 0 && at < text.length && /[\udc00-\udfff]/.test(text[at]) ? at + 1 : at);
   const j = word ? norm.indexOf(word) : -1;
-  if (j < 0) return { before: text.length > width ? `${text.slice(0, width - 1)}…` : text, match: "", after: "" };
+  if (j < 0) return { before: text.length > width ? `${text.slice(0, whole(width - 1))}…` : text, match: "", after: "" };
   const start = from[j];
   const lastFrom = from[j + word.length - 1];
   const end = lastFrom + (text.codePointAt(lastFrom)! > 0xffff ? 2 : 1);
-  // Never cut between the two halves of a character outside the BMP.
-  const whole = (i: number) => (i > 0 && i < text.length && /[\udc00-\udfff]/.test(text[i]) ? i + 1 : i);
   const lead = Math.min(start, whole(Math.max(0, Math.min(start - 30, text.length - width))));
   const tail = Math.max(end, whole(Math.min(text.length, Math.max(end, lead + width))));
   return {
