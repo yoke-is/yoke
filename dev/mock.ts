@@ -39,6 +39,9 @@ if (params.has("members")) {
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false, ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
+// `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
+const peopleDemo = params.has("people");
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
@@ -200,19 +203,25 @@ let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
+const HOOLI_ASK = "01M9MAJBPEPKKS6V7RJBGMYF48";
+/** Hooli's tasks; with `?filed`, srch-43 cites the ask that scene adds to the chat. */
+const hooliBeads = () => [
+  ...HOOLI_BEADS.map((b) => (params.has("filed") && b.id === "srch-43" ? { ...b, description: `Asked in Yoke msg ${HOOLI_ASK}.` } : b)),
+  ...NEEDS_BEADS,
+];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
+  return hooli ? hooliBeads() : SAMPLE_BEADS;
 }
 /** The local list's version, as the backend gives one when asked with `known`: the dump's
  *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
 async function beadsVersion(): Promise<string> {
   const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
   const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
-  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? hooliBeads() : SAMPLE_BEADS);
   return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
@@ -412,6 +421,12 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+/** `?people=1`: the first project's agents, named for who holds Hooli's tasks (`?hooli=1`). */
+const peopleAgents: KitchenStatus["agents"] = [
+  { name: "ranker", role: "eng", state: "busy", active: "people-1", backend: "claude", model: "opus" },
+  { name: "tests", role: "eng", state: "busy", active: "people-2", backend: "codex" },
+  { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
+].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
 const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -658,15 +673,19 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
 }
 
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
-// under it), then one nothing cites.
-if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
+// under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
+const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
+if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === FILED_ASK)) {
   const now = Date.now();
   const ask = (id: string, at: number, text: string, answer: string) => {
     record(seed[0].id, { type: "sent", id, at, text, to: seed[0].id, label: "AD" });
     record(seed[0].id, { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
   };
-  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
-  ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  if (hooli) ask(FILED_ASK, now - 120_000, "Test the freshness flag before tonight's rollout", "On it. I'll tell you when the tests pass.");
+  else {
+    ask(FILED_ASK, now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
+    ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  }
 }
 
 // `?media`: a reply carries its pictures in the same Markdown stored by the backend.
@@ -1098,6 +1117,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
