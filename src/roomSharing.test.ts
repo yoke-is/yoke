@@ -329,7 +329,7 @@ it("opened from a canvas, copies and emails a link that opens on that canvas", a
   await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
   inCard("Collaborator", "Create secret link")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Collaborator link copied. It opens on this canvas of card-2."));
+  await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
   find("Email invite")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
