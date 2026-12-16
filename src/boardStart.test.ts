@@ -91,3 +91,17 @@ it("explains that only the host can start a shared task", async () => {
   expect(start().disabled).toBe(true);
   expect(el.textContent).toContain("Only the host can start this task");
 });
+
+it("stays asked when bd marks the task in progress with still nobody on it", async () => {
+  const { start, call, tell, el } = await setup();
+  const original = call.getMockImplementation()!;
+  let marked = false;
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, ...(marked ? { status: "in_progress" } : {}) }]) : original(cmd, args)) as never);
+  start().click();
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+  marked = true;
+  // A poll (every 4 s) brings the in-progress status with nobody assigned.
+  await new Promise((r) => setTimeout(r, 4500));
+  expect(el.textContent).toContain("Asked the Concierge to assign an agent");
+  expect(start()).toBeNull();
+}, 10_000);

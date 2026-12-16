@@ -293,7 +293,9 @@ class Board {
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
-      for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
+      // An asked start is answered once someone is Responsible (or the task closed), not by
+      // its status alone: in progress with nobody on it still waits in Backlog.
+      for (const b of beads) if (b.status === "closed" || b.assignee?.trim()) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       this.land(beads);
