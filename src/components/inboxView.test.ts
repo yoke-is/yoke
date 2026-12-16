@@ -46,7 +46,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: "sent|s1" } }));
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 1 } } }));
   const { inboxView, inboxBadge } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el)["New in your threads"]).toHaveLength(1);
@@ -62,13 +62,13 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
 });
 
 it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: "sent|s1" } }));
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 1 } } }));
   const { noteInboxSeen } = await import("./inboxView");
   const { readCursors } = await import("../inboxRead");
   app.state.mode = { kind: "inbox" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toBe("sent|s1");
+  expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toBe("posted|q1");
+  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 3 });
 });

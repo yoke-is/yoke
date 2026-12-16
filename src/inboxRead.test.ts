@@ -10,14 +10,14 @@ const memory = (init?: string) => {
 it("each person keeps their own cursors", () => {
   const s = memory();
   const guest = { id: "g1", name: "Ana", role: "guest" as const };
-  saveCursors(HOST, { p: "sent|a" }, s);
-  saveCursors(HOST, { p: "reply|a|f", q: "" }, s);
-  saveCursors(guest, { p: "sent|z" }, s);
-  expect(readCursors(HOST, s)).toEqual({ p: "reply|a|f", q: "" });
-  expect(readCursors(guest, s)).toEqual({ p: "sent|z" });
+  saveCursors(HOST, { p: { k: "sent|a", n: 1 } }, s);
+  saveCursors(HOST, { p: { k: "reply|a|f", n: 2 }, q: { k: "", n: 0 } }, s);
+  saveCursors(guest, { p: { k: "sent|z", n: 1 } }, s);
+  expect(readCursors(HOST, s)).toEqual({ p: { k: "reply|a|f", n: 2 }, q: { k: "", n: 0 } });
+  expect(readCursors(guest, s)).toEqual({ p: { k: "sent|z", n: 1 } });
 });
 
-it("an unreadable store reads as no cursors, and a cursor saved as a time starts over", () => {
+it("an unreadable store reads as no cursors, and a cursor saved in an older shape starts over", () => {
   expect(readCursors(HOST, { getItem: () => "{not json", setItem: () => {} })).toEqual({});
-  expect(readCursors(HOST, memory(JSON.stringify({ host: { p: 15, q: "sent|x" } })))).toEqual({ q: "sent|x" });
+  expect(readCursors(HOST, memory(JSON.stringify({ host: { p: 15, q: "sent|x", r: { k: "sent|y", n: 3 } } })))).toEqual({ r: { k: "sent|y", n: 3 } });
 });

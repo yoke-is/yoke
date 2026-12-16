@@ -1,5 +1,5 @@
-/** Each person's inbox read cursors: project id → the key of the last event they've seen there.
- *  Kept on this Mac, apart for each person who signs in to it. */
+/** Each person's inbox read cursors (see `Cursor`), kept on this Mac apart for each person who
+ *  signs in to it. */
 import type { Author } from "./thread";
 import type { Cursors } from "./inboxLogic";
 
@@ -21,8 +21,9 @@ function all(store: Store | undefined): Record<string, Cursors> {
 export function readCursors(viewer: Author, store: Store | undefined = globalThis.localStorage): Cursors {
   const mine = all(store)[whose(viewer)];
   if (!mine || typeof mine !== "object") return {};
-  // Only keys: a cursor saved as anything else (an older time) starts that project over.
-  return Object.fromEntries(Object.entries(mine).filter(([, v]) => typeof v === "string"));
+  // A cursor saved in any other shape (an older time, a bare key) starts that project over.
+  const ok = (v: unknown): v is Cursors[string] => !!v && typeof v === "object" && typeof (v as Cursors[string]).k === "string" && typeof (v as Cursors[string]).n === "number";
+  return Object.fromEntries(Object.entries(mine).filter(([, v]) => ok(v))) as Cursors;
 }
 
 /** Set some projects' cursors and save them; returns the viewer's cursors after. */
@@ -31,7 +32,7 @@ export function saveCursors(viewer: Author, to: Cursors, store: Store | undefine
   const mine = { ...readCursors(viewer, store) };
   let moved = false;
   for (const [p, key] of Object.entries(to)) {
-    if (mine[p] !== key) {
+    if (mine[p]?.k !== key.k || mine[p]?.n !== key.n) {
       mine[p] = key;
       moved = true;
     }

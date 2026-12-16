@@ -29,8 +29,15 @@ export interface InboxProject {
   reachable: ReadonlySet<string>;
 }
 
-/** Project id → the key of the last event seen there ("" when its thread was empty). */
-export type Cursors = Record<string, string>;
+/** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
+ *  empty) and how many events the thread held then, in case that event is later gone from it. */
+export interface Cursor {
+  k: string;
+  n: number;
+}
+
+/** Project id → its cursor. */
+export type Cursors = Record<string, Cursor>;
 
 const patterns = new Map<string, RegExp>();
 
@@ -49,17 +56,28 @@ export function mentions(text: string, names: readonly string[]): boolean {
   });
 }
 
-/** The key of a thread's last event, the cursor that marks all of it seen. */
+/** The key of a thread's last event. */
 export function lastKey(events: readonly ChatEvent[]): string {
   return events.length ? eventKey(events[events.length - 1]) : "";
 }
 
-/** Where new events start: just after the cursor's event. A cursor no longer in the thread (it was
- *  trimmed) counts as all of it seen. */
-function firstNew(events: readonly ChatEvent[], cursor: string): number {
-  if (cursor === "") return 0;
-  for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor) return i + 1;
-  return events.length;
+/** The cursor that marks all of `events` seen. */
+export function seenAll(events: readonly ChatEvent[]): Cursor {
+  return { k: lastKey(events), n: events.length };
+}
+
+/** Where new events start: just after the cursor's event. When that event is gone from the thread
+ *  (a line shown but never saved), the count it was saved with stands in for it. */
+export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
+  if (cursor.k === "") return 0;
+  for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;
+  return Math.min(Math.max(0, cursor.n), events.length);
+}
+
+/** Whether `next` marks more of `events` seen than `saved`: an older copy of the thread, drawn
+ *  late, must not move a cursor back. */
+export function isAhead(events: readonly ChatEvent[], saved: Cursor | undefined, next: Cursor): boolean {
+  return !saved || firstNew(events, next) > firstNew(events, saved);
 }
 
 /** The viewer wrote this event themselves. */
@@ -119,7 +137,9 @@ export function inboxOf(
       if ("text" in e) add(out.answer, item(e.id, e.at, who(e) ?? "", e.text));
     }
     if (!(p.id in read)) continue;
-    for (let i = firstNew(events, read[p.id]); i < events.length; i++) {
+    // Newest first, so of several answers to one message the latest is the one listed.
+    const from = firstNew(events, read[p.id]);
+    for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
       if (!("text" in e) || !e.text || isRoomConversation(e.text) || writtenBy(e, viewer)) continue;
       const by = who(e);
@@ -139,7 +159,7 @@ export function startCursors(projects: readonly { id: string }[], threads: Reado
   const add: Cursors = {};
   for (const p of projects) {
     if (p.id in read || !threads.has(p.id)) continue;
-    add[p.id] = lastKey(threads.get(p.id) ?? []);
+    add[p.id] = seenAll(threads.get(p.id) ?? []);
   }
   return Object.keys(add).length ? add : null;
 }
