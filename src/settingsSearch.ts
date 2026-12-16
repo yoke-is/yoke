@@ -88,11 +88,15 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
     });
   }
 
+  /** A dialog, menu or sheet on screen over Settings (they leave the keyboard where it was). */
+  const overlaid = () => [...document.querySelectorAll('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')]
+    .some((el) => !el.contains(input) && !el.closest("[hidden], details:not([open])") && !el.matches(".update-prompt"));
   input.addEventListener("input", refresh);
   input.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
-    if (event.key === "Escape" && input.value) {
-      // Clears the box first; with it empty, Escape goes on as it would anywhere in Settings.
+    if (event.key === "Escape" && input.value && !overlaid()) {
+      // Clears the box first; with it empty, or with a dialog or menu over Settings, Escape goes
+      // on to close what it would anywhere in Settings.
       event.preventDefault();
       event.stopPropagation();
       input.value = "";
