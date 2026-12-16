@@ -11,6 +11,7 @@ import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent } from "./directoryOpen";
+import { ownProjects } from "../role";
 
 /** Each project's room members, read when the directory opens; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
@@ -20,13 +21,14 @@ let reading = false;
 async function readPeople() {
   if (reading) return;
   reading = true;
+  const projects = ownProjects();
   try {
     const [host, ...rooms] = await Promise.all([
       call<string>("host_name").catch(() => ""),
-      ...state.projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
+      ...projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
     ]);
     hostName = typeof host === "string" ? host : "";
-    state.projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
+    projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
   } finally {
     reading = false;
   }
@@ -38,7 +40,7 @@ export function currentDirectory(): Person[] {
   return directory(
     hostName ?? "",
     signedInPerson()?.user_id ?? null,
-    state.projects.map((p) => {
+    ownProjects().map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
       const tickets = agentsState.briefs.get(p.id)?.tickets;

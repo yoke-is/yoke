@@ -1,4 +1,4 @@
-// The agents panel's Remote group: other Macs' agents, shown in every project.
+// The agents panel's Remote group: other Macs' agents, shown in every project this Mac hosts.
 // Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
@@ -20,12 +20,15 @@ import { remoteProblemNote } from "./remoteProblem";
 import { CircleAlert, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
+import { isGuestIn } from "../role";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
 
-/** Remote agents other than `here`, under a Remote heading; null when there are none. */
+/** Remote agents other than `here`, under a Remote heading; null when there are none, and in someone
+ *  else's project, whose agents these aren't. */
 export function remoteGroup(here: Project, agentRow: AgentRowOf): HTMLElement | null {
+  if (isGuestIn(here.id)) return null;
   const remote = state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
   if (!remote.length) return null;
   const ul = h("ul", { class: "agents remote" });
@@ -98,7 +101,7 @@ const toProject = (r: Project) => withContext(button("Add to Projects list", () 
 /** For a remote project: offer to show it under Remote instead. For a remote agent, which the
  *  sidebar doesn't list: offer the way back. Null otherwise. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
-  if (state.role === "guest" || !isRemote(p.kitchen.host)) return null;
+  if (isGuestIn(p.id) || !isRemote(p.kitchen.host)) return null;
   if (isRemoteAgent(p)) return h("p", { class: "note remote-switch" }, "Listed under Remote, not in Projects. ", toProject(p));
   return h(
     "p",

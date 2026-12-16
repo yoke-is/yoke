@@ -16,6 +16,7 @@ import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { readAloudSwitch } from "./readAloudSwitch";
 import { memberAvatars } from "../room";
+import { guestHere } from "../role";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
@@ -32,6 +33,7 @@ export function toolbar(): HTMLElement {
   if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
+  const guest = guestHere();
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -44,7 +46,7 @@ export function toolbar(): HTMLElement {
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
   // Deploy and the products it shipped are the host's (D9).
-  if (state.role !== "guest") {
+  if (!guest) {
     toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
     toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
@@ -55,13 +57,13 @@ export function toolbar(): HTMLElement {
     conciergeMark(p),
     h("h1", {}, p.name),
     toggle,
-    state.role === "guest" ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    guest ? null : memberAvatars(p),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availabilityControl(),
     readAloudSwitch(),
     // Rooms and bots are the host's (D9).
-    state.role === "guest"
+    guest
       ? null
       : h(
           "span",
@@ -83,7 +85,7 @@ export function toolbar(): HTMLElement {
 /** Chat or Board when Build is open, else null. A guest is always on Build: main.ts shows them Chat
  *  for any view of the host's. */
 function buildView(): "chat" | "board" | null {
-  const view = state.role === "guest" && state.view !== "board" ? "chat" : state.view;
+  const view = guestHere() && state.view !== "board" ? "chat" : state.view;
   return view === "chat" || view === "board" ? view : null;
 }
 

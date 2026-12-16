@@ -4,7 +4,8 @@ import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-vi.mock("../app", () => ({ selectedProject: () => project, state: { mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+vi.mock("../app", () => ({ selectedProject: () => project, state: app.state }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
@@ -61,6 +62,22 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask.mock.calls[1]?.[2]).toContain("non-text target");
+});
+
+it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
+  const { collect } = await import("./gesture");
+  const row = (id: string, name: string, folder: string) => {
+    const el = withContext(document.createElement("div"), { kind: "project", id, name, host: "local", kitchen: name, folder, selected: id === "p" });
+    document.body.append(el);
+    vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 100, bottom: 40 } as DOMRect);
+  };
+  row("p", "Demo", "");
+  row("own", "Harbor", "/Users/me/harbor");
+  const drawn = () => collect({ left: 10, top: 10, right: 90, bottom: 30 }).map((c) => (c as { name: string }).name);
+  expect(drawn()).toEqual(["Demo", "Harbor"]);
+  app.state.joined = { room: "p" };
+  expect(drawn()).toEqual(["Demo"]);
+  app.state.joined = null;
 });
 
 it("Esc cancels a box drag at any point, from the press on: the box goes and nothing is asked or clicked", async () => {

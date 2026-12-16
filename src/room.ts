@@ -7,6 +7,7 @@ import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
+import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
@@ -603,7 +604,7 @@ async function peek(id: string) {
 /** People the host hasn't let in yet; read like the header's avatars, so a sidebar light needs no
  *  open dialog. A guest's own Yoke has no say in who joins. */
 export function waitingToJoin(p: Project): Member[] {
-  if (state.role === "guest") return [];
+  if (isGuestIn(p.id)) return [];
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
   return r?.members.filter((m) => !m.admitted) ?? [];

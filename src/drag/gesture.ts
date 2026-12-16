@@ -10,15 +10,18 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import { openPopover, type Popover } from "./popover";
 import { installTextSelection } from "./textSelection";
+import { guestHere } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
-/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
+/** What the box covers, read from the stamped elements (clipped to what's scrolled into view). A
+ *  message to someone else's project never describes this Mac's own, whose folders aren't on screen. */
 export function collect(sel: Rect): YokeContext[] {
   const candidates: { rect: Rect; ctx: YokeContext }[] = [];
   for (const el of document.querySelectorAll(`[${CONTEXT_ATTR}]`)) {
     if (el.closest(".yk-pop, .yk-copy")) continue;
     const ctx = readContext(el);
-    if (ctx) candidates.push({ rect: visibleRect(el), ctx });
+    if (!ctx || (ctx.kind === "project" && ctx.id !== state.selected && guestHere())) continue;
+    candidates.push({ rect: visibleRect(el), ctx });
   }
   return pick(candidates, sel);
 }

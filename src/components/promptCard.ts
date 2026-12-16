@@ -9,9 +9,10 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { AgentPrompt } from "../promptLogic";
 import { liveCook, openLive } from "./liveView";
+import { isGuestIn } from "../role";
 
 export function promptCards(p: Project): HTMLElement[] {
-  if (state.role === "guest") return [];
+  if (isGuestIn(p.id)) return [];
   const list = prompts.open.get(p.id) ?? [];
   const note = prompts.note.get(p.id);
   const cards = list.map((ask) => card(p, ask));

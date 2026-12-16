@@ -1,18 +1,19 @@
 // Guest mode (multiplayer): the first-launch fork, joining a room by its
-// invite link, and what a guest's window shows about the room. A guest's
-// project is the host's room; this Mac runs no tools.
+// invite link, and what the window shows about the joined room. A joined
+// project is the host's room; this Mac runs no tools for it.
 
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
-import { call, render, state, type GuestView, type Pending } from "./app";
+import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
-import { chat, replaceThread, threadTurns } from "./chat";
+import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
-import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
+import { authorName, queuedBehind, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { showInChat } from "./components/chatView";
+import { isGuestIn, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
@@ -32,17 +33,16 @@ export const cardOf = (link: string) => fragmentField(link, "b", /^[A-Za-z0-9][A
 /** The canvas of that card an invite link opens on: its `c=`, if it reads as a canvas id. */
 export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-9a-z-]{0,39}$/);
 
-export function viewerOf(v: GuestView): Author {
-  return { id: v.member, name: v.name, role: "guest" };
-}
-
-/** Take on a joined room: who "me" is, and voice that doesn't send on a pause (D10). */
+/** Take on a joined room. A Mac that hosts stays a host, and is a guest only in that project
+ *  (role.ts). Any other is a guest from now on: who "me" is, and voice that doesn't send on a
+ *  pause (D10). */
 export function becomeGuest(v: GuestView) {
-  state.role = "guest";
   state.joined = v;
-  chat.viewer = viewerOf(v);
   wasViewer = v.access === "viewer";
   void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
+  if (state.role === "host") return;
+  state.role = "guest";
+  chat.viewer = viewerOf(v);
   try {
     if (localStorage.getItem(AUTO_KEY) === null) localStorage.setItem(AUTO_KEY, "false");
   } catch {
@@ -54,7 +54,8 @@ let joinError: string | null = null;
 let hostError: string | null = null;
 let hosting = false;
 let busy = false;
-/** Yoke was opened with an invite: its Join form shows without waiting for the relay check. */
+/** Yoke was opened with an invite: its Join form shows without waiting for the relay check, and
+ *  first on a hosting Mac's Add project screen. */
 let invited = false;
 // Built once, so a render (an update check) keeps what was typed.
 let fields: { link: HTMLTextAreaElement } | null = null;
@@ -74,20 +75,26 @@ export async function takeJoinLink() {
   // where it hides the whole 32-character id as a key. The fragment, with the key, secret or token, never goes.
   const room = /\/join\/([0-9a-fA-F]{8})/.exec(link)?.[1] ?? "?";
   const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
-  if (state.role === "host") {
-    log("refused, this Yoke hosts projects");
-    return toast("This Yoke hosts projects; join a project from another Mac or user.");
+  const joined = state.role === "fresh" ? undefined : state.joined?.room;
+  if (joined && link.includes(`/join/${joined}`)) {
+    log("already joined, so opened the project");
+    return select(joined);
   }
-  if (state.role === "guest") {
+  if (joined) {
     log("refused, this Yoke is already a guest");
-    return toast("Leave this project before joining another.");
+    return toast(`Leave ${joinedName()} before joining another project.`);
   }
   log("put in the Join form");
   linkField().value = link;
   invited = true;
   joinError = null;
-  render();
+  // The first launch's screen has the form; on a Mac that hosts it is on the Add project screen.
+  if (state.role === "host") setMode({ kind: "add" });
+  else render();
 }
+
+/** The joined project by its name: on a Mac that hosts, "this project" may be one of its own. */
+const joinedName = () => state.projects.find((p) => p.id === state.joined?.room)?.name ?? "the project you joined";
 
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
@@ -96,8 +103,8 @@ export async function watchJoinLinks() {
   await takeJoinLink();
 }
 
-/** First launch: host projects on this Mac, or join someone's room. */
-export function welcome(start: () => void): HTMLElement {
+/** Join someone's room with their link; `joined` runs once this Mac is in it. */
+function joinForm(joined: () => void): HTMLElement {
   const link = linkField();
   const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
   join.disabled = busy;
@@ -105,7 +112,9 @@ export function welcome(start: () => void): HTMLElement {
     "form",
     { class: "add-form" },
     h("h2", {}, "Join with a link"),
-    h("p", { class: "note" }, "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
+    h("p", { class: "note" }, state.role === "host"
+      ? "Someone invited you to their project. It shows next to your own. What you write there goes to their agents, which run on their Mac."
+      : "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
     state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its relay yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
@@ -124,8 +133,8 @@ export function welcome(start: () => void): HTMLElement {
       if (card) {
         (await import("./board")).landOn(card, true, canvasOf(invite));
         state.view = "board";
-      }
-      start();
+      } else if (state.role === "host") state.view = "chat";
+      joined();
     } catch (e) {
       if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
     } finally {
@@ -139,6 +148,11 @@ export function welcome(start: () => void): HTMLElement {
     const invite = link.value;
     signedIn("join this project", () => void joinRoom(invite));
   });
+  return form;
+}
+
+/** First launch: host projects on this Mac, or join someone's room. */
+export function welcome(start: () => void): HTMLElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -172,12 +186,39 @@ export function welcome(start: () => void): HTMLElement {
       hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
     ),
-    state.relayUp || invited ? form : null,
+    state.relayUp || invited ? joinForm(start) : null,
   );
 }
 
+/** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
+ *  which comes first when an invite opened the screen. */
+export function addOrJoin(own: HTMLElement): HTMLElement[] {
+  if (state.joined) return [own, h("div", { class: "add-form" }, h("h2", {}, "Join with a link"), h("p", { class: "note" }, `You can be in one shared project at a time. Leave ${joinedName()} to join another.`))];
+  if (!state.relayUp && !invited) return [own];
+  const join = joinForm(() => void showJoined());
+  return invited ? [join, h("h2", { class: "add-own" }, "Or add a project of your own"), own] : [own, join];
+}
+
+/** Go to the project a hosting Mac just joined, next to its own. */
+async function showJoined() {
+  invited = false;
+  linkField().value = "";
+  watchGuest();
+  // In the list before it is opened, so the window goes straight to it.
+  state.projects = await call<Project[]>("list_projects").catch(() => state.projects);
+  // The setup checklist, if that was on screen, comes back at the next launch.
+  state.setup = false;
+  select(state.joined!.room);
+  void loadProjects();
+}
+
+let watching = false;
+
 /** Keep the room's view, thread and snapshots current as frames arrive. */
 export function watchGuest() {
+  // A hosting Mac can leave one room and join another without a new window.
+  if (watching) return;
+  watching = true;
   void listen("guest-changed", () => void refreshGuest());
   // A browser tells nothing while the guest is at another tab, so look again when they're back.
   window.addEventListener("focus", () => void refreshGuest());
@@ -196,7 +237,8 @@ let tellBy = 0;
 
 async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
-  if (!v) return;
+  // Left while this was being read.
+  if (!v || !state.joined) return;
   state.joined = v;
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
@@ -208,6 +250,7 @@ async function refreshGuest() {
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
   }
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
+  if (state.joined?.room !== v.room) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);
   render();
@@ -223,10 +266,10 @@ async function refreshGuest() {
   }, Math.min(2_000, tellBy - Date.now()));
 }
 
-/** The line above a guest's thread when something stands between them and the host. */
-export function guestBanner(): HTMLElement | null {
+/** The line above a joined project's thread when something stands between this guest and the host. */
+export function guestBanner(p?: Project): HTMLElement | null {
   const v = state.joined;
-  if (!v) return null;
+  if (!v || !isGuestIn(p?.id)) return null;
   const why = v.deleted
     ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
@@ -282,7 +325,18 @@ export function guestFacts(p?: Project): HTMLElement {
 
 async function leaveRoom() {
   await call("guest_leave");
-  location.reload();
+  if (state.role === "guest") return location.reload();
+  // A Mac that hosts keeps its window as it is, with its own projects' drafts and terminals.
+  const { room } = state.joined!;
+  leaving = false;
+  state.joined = null;
+  forgetThread(room);
+  state.status.delete(room);
+  state.projects = state.projects.filter((p) => p.id !== room);
+  state.selected = state.projects[0]?.id ?? null;
+  hostWasOnline = true;
+  void import("./canvas/live").then((m) => m.guestLeft());
+  await loadProjects();
 }
 
 function ackLine(p: Pending, v: GuestView): string {
@@ -307,10 +361,10 @@ function ackLine(p: Pending, v: GuestView): string {
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
-  if (!v) return [];
+  if (!v || !isGuestIn(p.id)) return [];
   const all = threadTurns(p.id);
   return v.outbox.map((m) => {
-    const ahead = m.ack?.status === "refused" || m.ack?.status === "failed" ? null : queuedBehind(all, { at: m.at }, chat.viewer, Date.now());
+    const ahead = m.ack?.status === "refused" || m.ack?.status === "failed" ? null : queuedBehind(all, { at: m.at }, viewerIn(p.id), Date.now());
     const done = m.ack?.status === "refused" || m.ack?.status === "failed";
     return h(
       "div",
