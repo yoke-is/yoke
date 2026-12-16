@@ -1067,6 +1067,9 @@ async fn remove_project(
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
         }
+        if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
+        }
         if let Err(e) = agent_models::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
         }
