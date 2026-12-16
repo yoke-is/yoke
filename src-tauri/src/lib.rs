@@ -58,6 +58,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod product_links;
 pub mod products;
 pub mod pull_requests;
 pub mod quote;
@@ -137,6 +138,9 @@ const HOST_ONLY: &[&str] = &[
     "page_preview_share",
     "products",
     "product_thumbnail",
+    "product_links",
+    "product_link_make",
+    "product_link_remove",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -1584,17 +1588,26 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
     }
 }
 
+fn failed(message: String) -> UiError {
+    UiError {
+        kind: "failed".into(),
+        message,
+    }
+}
+
+/// Refuses to change who can open a preview from a Mac that doesn't hold its project, whose
+/// `deploy-access.jsonl` has every change.
+fn on_its_mac(store: &Store, id: &str) -> R<()> {
+    if preview_project(store, id)?.kitchen.host != "local" {
+        return Err(failed("Change access from the project's Mac.".into()));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<()> {
     blocking(&b, move |b| {
-        let project = preview_project(b.store(), &id)?;
-        let fail = |message: String| UiError {
-            kind: "failed".into(),
-            message,
-        };
-        if project.kitchen.host != "local" {
-            return Err(fail("Change access from the project's Mac.".into()));
-        }
+        on_its_mac(b.store(), &id)?;
         let token = relay::clerk_token();
         let before = site_deploy::set_access_at(
             &relay::base(),
@@ -1603,8 +1616,46 @@ async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<
             &access,
             deploy_room(b.store(), &id)?.as_deref(),
         )
-        .map_err(fail)?;
-        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(fail)
+        .map_err(failed)?;
+        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// The links that let people outside the project open its private product, with who each is for.
+#[tauri::command]
+async fn product_links(b: State<'_, Bridge>, id: String) -> R<Vec<product_links::Link>> {
+    blocking(&b, move |b| {
+        preview_project(b.store(), &id)?;
+        product_links::list(b.store(), &relay::base(), &relay::clerk_token(), &id).ok_or_else(
+            || UiError {
+                kind: "failed".into(),
+                message: "Couldn't read this product's links.".into(),
+            },
+        )
+    })
+    .await
+}
+
+/// Make a link that lets one person outside the project open its private product. `name` is who
+/// it's for; the answer is the link, for the window to copy.
+#[tauri::command]
+async fn product_link_make(b: State<'_, Bridge>, id: String, name: String) -> R<String> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        product_links::make(b.store(), &base, &token, &id, &name, deployer()).map_err(failed)
+    })
+    .await
+}
+
+/// Take back a link, with the access it gave: the undo for `product_link_make`.
+#[tauri::command]
+async fn product_link_remove(b: State<'_, Bridge>, id: String, link: String) -> R<()> {
+    blocking(&b, move |b| {
+        let (base, token) = (relay::base(), relay::clerk_token());
+        on_its_mac(b.store(), &id)?;
+        product_links::remove(b.store(), &base, &token, &id, &link, deployer()).map_err(failed)
     })
     .await
 }
@@ -5388,6 +5439,9 @@ pub fn run() {
             site_roll_back,
             products,
             product_thumbnail,
+            product_links,
+            product_link_make,
+            product_link_remove,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -5712,6 +5766,26 @@ mod tests {
         for id in ["P", "P.786b15ecd0f3da6e"] {
             assert_eq!(room(id), Ok(Some("r1".into())), "{id}");
         }
+    }
+
+    #[test]
+    fn who_can_open_a_product_changes_only_on_its_projects_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let on = |host: &str| {
+            let name = String::new();
+            let host = host.into();
+            let kitchen = crate::store::KitchenRef { host, name };
+            store.add_project("P", "/p", kitchen).unwrap().id
+        };
+        let check = |id: &str| super::on_its_mac(&store, id).map_err(|e| e.message);
+        let (here, there) = (on("local"), on("imac"));
+        let refused = Err("Change access from the project's Mac.".to_string());
+        for product in ["", ".786b15ecd0f3da6e"] {
+            assert_eq!(check(&format!("{here}{product}")), Ok(()));
+            assert_eq!(check(&format!("{there}{product}")), refused);
+        }
+        assert!(check("nobody").is_err() && check(&format!("{here}/../x")).is_err());
     }
 
     /// A Sparkle that takes every line and finds nothing yet.

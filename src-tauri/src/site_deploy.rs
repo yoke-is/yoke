@@ -665,13 +665,24 @@ pub fn log_access(
     to: &str,
     by: Option<String>,
 ) -> Result<(), String> {
+    append_access(
+        store,
+        &serde_json::json!({ "project": project, "at": crate::limit_move::now_secs(), "from": from, "to": to, "by": by, "undo": from }),
+    )
+}
+
+/// Every change to who can open a preview: Public or Permissioned (`log_access`), and each link
+/// made or removed (`product_links`).
+pub const ACCESS_LOG: &str = "deploy-access.jsonl";
+
+pub fn append_access(store: &Store, line: &serde_json::Value) -> Result<(), String> {
     let _guard = store.lock();
-    let mut file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(store.dir().join("deploy-access.jsonl"))
-        .map_err(|_| "Couldn't write the access log.")?;
-    writeln!(file, "{}", serde_json::json!({ "project": project, "at": crate::limit_move::now_secs(), "from": from, "to": to, "by": by, "undo": from })).map_err(|_| "Couldn't write the access log.".into())
+        .open(store.dir().join(ACCESS_LOG))
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(|_| "Couldn't write the access log.".into())
 }
 
 /// What the relay bills for a project's preview (`GET /api/deploys/<id>`): whether it is live or
@@ -957,7 +968,7 @@ pub fn can_roll_back(store: &Store, project: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
@@ -1071,7 +1082,7 @@ mod tests {
     }
 
     /// A fake relay answering each request in turn, recording its request line and body.
-    fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
+    pub(crate) fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1116,7 +1127,7 @@ mod tests {
         (base, seen)
     }
 
-    fn token() -> Token {
+    pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
     }
 
