@@ -27,7 +27,7 @@ beforeEach(() => {
 
 describe("keeping chat in the Library", () => {
   it("keeps a reply as text titled by its first line, and says so", async () => {
-    keepReplyButton("p1", () => "## The plan\n\nDo it.")!.click();
+    keepReplyButton("p1", "t1#0", () => "## The plan\n\nDo it.")!.click();
     await flush();
     expect(call).toHaveBeenCalledWith("library_add", { id: "p1", item: { kind: "text", title: "The plan", text: "## The plan\n\nDo it." } });
     expect(kept).toHaveBeenCalledWith("p1", item);
@@ -36,9 +36,9 @@ describe("keeping chat in the Library", () => {
 
   it("offers no reply button to a Viewer, and one to a Collaborator", () => {
     app.state = { role: "guest", joined: { access: "viewer" } };
-    expect(keepReplyButton("p1", () => "x")).toBeNull();
+    expect(keepReplyButton("p1", "t1#0", () => "x")).toBeNull();
     app.state = { role: "guest", joined: { access: "collaborator" } };
-    expect(keepReplyButton("p1", () => "x")).not.toBeNull();
+    expect(keepReplyButton("p1", "t1#0", () => "x")).not.toBeNull();
   });
 
   it("keeps an attachment by its message and path", async () => {
@@ -48,6 +48,17 @@ describe("keeping chat in the Library", () => {
     await flush();
     expect(call).toHaveBeenCalledWith("library_add_attachment", { id: "p1", msg: "m1", path: "/Users/ad/shot.png" });
     expect(toasts).toEqual(["Kept shot.png in the Library."]);
+  });
+
+  it("keeps one copy however often it's clicked while keeping", async () => {
+    const b = keepAttachmentButton("p1", "m1", "/Users/ad/shot.png", "shot.png");
+    b.click();
+    b.click();
+    await flush();
+    expect(call).toHaveBeenCalledTimes(1);
+    b.click();
+    await flush();
+    expect(call).toHaveBeenCalledTimes(2);
   });
 
   it("says why a file wasn't kept, and keeps nothing", async () => {

@@ -744,15 +744,19 @@ fn invisible(c: char) -> bool {
 }
 
 /// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
-/// composer writes), in a message the host or an agent sent. A guest's message is never one: it
-/// can name any path on the host's Mac.
+/// composer writes), in a message the host sent. Anyone else's message can name any path on the
+/// host's Mac, and what's kept may be opened by the room's guests.
 pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool {
     events.iter().any(|e| match e {
         crate::chat::Event::Sent {
             id, text, author, ..
-        } if id == msg && author.role != crate::chat::Role::Guest => {
-            let mut lines = text.lines().skip_while(|l| *l != "Attached:").skip(1);
-            lines.any(|l| l.strip_prefix("- ") == Some(path))
+        } if id == msg && author.role == crate::chat::Role::Host => {
+            let mut list = text
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .skip(1)
+                .take_while(|l| l.starts_with("- "));
+            list.any(|l| l.strip_prefix("- ") == Some(path))
         }
         _ => false,
     })
@@ -836,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_a_file_a_host_or_agent_message_attached() {
+    fn keeps_only_a_file_the_hosts_message_attached() {
         use crate::chat::Role;
         let (dir, l) = lib();
         let pic = dir.path().join("shot.png");
@@ -849,6 +853,9 @@ mod tests {
             sent("m1", &body, Role::Host),
             sent("m2", &body, Role::Guest),
             sent("m3", &format!("- {other}"), Role::Host),
+            sent("m4", &body, Role::Agent),
+            // A list after the attachments' is the message's own words.
+            sent("m5", &format!("{body}\n\nAlso:\n- {other}"), Role::Host),
         ];
 
         let item = l.add_attachment(&events, "m1", pic, "AD", 5).unwrap();
@@ -860,7 +867,14 @@ mod tests {
         assert!(attached_in(&events[..1], "m1", pic));
 
         // A guest's message, a path the message doesn't attach, or a path outside its list.
-        for (msg, path) in [("m2", pic), ("m1", other), ("m3", other), ("nope", pic)] {
+        for (msg, path) in [
+            ("m2", pic),
+            ("m4", pic),
+            ("m1", other),
+            ("m3", other),
+            ("m5", other),
+            ("nope", pic),
+        ] {
             let e = l.add_attachment(&events, msg, path, "AD", 6).unwrap_err();
             assert_eq!(
                 e.to_string(),

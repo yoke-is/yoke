@@ -2813,8 +2813,8 @@ async fn library_content(
 }
 
 /// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
-/// under the host's name. Only a file that message lists, in a message the host or an agent
-/// sent (`library::attached_in`).
+/// under the host's name. Only a file that message lists, in a message the host sent, in a
+/// project on this Mac (`library::attached_in`).
 #[tauri::command]
 async fn library_add_attachment(
     b: State<'_, Bridge>,
@@ -2825,6 +2825,13 @@ async fn library_add_attachment(
 ) -> R<library::Item> {
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
+        // A project on another Mac names files there; this reads only this Mac's.
+        if b.store().get_project(&id)?.kitchen.host != store::LOCAL {
+            return Err(BridgeError::Invalid(
+                "That file is on the project's own Mac. Add it from the Library page there.".into(),
+            )
+            .into());
+        }
         let library = project_library(b, &id)?;
         let by = b.host_author().name;
         Ok(library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?)
