@@ -98,7 +98,7 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
-fn free(a: &AgentState) -> bool {
+pub(crate) fn free(a: &AgentState) -> bool {
     matches!(a.role.as_str(), "cook" | "eng" | "")
         && !a.name.to_ascii_lowercase().starts_with("reviewer")
         && a.state == "idle"
@@ -479,7 +479,7 @@ impl Runner {
             }
             if world.paused() {
                 return Err(
-                    "Automatic staffing is paused by Stop, guest mode, or Autonomy.".into(),
+                    "Automatic staffing is paused by Stop or Autonomy, or because this Mac isn't hosting its projects.".into(),
                 );
             }
             current.pending = Some(c.clone());
@@ -668,6 +668,35 @@ impl From<&str> for ApplyError {
         Self::Refused(s.into())
     }
 }
+/// Names a new agent in `p` can't have, in lower case: its agents' and their display names, its
+/// connected sessions', and every project's Concierge and `@project` handle.
+fn reserved_names(
+    store: &store::Store,
+    p: &Project,
+    projects: &[Project],
+    agents: &[AgentState],
+    aliases: &crate::agents::Aliases,
+) -> BTreeSet<String> {
+    let mut reserved: BTreeSet<_> = agents.iter().map(|a| a.name.to_ascii_lowercase()).collect();
+    for p in projects {
+        reserved.insert(
+            p.name
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase(),
+        );
+        reserved.insert(p.chief.to_ascii_lowercase());
+    }
+    reserved.extend(["sous".into(), "concierge".into()]);
+    if let Some(names) = aliases.projects.get(&p.id) {
+        reserved.extend(names.values().map(|n| n.to_ascii_lowercase()));
+    }
+    let sessions = crate::session_members::names(store, &p.id);
+    reserved.extend(sessions.iter().map(|s| s.to_ascii_lowercase()));
+    reserved
+}
 pub(crate) trait World {
     fn paused(&self) -> bool;
     fn snapshot(&self, state: &State) -> Result<Vec<Host>>;
@@ -833,26 +862,8 @@ impl World for Live<'_> {
                             continue;
                         }
                     };
-                    let mut reserved: BTreeSet<_> = roster
-                        .agents
-                        .iter()
-                        .map(|a| a.name.to_ascii_lowercase())
-                        .collect();
-                    for p in &projects {
-                        reserved.insert(
-                            p.name
-                                .split(|c: char| !c.is_ascii_alphanumeric())
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join("-")
-                                .to_ascii_lowercase(),
-                        );
-                        reserved.insert(p.chief.to_ascii_lowercase());
-                    }
-                    reserved.extend(["sous".into(), "concierge".into()]);
-                    if let Some(names) = aliases.projects.get(&p.id) {
-                        reserved.extend(names.values().map(|n| n.to_ascii_lowercase()));
-                    }
+                    let reserved =
+                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
                     h.pools.push(Pool {
                         project: p.clone(),
                         ready: ready(&beads),
@@ -1924,6 +1935,22 @@ mod tests {
         let mut h = host();
         h.pools[0].reserved.extend(["atlas".into(), "cedar".into()]);
         assert_eq!(pick(&mut State::default(), &[h], 0).unwrap().name, "Finch");
+    }
+    #[test]
+    fn a_connected_sessions_name_is_never_picked_for_a_new_agent_in_its_project() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/");
+        let other = rig.project("box", "other", "/");
+        crate::session_members::connect(&rig.bridge, &p, "Atlas", "Ana").unwrap();
+        let projects = [p.clone(), other.clone()];
+        let picked = |p: &Project| {
+            let mut h = host();
+            h.pools[0].reserved =
+                reserved_names(rig.bridge.store(), p, &projects, &[], &Default::default());
+            pick(&mut State::default(), &[h], 0).unwrap().name
+        };
+        assert_eq!(picked(&p), "Cedar");
+        assert_eq!(picked(&other), "Atlas");
     }
     #[test]
     fn ready_queue_excludes_people_retros_epics_assigned_and_blocked_tasks() {

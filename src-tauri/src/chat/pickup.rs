@@ -32,6 +32,8 @@ pub(super) struct Looks {
 
 #[derive(Default)]
 struct Wait {
+    /// The current kitchen ticket for this message.
+    ticket: String,
     /// When other work was last ahead of it, or it was sent.
     since: u64,
     /// Nobody was on it at the last look either: a single look can fall between two tickets.
@@ -47,6 +49,7 @@ struct Waiting {
     at: u64,
     to: String,
     ticket: Option<String>,
+    replacement: Option<String>,
     noted: bool,
 }
 
@@ -66,6 +69,7 @@ impl OpenIndex {
                 at: m.at,
                 to: m.to.clone(),
                 ticket: m.ticket.clone(),
+                replacement: None,
                 noted: self.noted.contains(&m.id),
             })
             .collect()
@@ -222,12 +226,25 @@ impl Threads {
         }
         looks.last = now;
         let mut swarms: BTreeMap<String, Vec<(Waiting, String)>> = BTreeMap::new();
-        for m in waiting {
-            if looks.waits.get(&m.id).is_some_and(|w| w.taken) {
-                continue;
-            }
+        for mut m in waiting {
             // Without a ticket (sent before Yoke kept them) there is nothing to look up.
-            if let Some(ticket) = m.ticket.clone().or_else(|| self.dispatch_ticket(&m.id)) {
+            let Some(mut ticket) = m.ticket.take().or_else(|| self.dispatch_ticket(&m.id)) else {
+                continue;
+            };
+            if let Some(route) = crate::limit_move::ticket_route(bridge.store(), &m.to, &ticket) {
+                ticket = route.ticket;
+                m.at = m.at.max(route.at);
+                m.replacement = Some(route.cook);
+            }
+            let wait = looks.waits.entry(m.id.clone()).or_default();
+            if wait.ticket != ticket {
+                *wait = Wait {
+                    ticket: ticket.clone(),
+                    since: m.at,
+                    ..Default::default()
+                };
+            }
+            if !wait.taken {
                 swarms.entry(m.to.clone()).or_default().push((m, ticket));
             }
         }
@@ -245,10 +262,9 @@ impl Threads {
                     .ok()
             };
             for (m, ticket) in messages {
-                let wait = looks.waits.entry(m.id.clone()).or_insert(Wait {
-                    since: m.at,
-                    ..Default::default()
-                });
+                let Some(wait) = looks.waits.get_mut(&m.id) else {
+                    continue;
+                };
                 let lasting = |from: u64| now.saturating_sub(from.max(looks.stopped)) >= PICKUP_MS;
                 let Some(record) = &record else {
                     if lasting(*wait.unread.get_or_insert(now)) && !m.noted {
@@ -341,7 +357,7 @@ impl Threads {
                 };
                 let whose = match (author.role, author.name.as_str()) {
                     (Role::Host, _) => "your message".into(),
-                    (_, "") => "a guest's message".into(),
+                    (_, "") => "an invited person's message".into(),
                     (_, name) => format!("{name}'s message"),
                 };
                 Some((label, whose, text, peer))
@@ -374,7 +390,7 @@ impl Threads {
                     mac: None,
                 },
                 to,
-                text: say(agent, &message),
+                text: say(m.replacement.as_deref().unwrap_or(agent), &message),
                 file: None,
                 reply_to: Some(m.id.clone()),
                 // The message still waits for its answer.
@@ -552,6 +568,53 @@ mod tests {
     }
     fn blocked() -> serde_json::Value {
         serde_json::json!({"blocked": {"id": "b", "reason": "Needs approval: Bash", "since": 1, "reported": true}})
+    }
+
+    #[test]
+    fn a_requeued_message_waits_for_the_replacement_and_cancels_to_it() {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: Some("eng".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+        });
+        s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
+        s.look(270);
+        assert_eq!(s.status_reads(), 1);
+
+        crate::limit_move::record_ticket_move(
+            s.rig.bridge.store(),
+            &s.project.id,
+            "t1",
+            crate::limit_move::TicketRoute {
+                ticket: "t2".into(),
+                cook: "eng-moved".into(),
+                at: s.sent + 6 * MINUTE,
+            },
+        )
+        .unwrap();
+        s.says(
+            &[("eng-moved", idle())],
+            &[("t1", "eng", "interrupted"), ("t2", "eng-moved", "queued")],
+        );
+        s.looks(360, 630);
+        assert!(s.notes().is_empty());
+        s.look(660);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("eng-moved isn't working"), "{notes:?}");
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
+        let calls = s.rig.calls();
+        let notice = calls.last().unwrap().last().unwrap();
+        assert!(notice.contains("to your cook eng-moved"), "{notice}");
     }
 
     #[test]
@@ -848,7 +911,10 @@ mod tests {
 
     #[test]
     fn a_guests_message_is_named_as_theirs() {
-        for (name, whose) in [("Sam", "Sam's message"), ("", "a guest's message")] {
+        for (name, whose) in [
+            ("Sam", "Sam's message"),
+            ("", "an invited person's message"),
+        ] {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
                 id: "m1".into(),

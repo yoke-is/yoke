@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts, memberAvatars, PEEK_RETRY_MS } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -202,4 +202,38 @@ it("the header's read never holds off a room change's read", async () => {
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(2));
   answer({ online: true, hold: false, held: [], members: [{ id: "o", name: "Old Read", admitted: true }] });
   await vi.waitFor(() => expect(memberAvatars(p)!.textContent).toBe("NP"));
+});
+
+it("someone waiting to join is a card in the host's chat with Admit and Remove, gone once handled", async () => {
+  const p = { id: "waiting", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", admitted, role: "viewer" }] });
+  app.call.mockReset();
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "room_act" ? room(true) : room(false)));
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
+  expect(cards.map((c) => c.querySelector("h3")?.textContent)).toEqual(["Wren Ito is waiting to join"]);
+  const buttons = [...cards[0].querySelectorAll("button")];
+  expect(buttons.map((b) => b.textContent)).toEqual(["Admit Wren Ito", "Remove"]);
+  buttons[0].click();
+  await vi.waitFor(() => expect(waitingCards(p)).toEqual([]));
+  expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });
+});
+
+it("a Viewer's card says only the role: a Viewer has no messages to wait", async () => {
+  const p = { id: "waiting-viewer", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
+  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them."]);
+});
+
+it("a guest sees no one else's request to join", async () => {
+  const p = { id: "waiting-guest", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "u2", name: "Wren Ito", admitted: false }] });
+  Object.assign(app.state, { relayUp: true, role: "guest" });
+  expect(waitingCards(p)).toEqual([]);
+  expect(app.call).not.toHaveBeenCalled();
+  Object.assign(app.state, { role: undefined });
 });
