@@ -1211,9 +1211,6 @@ fn preview_project(store: &Store, id: &str) -> R<Project> {
     Ok(store.get_project(site_deploy::project_of(id))?)
 }
 
-// Keep the upload and its log entry in order, and check for duplicate names under the same lock.
-static PREVIEW_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[tauri::command]
 async fn site_deploy_state(
     b: State<'_, Bridge>,
@@ -1274,11 +1271,12 @@ async fn site_deploy(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _write = PREVIEW_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+        let p = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&p.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
             return Err(err);
         }
-        let p = preview_project(b.store(), &id)?;
         let local = p.kitchen.host == "local";
         let elsewhere = "Deploy works for projects on this Mac for now.";
         let (id, product, source) = match product {
@@ -1443,11 +1441,12 @@ async fn site_roll_back(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _write = PREVIEW_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+        let project = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&project.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
             return Err(err);
         }
-        preview_project(b.store(), &id)?;
         let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
         let who = site_deploy::Who {
             by: deployer(),
@@ -1627,11 +1626,12 @@ async fn site_take_down(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let _write = PREVIEW_WRITES.lock().unwrap_or_else(|err| err.into_inner());
+        let project = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&project.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
             return Err(err);
         }
-        preview_project(b.store(), &id)?;
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
             b.store(),
