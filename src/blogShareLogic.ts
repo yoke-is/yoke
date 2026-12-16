@@ -23,6 +23,8 @@ function inline(node: Node): string {
   for (const c of node.childNodes) {
     if (c.nodeType === Node.TEXT_NODE) out += escapeText(c.textContent ?? "");
     if (!(c instanceof Element) || DROP.has(c.tagName)) continue;
+    // A block inside a block (a quote's paragraphs, a list in a list item) starts a new line.
+    if (BLOCK[c.tagName] && out && !out.endsWith("<br>")) out += "<br>";
     const tag = INLINE[c.tagName];
     if (tag === "br") out += "<br>";
     else if (tag) {
@@ -48,7 +50,8 @@ export function richTextHtml(root: Node): string {
     loose = "";
   };
   for (const c of root.childNodes) {
-    const tag = c instanceof Element ? BLOCK[c.tagName] : undefined;
+    // A list item outside a list is a paragraph.
+    const tag = c instanceof Element ? (c.tagName === "LI" ? "p" : BLOCK[c.tagName]) : undefined;
     if (!tag || !(c instanceof Element)) {
       const one = document.createElement("span");
       one.append(c.cloneNode(true));

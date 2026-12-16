@@ -24,6 +24,11 @@ describe("blog post rich text", () => {
     expect(richTextHtml(box("<p>1 &lt; 2 &amp; &lt;b&gt;</p>"))).toBe("<p>1 &lt; 2 &amp; &lt;b&gt;</p>");
   });
 
+  it("keeps the lines of blocks inside blocks, and turns a stray list item into a paragraph", () => {
+    expect(richTextHtml(box("<blockquote><p>a</p><p>b</p></blockquote>"))).toBe("<blockquote>a<br>b</blockquote>");
+    expect(richTextHtml(box("<ul><li>x<ul><li>y</li></ul></li></ul><li>z</li>"))).toBe("<ul><li>x<br>y</li></ul><p>z</p>");
+  });
+
   it("wraps loose text in paragraphs and keeps line breaks", () => {
     expect(richTextHtml(box("first<br>second<div>third</div>"))).toBe("<p>first<br>second</p><p>third</p>");
     expect(richTextHtml(box("<p></p><div><br></div>"))).toBe("");
