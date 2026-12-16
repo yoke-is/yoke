@@ -76,6 +76,7 @@ try {
       assert(at.accountInView, 'the rows below the lists stay on screen');
     }
     assert.equal(first.projectsRoom, alone.projectsRoom, 'projects keep the room they have without agent conversations');
+    assert(first.projectsInView > 0, 'at least one whole project shows');
     assert(scrolled.lastAgentsInView, 'a redraw keeps the reading position');
     assert.notEqual(scrolled.underProjects, 'add', 'agent rows are under their own heading, never under Projects');
     const [project, agents] = scrolled.marked;
