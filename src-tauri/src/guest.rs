@@ -3002,6 +3002,8 @@ mod tests {
         h.on_frame(ask(&relay, &forged, &mut seq), &sous, &sam());
         let first = g.key_ask.as_ref().unwrap();
         h.on_frame(ask(first, &token, &mut seq), &sous, &sam());
+        // A forged ask after the real one doesn't displace it.
+        h.on_frame(ask(&relay, &forged, &mut seq), &sous, &sam());
         // The token is used up: a second key with it, before Admit, doesn't replace the first.
         let other = crate::keywrap::GuestSecret::random();
         h.on_frame(ask(&other, &token, &mut seq), &sous, &sam());
