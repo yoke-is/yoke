@@ -344,10 +344,10 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
-/** Whether Yoke's last word on message `id` is that its agent hasn't picked it up, or may not have. */
+/** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
-  const last = events.filter((e): e is AgentChat => yokeLineOn(e) === id).at(-1);
-  return !!last && needsAnswer(last.text);
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
 }
 
 /** The agent message `id` went to, or CONCIERGE. */

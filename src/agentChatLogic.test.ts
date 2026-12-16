@@ -166,8 +166,9 @@ describe("Yoke's note that a message wasn't picked up", () => {
     expect(await shown([asked, note, back])).toBe(false);
   });
 
-  it("is answered by writing to the same agent again, and not by writing to another", async () => {
+  it("is answered by writing to the same agent again or the Concierge, and not by writing to another", async () => {
     const again = (cook: string): ChatEvent => ({ type: "sent", id: "m9", at: 9, to: "p", label: cook, cook, text: "Please fix the login page" });
+    for (const about of [mine, toA, asked]) expect(await shown([about, note, { ...mine, id: "m9", at: 9 }])).toBe(false);
     for (const about of [toA, asked]) {
       expect(await shown([about, note, again("Cook B")])).toBe(true);
       expect(await shown([about, note, again("Cook A")])).toBe(false);
@@ -176,11 +177,12 @@ describe("Yoke's note that a message wasn't picked up", () => {
   });
 
   it("leaves an agent's own question open when that agent says more on the same request", async () => {
-    const { waitingOnYou } = await import("./thread");
+    const { pickupDoubted, waitingOnYou } = await import("./thread");
     const from = { name: "Cook A", project: "p" };
     const question: ChatEvent = { ...agent, id: "q1", from, reply_to: "m1", file: "m1.1.md", is_final: false, text: `${MARK}\nMay I change the schema?` };
     const more: ChatEvent = { ...question, id: "q2", file: "m1.2.md", text: "Meanwhile, the tests pass." };
     expect(waitingOnYou([asked, question, more], HOST, here)).toBe(1);
+    expect(pickupDoubted([asked, question], "m1")).toBe(false);
   });
 });
 

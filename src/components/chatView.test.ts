@@ -85,8 +85,12 @@ describe("a message Yoke says wasn't picked up", () => {
     expect(wait()).toMatch(/^Concierge is working on it, /);
     chat.threads.set("p", [sent, note]);
     expect(wait()).toMatch(/^Waiting for Concierge, /);
-    chat.threads.set("p", [sent, note, { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." }]);
-    expect(wait()).toMatch(/^Concierge is working on it, /);
+    const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
+    const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    for (const since of [pickedUp, progress]) {
+      chat.threads.set("p", [sent, note, since]);
+      expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
+    }
     app.state.status = new Map();
   });
 });
