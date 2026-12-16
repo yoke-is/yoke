@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, KEEP_REMOVED_MS, kindWord, loadsContent, matching, previewOf, readDensity, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
+import { clock, KEEP_REMOVED_MS, kindWord, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -11,6 +11,14 @@ describe("library logic", () => {
     // The file of `a` is gone after a day: Undo skips to the ones still kept.
     expect(undoable([a, b], a.at + KEEP_REMOVED_MS)).toEqual([b]);
     expect(undoable([a, b], b.at + KEEP_REMOVED_MS)).toEqual([]);
+  });
+
+  it("puts a removal that failed to come back behind the others, so Undo reaches them", () => {
+    const a = { item: item({ id: "a" }), at: 1 };
+    const b = { item: item({ id: "b" }), at: 2 };
+    const c = { item: item({ id: "c" }), at: 3 };
+    expect(setAside([a, b, c], "c").map((r) => r.item.id)).toEqual(["c", "a", "b"]);
+    expect(setAside([a, b], "x")).toEqual([a, b]);
   });
 
   it("keeps a saved view and falls back to Normal", () => {

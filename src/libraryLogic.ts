@@ -114,6 +114,12 @@ export function undoable(removals: readonly Removal[], now: number): Removal[] {
   return removals.filter((r) => now - r.at < KEEP_REMOVED_MS);
 }
 
+/** After a failed Undo of `id`: it goes behind the others, so Undo reaches them first and tries it last. */
+export function setAside(removals: readonly Removal[], id: string): Removal[] {
+  const failed = removals.filter((r) => r.item.id === id);
+  return [...failed, ...removals.filter((r) => r.item.id !== id)];
+}
+
 /** mm:ss for a recording's length. */
 export function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
