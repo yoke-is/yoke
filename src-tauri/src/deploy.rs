@@ -366,23 +366,30 @@ pub fn save_note_script(folder: &str, text: &str) -> Result<String, String> {
         return Err("That note is too long: keep it under 32 KB.".into());
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{text}\n"));
+    // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
     Ok(format!(
-        "cd {} && if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi && mkdir -p .yoke && printf %s {} | base64 -d > .yoke/deploy.md.yoke-new && mv .yoke/deploy.md.yoke-new .yoke/deploy.md",
+        "cd {} || exit 4; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {{ printf %s {} | base64 -D 2>/dev/null || printf %s {} | base64 -d; }} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] || exit 3",
         sh_quote(folder),
+        sh_quote(&b64),
         sh_quote(&b64)
     ))
 }
 
-/// Write the deployment note the person typed, on the project's host, when it has none.
+/// Write the deployment note the person typed, on the project's host, when it has none. It needs no
+/// log or undo of its own: it is a plain file in the person's project, typed by them, removed like
+/// the note the Concierge writes (delete `.yoke/deploy.md`), and visible to git.
 pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Result<(), String> {
     let script = save_note_script(&project.folder, text)?;
     let out = bridge
         .run_script(&project.kitchen.host, &script)
-        .map_err(|e| e.to_string())?;
-    if out.success() {
-        Ok(())
-    } else {
-        Err("Couldn't write .yoke/deploy.md: the project already has one, or its .yoke folder is a link. Refresh to see it.".into())
+        .map_err(|_| {
+            "Couldn't reach the Mac that holds this project. Check its connection, then try again."
+                .to_string()
+        })?;
+    match out.code {
+        Some(0) => Ok(()),
+        Some(3) => Err("This project already has .yoke/deploy.md, or its .yoke folder is a link. Refresh to see it.".into()),
+        _ => Err("Couldn't write .yoke/deploy.md in the project folder. Check that the folder is there and has room, then try again.".into()),
     }
 }
 
@@ -424,6 +431,42 @@ mod tests {
         assert!(
             !outside.path().join("deploy.md").exists(),
             "never through a link"
+        );
+    }
+
+    fn code(script: &str) -> Option<i32> {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .status()
+            .unwrap()
+            .code()
+    }
+
+    #[test]
+    fn only_an_existing_note_or_a_link_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone");
+        assert_eq!(
+            code(&save_note_script(gone.to_str().unwrap(), "x").unwrap()),
+            Some(4)
+        );
+        std::fs::write(d.path().join(".yoke"), "a file").unwrap();
+        assert_eq!(
+            code(&save_note_script(d.path().to_str().unwrap(), "x").unwrap()),
+            Some(4)
+        );
+        let e = tempfile::tempdir().unwrap();
+        assert_eq!(
+            code(&save_note_script(e.path().to_str().unwrap(), "x").unwrap()),
+            Some(0)
+        );
+        assert_eq!(
+            code(&save_note_script(e.path().to_str().unwrap(), "y").unwrap()),
+            Some(3)
+        );
+        assert!(
+            !e.path().join(".yoke/deploy.md.yoke-new").exists(),
+            "no temp file left"
         );
     }
 
