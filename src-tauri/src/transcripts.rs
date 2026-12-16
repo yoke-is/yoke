@@ -148,7 +148,13 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
 pub fn due(dir: &Path, project: &str, now: u64) -> bool {
     match read_json::<Log>(&path(dir, project)) {
         Ok(log) => log.is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS),
-        Err(e) => e.kind() == std::io::ErrorKind::InvalidData,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => true,
+        Err(e) => {
+            crate::applog::write(&format!(
+                "Memory: {project}'s session log can't be read, so no screen is read: {e}"
+            ));
+            false
+        }
     }
 }
 

@@ -4066,6 +4066,23 @@ mod tests {
     }
 
     #[test]
+    fn no_screen_is_read_while_the_session_log_cant_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        std::fs::create_dir_all(d.path().join("memory/transcripts-p1.json")).unwrap();
+        let read = std::cell::Cell::new(false);
+        super::memory_events(&config, "p1", Vec::new(), d.path(), 1_000, &|c| c(), || {
+            read.set(true);
+            Ok(Vec::new())
+        });
+        assert!(
+            !read.get(),
+            "no kitchen status or peek while the log can't be kept"
+        );
+    }
+
+    #[test]
     fn a_second_memory_read_sends_only_the_sessions_new_lines() {
         let d = tempfile::tempdir().unwrap();
         let mut config = crate::store::Config::default();
