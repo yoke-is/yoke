@@ -50,7 +50,7 @@
   },
   "host": "Dan",
   "people": ["Dan", "Ana", "Ben", "Émile"],
-  "chosen": { "picked": " ana ", "picked-with-an-accent": "émile", "picked-who-left": "Zoe", "picked-in-epic": "Ben" },
+  "chosen": { "picked": " ana ", "picked-with-an-accent": "émile", "picked-who-left": "Zoe", "picked-in-epic": "Ben", "picked-epic": "Ben" },
   "messages": { "01ANA": "Ana", "01DAN": "Dan", "01VIEWER": "Cy" },
   "tasks": [
     { "id": "picked", "created_by": "Ben" },
@@ -72,6 +72,8 @@
     { "id": "not-a-message", "created_by": "fern", "description": "See premsg-01ANA and msg 01ANA" },
     { "id": "anas-epic", "issue_type": "epic", "created_by": "Ana" },
     { "id": "agents-epic", "issue_type": "epic", "created_by": "fern" },
+    { "id": "picked-epic", "issue_type": "epic", "description": "From msg-01ANA." },
+    { "id": "asked-in-picked-epic", "parent": "picked-epic", "created_by": "fern", "description": "msg-01ANA" },
     { "id": "loop-a", "parent": "loop-b", "created_by": "Ana" },
     { "id": "loop-b", "parent": "loop-a", "created_by": "Ben" }
   ],
@@ -95,6 +97,8 @@
     "not-a-message": "Dan",
     "anas-epic": "Ana",
     "agents-epic": "Dan",
+    "picked-epic": "Ben",
+    "asked-in-picked-epic": "Ben",
     "loop-a": "Ben",
     "loop-b": "Ana"
   },
@@ -103,6 +107,7 @@
     "asked-by-ana": { "name": "Ana", "from": "message" },
     "asked-by-the-host": { "name": "Dan", "from": "message" },
     "asked-by-a-viewer": { "name": "Dan", "from": "host" },
-    "asked-by-a-viewer-then-ana": { "name": "Ana", "from": "message" }
+    "asked-by-a-viewer-then-ana": { "name": "Ana", "from": "message" },
+    "picked-epic": { "name": "Ana", "from": "message" }
   }
 }

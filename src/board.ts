@@ -553,7 +553,7 @@ class Board {
     const guessed = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
     // Any level that fell to a cited message, the task's own or its epic's, could have changed it:
     // the host's Mac sends its own answer for those, and a host that doesn't is left to.
-    const told = this.room && cites ? sent?.defaults[b.id] : undefined;
+    const told = this.room && cites && sent && Object.hasOwn(sent.defaults, b.id) ? sent.defaults[b.id] : undefined;
     const fallback = told ?? guessed;
     const unsure = this.room && cites && !told;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
