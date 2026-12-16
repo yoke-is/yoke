@@ -25,7 +25,7 @@ import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
-import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
+import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -105,7 +105,7 @@ function render() {
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
     if (side) side.dataset.scrollScope = "projects";
-    const panel = root.querySelector<HTMLElement>(".panel");
+    const panel = root.querySelector<HTMLElement>(".panel:not(.task-panel)");
     if (panel) panel.dataset.scrollScope = `agents:${p}`;
     for (const dialog of root.querySelectorAll<HTMLElement>('[role="dialog"]')) {
       const project = dialog.matches(".dialog, .live-view") ? p : "global";
@@ -155,9 +155,9 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   const guest = guestHere();
-  if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
+  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
+  if (!taskRequest) clearChatTask();
   let main: HTMLElement;
-  let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
@@ -181,16 +181,15 @@ function draw(top: HTMLElement[]) {
   withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
-  // The open agent-to-agent chat log takes the right-hand column in any project view. Of the log
-  // and a task open beside Chat, the one opened last shows; the other comes back when it closes.
+  // The log and the task take turns when both are requested. The task is laid over the normal view.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
-  if (side) panel = side;
-  else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
+  const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
+  const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
     if (panel) panel.dataset.askProject = p.id;
+    if (taskPanel) taskPanel.dataset.askProject = p.id;
   }
-  const taskPanel = panel?.classList.contains("task-panel");
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
@@ -213,30 +212,33 @@ function draw(top: HTMLElement[]) {
   }, dismissGuestProjects) : sidebar();
   const bar = toolbar();
   if (compact) {
-    const agents = panel && !taskPanel && !side ? panel : null;
+    const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
     if (!agents && !side && guestPane === "agents") guestPane = null;
     const projectsOpen = guestPane === "projects";
-    const panelOpen = !projectsOpen && !!(side || taskPanel || guestPane === "agents");
+    const panelOpen = !projectsOpen && !taskPanel && !!(side || (agents && guestPane === "agents"));
+    const taskOpen = !projectsOpen && !!taskPanel;
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
-    main.inert = projectsOpen || panelOpen;
+    main.inert = projectsOpen || panelOpen || taskOpen;
     nav.inert = !projectsOpen;
     if (panel) panel.inert = !panelOpen;
+    if (taskPanel) taskPanel.inert = !taskOpen;
     bar.append(guestPaneButton("projects", nav));
-    if (agents) bar.append(guestPaneButton("agents", agents));
+    if (agents && !taskPanel) bar.append(guestPaneButton("agents", agents));
     bar.addEventListener("click", (event) => {
       if (event.target instanceof Element && event.target.closest(".view-toggle button")) dismissGuestProjects();
     }, { capture: true });
   } else {
     main.inert = false;
     if (panel) panel.inert = false;
+    if (taskPanel) taskPanel.inert = false;
   }
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
-      compact ? bar : nav, compact ? nav : bar, main, panel,
-      compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
+      compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+      compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null,
       liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
