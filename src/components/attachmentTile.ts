@@ -8,6 +8,8 @@ import { h } from "../dom";
 import { icon } from "./icons";
 import { openViewer } from "./attachmentViewer";
 import { whenNear } from "./messageImage";
+import { toast } from "./toast";
+import type { UiError } from "../logic";
 
 export interface Tile {
   name: string;
@@ -29,7 +31,7 @@ export function attachmentTile(t: Tile): HTMLElement {
   const open = h("button", { type: "button", class: "attach-open", "aria-label": `Open ${t.name}${t.pdf && !/\.pdf$/i.test(t.name) ? " (PDF)" : ""}` }, img) as HTMLButtonElement;
   const tile = h(
     "span",
-    { class: `attach-chip attach-image attach-tile${t.pdf ? " pdf" : ""}${shown ? "" : " loading"}`, title: t.path ?? t.name, ...(t.path ? { "data-path": t.path } : {}) },
+    { class: `attach-chip attach-image attach-tile${t.pdf ? " pdf" : ""}${shown ? "" : " loading"}`, title: t.name, ...(t.path ? { "data-path": t.path } : {}) },
     open,
     t.pdf ? h("span", { class: "attach-kind", "aria-hidden": "true" }, "PDF") : null,
     // Kept for the attachment's own actions (bottom right).
@@ -56,15 +58,47 @@ export function attachmentTile(t: Tile): HTMLElement {
   return tile;
 }
 
-/** What a sent message carries: a thumbnail for each picture kept of a file, a named chip for any other. */
-export function sentAttachmentStrip(files: SentFile[]): HTMLElement {
+type Reveal = (path: string) => Promise<void>;
+
+/** Shows a file selected in Finder through the host's app. */
+let reveal: Reveal = async (path) => {
+  const app = await import("../app");
+  await app.call("reveal_file", { path });
+};
+/** Test hook: how a file is shown in Finder. */
+export function useReveal(r: Reveal) {
+  reveal = r;
+}
+
+/** A picture's file name under its thumbnail: for the host, a link that shows the file in
+ *  Finder; for a guest, or a file with no path, just the name. */
+function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
+  const path = f.path;
+  if (!host || !path) return h("span", { class: "attach-caption", title: f.name }, f.name);
+  const link = h("button", { type: "button", class: "attach-caption link", title: `Show ${f.name} in Finder` }, f.name) as HTMLButtonElement;
+  // A redraw builds the name anew; keepingFocus hands focus to the one with the same key.
+  if (msg) link.dataset.focusKey = `attach:${msg}\n${i}\n${path}`;
+  link.addEventListener("click", () => {
+    reveal(path).catch((e: Partial<UiError>) => {
+      // Stop's refusal and "not on this Mac" are written for the person; anything else isn't.
+      toast(e?.kind === "stopped" || e?.kind === "refused" ? e.message ?? "" : "Finder couldn't show that file.");
+    });
+  });
+  return link;
+}
+
+/** What a sent message carries: a thumbnail for each picture kept of a file, with its file name
+ *  under it, and a named chip for any other file. `host`: this window is the host's, whose Mac
+ *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
+ *  file's path: only its name shows. */
+export function sentAttachmentStrip(files: SentFile[], host = false, msg?: string): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
-    ...files.map((f) =>
+    ...files.map((f, i) =>
       f.picture
-        ? attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path })
-        : h("span", { class: "attach-chip", title: f.path ?? f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name)),
+        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host, msg, i))
+        : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name)),
     ),
   );
 }

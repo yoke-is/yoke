@@ -1781,6 +1781,11 @@ mockIPC(async (cmd, args) => {
       if (/\.pdf$/i.test(path)) return { path, name: path.split("/").pop(), thumb: mockPdfPage(0, 160), image: mockPdfPage(0, 792) };
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
+    case "reveal_file": {
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to show a file in Finder." };
+      ((window as unknown as { __revealed?: unknown[] }).__revealed ??= []).push(a.path);
+      return null;
+    }
     // Every PDF in the mock has MOCK_PDF_PAGES pages; ?pdf=fail: none can be read on this Mac.
     case "pdf_pages": {
       if (params.get("pdf") === "fail") throw { kind: "invalid", message: `${a.path} isn't on this Mac.` };
@@ -1790,11 +1795,6 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
-    // `?nocapacity`: the estimate can't tell, so the person types the total.
-    case "capacity_estimate":
-      return params.has("nocapacity")
-        ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
-        : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {

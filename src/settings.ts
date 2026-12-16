@@ -538,7 +538,7 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Updates"),
         h("label", { class: "check" }, autoBox, "Check for updates automatically"),
-        settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check."),
+        settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, use Check for updates in the account menu."),
       ),
       h(
         "section",
