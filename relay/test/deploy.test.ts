@@ -107,14 +107,15 @@ describe("access routes", () => {
     const name = await scriptName(subject, "scope");
     const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(name));
     const grant = await meter.issueGrant(subject);
+    const session = await meter.exchangeGrant(grant!);
     fail = path => path.endsWith("/assets-upload-session") ? 500 : null;
     expect((await call("POST", "scope", { ...site(), room: next })).status).toBe(502);
     await runInDurableObject(meter, async (_, state) => { expect(await state.storage.get("access_room")).toBe(room); });
-    expect(await meter.checkAccess(grant!)).toBe(true);
+    expect(await meter.checkAccess(session!)).toBe(true);
     fail = null;
     expect((await call("POST", "scope", site())).status).toBe(200);
     await runInDurableObject(meter, async (_, state) => { expect(await state.storage.get("access_room")).toBeUndefined(); });
-    expect(await meter.checkAccess(grant!)).toBe(false);
+    expect(await meter.checkAccess(session!)).toBe(false);
   });
   it("reads and switches access, validates input, issues an owner grant, and respects a block", async () => {
     expect((await call("POST", "access-site", site())).status).toBe(200);
