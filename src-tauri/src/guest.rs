@@ -4333,6 +4333,11 @@ mod tests {
             assert_eq!(join(&dir("c"), &link), "Shared project");
             assert_eq!(join(&dir("d"), &format!("{link}&n=%ZZ")), "Shared project");
             assert_eq!(join(&dir("e"), &format!("{link}&n=%FF")), "Shared project");
+            // `%+1` is no escape to the join page, so it isn't one here either.
+            assert_eq!(
+                join(&dir("f"), &format!("{link}&n=A%+1B")),
+                "Shared project"
+            );
         }
     }
 
