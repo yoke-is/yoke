@@ -534,6 +534,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
@@ -771,6 +772,7 @@ impl GuestRoom {
                 OwnerAsk::Accountable { .. } => {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
+                OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 _ => "Only an Owner can invite or admit people.",
             }
             .into());
@@ -1559,6 +1561,22 @@ impl GuestRoom {
         self.j.agents.clone()
     }
 
+    /// The project's jobs, as the host sent them with the agents (`jobs::View`); None when it
+    /// sent none.
+    pub fn jobs(&self) -> Option<serde_json::Value> {
+        (self.j.agents.as_ref())
+            .map(|a| a["jobs"].clone())
+            .filter(|j| j.is_object())
+    }
+
+    /// The jobs after this guest's change, shown at once rather than put back by the
+    /// snapshot from before it.
+    fn note_jobs(&mut self, view: &crate::jobs::View) {
+        if let Some(a) = self.j.agents.as_mut().and_then(|a| a.as_object_mut()) {
+            a.insert("jobs".into(), serde_json::json!(view));
+        }
+    }
+
     /// The latest tasks that became blocked or done, as the host sent them with the beads
     /// (`task_changes::Change`); null until its beads have come.
     pub fn task_changes(&self) -> serde_json::Value {
@@ -2226,6 +2244,32 @@ impl Guest {
                 let after = chosen.get(bead).map(String::as_str);
                 let _ = self.with(room, |r| r.note_accountable(bead, after));
                 Ok(None)
+            }
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Save `after` as the project's `job` (None: undo its last change), done by the host's app
+    /// for this Owner, if the job has had `expect` changes. The jobs after it.
+    pub fn set_job(
+        &self,
+        room: &str,
+        job: &str,
+        after: Option<crate::jobs::Job>,
+        expect: usize,
+    ) -> Result<crate::jobs::View, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(JOBS_STOPPED.into());
+        }
+        let ask = OwnerAsk::Jobs {
+            job: job.into(),
+            after: after.map(Box::new),
+            expect,
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::Jobs(view) => {
+                let _ = self.with(room, |r| r.note_jobs(&view));
+                Ok(*view)
             }
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -5933,6 +5977,61 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         t.restart_the_hosts_yoke();
         let sent = t.look("closed");
         assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
+    fn only_an_owner_changes_the_projects_jobs_whatever_a_collaborators_window_sends() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let jobs = d.path().join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let sous = FakeSous::default();
+        *sous.jobs.borrow_mut() = Some(jobs.clone());
+        let lead = |name: &str| crate::jobs::Job {
+            on: true,
+            lead: Some(name.into()),
+            ..Default::default()
+        };
+        let ask = |name: &str, expect| OwnerAsk::Jobs {
+            job: "marketing".into(),
+            after: Some(Box::new(lead(name))),
+            expect,
+        };
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+
+        // An Owner's change is made, under their name from the host's list.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask("vale", 0), &mut seq, &sous);
+        let Some(Ok(Answer::Jobs(view))) = g.answer(&id) else {
+            panic!("not saved: {:?}", g.answer(&id));
+        };
+        assert_eq!(view.jobs["marketing"].lead.as_deref(), Some("vale"));
+        let log = crate::jobs::history(&jobs, "P", "marketing").unwrap();
+        assert_eq!((log.len(), log[0].by.as_str()), (1, "Sam"));
+        // One from a stale view changes nothing.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask("pine", 0), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Err(e)) if e.contains("changed this job since")));
+
+        // A Collaborator, as the host knows them, is refused by the host's own check even when
+        // their window says Owner and so skips its check; nothing is saved.
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask("pine", 1), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_JOBS)))
+        );
+        let saved = crate::jobs::view(&jobs, "P").unwrap();
+        assert_eq!(saved.jobs["marketing"].lead.as_deref(), Some("vale"));
+        assert_eq!(saved.changes["marketing"], 1);
+
+        // A Collaborator's own window doesn't send it.
+        g.hello(true, None, Some(Collaborator));
+        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
     }
 
     #[test]
