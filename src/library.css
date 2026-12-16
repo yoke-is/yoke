@@ -69,6 +69,9 @@
 
 .library .lib-preview { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 96px; max-height: 240px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); }
 .library .lib-preview.image img, .library .lib-preview.image video { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+.library .lib-preview.thumbnail { height: 216px; margin-top: auto; }
+.library .lib-items.normal .lib-preview.thumbnail { height: 120px; }
+.library .lib-preview.thumbnail img { width: 100%; height: 100%; }
 .library .lib-preview.audio { min-height: 56px; padding: 8px; }
 .library .lib-preview.audio audio { width: 100%; }
 .library .lib-preview.text { align-items: flex-start; justify-content: flex-start; background: var(--white); }
