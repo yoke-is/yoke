@@ -43,9 +43,9 @@ export interface VoiceComposerOptions {
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
-  /** The draft split into runs, `mark` ones drawn as pills over the words (the chat's @-mentions).
-   *  The runs' texts must join back into the draft. */
-  marks?: (draft: string) => { text: string; mark: boolean }[];
+  /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
+   *  `code` and `tick` ones as code and its dimmed backticks. The runs' texts must join back into the draft. */
+  marks?: (draft: string) => { text: string; mark?: "pill" | "code" | "tick" }[];
 }
 
 export interface VoiceComposer {
@@ -180,8 +180,26 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const key = JSON.stringify(runs);
     if (ghostDraft.textContent === text.value && key === drawnMarks) return;
     drawnMarks = key;
-    if (!runs.some((r) => r.mark)) ghostDraft.textContent = text.value;
-    else ghostDraft.replaceChildren(...runs.map((r) => (r.mark ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text)));
+    // A textarea draws all its words in one colour, so with code in the draft this layer draws
+    // every word and the box keeps only its caret and selection.
+    field.classList.toggle("vc-coded", runs.some((r) => r.mark === "code" || r.mark === "tick"));
+    if (!runs.some((r) => r.mark)) {
+      ghostDraft.textContent = text.value;
+      return;
+    }
+    // A span's backticks and its code share one code background.
+    const nodes: (Node | string)[] = [];
+    let code: HTMLElement | null = null;
+    for (const r of runs) {
+      if (r.mark === "code" || r.mark === "tick") {
+        code ??= nodes[nodes.push(el("span", "vc-code")) - 1] as HTMLElement;
+        code.append(r.mark === "tick" ? Object.assign(el("span", "vc-tick"), { textContent: r.text }) : r.text);
+        continue;
+      }
+      code = null;
+      nodes.push(r.mark === "pill" ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text);
+    }
+    ghostDraft.replaceChildren(...nodes);
   };
 
   /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */
@@ -191,7 +209,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     let start = 0;
     for (const run of opts.marks(text.value)) {
       const end = start + run.text.length;
-      if (run.mark && start < caret && caret <= end) {
+      if (run.mark === "pill" && start < caret && caret <= end) {
         const before = text.value;
         text.setSelectionRange(start, end);
         // Through the editing command where there is one, so Undo brings the name back.
