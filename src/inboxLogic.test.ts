@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
 import { HOST, NEEDS_ANSWER_MARKER, ROOM_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -103,4 +103,40 @@ describe("mentions", () => {
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
   expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6 }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
+});
+
+describe("unreadIn", () => {
+  const thread: ChatEvent[] = [
+    { type: "sent", id: "s1", at: 1, text: "mine", to: "p", label: "AD" },
+    { type: "reply", id: "s1", at: 2, file: "a", seq: 1, is_final: false, text: "working on it" },
+    { type: "reply", id: "s1", at: 3, file: "b", seq: 2, is_final: true, text: "Done." },
+    { type: "sent", id: "s2", at: 4, text: "from Ana", to: "p", label: "AD", author: ana },
+    { type: "agent_chat", id: "a1", at: 5, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Picked it up." },
+    { type: "agent_chat", id: "a2", at: 6, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Hired.", activity: "hired" },
+    { type: "reply", id: "s2", at: 7, file: "c", seq: null, is_final: true, text: `${ROOM_MARKER}\nfor the room` },
+    { type: "agent_chat", id: "a3", at: 8, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Ticket: tidy the map", activity: "ticket" },
+  ];
+  const start = { k: eventKey(thread[0]), n: 0 };
+
+  it("chat counts others' lines the chat shows: final answers and their messages, not progress, room talk or yours", () => {
+    expect(unreadIn(thread, start, HOST, "chat")).toBe(2);
+  });
+
+  it("agents counts what agents said to each other, tickets included, not hires and retirements", () => {
+    expect(unreadIn(thread, start, HOST, "agents")).toBe(2);
+  });
+
+  it("your own steered lines are yours; another person's bot message counts like their message", () => {
+    const steered: ChatEvent = { type: "steered", id: "st", at: 9, text: "also this", to: "p", label: "fern", cook: "fern", entered: true };
+    const botByAna: ChatEvent = { type: "bot", id: "bm", at: 10, alias: "x", role: "me", from: "Ana", text: "@x look", author: ana };
+    const note: ChatEvent = { type: "bot", id: "bn", at: 11, alias: "x", role: "note", from: "x", text: "status" };
+    expect(unreadIn([...thread, steered], seenAll(thread), HOST, "chat")).toBe(0);
+    expect(unreadIn([...thread, botByAna], seenAll(thread), HOST, "chat")).toBe(1);
+    expect(unreadIn([...thread, note], seenAll(thread), HOST, "chat")).toBe(0);
+  });
+
+  it("nothing counts without a cursor, or once all is seen", () => {
+    expect(unreadIn(thread, undefined, HOST, "chat")).toBe(0);
+    expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);
+  });
 });
