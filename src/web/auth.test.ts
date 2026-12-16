@@ -190,6 +190,38 @@ describe("refresh failures", () => {
   });
 });
 
+describe("races with sign-out", () => {
+  it("a profile read in flight at sign-out doesn't bring the person back", async () => {
+    const s = setup();
+    await signIn(s);
+    const fresh = createWebAuth(cfg, s.env);
+    let answer!: (r: Response) => void;
+    const real = s.c.fetch.getMockImplementation()!;
+    s.c.fetch.mockImplementationOnce(real).mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+    const late = fresh.answer("auth_person");
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await fresh.answer("auth_sign_out");
+    answer(json(200, { sub: "user_1", email: "ana@x.test" }));
+    await late.catch(() => {});
+    expect(await fresh.answer("auth_person")).toBeNull();
+  });
+
+  it("a late invalid_grant for a token signed out meanwhile leaves the new sign-in alone", async () => {
+    const s = setup();
+    await signIn(s);
+    s.tick(3600 * 1000);
+    let answer!: (r: Response) => void;
+    s.c.fetch.mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)));
+    const late = s.auth.getAccessToken();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await s.auth.answer("auth_sign_out");
+    await signIn(s, "code-2");
+    answer(json(400, { error: "invalid_grant" }));
+    await late.catch(() => {});
+    expect(await s.auth.answer("auth_person")).toMatchObject({ user_id: "user_1" });
+  });
+});
+
 describe("sign out", () => {
   it("purges, tells the other tabs, revokes, and leaves no token behind", async () => {
     const order: string[] = [];
