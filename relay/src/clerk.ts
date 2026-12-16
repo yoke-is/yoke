@@ -36,6 +36,11 @@ function instanceFor(env: ClerkEnv, issuer?: string): Instance {
   return all.find((i) => trimmed(i.CLERK_ISSUER) === trimmed(issuer)) ?? all[0];
 }
 
+/** The issuer of the instance a lookup for `issuer` asks, as its answer names it. */
+export function askedOf(env: ClerkEnv, issuer: string | undefined): string | undefined {
+  return trimmed(instanceFor(env, issuer).CLERK_ISSUER);
+}
+
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
 export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
   return instanceFor(env, issuer).CLERK_SECRET_KEY;
@@ -45,6 +50,8 @@ export interface Person {
   role: string;
   name: string;
   email: string;
+  /** The issuer of the instance that said so. */
+  issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
 }
@@ -180,7 +187,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
@@ -207,7 +214,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email };
+  return { role: "project:member", name, email, issuer: trimmed(env.CLERK_ISSUER) };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */

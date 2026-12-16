@@ -1,8 +1,8 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ClerkUnavailable, membership, profile, verifyToken } from "../src/clerk";
-import worker, { type Env } from "../src/index";
+import { ClerkUnavailable, membership, profile, verifyToken, type Person } from "../src/clerk";
+import worker, { type Env, type Room } from "../src/index";
 
 // The relay's own instance is the test config's; the second stands in for the one apps move to.
 const ALT = { CLERK_ALT_ISSUER: "https://clerk.next.test", CLERK_ALT_AUDIENCE: "yoke-desktop-next", CLERK_ALT_SECRET_KEY: "sk_live_next_fake" };
@@ -79,6 +79,24 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(await profile(settings, "user_next7", ALT.CLERK_ALT_ISSUER)).toMatchObject({ name: "Sam" });
     expect(asked).toEqual([`GET /v1/users/user_next7 ${ALT.CLERK_ALT_SECRET_KEY}`]);
     await expect(profile(settings, "user_main7", env.CLERK_ISSUER)).rejects.toThrow(ClerkUnavailable);
+  });
+
+  it("a room never takes one instance's answer for the other's, even for the same user id", async () => {
+    const asked = clerk({ [MAIN_SECRET]: ["user_same"] });
+    const stub = settings.ROOMS.get(settings.ROOMS.idFromName("same-id"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "same-id", true);
+    await runInDurableObject(stub, async (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES ('user_same', 0, 1)");
+      const room = relay as unknown as { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> };
+      room.env = settings;
+      const main = `GET /v1/users/user_same ${MAIN_SECRET}`;
+      for (const issuer of [env.CLERK_ISSUER, `${env.CLERK_ISSUER}/`, undefined]) {
+        expect(await room.person("user_same", issuer)).toMatchObject({ name: "Sam" });
+        expect(asked).toEqual([main]);
+      }
+      expect(await room.person("user_same", ALT.CLERK_ALT_ISSUER)).toBeNull();
+      expect(asked).toEqual([main, `GET /v1/users/user_same ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    });
   });
 
   it("deletes an account in the instance the person signed in with", async () => {
