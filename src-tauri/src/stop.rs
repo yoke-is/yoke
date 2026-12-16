@@ -1016,10 +1016,6 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
-    ("social_x_connect", "connect to X"),
-    ("social_x_disconnect", "disconnect from X"),
-    ("social_x_publish", "post to X"),
-    ("social_x_undo", "undo an X post"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
@@ -1164,7 +1160,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
-    "social_x_status",
     // The signed-in person's own name and photo, changed only when they press Save.
     "auth_set_name",
     "auth_set_photo",

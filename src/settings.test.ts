@@ -8,40 +8,6 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
-  it("connects and disconnects X through Social accounts", async () => {
-    const call = vi.fn(async (cmd: string) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
-      if (cmd === "accounts_list") return [];
-      if (cmd === "social_x_status" || cmd === "social_x_disconnect") return { available: true, username: null };
-      if (cmd === "social_x_connect") return { available: true, username: "yoke_demo" };
-      return null;
-    });
-    const { closeSettings, settingsView } = await import("./settings");
-    closeSettings();
-    const el = settingsView(call as never);
-    document.body.append(el);
-    try {
-      await flush();
-      const social = el.querySelector("#settings-social-accounts")!;
-      const action = social.querySelector("button")!;
-      expect(action.textContent).toBe("Connect X");
-      action.click();
-      expect(action.disabled).toBe(true);
-      await flush();
-      expect(social.textContent).toContain("Connected to X as @yoke_demo.");
-      expect(action.textContent).toBe("Disconnect X");
-      action.click();
-      await flush();
-      expect(action.textContent).toBe("Connect X");
-      expect(call.mock.calls.map(([command]) => command).filter((command) => command.startsWith("social_x_"))).toEqual([
-        "social_x_status", "social_x_connect", "social_x_disconnect",
-      ]);
-    } finally {
-      closeSettings();
-      el.remove();
-    }
-  });
-
   it("lists each section, jumps to it, and follows scrolling after a save", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
