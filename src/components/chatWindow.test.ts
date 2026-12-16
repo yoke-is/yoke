@@ -184,6 +184,35 @@ describe("following the end", () => {
     expect(box.scrollTop).toBe(880);
   });
 
+  it("keeps a reader a little way up where they are when a new turn, a kept turn's update or a picture's size arrives", async () => {
+    const { chat } = await import("../chat");
+    const { box, size, redraw } = await setup();
+    // 20px from the end: close, but not at it.
+    box.scrollTop = 880;
+    box.dispatchEvent(new Event("scroll"));
+    // Someone else's new turn arrives (one of the reader's own would take them to the end).
+    const post = (i: number) => ({ type: "posted" as const, id: `o${i}`, at: 900 + i, file: `o${i}.md`, text: `Posted ${i}` });
+    chat.threads.set("w", [...thread(5), post(1)]);
+    size.height = 1200;
+    await redraw();
+    expect(box.scrollTop).toBe(880);
+    // A late progress note on a turn already drawn, so that turn is rebuilt.
+    chat.threads.set("w", [...thread(5), post(1), { type: "reply" as const, id: "t4", at: 999, file: "t4.1.md", seq: 1, is_final: false, text: "Still on it" }]);
+    await redraw();
+    expect(box.scrollTop).toBe(880);
+    // A picture decodes and takes its height.
+    size.height = 1500;
+    grow();
+    expect(box.scrollTop).toBe(880);
+    // At the end (within a pixel), new turns are followed.
+    box.scrollTop = 1399.5;
+    box.dispatchEvent(new Event("scroll"));
+    chat.threads.set("w", [...thread(5), post(1), post(2)]);
+    size.height = 1700;
+    await redraw();
+    expect(box.scrollTop).toBe(1700);
+  });
+
   it("stops following when the reader opens something in the thread", async () => {
     const { box, size, redraw } = await setup();
     box.querySelector<HTMLElement>(".project-facts summary")!.click();
