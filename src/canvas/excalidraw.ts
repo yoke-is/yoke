@@ -113,6 +113,8 @@ export const adapter: CanvasAdapter = {
                 if (pointer) presence.move(pointer.x, pointer.y, selected);
               }
             }
+            // While drawing a new element, Excalidraw can change its geometry without bumping its version.
+            if (appState.newElement) return;
             const key = editKey(elements, files, appState.viewBackgroundColor);
             if (key === last) return;
             last = key;
