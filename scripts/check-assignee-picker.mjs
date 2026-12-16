@@ -2,7 +2,8 @@
 // Usage: python3 scripts/check-ui.py -- node scripts/check-assignee-picker.mjs OUT_DIR
 import { chromium } from "playwright-core";
 import assert from "node:assert/strict";
-const out = process.argv[2] ?? ".";
+if (!process.env.YOKE_MOCK_URL || !process.argv[2]) throw Error("Set YOKE_MOCK_URL and pass a screenshot folder");
+const out = process.argv[2];
 const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });

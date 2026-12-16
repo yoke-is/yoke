@@ -1,6 +1,6 @@
 import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor, sourceAt } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
 import { msgMenu } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
@@ -26,5 +26,5 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
   const anchor = sourceAnchor(thread.events(), ref);
-  return replyQuote(ref, anchor ? () => thread.show(anchor) : null);
+  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref));
 }
