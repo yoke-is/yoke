@@ -59,6 +59,7 @@ pub(super) async fn synthesize(text: &str, allowed: &impl Fn() -> bool) -> Reply
         return Reply::Fallback;
     };
     let Ok(Ok(token)) =
+        // one-shot: fetches the Clerk token for this synthesis request
         tauri::async_runtime::spawn_blocking(|| crate::relay::clerk_token()()).await
     else {
         return Reply::Fallback;
