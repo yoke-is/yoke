@@ -5,7 +5,7 @@ const app = vi.hoisted(() => ({
   state: {
     role: "host",
     projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }],
-    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }] }]]),
+    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
   },
   call: vi.fn(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : null)),
   render: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock("../app", () => app);
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
 vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
-vi.mock("../signin", () => ({ signedInPerson: () => null }));
+vi.mock("../signin", () => ({ signedInPerson: () => ({ user_id: "u1" }) }));
 const openAgent = vi.hoisted(() => vi.fn());
 vi.mock("./directoryOpen", () => ({ openAgent }));
 
@@ -24,7 +24,11 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
   const el = directoryView();
   const people = [...el.querySelectorAll("section.dir-person")];
-  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana"]);
+  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana", "mac-user"]);
+  // Signed in, an agent added under this Mac's account is that account's, said plainly.
+  expect(people[2].querySelector("h2")!.textContent).toBe("mac-user (account on this Mac)");
+  expect(people[2].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke there.");
+  expect(people[2].textContent).not.toContain("Not in any of your projects' rooms");
   expect(people[0].textContent).toContain("Away");
   expect(people[1].textContent).toContain("Owner in Yoke: invites people, steers agents and edits the Library");
   const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
