@@ -1539,13 +1539,19 @@ impl Threads {
                 }
                 files.push(post.file);
             }
-            {
+            let shown: Vec<(String, String)> = ordinary
+                .iter()
+                .map(|o| (o.file.clone(), o.text.clone()))
+                .collect();
+            let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
+                let events = self.load(thread)?;
+                let fresh = new_posts(&events, ordinary, now_ms());
                 self.append(thread, &fresh)?;
-            }
+                posted_ids(events.iter().chain(&fresh), &shown)
+            };
             // Every file read is recorded now; one a failed move leaves won't show twice.
-            bridge.ack_outbox(project, &files)?;
+            bridge.ack_outbox_noting(project, &files, &ids)?;
         }
         if let Some(error) = failed {
             return Err(error);
@@ -1591,7 +1597,7 @@ impl Threads {
         };
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
-        if let Err(e) = bridge.ack_replies(&project, id, &files) {
+        if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
         failed.map_or(Ok(()), Err)
@@ -1728,6 +1734,27 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             at: now,
             file: p.file,
             text: p.text,
+        })
+        .collect()
+}
+
+/// (file, message id) for each post shown now, as (file, text): the Posted event recording those
+/// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
+fn posted_ids<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    shown: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
+    for e in events {
+        if let Event::Posted { id, file, text, .. } = e {
+            ids.insert((file.as_str(), text.as_str()), id.as_str());
+        }
+    }
+    shown
+        .iter()
+        .filter_map(|(f, t)| {
+            ids.get(&(f.as_str(), t.as_str()))
+                .map(|id| (f.clone(), (*id).to_string()))
         })
         .collect()
 }
@@ -2963,6 +2990,47 @@ exit 5
     }
 
     #[test]
+    fn a_sent_outbox_file_and_a_shown_reply_name_their_message_beside_them() {
+        let (rig, p, outbox, _) = plow_rig();
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(outbox.join("note.md"), "Research finished.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let posted = |t: &Threads| -> Vec<String> {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Posted { id, file, .. } if file == "note.md" => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = posted(&t);
+        assert_eq!(first.len(), 1);
+        let note = || fs::read_to_string(outbox.join("sent/note.md.msg")).unwrap();
+        assert_eq!(note(), format!("msg-{}\n", first[0]));
+        // The same name posted again with new words names the new message.
+        fs::write(outbox.join("note.md"), "Research finished, again.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let both = posted(&t);
+        assert_eq!(both.len(), 2);
+        assert_eq!(note(), format!("msg-{}\n", both[1]));
+        // The note isn't an outbox file: the next poll posts nothing more.
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        assert_eq!(posted(&t).len(), 2);
+        // The name reused for something that isn't a posted message drops the old note, so it
+        // can't name a message this file isn't.
+        fs::write(outbox.join("note.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let _ = t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        assert!(outbox.join("sent/note.md").exists());
+        assert_eq!(posted(&t).len(), 2);
+        assert!(!outbox.join("sent/note.md.msg").exists());
+    }
+
+    #[test]
     fn an_unreadable_project_list_holds_back_only_plow_handoffs() {
         let (rig, p, outbox, calls) = plow_rig();
         fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
@@ -3658,6 +3726,11 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
         assert!(replies.join("shown").join(format!("{a}.md")).exists());
+        // Beside it, the message it answers, for the agent to cite.
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{a}.md.msg"))).unwrap(),
+            format!("msg-{a}\n")
+        );
         // Answered and recorded: the next poll doesn't record it again.
         let again = t.poll(&rig.bridge, "T").unwrap();
         assert_eq!(again.events.len(), polled.events.len());
