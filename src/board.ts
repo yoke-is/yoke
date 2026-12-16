@@ -75,7 +75,7 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
-import { forgetList, keepList, lastList } from "./beadLists";
+import { forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -152,11 +152,14 @@ class Board {
   private stale = false;
   /** A card the invite link opened on (`b=`): opened with its first canvas once the host's list shows it. */
   private landingCanvas: string | null = null;
+  /** The last read failed. Over a list already shown it is a notice; with none, the page. */
   private error: UiError | null = null;
   private filter: string | null = null;
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
+  /** The open card's latest read failed while its last good copy stays shown. */
+  private detailError: UiError | null = null;
   /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
   private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
   private timer: number | undefined;
@@ -292,8 +295,9 @@ class Board {
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
-      // A list bd can't confirm isn't offered to the next board either.
-      forgetList(this.project);
+      // A list bd can't confirm isn't offered to the next board either, unless bd was only
+      // slow or out of reach: then it is still the last good list.
+      if (!isUnreachable(err)) forgetList(this.project);
       this.listed = null;
       this.stale = false;
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
@@ -325,18 +329,33 @@ class Board {
     for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
     // A guest asks the host again each time: a canvas may have been added since.
     this.hostCanvases.delete(id);
-    this.detail = { id, data: null };
+    // A card read before is shown as it was while bd reads it again.
+    this.detail = { id, data: this.room ? null : (lastDetail(this.project, id) ?? null) };
+    this.detailError = null;
     this.focusDrawer = true;
     taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
     void this.loadPeople();
     this.render();
+    await this.readDetail(id);
+  }
+
+  /** Read an open card; a failure keeps a copy already shown and says so beside it. */
+  private async readDetail(id: string) {
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
-      if (this.detail?.id === id) this.detail.data = d;
+      keepDetail(this.project, id, d);
+      if (this.detail?.id === id) {
+        this.detail.data = d;
+        this.detailError = null;
+      }
     } catch (e) {
-      if (this.detail?.id === id) this.detail.data = asUiError(e);
+      if (this.detail?.id === id) {
+        const err = asUiError(e);
+        if (this.detail.data && !("kind" in this.detail.data)) this.detailError = err;
+        else this.detail.data = err;
+      }
     }
     this.render();
   }
@@ -405,7 +424,11 @@ class Board {
   private async reload(id: string) {
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
-      if (this.detail?.id !== id || JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
+      keepDetail(this.project, id, d);
+      if (this.detail?.id !== id) return;
+      const fixed = this.detailError !== null;
+      this.detailError = null;
+      if (!fixed && JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
       this.detail.data = d;
       this.render();
     } catch {
@@ -802,7 +825,7 @@ class Board {
 
   private body(): Node[] {
     if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
-    if (this.error && !this.presentation) return [this.errorState(this.error)];
+    if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
     if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
     const known = this.beads ?? [];
     const model = buildBoard(known, this.filter, this.labelFilter);
@@ -813,6 +836,7 @@ class Board {
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
+    if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(known.map((b) => [b.id, b]));
     if (!this.presentation) nodes.push(
@@ -1363,7 +1387,8 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
+    const note = this.detailError && data && !("kind" in data) ? this.taskRefreshNote(id, this.detailError) : null;
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     closesOnEscape(panel, () => void this.close());
     return panel;
@@ -1644,6 +1669,19 @@ class Board {
     return h("div", { class: "board-state" }, h("strong", {}, title), sub ? h("p", {}, sub) : null, action ?? null);
   }
 
+  /** A refresh that failed over a list still on screen: one line, the reason on hover. */
+  private refreshNote(e: UiError): HTMLElement {
+    const retry = h("button", { type: "button" }, "Try again");
+    retry.addEventListener("click", () => this.refresh());
+    return h("p", { class: "board-refresh-note", role: "status", title: e.message }, `Couldn't refresh the tasks (${refreshReason(e, this.project.kitchen.host)}). Showing the last list. `, retry);
+  }
+
+  private taskRefreshNote(id: string, e: UiError): HTMLElement {
+    const retry = h("button", { type: "button" }, "Try again");
+    retry.addEventListener("click", () => void this.readDetail(id));
+    return h("p", { class: "task-refresh-note", role: "status", title: e.message }, `Couldn't refresh this task (${refreshReason(e, this.project.kitchen.host)}). Showing the last copy. `, retry);
+  }
+
   private errorState(e: UiError): HTMLElement {
     if (isNoBeads(e.message)) {
       const init = h("button", { type: "button" }, this.initing ? "Setting up…" : "Run bd init");
@@ -1681,6 +1719,13 @@ class Board {
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }
+}
+
+/** Why a read failed, in a few plain words. */
+function refreshReason(e: UiError, host: string): string {
+  if (e.kind === "timeout") return "bd took too long";
+  if (e.kind === "unreachable") return `can't reach ${host}`;
+  return "bd failed";
 }
 
 function when(iso: string): string {

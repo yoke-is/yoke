@@ -1,0 +1,130 @@
+// @vitest-environment happy-dom
+// bd can take well over 30 s on a loaded Mac. A slow or failed read keeps what the Board and the
+// task panel last showed, with a small notice, instead of replacing them with an error page.
+import { afterEach, expect, it, vi } from "vitest";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
+import { beads } from "./boardTestFixtures";
+import type { Bead } from "./boardLogic";
+import type { Project } from "./logic";
+
+const SLOW_BD_MS = 45_000;
+const timedOut = { kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 30s" };
+
+let n = 0;
+afterEach(() => {
+  stopBoard();
+  vi.useRealTimers();
+  document.body.replaceChildren();
+});
+
+/** A project of its own per test, so no test starts from another's remembered list. */
+const project = (): Project => ({ id: `slow-${++n}`, name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } });
+
+/** A backend whose next answer to `cmd` is whatever the test queues: a value, an error, or a delay first. */
+function backend(list: Bead[]) {
+  const store = { list, comments: [{ author: "ops", text: "First note.", created_at: null }] };
+  const queued: Record<string, Array<{ after?: number; fail?: unknown }>> = {};
+  const next = (cmd: string, step: { after?: number; fail?: unknown }) => (queued[cmd] ??= []).push(step);
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    const step = queued[cmd]?.shift() ?? {};
+    if (step.after) await new Promise((ok) => setTimeout(ok, step.after));
+    if (step.fail) throw step.fail;
+    if (cmd === "beads_list") return store.list.map((b) => ({ ...b }));
+    if (cmd === "bead_show") {
+      const bead = store.list.find((b) => b.id === args!.bead)!;
+      return { bead: { ...bead }, comments: [...store.comments] };
+    }
+    throw new Error(cmd);
+  });
+  return { store, next, call };
+}
+
+const first = { ...beads[0], id: "demo-1", title: "Make the button blue" };
+
+it("keeps the last list on screen through a 45 s bd read, then shows its answer", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+  b.next("beads_list", { after: SLOW_BD_MS });
+  b.store.list = [{ ...first, title: "Make the button green" }];
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS - 1_000);
+  expect(el.textContent).toContain("Make the button blue");
+  expect(el.querySelector(".board-state")).toBeNull();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button green"));
+});
+
+it("a failed refresh is a small notice over the last list, gone once a read works", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+  b.next("beads_list", { after: SLOW_BD_MS, fail: timedOut });
+  await vi.advanceTimersByTimeAsync(POLL_MS + SLOW_BD_MS + 1);
+  await vi.waitFor(() => expect(el.querySelector(".board-refresh-note")).not.toBeNull());
+  const note = el.querySelector<HTMLElement>(".board-refresh-note")!;
+  expect(note.textContent).toContain("Couldn't refresh the tasks");
+  expect(note.querySelector("button")?.textContent).toBe("Try again");
+  expect(el.querySelector(".board-state")).toBeNull();
+  expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.querySelector(".board-refresh-note")).toBeNull());
+  expect(el.textContent).toContain("Make the button blue");
+});
+
+it("a Board opened after a timed-out read starts from the last list, not Loading", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const p = project();
+  const b = backend([first]);
+  const el = boardView(p, b.call as never, false);
+  await vi.waitFor(() => expect(el.textContent).toContain("Make the button blue"));
+  b.next("beads_list", { fail: timedOut });
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.querySelector(".board-refresh-note")).not.toBeNull());
+  stopBoard();
+  const again = backend([first]);
+  again.next("beads_list", { after: SLOW_BD_MS });
+  const reopened = boardView(p, again.call as never, false);
+  expect(reopened.textContent).toContain("Make the button blue");
+  expect(reopened.textContent).not.toContain("Loading tasks…");
+});
+
+it("with nothing shown yet, a failed read still says so in full", async () => {
+  const b = backend([first]);
+  b.next("beads_list", { fail: timedOut });
+  const el = boardView(project(), b.call as never, false);
+  await vi.waitFor(() => expect(el.querySelector(".board-state")?.textContent).toContain("Can't reach local."));
+  expect(el.querySelector("button")?.textContent).toBe("Try again");
+});
+
+it("a task opened again shows its last copy while a 45 s read runs, and keeps it if the read fails", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+
+  b.next("bead_show", { after: SLOW_BD_MS, fail: timedOut });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS - 1_000);
+  const drawer = () => el.querySelector<HTMLElement>(".drawer")!;
+  expect(drawer().textContent).toContain("Comments (1)");
+  expect(drawer().textContent).not.toContain("Loading…");
+  expect(drawer().querySelector(".error")).toBeNull();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await opening;
+  await vi.waitFor(() => expect(drawer().querySelector(".task-refresh-note")).not.toBeNull());
+  expect(drawer().querySelector(".task-refresh-note")!.textContent).toContain("Couldn't refresh this task");
+  expect(drawer().textContent).toContain("Comments (1)");
+
+  b.store.comments.push({ author: "ops", text: "Second note.", created_at: null });
+  drawer().querySelector<HTMLButtonElement>(".task-refresh-note button")!.click();
+  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (2)"));
+  expect(drawer().querySelector(".task-refresh-note")).toBeNull();
+});

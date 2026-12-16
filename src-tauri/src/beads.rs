@@ -6,6 +6,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::said::{self, Said};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dep {
@@ -133,7 +134,7 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -251,11 +252,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
     check_bead_id(id)?;
-    let bead = parse_list(&bd(b, project, &["show", id, "--json"])?)?
+    let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-    let comments = parse_comments(&bd(b, project, &["comments", id, "--json"])?)?;
+    let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
 
@@ -573,18 +574,32 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// How long a read of the tracker may take. On a loaded Mac, with bd syncing in the
+/// background, a list or show that will succeed can take well over `CALL_TIMEOUT`; the Board
+/// and an open task keep showing their last good copy while it runs.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, CALL_TIMEOUT)
+}
+
+/// `bd`, for a read that only looks: it may run up to `READ_TIMEOUT`.
+fn bd_read(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, READ_TIMEOUT)
+}
+
+fn bd_within(
+    b: &KitchenBridge,
+    project: &Project,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String> {
     if project.folder.is_empty() {
         return Err(BridgeError::Invalid("project has no folder yet".into()));
     }
     let mut argv = vec!["bd".to_string()];
     argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(
-        &project.kitchen.host,
-        Some(&project.folder),
-        &argv,
-        CALL_TIMEOUT,
-    )?;
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?;
     if !out.success() {
         let msg = if out.stderr.trim().is_empty() {
             out.stdout.trim()
