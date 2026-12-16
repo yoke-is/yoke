@@ -50,7 +50,7 @@ export function currentDirectory(): Person[] {
 }
 
 /** States where the agent needs a person before it can go on. */
-const NEEDS = new Set(["blocked", "not taking tickets", "paused"]);
+const NEEDS = new Set(["blocked", "not taking tickets"]);
 
 /** "not taking tickets" → "Not taking tickets". */
 const said = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
@@ -71,10 +71,10 @@ function personCard(p: Person): HTMLElement {
   return h(
     "section",
     { class: "dir-person", "aria-label": p.name },
-    h("h2", {}, p.name, p.you ? h("span", { class: "muted" }, " (you)") : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
+    h("h2", {}, p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, " (a Mac's account)") : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, r.role === "host" ? "Host" : r.role[0].toUpperCase() + r.role.slice(1)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, "Not in any of your projects' rooms; their agents are in your projects."),
+      : h("p", { class: "muted" }, p.mac ? "Agents added on a Mac before anyone signed in to Yoke there." : "Not in any of your projects' rooms; their agents are in your projects."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),

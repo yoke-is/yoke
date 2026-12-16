@@ -13,8 +13,8 @@ describe("directory", () => {
         { name: "Cy", admitted: false, role: "viewer" },
       ],
       agents: [
-        // Named for the host, with no sign-in recorded: the host's while nobody is signed in.
-        { name: "AD", role: "sous", state: "idle", owner: { name: "DROdio", this_mac: false } },
+        // Named from this Mac's account (no sign-in recorded): the host's while nobody is signed in.
+        { name: "AD", role: "sous", state: "idle", owner: { name: "DROdio", this_mac: true } },
         { name: "fern", role: "eng", state: "busy", active: "t-1", on: "Tidy the map", model: "opus", owner: owner("Ana") },
         { name: "cl-1", role: "reviewer", state: "idle" },
         { name: "wren", role: "eng", state: "idle", blocked: "permission prompt", owner: owner("Zed") },
@@ -90,10 +90,21 @@ describe("directory", () => {
   it("a Mac account's name makes an agent the host's only while nobody is signed in, as the agents panel says", () => {
     const p = { id: "s", name: "S", local: true, remote: false, members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] };
     expect(directory("DROdio", null, [p])[0].agents.map((a) => a.name)).toEqual(["x"]);
-    expect(directory("DROdio", "u1", [p]).map((q) => [q.name, q.agents.map((a) => a.name)])).toEqual([["DROdio", []], ["mac-user", ["x"]]]);
+    expect(directory("DROdio", "u1", [p]).map((q) => [q.name, q.mac, q.agents.map((a) => a.name)])).toEqual([["DROdio", false, []], ["mac-user", true, ["x"]]]);
+  });
+
+  it("signed in, a Mac account named like the host or a guest is its own entry, never merged with theirs", () => {
+    const agent = (name: string) => ({ name, role: "eng", state: "idle", owner: { name: "Ana", this_mac: true } });
+    const host = { id: "s", name: "S", local: true, remote: false, members: [{ name: "Ana", admitted: true, role: "owner" }], agents: [agent("x"), { ...agent("y"), owner: { name: "DROdio", this_mac: true } }] };
+    expect(directory("DROdio", "u1", [host]).map((q) => [q.name, q.you, q.mac, q.roles.map((r) => r.role), q.agents.map((a) => a.name)])).toEqual([
+      ["DROdio", true, false, ["host"], []],
+      ["Ana", false, false, ["owner"], []],
+      ["Ana", false, true, [], ["x"]],
+      ["DROdio", false, true, [], ["y"]],
+    ]);
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ name: "You", you: true, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ name: "You", you: true, mac: false, roles: [], agents: [] });
   });
 });
