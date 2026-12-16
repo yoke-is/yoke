@@ -162,13 +162,14 @@ impl Look<'_> {
     }
 
     /// The members to tell of `b`. Picks, lists and authors are people's names, so a member goes by
-    /// theirs. A Viewer is never Accountable, even under the name of someone who is, and a task
-    /// that falls to the host is no member's, even one with the host's name.
+    /// theirs. A Viewer is never Accountable, even under the name of someone who is, and the host's
+    /// name is the host's, even when a member shares it.
     fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
         let picks = self.picks;
         let people = crate::accountable::people(&picks.host, self.members);
         let author = |id: &str| self.author(id);
-        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author);
+        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author)
+            .filter(|name| *name != picks.host.trim());
         let informed = picks.lists.get(&b.id).map_or(&[][..], |l| &l.informed);
         let mut tell = BTreeMap::new();
         for m in self.members.iter().filter(|m| m.admitted) {
@@ -296,8 +297,9 @@ mod tests {
             member("m3", "Dan", true, RoomRole::Collaborator),
         ];
         host.picks.chosen.insert("anas".into(), "Ana".into());
+        host.picks.chosen.insert("dans".into(), "Dan".into());
         // No one is chosen for the other two, so they're Dan's, the host's.
-        let tasks = |status: &str| json!([{"id": "anas", "status": status}, {"id": "dans", "status": status}, {"id": "informed", "status": status}]);
+        let tasks = |status: &str| json!([{"id": "anas", "status": status}, {"id": "dans", "status": status}, {"id": "unpicked", "status": status}, {"id": "informed", "status": status}]);
         host.look(&tasks("open"));
         host.look(&tasks("closed"));
         let told: Vec<_> = host
