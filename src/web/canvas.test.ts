@@ -128,6 +128,26 @@ it('ignores foreign senders, mismatched seal ids, and replayed Canvas parts', as
   } finally { guest.close(); }
 });
 
+it('takes a Canvas part even when another tab has advanced the shared checkpoint', async () => {
+  const guest = await setup();
+  try {
+    await guest.hello();
+    await guest.take();
+    guest.canvas.mockClear();
+
+    const [saved] = await guest.store.rooms('guest');
+    await guest.store.updateRoom('guest', saved, record => { record.last_seq = 41; });
+    // A local send reads the newer checkpoint before this socket delivers its Canvas part.
+    await guest.send(split(bead, 'list', new Uint8Array())!);
+    const [part] = split(bead, 'list', plaintext(['c1']))!;
+    guest.frame('yjs', partBody(part), 40);
+
+    await vi.waitFor(() => expect(guest.canvas).toHaveBeenCalledTimes(1));
+    expect((await guest.take()).parts).toEqual([part]);
+    expect((await guest.store.rooms('guest'))[0].last_seq).toBe(41);
+  } finally { guest.close(); }
+});
+
 it('sends cursors through presence and keeps only the latest cursor for each other member', async () => {
   const guest = await setup();
   try {
