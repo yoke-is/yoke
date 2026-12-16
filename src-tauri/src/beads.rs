@@ -98,6 +98,23 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     Ok(list_since(b, project, None)?.1.unwrap_or_default())
 }
 
+/// The tracker decides readiness, including deferrals and dependency state.
+pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    parse_list(&bd(
+        b,
+        project,
+        &[
+            "ready",
+            "--json",
+            "--unassigned",
+            "--exclude-label",
+            "retro",
+            "--limit",
+            "0",
+        ],
+    )?)
+}
+
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
