@@ -8,20 +8,25 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
+  /** The id of the sketch this is the picture of, which the Library keeps once it is sent. */
+  sketch?: string;
 }
 
-/** The message as sent: the person's words (if any), then each attachment's path on a line of its own. */
-export function withAttachments(text: string, files: Attachment[]): string {
+/** Inline images from an invited member have no file path on the host's Mac. */
+export type DraftAttachment = Attachment | { path?: undefined; name: string; thumb: string; image: string };
+
+/** The person's words, paths the agents can read, and images the conversation keeps. */
+export function withAttachments(text: string, files: DraftAttachment[]): string {
   if (!files.length) return text;
-  const list = `Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`;
+  const paths = files.flatMap((f) => f.path ? [`- ${f.path}`] : []);
+  const list = paths.length ? `Attached:\n${paths.join("\n")}` : "";
   const images = files.filter((f) => f.image).map((f) => `![${f.name.replace(/[\[\]\r\n]/g, " ")}](${f.image})`).join("\n\n");
-  const body = text.trim() ? `${text.trimEnd()}\n\n${list}` : list;
-  return images ? `${body}\n\n${images}` : body;
+  return [text.trimEnd(), list, images].filter(Boolean).join("\n\n");
 }
 
 /** Add `f` unless the same path is already attached. */
-export function adding(files: Attachment[], f: Attachment): Attachment[] {
-  return files.some((x) => x.path === f.path) ? files : [...files, f];
+export function adding(files: DraftAttachment[], f: DraftAttachment): DraftAttachment[] {
+  return f.path && files.some((x) => x.path === f.path) ? files : [...files, f];
 }
 
 /** A file a sent message carries, as the message's own text records it. */
@@ -43,6 +48,15 @@ const isPdf = (name: string) => /\.pdf$/i.test(name);
 /** What a file at `path` is called: its file name, without the prefix a copy on another Mac gets. */
 export function fileName(path: string): string {
   return (path.split("/").pop() ?? path).replace(REMOTE_COPY, "");
+}
+
+/** The paths kept by the Screenshot button and by capture.rs when it copies one to another Mac. */
+export function isCapturedScreenshot(file: SentFile): boolean {
+  const path = file.path;
+  if (!path || !file.picture || file.pdf) return false;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (/\/yoke-shots\/Screenshot-[0-9A-HJKMNP-TV-Z]+\.png$/.test(path)) return true;
+  return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
 }
 
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac

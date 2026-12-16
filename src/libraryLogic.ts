@@ -32,6 +32,33 @@ export const DENSITIES: { key: Density; label: string }[] = [
 /** The largest item the core keeps; checked here too so a huge file is never read into memory. */
 export const MAX_BYTES = 25 * 1024 * 1024;
 
+export const MEMORY_MAX_CHARS = 8_000;
+const MEMORY_MAX_BYTES = MEMORY_MAX_CHARS * 4;
+
+/** A plain-text file can use up to four UTF-8 bytes per character. */
+export function isMemoryTextFile(name: string, size: number): boolean {
+  return size > 0 && size <= MEMORY_MAX_BYTES && /\.(txt|md)$/i.test(name);
+}
+
+export function isMemoryPdfFile(name: string, size: number): boolean {
+  return size > 0 && size <= MAX_BYTES && /\.pdf$/i.test(name);
+}
+
+export function isMemoryFile(name: string, size: number): boolean {
+  return isMemoryTextFile(name, size) || isMemoryPdfFile(name, size);
+}
+
+/** The saved name records the type, even if someone edits the Library title. */
+export function isMemorySource(item: Pick<LibraryItem, "kind" | "file" | "size">): boolean {
+  if (!item.file) return false;
+  return item.kind === "text" ? item.size > 0 && item.size <= MEMORY_MAX_BYTES
+    : item.kind === "file" && isMemoryFile(item.file, item.size);
+}
+
+export function isMemoryText(text: string): boolean {
+  return !!text.trim() && [...text].length <= MEMORY_MAX_CHARS && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text);
+}
+
 export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
@@ -150,9 +177,9 @@ export function focusAfterRemove(shown: string[], removed: string): string | nul
   return shown[at + 1] ?? shown[at - 1] ?? null;
 }
 
-/** A title for a reply kept in the Library: its first line of words, without Markdown's
+/** A title for a message kept in the Library: its first line of words, without Markdown's
  *  heading, quote or list marks, at most 80 characters. */
-export function replyTitle(text: string): string {
+export function replyTitle(text: string, fallback = "Agent reply"): string {
   const line =
     text
       .split("\n")
@@ -160,7 +187,7 @@ export function replyTitle(text: string): string {
       .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
       .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
       .find((l) => l) ?? "";
-  if (!line) return "Agent reply";
+  if (!line) return fallback;
   const chars = [...line];
   return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
 }

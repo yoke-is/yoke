@@ -2,11 +2,13 @@
 // connects one, in Add agent, and their rows in the Agents panel. The core keeps the names and
 // decides which are free (`session_members.rs`).
 
-import { call, render, showNotice, state } from "../app";
+import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
+import { codeBlock } from "./codeSnippet";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 
@@ -21,6 +23,7 @@ const sessions = new Map<string, Session[]>();
 const reading = new Set<string>();
 /** The session disconnected last, offered back in the panel. */
 let gone: { project: string; name: string } | null = null;
+const installedHelper = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
 
 export const sessionNames = (project: string): string[] => (sessions.get(project) ?? []).map((s) => s.name);
 
@@ -61,11 +64,52 @@ async function disconnect(p: Project, name: string) {
   if (err) showNotice(`Couldn't disconnect ${name}: ${err.message}`);
 }
 
-/** Add agent's form for a session the person already runs: its name is all Yoke needs. */
+function shellWord(word: string): string {
+  return "'" + word.replaceAll("'", "'\\''") + "'";
+}
+
+/** The command is pasted on the project's Mac, under the account that owns its inbox. */
+export function sessionSetup(p: Project, name: string): HTMLElement {
+  const local = p.kitchen.host === "local";
+  const client = h("select", {},
+    h("option", { value: "claude" }, "Claude Code"),
+    h("option", { value: "codex" }, "Codex"),
+  );
+  const command = h("div", {});
+  const setup = h("div", { class: "session-setup" },
+    h("label", {}, h("span", {}, "Session client"), client),
+    h("p", { class: "help" }, "Run this in the session’s working folder on ", h("strong", {}, local ? "this Mac" : p.kitchen.host),
+      ", under the project’s macOS account. Then restart the client."),
+    command,
+    local ? null : h("p", { class: "help" }, "If Yoke is installed elsewhere on that Mac, replace the app path before running the command."),
+  );
+  const show = (path: string) => {
+    const alias = shellWord(`yoke-${p.id}-${name}`.toLowerCase());
+    const launch = `${shellWord(path)} --project ${shellWord(p.id)} --name ${shellWord(name)}`;
+    const draw = () => {
+      const add = client.value === "codex" ? "codex mcp add" : "claude mcp add --transport stdio";
+      command.replaceChildren(codeBlock(`${add} ${alias} -- ${launch}`));
+    };
+    client.addEventListener("change", draw);
+    draw();
+  };
+  if (local) {
+    command.textContent = "Finding the setup command…";
+    void call<string>("session_helper_path", { project: p.id }).then(show, () => {
+      command.textContent = "Couldn't find Yoke’s session helper path.";
+    });
+  } else {
+    show(installedHelper);
+  }
+  return setup;
+}
+
+/** Add agent's form for a session the person already runs. */
 export function connectSessionForm(p: Project): HTMLFormElement {
   const name = h("input", { name: "session", "aria-label": "Name", autocomplete: "off", spellcheck: "false", maxlength: "40" });
   const add = h("button", { type: "submit", class: "btn primary" }, "Connect");
   const out = h("div", { class: "hire-status", role: "status" });
+  const setup = h("div", { class: "session-setup-slot" });
   const say = (...c: (Node | string)[]) => out.replaceChildren(h("p", { class: "notice" }, ...c));
   const form = h(
     "form",
@@ -74,29 +118,35 @@ export function connectSessionForm(p: Project): HTMLFormElement {
     h("label", {}, h("span", {}, "Name"), name),
     h("div", { class: "actions" }, add),
     out,
+    setup,
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const n = name.value.trim();
     if (!n || add.disabled) return;
     add.disabled = true;
+    setup.replaceChildren();
     out.replaceChildren(h("p", { class: "muted" }, `Connecting ${n}…`));
     const err = await change("session_connect", p, n);
     add.disabled = false;
     if (err) return say(err.message);
     name.value = "";
+    const instructions = sessionSetup(p, n);
     const undo = button("Undo", async () => {
       const failed = await change("session_disconnect", p, n);
+      if (!setup.contains(instructions)) return;
+      if (!failed) setup.replaceChildren();
       say(failed ? failed.message : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. It can message agents here, and they can message it as @${n}. `, undo);
+    say(`Connected ${n}. Agents in this project can address it as @${n}. `, undo);
+    setup.replaceChildren(instructions);
   });
   return form;
 }
 
 /** The panel's Sessions group, the host's only; null when none is connected. */
-export function sessionGroup(p: Project): HTMLElement | null {
-  if (state.role === "guest") return null;
+export function sessionGroup(p: Project, openSetup: (name: string) => void): HTMLElement | null {
+  if (isGuestIn(p.id)) return null;
   const list = sessions.get(p.id);
   if (!list) {
     void read(p.id);
@@ -108,13 +158,17 @@ export function sessionGroup(p: Project): HTMLElement | null {
     "section",
     { class: "session-group" },
     h("h2", {}, "Sessions"),
-    list.length ? h("ul", { class: "agents" }, ...list.map((s) => row(p, s))) : null,
+    list.length ? h("ul", { class: "agents" }, ...list.map((s) => row(p, s, openSetup))) : null,
     left ? h("p", { class: "note", role: "status" }, `Disconnected ${left}. `, button("Undo", () => void connect(p, left), "link")) : null,
   );
 }
 
-function row(p: Project, s: Session): HTMLElement {
+function row(p: Project, s: Session, openSetup: (name: string) => void): HTMLElement {
   const who = h("span", { class: "who", title: `${s.name}, a connected session. Yoke can't see its status.` }, h("span", { class: "kind" }, icon(SquareTerminal)), h("span", { class: "name" }, s.name));
-  const more = rowMenu(`session:${p.id}:${s.name}`, s.name, [withContext(menuItem("Disconnect", () => void disconnect(p, s.name)), controlContext(`Disconnect ${s.name} from ${p.name}`, p))], p);
-  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, more.button), more.menu);
+  const key = `session:${p.id}:${s.name}`;
+  const more = rowMenu(key, s.name, [
+    focusKeyed(menuItem("Setup command", () => openSetup(s.name)), `${key}:setup`, key),
+    withContext(menuItem("Disconnect", () => void disconnect(p, s.name)), controlContext(`Disconnect ${s.name} from ${p.name}`, p)),
+  ], p);
+  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, focusKeyed(more.button, key)), more.menu);
 }

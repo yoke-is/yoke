@@ -26,6 +26,18 @@ describe("Settings section navigation", () => {
       expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Done")).toBe(false);
       const buttons = () => [...el.querySelectorAll<HTMLButtonElement>('nav[aria-label="Settings sections"] button')];
       const sections = () => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].filter((s) => !s.hidden && s.querySelector("h2"));
+      const loadingSection = document.createElement("section");
+      const inner = document.createElement("div");
+      loadingSection.append(inner);
+      el.querySelector(".settings-content")!.append(loadingSection);
+      await flush();
+      const loadedHeading = document.createElement("h2");
+      loadedHeading.textContent = "Integration ready";
+      inner.append(loadedHeading);
+      await flush();
+      expect(buttons().some((b) => b.textContent === "Integration ready")).toBe(true);
+      loadingSection.remove();
+      await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
@@ -205,7 +217,7 @@ describe("Settings: Memory", () => {
       expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("It sends only when someone opens Memory.");
+      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();

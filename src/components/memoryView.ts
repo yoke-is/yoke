@@ -3,11 +3,12 @@
 // surround one thought above its chronological history.
 import "../memory.css";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
-import { call, render, setMode, setView, state } from "../app";
+import { call, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
@@ -416,7 +417,12 @@ export function memoryView(p: Project): HTMLElement {
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node), (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null, (text) => (state.role === "guest" ? [text] : libraryRuns(p.id, text))), history);
+  const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
+    (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
+    (text) => isGuestIn(p.id) ? [text] : libraryRuns(p.id, text),
+    (id) => isGuestIn(p.id) ? null : libraryPill(p.id, id),
+  );
+  const body = h("div", { class: "mem-body" }, map, history);
   return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
@@ -594,6 +600,7 @@ export const PILL_MS = 30_000;
 
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
+  if (isGuestIn(project)) return undefined;
   const got = forPills.get(project);
   const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
@@ -637,6 +644,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
+    ...(it.libraryItem && !isGuestIn(project) ? [libraryPill(project, it.libraryItem)] : []),
     ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];

@@ -88,6 +88,74 @@ describe("the composer's attachments", () => {
   });
 });
 
+describe("a screenshot from the clipboard or Finder", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/J1sAAAAASUVORK5CYII=";
+  const picture = `data:image/png;base64,${png}`;
+  const saved = "/tmp/Drawing-new.png";
+
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockReset();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it.each([
+    ["host", "paste"],
+    ["host", "drop"],
+    ["guest", "paste"],
+    ["guest", "drop"],
+  ])("attaches and sends a PNG as %s through %s", async (role, method) => {
+    app.state.role = role;
+    call.mockImplementation(async (cmd, args) => {
+      if (cmd === "drawing_save") return saved;
+      if (cmd === "chat_attach") return { path: args?.path, name: "Drawing-new.png", thumb: picture, image: picture };
+      if (cmd === "chat_send" && role === "host") {
+        return { type: "sent", id: "m1", at: Date.now(), text: args?.text, to: p.id, label: "AD" };
+      }
+      return null;
+    });
+    try {
+      const { composer } = await import("./composer");
+      const { resetAttachments } = await import("./attachments");
+      const { observeStop } = await import("../stopSignal");
+      observeStop(false);
+      resetAttachments();
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+
+      const file = new File([Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))], "Screen Shot.png", {
+        type: method === "paste" ? "image/png" : "",
+      });
+      const event = new Event(method, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, method === "paste" ? "clipboardData" : "dataTransfer", {
+        value: { files: [file], types: ["Files"], getData: () => "" },
+      });
+      document.querySelector("textarea")!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(document.querySelector("img.attach-thumb")?.getAttribute("src")).toBe(picture));
+
+      const send = document.querySelector<HTMLButtonElement>(".vc-send")!;
+      expect(send.disabled).toBe(false);
+      send.click();
+      const image = `![Screen Shot.png](${picture})`;
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({
+        id: p.id, text: role === "host" ? `Attached:\n- ${saved}\n\n${image}` : image,
+      })));
+      if (role === "host") {
+        expect(call).toHaveBeenCalledWith("drawing_save", { png });
+        expect(call).toHaveBeenCalledWith("chat_attach", { id: p.id, path: saved });
+      } else {
+        expect(call.mock.calls.filter(([cmd]) => cmd === "drawing_save" || cmd === "chat_attach")).toEqual([]);
+      }
+      await vi.waitFor(() => expect(document.querySelector(".attach-strip")).toBeNull());
+    } finally {
+      app.state.role = "host";
+    }
+  });
+});
+
 it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
@@ -143,7 +211,7 @@ it("keeps sketch attachment host-only without describing a guest as stopped",asy
  try{
   await at.draw(p as never);await flush();
   expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the host");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the project owner can attach sketches.");
  }finally{app.state.role="host";at.resetAttachments();}
 });
 
@@ -227,4 +295,30 @@ it("replaces a sketch whose canvas couldn't open with the picture to annotate",a
   expect(await at.draw(p as never,seed)).toBe(true);await flush();
   expect(initial).toEqual([seed]);
  }finally{at.resetAttachments();}
+});
+
+it("sends a sketch's id with the message, also when Help takes a message with no words",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {chat}=await import("../chat");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ const id="01JF0000000000000000000000";
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${id}.png`;
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  if(cmd==="chat_send")return{type:"sent",id:"m1",at:Date.now(),text:args!.text,to:"p",label:"AD"};
+  return null;
+ });
+ // Help has just said "How can I help?", so a message without a leading @name goes to Help.
+ chat.threads.set("p",[{type:"bot",id:"h1",at:1,alias:"help",role:"me",from:"me",text:"@help"},{type:"bot",id:"h1",at:2,alias:"help",role:"bot",from:"help",text:"How can I help?"}] as never);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  document.querySelector<HTMLButtonElement>(".vc-send")!.click();await flush();
+  const sent=call.mock.calls.filter(([c])=>c==="chat_send").map(([,a])=>a as Record<string,unknown>);
+  expect(sent).toHaveLength(1);
+  expect(String(sent[0].text)).toMatch(/^@help Attached:/);
+  expect(sent[0].sketches).toEqual([id]);
+ }finally{at.resetAttachments();chat.threads.delete("p");}
 });

@@ -1,6 +1,8 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import readme from "../README.md?raw";
 import wrangler from "../wrangler.toml?raw";
+import worker from "../src/index";
 
 // Production patterns from [env.production], up to the next table header.
 const section = wrangler.split(/^\[env\.production\]$/m)[1]?.split(/^\[(?!\s*\{)/m)[0] ?? "";
@@ -25,6 +27,8 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/credits?before=1",
     "https://yoke.is/api/credits?before=9007199254740991",
     "https://yoke.is/api/rooms",
+    "https://yoke.is/s/0123456789abcdef0123456789abcdef/abcdef0123456789abcdef0123456789",
+    "https://yoke.is/s/auth/0123456789abcdef0123456789abcdef/token",
     "https://yoke.is/api/orgs/org_9",
     "https://yoke.is/api/memory/moments",
     "https://yoke.is/api/health",
@@ -68,4 +72,46 @@ it("the README's production deploy comment names every production route", () => 
   const more = rest.slice(0, rest.findIndex((line) => !/^\s+#/.test(line)));
   const comment = [lines[start], ...more].map((line) => line.slice(line.indexOf("#") + 1)).join(" ");
   for (const p of patterns) expect(comment, `README deploy comment is missing ${p}`).toContain(p.replace(/^yoke\.is/, ""));
+});
+
+
+describe("shared item page routing", () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  const issuer = "https://clerk.yoke.test";
+  const origin = "https://yoke.is";
+  const configured = {
+    ...env,
+    CLERK_PUBLISHABLE_KEY: "pk_test_" + btoa(new URL(issuer).hostname + "$").replace(/=+$/, ""),
+    DEPLOY_LOGIN_ORIGIN: origin,
+  };
+
+  it("serves the item shell without loading Clerk or allowing indexing", async () => {
+    const page = await worker.fetch(new Request(`${origin}/s/${id}/${id}`), {
+      ...configured, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: "true",
+    });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+    expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(page.headers.get("x-robots-tag")).toContain("noindex");
+    expect(page.headers.get("content-security-policy")).not.toContain(issuer);
+    const html = await page.text();
+    expect(html).toContain(`/api/rooms/${id}/shares/${id}`);
+    expect(html).toContain('data-web-app=""');
+  });
+
+  it("advertises the browser handoff only for an enabled web app origin", async () => {
+    const request = () => new Request(`${origin}/s/${id}/${id}`);
+    const read = async (WEB_JOIN_RELAY: string) => (await worker.fetch(request(), { ...configured, WEB_JOIN_RELAY })).text();
+    expect(await read(origin)).toContain('data-web-app="https://app.yoke.is"');
+    expect(await read("https://relay-staging.yoke.is")).toContain('data-web-app="https://app-staging.yoke.is"');
+    expect(await read("https://other.example")).toContain('data-web-app=""');
+  });
+
+  it("pins the Clerk completion URL to the configured relay origin", async () => {
+    const page = await worker.fetch(new Request(`http://relay.yoke.test/s/auth/${id}`), configured);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain(`${origin}/s/auth/${id}/token`);
+    expect(html).not.toContain("http://relay.yoke.test");
+  });
 });

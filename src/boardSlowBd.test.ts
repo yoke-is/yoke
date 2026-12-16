@@ -231,6 +231,7 @@ it("a task never opened before is drawn from the Board's list while its first 45
   expect(drawer().textContent).not.toContain("Loading…");
   // Its comments aren't known yet: one line stands where they go, not "Comments (0)".
   expect(drawer().querySelector(".task-from-list")?.textContent).toBe("Reading this task's comments…");
+  expect(drawer().querySelector<HTMLInputElement>(".drawer-head .title-edit")?.value).toBe("Make the button blue");
   expect(drawer().textContent).not.toContain("Comments (");
   await vi.advanceTimersByTimeAsync(2_000);
   await opening;

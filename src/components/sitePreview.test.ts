@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+import { open } from "@tauri-apps/plugin-dialog";
+import { checksNotice, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -16,7 +18,7 @@ it("asks before a preview goes public, and claims nothing until it has", () => {
   const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
   const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
   const view = draw();
-  expect(view.textContent).toContain("only signed-in project members");
+  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it.");
   expect(pick(view, "public").value).toBe("permissioned");
   expect(changed).not.toHaveBeenCalled();
   expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
@@ -182,10 +184,10 @@ it("stops saying who can open a preview when the read after a change fails", asy
   expect([access().selectedOptions[0].textContent, access().disabled]).toEqual(["Unknown", true]);
 });
 
-it("reads who can open a preview only once every change on its way is answered, or has failed", async () => {
+it("reads a project's previews only once every access change to any of them is answered", async () => {
   const answers: { ok: (v: null) => void; fail: (e: Error) => void }[] = [];
   vi.mocked(call).mockImplementation(() => new Promise((ok, fail) => { answers.push({ ok, fail }); }) as never);
-  const first = setAccess("site-two-changes", "public").catch(() => "failed");
+  const first = setAccess("site-two-changes.abcdef0123456789", "public").catch(() => "failed");
   void setAccess("site-two-changes", "permissioned");
   const ask = vi.fn(async () => "the setting");
   const read = readAccess("site-two-changes", ask);
@@ -194,6 +196,79 @@ it("reads who can open a preview only once every change on its way is answered, 
   expect(ask).not.toHaveBeenCalled();
   answers[0].fail(new Error("offline"));
   expect([await first, await read, ask.mock.calls.length]).toEqual(["failed", "the setting", 1]);
+});
+
+it("routes each Deploy section to its own preview and removes only the one taken down", async () => {
+  const p = { id: "two-sites", name: "Yoke" } as Project;
+  const named = { id: `${p.id}.abcdef0123456789`, name: "Metrics" };
+  const url = (id: string) => `https://ydp-${id}.example.test`;
+  let up = true;
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    const id = String(args?.id);
+    if (cmd === "site_deploy_state") return {
+      local: true, site: "dist", live: url(id), access: "public", can_roll_back: true,
+      history: [{ at: 1, action: "deploy", ok: true, url: url(id) }],
+      products: id === p.id && up ? [named] : [],
+    };
+    if (cmd === "site_preview_open" || cmd === "site_access_set") return null;
+    if (cmd === "site_take_down") up = false;
+    return { at: 2, project: id, action: cmd.slice(5), ok: true, url: url(id) };
+  });
+  const section = (title: string) => sitePreview(p)?.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
+  await vi.waitFor(() => expect(section(named.name)?.querySelector(".deploy-site")).toBeTruthy());
+  expect(section(p.name)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(p.id));
+  expect(section(named.name)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(named.id));
+  const click = (selector: string) => section(named.name)!.querySelector<HTMLElement>(selector)!.click();
+  click(".deploy-live");
+  expect(call).toHaveBeenCalledWith("site_preview_open", { id: named.id });
+  pick(section(named.name)!, "permissioned");
+  const deployButton = () => section(named.name)?.querySelector<HTMLButtonElement>(".deploy-site");
+  await vi.waitFor(() => expect(deployButton()?.disabled).toBe(false));
+  expect(call).toHaveBeenCalledWith("site_access_set", { id: named.id, access: "permissioned" });
+  for (const [selector, command] of [[".deploy-roll-back", "site_roll_back"], [".deploy-site", "site_deploy"], [".deploy-take-down", "site_take_down"]]) {
+    click(selector);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith(command, { id: named.id }));
+    await vi.waitFor(() => expect(deployButton()?.disabled).toBe(command === "site_take_down" ? undefined : false));
+  }
+  expect(section(named.name)).toBeNull();
+  expect(section("Preview")?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(p.id));
+});
+
+it("keeps the picked name and folder after a refusal and shows the product after a successful retry", async () => {
+  const p = { id: "new-product", name: "Yoke", folder: "/code/yoke" } as Project;
+  const named = { id: `${p.id}.abcdef0123456789`, name: "Metrics" };
+  let deployed = false;
+  vi.mocked(open).mockResolvedValue("/code/yoke/dashboard");
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    if (cmd === "site_deploy") {
+      if (!deployed) throw { kind: "invalid", message: "Pick a different product name." };
+      return { at: 2, project: named.id, action: "deploy", ok: true, url: "https://named.example.test" };
+    }
+    return {
+      local: true, site: "dist", live: args?.id === named.id ? "https://named.example.test" : null,
+      pack: { state: "none", price_credits: 5, paid_until: null }, products: deployed ? [named] : [],
+    };
+  });
+  const go = () => sitePreview(p)?.querySelector<HTMLButtonElement>(".deploy-add-product");
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  await vi.waitFor(() => expect(go()).toBeTruthy());
+  go()!.click();
+  expect(form()?.textContent).toContain("New previews are Permissioned. Costs 5 credits");
+  const name = form()!.querySelector("input")!;
+  name.value = named.name;
+  name.dispatchEvent(new Event("input"));
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()?.textContent).toContain("dashboard"));
+  expect(open).toHaveBeenCalledWith({ directory: true, defaultPath: p.folder, title: "Choose a product folder" });
+  form()!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(form()?.querySelector('[role="alert"]')?.textContent).toBe("Pick a different product name."));
+  expect(call).toHaveBeenCalledWith("site_deploy", { id: p.id, product: { name: named.name, folder: `${p.folder}/dashboard` } });
+  expect(form()?.querySelector("input")?.value).toBe(named.name);
+  expect(form()?.textContent).toContain("dashboard");
+  deployed = true;
+  form()!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector('section[aria-label="Metrics"] .deploy-live')?.getAttribute("href")).toBe("https://named.example.test"));
+  expect(form()).toBeNull();
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
@@ -208,7 +283,7 @@ it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] a
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.textContent).toContain(state === "down" ? "This preview is down." : "Preview paused."));
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
-  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "only signed-in project members can open it."));
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "Permissioned: only signed-in project members"));
   expect(sitePreview(p)!.textContent).not.toMatch(/is down|paused/i);
 });
 
@@ -309,4 +384,47 @@ it("shows no checks line when they pass, before they load, or when there's no si
   expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn(), checks({}))!.querySelector(".deploy-checks")).toBeNull();
   expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn())!.querySelector(".deploy-checks")).toBeNull();
   expect(previewSection({ ...idle, value: { ...site, site: null } }, vi.fn(), vi.fn(), checks({ state: "failing", failing: ["t"] }))!.querySelector(".deploy-checks")).toBeNull();
+});
+
+it("shows a preview the relay has up but this Mac never logged, and takes it down", async () => {
+  const p = { id: "interrupted", name: "Yoke" } as Project;
+  const lost = { id: `${p.id}.0123456789abcdef`, url: "https://ydp-lost.example.test", state: "live" as const, paid_until: Date.UTC(2027, 0, 9), price_credits: 5 };
+  let hosted = [lost], refusals = 2;
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    if (cmd === "site_deploy_state") return { local: true, site: "dist", live: null, products: [], unlisted: hosted };
+    if (cmd === "site_take_down") {
+      if (refusals === 2) { refusals--; return { at: 2, project: String(args?.id), action: "take_down", ok: false, reason: "The relay couldn't take it down." }; }
+      if (refusals === 1) { refusals--; throw { kind: "invalid", message: "This preview is on this Mac's list now. Refresh to see it." }; }
+      hosted = [];
+      return { at: 3, project: String(args?.id), action: "take_down", ok: true };
+    }
+    return null;
+  });
+  const section = () => sitePreview(p)?.querySelector<HTMLElement>(".deploy-unlisted");
+  await vi.waitFor(() => expect(section()).toBeTruthy());
+  expect(section()!.getAttribute("aria-label")).toBe("Product missing from this Mac: ydp-lost.example.test");
+  expect(section()!.textContent).toContain("To keep it, add a product with its old name.");
+  expect(section()!.querySelector(".deploy-pack")!.textContent).toMatch(/^Paid through .+, then 5 credits for each 30 days\.$/);
+  section()!.querySelector<HTMLElement>(".deploy-live")!.click();
+  expect(call).toHaveBeenCalledWith("open_url", { url: lost.url });
+  for (const alert of ["The relay couldn't take it down.", "This preview is on this Mac's list now. Refresh to see it."]) {
+    await vi.waitFor(() => expect(section()?.querySelector<HTMLButtonElement>(".deploy-take-down")?.disabled).toBe(false));
+    section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+    await vi.waitFor(() => expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(alert));
+  }
+  section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+  await vi.waitFor(() => expect(section()).toBeNull());
+  expect(call).toHaveBeenCalledWith("site_take_down", { id: lost.id, unlisted: true });
+});
+
+it("tells the owner how to keep their project's own preview when it went missing", () => {
+  const view = unlistedSection("p1", { id: "p1", url: null, state: "paused", paid_until: null, price_credits: 5 }, undefined, vi.fn());
+  expect(view.getAttribute("aria-label")).toBe("Preview missing from this Mac");
+  expect(view.textContent).toContain("Deploy preview above to keep it.");
+  expect(view.querySelector(".deploy-live")).toBeNull();
+  expect(view.querySelector(".deploy-pack.paused")).toBeTruthy();
+  const button = (removal?: { busy: boolean }, waiting?: boolean) => unlistedSection("p1", { id: "p1", url: null, state: "live", paid_until: null, price_credits: 5 }, removal, vi.fn(), waiting).querySelector<HTMLButtonElement>(".deploy-take-down")!;
+  expect(button({ busy: true }).disabled).toBe(true);
+  expect(button(undefined, true).disabled, "while the project deploys").toBe(true);
+  expect(button().disabled).toBe(false);
 });

@@ -3,6 +3,7 @@
 
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
 const MAX_IN_FLIGHT: usize = 8;
@@ -28,6 +29,46 @@ fn slug(name: &str) -> String {
         .collect::<Vec<_>>()
         .join("-")
         .to_ascii_lowercase()
+}
+
+fn handle_and_body(rest: &str) -> (&str, &str) {
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
+        .unwrap_or(rest.len());
+    let (handle, body) = rest.split_at(end);
+    (handle.trim_end_matches(['.', '-']), body)
+}
+
+fn project_matches<'a>(
+    projects: &'a [Project],
+    handle: &'a str,
+) -> impl Iterator<Item = &'a Project> {
+    let lower = handle.to_ascii_lowercase();
+    projects
+        .iter()
+        .filter(move |p| chief(p).eq_ignore_ascii_case(handle) || slug(&p.name) == lower)
+}
+
+/// Leaves `why` in the inbox of `from`, when it is a session connected to `source`, about its request
+/// `(outbox file, words)`: a session doesn't see the chat's note. Nothing is written while
+/// everything is stopped, and a failed write is only recorded.
+fn tell_session(
+    bridge: &KitchenBridge,
+    source: &Project,
+    from: &str,
+    request: (&str, Option<&str>),
+    why: &str,
+    deliver: &dyn Fn() -> bool,
+) {
+    if from == chief(source)
+        || !crate::session_members::connected(bridge.store(), &source.id, from)
+        || !deliver()
+    {
+        return;
+    }
+    if let Err(error) = crate::session_inbox::leave_refusal(bridge, source, from, request, why) {
+        crate::report::record(&format!("a session's refusal could not be left: {error}"));
+    }
 }
 
 fn invalid(message: &str) -> BridgeError {
@@ -83,33 +124,26 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
     let rest = text
         .strip_prefix('@')
         .ok_or_else(|| invalid("agent message must start with @agent"))?;
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
-        .unwrap_or(rest.len());
-    let handle = rest[..end].trim_end_matches(['.', '-']);
+    let (handle, body) = handle_and_body(rest);
     if handle.is_empty()
-        || rest[end..]
+        || body
             .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
             .is_empty()
     {
         return Err(invalid("say something after @agent"));
     }
     let projects = bridge.store().load_projects()?.unwrap_or_default();
-    let matches: Vec<_> = projects
-        .into_iter()
-        .filter(|p| {
-            chief(p).eq_ignore_ascii_case(handle) || slug(&p.name) == handle.to_ascii_lowercase()
-        })
-        .collect();
+    let mut matches = project_matches(&projects, handle);
+    let target = matches.next();
     // A repeated Concierge name is ambiguous: use the unique project slug.
-    if matches.len() > 1 {
+    if matches.next().is_some() {
         return Err(invalid("ambiguous @agent; use its unique project name"));
     }
-    if let Some(target) = matches.into_iter().next() {
+    if let Some(target) = target {
         return Ok(Route {
             from,
-            to: peer(chief(&target), &target.id, false),
-            project: target,
+            to: peer(chief(target), &target.id, false),
+            project: target.clone(),
             cook: "sous".into(),
         });
     }
@@ -131,6 +165,47 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
         project: source.clone(),
         cook: handle.into(),
     })
+}
+
+/// Publish one usable handle per recipient. Its mtime tells sessions how recently Yoke
+/// could read both the outbox and the roster and was allowing delivery.
+pub(super) fn publish_directory(
+    bridge: &KitchenBridge,
+    source: &Project,
+    deliver: &dyn Fn() -> bool,
+) -> Result<()> {
+    let sessions = crate::session_members::list(bridge.store(), &source.id)?;
+    if sessions.is_empty() || !deliver() {
+        return Ok(());
+    }
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let mut handles = BTreeSet::new();
+    for p in &projects {
+        let slug = slug(&p.name);
+        let handle = [chief(p), slug.as_str()].into_iter().find(|handle| {
+            !handle.is_empty()
+                && handle_and_body(handle).0 == *handle
+                && project_matches(&projects, handle).take(2).count() == 1
+        });
+        if let Some(handle) = handle {
+            handles.insert(handle.to_string());
+        }
+    }
+    let roster = bridge.status(source)?.agents;
+    let local = roster
+        .into_iter()
+        .filter(|agent| agent.role != "sous")
+        .map(|agent| agent.name)
+        .chain(sessions.into_iter().map(|session| session.name));
+    handles.extend(local.filter(|handle| {
+        crate::agents::check_cook(handle).is_ok()
+            && handle_and_body(handle).0 == handle
+            && project_matches(&projects, handle).next().is_none()
+    }));
+    if deliver() {
+        crate::session_inbox::publish_agents(bridge, source, &handles)?;
+    }
+    Ok(())
 }
 
 impl Threads {
@@ -213,20 +288,32 @@ impl Threads {
                             .into()
                     }
                 };
-                return self
-                    .agent_note(
-                        &source.id,
-                        &post.file,
-                        &format!("Agent request was not sent: {explanation}"),
-                    )
-                    .map(|()| true);
+                let why = format!("Agent request was not sent: {explanation}");
+                self.agent_note(&source.id, &post.file, &why)?;
+                // Even a request that doesn't parse may say who sent it.
+                let sent: Option<serde_json::Value> =
+                    serde_json::from_str(post.text[MARKER.len()..].trim()).ok();
+                let field = |k: &str| sent.as_ref().and_then(|v| v[k].as_str());
+                if let Some(from) = field("from") {
+                    tell_session(
+                        bridge,
+                        source,
+                        from,
+                        (&post.file, field("text")),
+                        &why,
+                        deliver,
+                    );
+                }
+                return Ok(true);
             }
         };
-        self.dispatch_agent(source, post, routed, None, deliver, transport)
+        self.dispatch_agent(bridge, source, post, routed, None, deliver, transport)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_agent(
         &self,
+        bridge: &KitchenBridge,
         source: &Project,
         post: &Outgoing,
         routed: (Request, Route),
@@ -243,7 +330,17 @@ impl Threads {
             if resend_of.is_some() {
                 return Err(invalid("wait for an answer before sending another request"));
             }
-            return self.agent_note(&source.id, &post.file, "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.").map(|()| true);
+            let why = "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.";
+            self.agent_note(&source.id, &post.file, why)?;
+            tell_session(
+                bridge,
+                source,
+                &request.from,
+                (&post.file, Some(&request.text)),
+                why,
+                deliver,
+            );
+            return Ok(true);
         }
         // Checking a cook's roster may have waited on SSH. A stop that landed
         // during that check leaves the file queued, without reserving an id.
@@ -301,6 +398,31 @@ impl Threads {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
                     self.not_delivered_note(&source.id, &id, deliver())?;
+                    if message.from.session {
+                        let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
+                        // A host's resend names the file the session wrote for the original.
+                        let written = resend_of
+                            .as_ref()
+                            .and_then(|original| {
+                                events.iter().find_map(|e| match e {
+                                    Event::AgentChat {
+                                        id,
+                                        file: Some(file),
+                                        ..
+                                    } if id == original => Some(file.as_str()),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(&post.file);
+                        tell_session(
+                            bridge,
+                            source,
+                            &message.from.name,
+                            (written, Some(&message.text)),
+                            &why,
+                            deliver,
+                        );
+                    }
                     if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
                         crate::report::record(&format!(
                             "not-delivered receipt could not be saved: {error}"
@@ -353,6 +475,7 @@ impl Threads {
             ),
         };
         if !self.dispatch_agent(
+            bridge,
             source,
             &post,
             (request, route),
@@ -501,7 +624,7 @@ impl Threads {
                 recipient.name
             )
         } else {
-            "Review the remote agent".into()
+            format!("Check {}'s live screen", recipient.name)
         };
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
@@ -933,6 +1056,69 @@ mod tests {
         assert_ne!(second.id, first.id);
     }
 
+    #[test]
+    fn the_outbox_poll_publishes_addressable_agents_for_connected_sessions() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Cedar","role":"eng"},{"name":"Shared","role":"eng"},{"name":"Trail-","role":"eng"}]}"#,
+        );
+        let source = pair(&rig);
+        let target = rig.project("box", "third", "/");
+        let store = rig.bridge.store();
+        store
+            .rename_project(&source.id, "Night Work", None)
+            .unwrap();
+        let source = store.set_chief(&source.id, "Shared").unwrap();
+        store.rename_project(&target.id, "Day Work", None).unwrap();
+        store.set_chief(&target.id, "Shared").unwrap();
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        crate::session_members::connect(&rig.bridge, &target, "Hawk", "Ana").unwrap();
+        let threads = Threads::new(store.dir());
+        let directory = rig
+            .dir
+            .path()
+            .join(".yoke/sessions")
+            .join(&source.id)
+            .join("agents.json");
+
+        threads
+            .outbox_with_delivery(&rig.bridge, &source.id, false)
+            .unwrap();
+        assert!(!directory.exists());
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        let snapshot = fs::read(&directory).unwrap();
+        let agents = serde_json::from_slice::<serde_json::Value>(&snapshot).unwrap();
+        assert_eq!(
+            agents,
+            serde_json::json!({"agents": ["AP", "Cedar", "Dragon", "day-work", "night-work"]})
+        );
+        for name in agents["agents"].as_array().unwrap() {
+            let text = format!("@{} hello", name.as_str().unwrap());
+            assert!(
+                route(
+                    &rig.bridge,
+                    &source,
+                    &Request {
+                        from: "Dragon".into(),
+                        text: text.clone()
+                    }
+                )
+                .is_ok(),
+                "{text}"
+            );
+        }
+        fs::write(&directory, "previous snapshot").unwrap();
+        threads
+            .outbox_with_delivery(&rig.bridge, &source.id, false)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&directory).unwrap(), "previous snapshot");
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(fs::read(&directory).unwrap(), snapshot);
+        crate::session_members::disconnect(store, &source.id, "Dragon", "Ana").unwrap();
+        fs::write(&directory, "previous snapshot").unwrap();
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(fs::read_to_string(&directory).unwrap(), "previous snapshot");
+    }
+
     fn tickets(rig: &crate::bridge::tests::Rig) -> Vec<Vec<String>> {
         let mut calls = rig.calls();
         calls.retain(|a| a[0] == "ticket");
@@ -1134,7 +1320,12 @@ mod tests {
         answer(&rig, &format!("{asked}.md"), "Green.");
         t.poll(&rig.bridge, &source.id).unwrap();
         // No folder can be made where this file is.
-        let blocked = rig.dir.path().join(".yoke/sessions");
+        let blocked = rig
+            .dir
+            .path()
+            .join(".yoke/sessions")
+            .join(&source.id)
+            .join("Dragon");
         fs::write(&blocked, "").unwrap();
         let failed = t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(
@@ -1165,7 +1356,15 @@ mod tests {
         answer(&rig, &format!("{asked}.md"), "Green.");
         t.poll(&rig.bridge, &source.id).unwrap();
         // Neither folder can be made where these files are.
-        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        fs::write(
+            rig.dir
+                .path()
+                .join(".yoke/sessions")
+                .join(&source.id)
+                .join("Dragon"),
+            "",
+        )
+        .unwrap();
         let sent = rig.dir.path().join(".yoke/outbox").join(&source.id);
         fs::remove_dir_all(sent.join("sent")).unwrap();
         fs::write(sent.join("sent"), "").unwrap();
@@ -1197,6 +1396,179 @@ mod tests {
         t.poll(&rig.bridge, &source.id).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(inbox(&rig, &source, "eng1").is_empty());
+    }
+
+    /// The refusals waiting in `session`'s inbox: each one's outbox file, words and reason.
+    fn refusals(
+        rig: &crate::bridge::tests::Rig,
+        source: &Project,
+        session: &str,
+    ) -> Vec<(String, String, String)> {
+        inbox(rig, source, session)
+            .into_iter()
+            .filter(|(_, f)| f["type"] == "refused")
+            .map(|(name, f)| {
+                assert_eq!(name, format!("{}.json", f["id"].as_str().unwrap()));
+                let s = |k: &str| f[k].as_str().unwrap_or_default().to_string();
+                (s("outbox_file"), s("request"), s("text"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_whose_request_is_refused_finds_why_in_its_inbox() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(
+            &rig,
+            &source,
+            "nobody.md",
+            "Dragon",
+            "@Nobody are you there?",
+        );
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let [(file, words, why)] = &refusals(&rig, &source, "Dragon")[..] else {
+            panic!("expected one refusal")
+        };
+        assert_eq!(
+            (file.as_str(), words.as_str()),
+            ("nobody.md", "@Nobody are you there?")
+        );
+        assert!(
+            why.starts_with("Agent request was not sent: unknown @agent"),
+            "{why}"
+        );
+        // A request that isn't one (here, a misspelled field) still names its sender.
+        let dir = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::write(
+            dir.join("broken.md"),
+            format!("{MARKER}\n{{\"from\":\"Dragon\",\"txt\":\"@AP hi\"}}"),
+        )
+        .unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let all = refusals(&rig, &source, "Dragon");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.iter().any(|(file, words, why)| file == "broken.md"
+            && words.is_empty()
+            && why.contains("invalid agent request JSON")));
+        // An agent of the swarm reads the chat, so it gets no file.
+        request(&rig, &source, "agent.md", "AD", "@Nobody hello");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(inbox(&rig, &source, "AD").is_empty());
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+    }
+
+    #[test]
+    fn a_session_over_the_open_request_limit_or_undelivered_is_told_in_its_inbox() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered(
+                    "kitchen refused the ticket".into(),
+                ))
+            }
+        }
+        struct Accepted;
+        impl Transport for Accepted {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Ok(None)
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let post = |file: &str, text: &str| Outgoing {
+            file: file.into(),
+            text: format!(
+                "{MARKER}\n{}",
+                serde_json::json!({"from": "Dragon", "text": text})
+            ),
+        };
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("lost.md", "@AP ping"),
+            &|| true,
+            &Refused,
+        )
+        .unwrap();
+        let [(file, words, why)] = &refusals(&rig, &source, "Dragon")[..] else {
+            panic!("expected one notice")
+        };
+        assert_eq!((file.as_str(), words.as_str()), ("lost.md", "@AP ping"));
+        assert!(why.contains("was not delivered"), "{why}");
+        for n in 0..MAX_IN_FLIGHT {
+            t.agent_outbox_with_transport(
+                &rig.bridge,
+                &source,
+                &post(&format!("q{n}.md"), &format!("@AP q{n}")),
+                &|| true,
+                &Accepted,
+            )
+            .unwrap();
+        }
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("ninth.md", "@AP one more"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        let all = refusals(&rig, &source, "Dragon");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(
+            all.iter().any(|(file, words, why)| file == "ninth.md"
+                && words == "@AP one more"
+                && why.contains("eight unanswered agent requests")),
+            "{all:?}"
+        );
+        // A new request in a file of the same name is refused on its own.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("ninth.md", "@AP another"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
+        // Read again, the same refusal is still one file.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("ninth.md", "@AP one more"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
+        // Nothing reaches a session while everything is stopped.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("tenth.md", "@AP and more"),
+            &|| false,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
+        // An inbox that can't be written leaves the chat's note standing.
+        fs::remove_dir_all(rig.dir.path().join(".yoke/sessions")).unwrap();
+        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("eleventh.md", "@AP last"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert!(t.load(&source.id).unwrap().iter().any(|e| matches!(e, Event::Posted { file, text, .. } if file == "eleventh.md" && text.contains("eight unanswered"))));
     }
 
     #[test]
@@ -1374,7 +1746,7 @@ mod tests {
             first.events.first(),
             Some(Event::AgentChat { .. })
         ));
-        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered. Check AP's live screen") && text.contains("not resent automatically"))));
         assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.

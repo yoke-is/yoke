@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { gitFixtureEnv } from "./git-fixture-env";
 
 const script = fileURLToPath(new URL("./mutation-check.sh", import.meta.url));
 let root: string;
@@ -11,7 +12,7 @@ let repo: string;
 let scratch: string;
 
 function git(...args: string[]) {
-  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", env: gitFixtureEnv() });
 }
 
 beforeEach(() => {
@@ -45,7 +46,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 function run(...command: string[]) {
   return spawnSync("bash", [script, "../mutation.patch", "--", ...command], {
     cwd: repo,
-    env: { ...process.env, TMPDIR: scratch },
+    env: gitFixtureEnv({ TMPDIR: scratch }),
     encoding: "utf8",
   });
 }
@@ -68,7 +69,7 @@ it("removes the scratch worktree when the patch fails before the test runs", () 
   const patch = join(root, "mutation.patch");
   writeFileSync(patch, readFileSync(patch, "utf8").replace("-committed\n", "-different\n"));
   const result = run("printf", "test ran");
-  expect(result.status).toBeGreaterThan(0);
+  expect(result.status).toBe(2);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("subject.txt");
   expectSourceAndCleanup();
@@ -79,7 +80,7 @@ it("cleans up after the helper receives SIGTERM during the test command", async 
   const command = `trap 'printf terminated > "$1"; exit 0' TERM; sleep 2 & timer=$!; cat subject.txt && wait "$timer"`;
   const child = spawn("bash", [script, "../mutation.patch", "--", "sh", "-c", command, "test", marker], {
     cwd: repo,
-    env: { ...process.env, TMPDIR: scratch },
+    env: gitFixtureEnv({ TMPDIR: scratch }),
   });
   let output = "";
   const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -115,7 +116,7 @@ finally:
     os.close(master)
 `;
   const args = ["-c", withTty, "bash", script, "../mutation.patch", "--", "sh", "-c", "test ! -t 0"];
-  const result = spawnSync("python3", args, { cwd: repo, env: { ...process.env, TMPDIR: scratch } });
+  const result = spawnSync("python3", args, { cwd: repo, env: gitFixtureEnv({ TMPDIR: scratch }) });
   expect(result.status).toBe(0);
   expectSourceAndCleanup();
 });

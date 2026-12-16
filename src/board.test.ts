@@ -22,7 +22,7 @@ describe("a guest's board", () => {
     const call = vi.fn((cmd: string) => (cmd === "beads_list" ? new Promise((r) => (give = r)) : Promise.resolve(null)));
     const el = boardView(room, call as never, true);
     await openBead("demo-1");
-    expect(el.textContent).not.toContain("isn't in what the host has shared");
+    expect(el.textContent).not.toContain("isn't in what the project owner has shared");
     give(beads);
     await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Brand blue."));
   });

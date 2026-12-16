@@ -198,6 +198,7 @@ mod tests {
             photo: None,
             admitted,
             role,
+            returning: false,
         }
     }
 
@@ -328,6 +329,7 @@ mod tests {
             context: None,
             author,
             ticket: None,
+            group_id: None,
         };
         let steer = Event::Steered {
             id: "01STEER".into(),
