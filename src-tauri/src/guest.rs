@@ -131,7 +131,12 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             .map(str::to_string)
     };
     let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
-    let relay = match field("r=") {
+    // The first non-empty `r=`, as the join page reads it.
+    let named = frag
+        .split('&')
+        .filter_map(|kv| kv.strip_prefix("r="))
+        .find(|v| !v.is_empty());
+    let relay = match named {
         Some(r) if crate::relay::trusted(&r, default_relay) => {
             r.trim_end_matches('/').to_ascii_lowercase()
         }
@@ -1852,6 +1857,15 @@ mod tests {
                 "https://relay-staging.yoke.is",
             ),
             (local, local, "https://yoke.is"),
+            ("https://yoke.is/x", "https://yoke.is", "https://yoke.is"),
+            ("https://yoke.is?x", "https://yoke.is", "https://yoke.is"),
+            // Empty, or empty before the relay the join page added: that one counts.
+            ("", "https://yoke.is", "https://yoke.is"),
+            (
+                "&r=https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+            ),
         ] {
             let link = format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r={r}");
             assert_eq!(parse_link(&link, local).unwrap().relay, on_local, "{r}");
