@@ -192,14 +192,16 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
 }
 
 /**
- * An epic's status comes from its tasks: Done once it's closed or every task is; otherwise
- * Blocked when it or any task is (Blocked wins); else In progress when it or any task is under
- * way or done; else Backlog. An epic with no tasks yet keeps its own.
+ * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
+ * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
+ * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
  */
 export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
   const own = columnOf(epic, byId);
   const kids = all.filter((k) => k.parent === epic.id).map((k) => columnOf(k, byId));
-  if (own === "done" || (kids.length > 0 && kids.every((c) => c === "done"))) return "done";
+  if (own === "done") return "done";
+  if (needsYou(epic)) return "blocked";
+  if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
   if (own === "blocked" || kids.includes("blocked")) return "blocked";
   if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
   return "backlog";
