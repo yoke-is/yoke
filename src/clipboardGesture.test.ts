@@ -2,6 +2,9 @@
 // being handled. A write that runs after an await, or in a `.then` callback, has lost the click:
 // WebKit refuses it with NotAllowedError, while Chromium checks and happy-dom tests pass. Text
 // that isn't known yet goes as a pending ClipboardItem started inside the click instead.
+// Known limits: a write is judged inside its nearest function only (a write in a forEach callback
+// after an outer await gets through), and a wrapper is followed only when its whole body is the
+// write, like `copy: (t) => navigator.clipboard.writeText(t)`.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +19,7 @@ const KNOWN_LATE = new Set([
   "room.ts:createLink", // PR #905
   "guestOwner.ts:invite", // yoke-98kgs.5
   "guestOwner.ts:createLink", // yoke-98kgs.5
+  "openInApp.ts:openInApp", // yoke-2bud0.1, through msgMenu's copy
   // Only where ClipboardItem is missing, which the app's WebKit has.
   "components/copyButton.ts:writeClipboard",
 ]);
@@ -23,11 +27,31 @@ const KNOWN_LATE = new Set([
 const isFunction = (n: ts.Node): n is ts.FunctionLikeDeclaration =>
   ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n);
 
-const isClipboardWrite = (n: ts.Node): n is ts.CallExpression =>
+const isDirectWrite = (n: ts.Node): n is ts.CallExpression =>
   ts.isCallExpression(n) &&
   ts.isPropertyAccessExpression(n.expression) &&
   /^(writeText|write)$/.test(n.expression.name.text) &&
   /(^|\.)clipboard$/.test(n.expression.expression.getText());
+
+/** A call to `navigator.clipboard`, or to a wrapper named in `wrappers` (`copy(t)`, `deps.copy(t)`). */
+const isClipboardWrite = (n: ts.Node, wrappers: Set<string>): n is ts.CallExpression =>
+  isDirectWrite(n) ||
+  (ts.isCallExpression(n) &&
+    (ts.isIdentifier(n.expression) ? wrappers.has(n.expression.text) : ts.isPropertyAccessExpression(n.expression) && wrappers.has(n.expression.name.text)));
+
+/** Names given to an arrow function that is only a clipboard write: `copy: (t) => navigator.clipboard.writeText(t)`. */
+export function clipboardWrappers(source: string): string[] {
+  const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if ((ts.isPropertyAssignment(n) || ts.isVariableDeclaration(n)) && n.initializer && ts.isArrowFunction(n.initializer) && isDirectWrite(n.initializer.body)) {
+      out.push(n.name.getText());
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
 
 /** The name a reader would look the code up by: the nearest named function, method or const. */
 function nameOf(n: ts.Node): string {
@@ -53,6 +77,9 @@ function late(write: ts.CallExpression): string | null {
   ) {
     return `in a .${call.expression.name.text} callback`;
   }
+  if (call && ts.isCallExpression(call) && call.arguments.includes(fn as ts.Expression) && /^(setTimeout|setInterval|requestAnimationFrame)$/.test(call.expression.getText().replace(/^window\./, ""))) {
+    return `in a ${call.expression.getText()} callback`;
+  }
   let why: string | null = null;
   const visit = (n: ts.Node) => {
     if (why || n.getStart() >= write.getEnd() || (n !== fn && isFunction(n))) return;
@@ -70,11 +97,11 @@ function late(write: ts.CallExpression): string | null {
 }
 
 /** Each clipboard write in `source` that runs after the click is over, as "name: why (line)". */
-export function lateWrites(source: string, file = "x.ts"): { name: string; why: string; line: number }[] {
+export function lateWrites(source: string, file = "x.ts", wrappers = new Set<string>()): { name: string; why: string; line: number }[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: { name: string; why: string; line: number }[] = [];
   const visit = (n: ts.Node) => {
-    if (isClipboardWrite(n)) {
+    if (isClipboardWrite(n, wrappers)) {
       const why = late(n);
       if (why) out.push({ name: nameOf(n), why, line: sf.getLineAndCharacterOfPosition(n.getStart()).line + 1 });
     }
@@ -99,13 +126,29 @@ describe("clipboard writes stay inside the click", () => {
       const b = async () => { await navigator.clipboard.writeText(await call("link")); };
       function c(p: Promise<string>) { void p.then((t) => navigator.clipboard.writeText(t)); }
       async function d() { for await (const x of xs) {} navigator.clipboard.write([]); }
+      function e(t: string) { setTimeout(() => navigator.clipboard.writeText(t), 0); }
     `);
     expect(found.map((f) => [f.name, f.why])).toEqual([
       ["a", "after the await on line 2"],
       ["b", "after the await on line 3"],
       ["c", "in a .then callback"],
       ["d", "after the await on line 5"],
+      ["e", "in a setTimeout callback"],
     ]);
+  });
+
+  it("follows a wrapper that is only a clipboard write, wherever it is called", () => {
+    const wrappers = new Set(clipboardWrappers(`const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };`));
+    expect([...wrappers]).toEqual(["copy"]);
+    const found = lateWrites(
+      `
+      async function open(deps: Deps) { await deps.call("x"); await deps.copy("y"); }
+      async function now(deps: Deps) { await deps.copy("y"); await deps.call("x"); }
+      `,
+      "x.ts",
+      wrappers,
+    );
+    expect(found.map((f) => [f.name, f.why])).toEqual([["open", "after the await on line 2"]]);
   });
 
   it("leaves a write that starts before any await, including one awaited itself", () => {
@@ -123,9 +166,10 @@ describe("clipboard writes stay inside the click", () => {
   });
 
   it("holds in the app's source, apart from the writes already tracked", () => {
-    const found = sources(SRC).flatMap((path) => {
-      const file = relative(SRC, path);
-      return lateWrites(readFileSync(path, "utf8"), file)
+    const files = sources(SRC).map((path) => ({ file: relative(SRC, path), text: readFileSync(path, "utf8") }));
+    const wrappers = new Set(files.flatMap((f) => clipboardWrappers(f.text)));
+    const found = files.flatMap(({ file, text }) => {
+      return lateWrites(text, file, wrappers)
         .filter((w) => !KNOWN_LATE.has(`${file}:${w.name}`))
         .map((w) => `${file}:${w.line} ${w.name}: clipboard write ${w.why}`);
     });
