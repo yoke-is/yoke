@@ -9,18 +9,19 @@ comment with numbered findings, and it sets a `knightwatch` status on the commit
 The required `knightwatch-gate` check (`scripts/ci/knightwatch-gate.sh`) holds the merge until
 this round is done.
 
-1. Wait for the review. Read the status on your head:
-   `gh api repos/yoke-is/yoke/commits/SHA/status --jq '.statuses[]|select(.context=="knightwatch")|.state'`
-   - `pending`: the review is running (usually 5–10 min). Wait for it; don't queue.
+1. Read the gate on your head:
+   `gh api repos/yoke-is/yoke/commits/SHA/status --jq '.statuses[]|select(.context=="knightwatch-gate")|"\(.state) \(.description)"'`
+   - missing or `pending`: KnightWatch hasn't reviewed it yet, or is reviewing it. Wait; don't queue.
    - `success`: land.
-   - `failure`: go to step 2.
-   - Nothing 45 min after you opened the PR: land; the gate passes on its own.
+   - `failure`: its description names the findings still to answer; go to step 2.
 2. Answer every finding in one comment. Its first line is `KnightWatch round:`, then one line
    per finding number:
    - `1. Fixed in <sha7>: <what changed>.`
    - `2. Declined: <why: the REVIEW.md or AGENTS.md rule it conflicts with, or why it can't happen>.`
    - `3. Deferred: filed as a follow-up bead.` (no bead ID: PR text is public)
-   Every [blocking], [high] and [medium] finding needs one of these lines. A [low] may be `Skipped (low).`
+   Every [blocking], [high], [medium] and [open] finding needs one of these lines; the gate counts
+   only these three forms. An [open] finding is a question: answer it, and say what you changed.
+   A [low] may be `Skipped (low).`
    Simplifications (fewer lines, less code) are applied by default, not declined: they are often
    the most valuable findings.
    A separate review of your own does not answer KnightWatch's findings.
