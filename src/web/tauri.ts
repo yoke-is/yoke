@@ -25,6 +25,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const roomEnv = (person: string): GuestEnv => ({
     ...env,
     changed: () => { env.changed(); emit('guest-changed'); },
+    canvasChanged: source => { if (room === source && sub() === person) emit('guest-canvas'); },
     stale: () => { if (sub() === person) env.stale(); },
     forgotten: (id, joinId) => { if (sub() === person) forgotten(id, joinId); },
   });
@@ -125,6 +126,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = (await openStored(record, person)).view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
+      case 'guest_canvas_take': {
+        result = commandRoom(args.id)?.takeCanvas() ?? { parts: [], resync: false, cursors: [] };
+        break;
+      }
+      case 'guest_canvas_send': {
+        await commandRoom(args.id)?.sendCanvas(args.parts);
+        break;
+      }
+      case 'guest_canvas_cursor': {
+        await commandRoom(args.id)?.sendCanvasCursor(args.cursor);
+        break;
+      }
       case 'list_projects': result = records.filter(r => r.member && !r.secret && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
       case 'guest_leave': {
         const leaving = commandRoom(args.id);
