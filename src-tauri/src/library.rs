@@ -86,7 +86,7 @@ pub struct NewItem {
     pub data: Option<String>,
     pub text: Option<String>,
     pub url: Option<String>,
-    /// The title is the person's own: one they typed, or a file's name, whatever made the file.
+    /// The person typed `title`. A file's name counts whatever is sent here.
     #[serde(default)]
     pub titled: bool,
 }
@@ -211,7 +211,7 @@ impl Library {
                 Kind::Audio => "voice recording".into(),
             };
             let title = if item.titled {
-                format!(" {}", quoted(&item.title))
+                format!(" {}", quoted(&crate::secrets::redact(&item.title)))
             } else {
                 String::new()
             };
@@ -335,7 +335,8 @@ impl Library {
             added_at: now,
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
-            titled: new.titled && !new.title.trim().is_empty(),
+            // A file's name is the person's own, whatever made the file.
+            titled: (kind == Kind::File || new.titled) && !new.title.trim().is_empty(),
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -706,7 +707,6 @@ impl Library {
             NewItem {
                 kind: Some(Kind::File),
                 mime: mime_of(&title).into(),
-                titled: true,
                 title,
                 data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
                 ..Default::default()
@@ -1347,6 +1347,21 @@ mod tests {
             )
             .unwrap();
         assert!(!blank.titled);
+        // A label added to a made title makes it typed, but a token in it is still kept out.
+        let token = format!("ghp_{}", "T".repeat(36));
+        let pasted_token = add_text(&l, "", &format!("{token} for the deploy"));
+        let labelled = Edit {
+            title: Some(format!("{} (deploy)", pasted_token.title)),
+            expected: EditVersion {
+                title: Some(pasted_token.title.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(l.edit(&pasted_token.id, labelled, "AD", 8).unwrap().titled);
+        let brief = l.agents_brief().unwrap();
+        assert!(!brief.contains(&token), "{brief}");
+        assert!(brief.contains(crate::secrets::MARKER), "{brief}");
         let line = |id: &str| -> String {
             let brief = l.agents_brief().unwrap();
             let start = brief.find(&format!("lib-{id}: ")).unwrap();

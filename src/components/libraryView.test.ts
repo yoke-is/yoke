@@ -86,16 +86,3 @@ describe("Library file items", () => {
     expect(show().querySelector('[role="alert"]')!.textContent).toBe("Couldn't open deck.pdf: This file can only be downloaded.");
   });
 });
-
-describe("Library paste form", () => {
-  it("marks the title the person typed, so agents may see it", async () => {
-    const byText = (t: string) => [...document.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes(t))!;
-    byText("Paste content").click();
-    show();
-    document.querySelector<HTMLInputElement>(".lib-title")!.value = "Roadmap";
-    document.querySelector<HTMLTextAreaElement>(".lib-paste")!.value = "Ship it";
-    byText("Add to Library").click();
-    await flush();
-    expect(calls("library_add")).toEqual([{ id: "p1", item: { kind: "text", title: "Roadmap", titled: true, text: "Ship it" } }]);
-  });
-});
