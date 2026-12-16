@@ -1,4 +1,5 @@
 import { toUiError } from "../logic";
+import { decodeClipLevels, levelAt } from "./clipLevels";
 import type { MacSpeaker } from "./macSpeaker";
 import type { MeterRefusal, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
 
@@ -19,12 +20,22 @@ function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: Speak
   const audio = new Audio(url);
   audio.playbackRate = rate;
   const detach = attach(audio);
+  let levels: Float32Array | null = null;
+  // Measured alongside playback: the waveform starts once decoding finishes, and a clip that
+  // can't be decoded still plays.
+  void decodeClipLevels(bytes).then((measured) => { levels = measured; });
   return new Promise((resolve, reject) => {
     let frame = 0;
     let index = 0;
     let reported = -1;
+    let shownWindow = -1;
     let closed = false;
     function highlight() {
+      const level = levels && levelAt(levels, audio.currentTime);
+      if (level && level.index !== shownWindow) {
+        shownWindow = level.index;
+        handlers.level?.(level.value);
+      }
       const ms = audio.currentTime * 1000;
       while (index < clip.words.length && clip.words[index].end_ms <= ms) index++;
       const word = clip.words[index];
