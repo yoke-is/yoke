@@ -1,10 +1,9 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { onSpeakMode, repliesMuted } from "../speech/playback";
+import { onSpeakMode, repliesMuted, setReplyAudioNotice } from "../speech/playback";
 import { setMode, state } from "../app";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
-import { button, h } from "../dom";
 import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
 
 /** Replies that finished before this time are not new. */
@@ -25,7 +24,7 @@ let before: Set<string> | null = null;
 let onScreenSince = 0;
 let checkingBalance = false;
 let subscribed = false;
-let notice: { el: HTMLElement; fromStatus: boolean } | null = null;
+let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 const automatic = () => speakMode && !blockedByStop && !blockedByAi;
 onSpeakMode(active => {
@@ -43,16 +42,15 @@ function clearQueued() {
 
 /** The player announces its own refusal; status refusals need both visible and spoken text. */
 function say(text: string | null, spoken = false) {
-  notice?.el.remove();
-  notice = null;
-  if (!text) return;
+  notice = text ? { fromStatus: !spoken } : null;
+  if (!text) { setReplyAudioNotice(null); return; }
   if (!spoken) announce(text);
-  const settings = text === AI_OFF_NOTICE || text === NO_CREDITS_NOTICE
-    ? button("Open Settings", () => { say(null); setMode({ kind: "settings" }); }) : null;
-  const el = h("div", { class: "speak-refusal", role: "region", "aria-label": "Reply audio notice" },
-    h("span", {}, spoken ? `Last playback attempt: ${text}` : text), settings, button("Dismiss", () => say(null)));
-  document.body.append(el);
-  notice = { el, fromStatus: !spoken };
+  const canOpenSettings = text === AI_OFF_NOTICE || text === NO_CREDITS_NOTICE;
+  setReplyAudioNotice({
+    text: spoken ? `Last playback attempt: ${text}` : text,
+    ...(canOpenSettings ? { openSettings: () => { say(null); setMode({ kind: "settings" }); } } : {}),
+    dismiss: () => say(null),
+  });
 }
 
 /** Why automatic replies cannot start, or null when they can. */
