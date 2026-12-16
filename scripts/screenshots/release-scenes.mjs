@@ -522,4 +522,17 @@ export const SCENES = {
       return { selector: '.share-roles', pad: 60 };
     },
   },
+  'library-guests': {
+    alt: 'A guest’s view of a shared project’s Library',
+    query: 'library=demo&mode=guest',
+    steps: [
+      { text: 'Guests now see the project’s Library. It stays on the host’s Mac.', at: 'main.library .lib-guest' },
+      { text: 'Owners and Collaborators can add to it; Viewers can look and open.', at: 'main.library .lib-adders' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      await page.locator('main.library .lib-item').first().waitFor();
+      return { selector: 'main.library', pad: 0 };
+    },
+  },
 };
