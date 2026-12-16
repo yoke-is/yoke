@@ -138,6 +138,8 @@ function mockVoices(): MockVoices {
 }
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
+const SWITCH_AT_KEY = "yoke-mock-switch-at";
+const switchAt = () => Number(localStorage.getItem(SWITCH_AT_KEY) ?? 90);
 const updated = params.has("updated");
 // Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
 // work and personal); the vault chosen is kept in localStorage.
@@ -863,7 +865,11 @@ mockIPC(async (cmd, args) => {
     lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
     return [lastMove];
   }
-  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
+  if (cmd === "agent_last_move") return {
+    last: lastMove,
+    held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
+    switch_at: switchAt(),
+  };
   if (cmd === "agent_move_back") {
     // Back on the full account, so they pause on its limit again; the move is no longer offered.
     limitMoved = false;
@@ -1507,7 +1513,7 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
     case "set_switch_at":
-      localStorage.setItem("yoke-mock-switch-at", String(a.percent));
+      localStorage.setItem(SWITCH_AT_KEY, String(a.percent));
       return a.percent;
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
@@ -1745,7 +1751,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

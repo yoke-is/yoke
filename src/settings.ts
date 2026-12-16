@@ -11,6 +11,7 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
+import { setLimitSwitchAt } from "./components/limitBanner";
 import { accountsSection } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
@@ -223,6 +224,7 @@ export function settingsView(call: Call): HTMLElement {
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksLoaded = false;
   let risksSaving = false;
+  let switchSaving = false;
   const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
@@ -460,9 +462,15 @@ export function settingsView(call: Call): HTMLElement {
     const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
       ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
     switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.disabled = switchSaving;
     switchAt.addEventListener("change", () => {
+      if (switchSaving) return;
       const percent = Number(switchAt.value);
-      save(() => call("set_switch_at", { percent }), percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.");
+      switchSaving = true;
+      switchAt.disabled = true;
+      void save(async () => setLimitSwitchAt(await call<number>("set_switch_at", { percent })),
+        percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
+        () => { switchSaving = false; });
     });
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });

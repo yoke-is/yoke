@@ -1,11 +1,15 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { keepingFocus } from "../dom";
 
 const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
-vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), state }));
+const setMode = vi.hoisted(() => vi.fn());
+const focusSettingsSection = vi.hoisted(() => vi.fn());
+vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMode, state }));
+vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop: { state: null } }));
-const { limitBar, refreshLimits, setLastMove, setLimitAccounts } = await import("./limitBanner");
+const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitSwitchAt } = await import("./limitBanner");
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
@@ -13,27 +17,79 @@ const main = {
   id: "claude-default", provider: "claude" as const, label: "Main", dir: "", expected_email: null, logged_in: true, email: null, warning: null, tap: true, pending: false,
   meter: { windows: [{ name: "5h", used_percent: 96, resets_at: NOW + 3600 }], plan: null, as_of: NOW, source: "kitchen" as const },
 };
+const reading = (percent: number) => ({ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: percent }] } });
+const chip = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>(".limit-chip")!;
+const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-details")!;
 
 describe("limitBar", () => {
-  it("shows a red alert for a host near its limit, and nothing for a guest", () => {
+  it("shows a collapsed red chip for a host near its limit, and nothing for a guest", () => {
     state.role = "host";
     setLimitAccounts([main]);
     const bar = limitBar(NOW * 1000)!;
-    expect(bar.className).toBe("limit-bar limit-danger");
+    expect(chip(bar).classList.contains("limit-danger")).toBe(true);
+    expect(chip(bar).textContent).toMatch(/1.*account.*near limit/i);
+    expect(chip(bar).getAttribute("aria-expanded")).toBe("false");
+    expect(chip(bar).getAttribute("aria-controls")).toBe(details(bar).id);
+    expect(details(bar).hidden).toBe(true);
     expect(live().getAttribute("aria-live")).toBe("assertive");
-    expect(bar.textContent).toContain("Yoke will stop working soon");
     state.role = "guest";
     expect(limitBar(NOW * 1000)).toBeNull();
+    expect(live().textContent).toBe("");
   });
 
-  it("is a polite status at 80%, and gone below it", () => {
+  it.each([[80, "info"], [90, "warn"], [95, "danger"]] as const)("colors the chip and details at %i%%", (percent, tone) => {
     state.role = "host";
-    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 82 }] } }]);
+    setLimitAccounts([reading(percent)]);
+    const bar = limitBar(NOW * 1000)!;
+    expect(chip(bar).classList.contains(`limit-${tone}`)).toBe(true);
+    expect(details(bar).classList.contains(`limit-${tone}`)).toBe(true);
+  });
+
+  it("clears the banner and live status below 80%", () => {
+    state.role = "host";
+    setLimitAccounts([reading(80)]);
     expect(limitBar(NOW * 1000)).not.toBeNull();
-    expect(live().getAttribute("aria-live")).toBe("assertive");
-    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 50 }] } }]);
+    setLimitAccounts([reading(79)]);
     expect(limitBar(NOW * 1000)).toBeNull();
     expect(live().textContent).toBe("");
+  });
+
+  it("opens the details, preserves focus on redraws, and opens Accounts", () => {
+    state.role = "host";
+    setLimitAccounts([main]);
+    const root = document.body.appendChild(document.createElement("div"));
+    const draw = () => keepingFocus(() => {
+      const bar = limitBar(NOW * 1000);
+      if (bar) root.replaceChildren(bar);
+      else root.replaceChildren();
+    });
+    try {
+      draw();
+      chip(root).focus();
+      chip(root).click();
+      draw();
+      expect(chip(root).getAttribute("aria-expanded")).toBe("true");
+      expect(details(root).hidden).toBe(false);
+      expect(details(root).textContent).toContain("What Yoke will do");
+      expect(details(root).textContent).toContain("What you can do");
+      expect(document.activeElement).toBe(chip(root));
+
+      details(root).querySelector("button")!.focus();
+      draw();
+      const settings = details(root).querySelector("button")!;
+      expect(document.activeElement).toBe(settings);
+      settings.click();
+      expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
+      expect(focusSettingsSection).toHaveBeenCalledWith("Accounts");
+
+      setLimitAccounts([reading(79)]);
+      draw();
+      setLimitAccounts([main]);
+      draw();
+      expect(details(root).hidden).toBe(true);
+    } finally {
+      root.remove();
+    }
   });
 
   it("tells a screen reader once: redraws and the minute countdown leave the live region alone", () => {
@@ -42,14 +98,14 @@ describe("limitBar", () => {
     const bar = limitBar(NOW * 1000)!;
     expect(bar.getAttribute("role")).toBeNull();
     const region = live();
-    expect(region.textContent).toMatch(/^Claude account “Main” is at 96% of its 5-hour limit\./);
-    expect(region.textContent).not.toContain("resets in");
+    expect(region.textContent).toContain("is at 96% of its 5-hour limit");
+    expect(region.textContent).not.toMatch(/resets in/i);
     const changes: MutationRecord[] = [];
     const seen = new MutationObserver((m) => changes.push(...m));
     seen.observe(region, { childList: true, characterData: true, subtree: true, attributes: true });
     limitBar(NOW * 1000);
     limitBar((NOW + 120) * 1000);
-    expect(limitBar((NOW + 120) * 1000)!.textContent).toContain("resets in 58m");
+    expect(limitBar((NOW + 120) * 1000)!.textContent).toMatch(/resets in 58m/i);
     expect(seen.takeRecords().concat(changes)).toEqual([]);
     setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 98 }] } }]);
     limitBar((NOW + 120) * 1000);
@@ -105,7 +161,7 @@ describe("limitBar", () => {
     expect(call).toHaveBeenCalledWith("agent_move_back", { project: "p1", cook: "eng" });
     setLimitAccounts([main]);
     const both = limitBar(NOW * 1000)!;
-    expect(both.className).toBe("limit-bar limit-danger");
+    expect(chip(both).classList.contains("limit-danger")).toBe(true);
     expect(both.textContent).toContain("Yoke moved eng");
     setLastMove(null);
     expect(limitBar(NOW * 1000)!.textContent).not.toContain("Yoke moved");
@@ -164,6 +220,29 @@ describe("agents Yoke holds", () => {
     state.status.clear();
     setLastMove(null);
   });
+});
+
+it("keeps the saved switch setting when an older poll finishes", async () => {
+  state.role = "host";
+  const work = { ...reading(5), id: "w", label: "Work", dir: "/acc/w" };
+  setLimitAccounts([main, work]);
+  setLimitSwitchAt(90);
+  const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;
+  const enabled = plan();
+  expect(enabled).toContain("Work");
+  let finish!: (log: unknown) => void;
+  call.mockReset();
+  call.mockImplementation((cmd: string) => cmd === "accounts_list"
+    ? Promise.resolve([main, work]) : new Promise((resolve) => { finish = resolve; }));
+  const poll = refreshLimits();
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+  setLimitSwitchAt(0);
+  const off = plan();
+  expect(off).not.toBe(enabled);
+  finish({ last: null, held: [], switch_at: 90 });
+  await poll;
+  expect(plan()).toBe(off);
+  call.mockReset();
 });
 
 describe("the failure line", () => {
