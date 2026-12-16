@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_NAMES, AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_NAMES, AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -214,4 +214,16 @@ describe("Add agent's account picker", () => {
 it("proposes short memorable names from one pool across runtimes", () => {
   expect(nextCookName([])).toBe("Atlas");
   expect(nextCookName(["atlas", "CEDAR"])).toBe("Finch");
+});
+
+describe("an agent's model and effort in words", () => {
+  it("names what was chosen and nothing for the runtime's own defaults", () => {
+    expect(modelText("opus", "high")).toBe("Opus, high effort");
+    expect(modelText("sol", "xhigh")).toBe("Sol, extra high effort");
+    expect(modelText("sonnet", null)).toBe("Sonnet");
+    expect(modelText(null, "max")).toBe("Max effort");
+    expect(modelText(null, null)).toBe("");
+    // A full model id, as a moved agent may carry, is shown as kitchen gave it.
+    expect(modelText("claude-opus-5-5", "low")).toBe("claude-opus-5-5, low effort");
+  });
 });

@@ -1,99 +1,145 @@
 {
-  "version": "0.1.19",
-  "source": "12f4aeecafd65dbbae4744ab2c816db0b86d9c2b",
+  "version": "0.1.20",
+  "source": "0ddb65436dbf6f33995a918fdf0f350cbdc4ada4",
   "images": [
     {
       "id": "build-deploy-shipped",
       "file": "build-deploy-shipped.png",
-      "alt": "The Build, Deploy and Shipped tabs in the top bar, with Chat and Board inside Build",
+      "alt": "The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build",
       "steps": [
         {
-          "text": "Build holds Chat and Board. Click either one to switch.",
-          "x": 26.8,
-          "y": 14.8
+          "text": "Chat and Board sit under Build. Click either one to switch.",
+          "x": 18,
+          "y": 29.9
         },
         {
           "text": "Deploy shows how this project ships.",
-          "x": 53.7,
-          "y": 11.8
+          "x": 47.6,
+          "y": 10.9
         },
         {
-          "text": "Shipped is new. For now, it points you to your live previews in Deploy.",
-          "x": 76.9,
-          "y": 11.8
+          "text": "Shipped lists what your projects have deployed.",
+          "x": 69,
+          "y": 10.9
         }
       ]
     },
     {
-      "id": "memory-sidebar",
-      "file": "memory-sidebar.png",
-      "alt": "Memory in the sidebar, just above Search, with Memory open beside it",
+      "id": "shipped",
+      "file": "shipped.png",
+      "alt": "Shipped: what each project has deployed, with a picture of each",
       "steps": [
         {
-          "text": "Click Memory, or press ⌘⇧M, to open it.",
-          "x": 4.9,
-          "y": 78.4
+          "text": "Each tile is something one of your projects has deployed, with a picture of it.",
+          "x": 33.7,
+          "y": 17.3
         },
         {
-          "text": "It shows what this project’s chat decided and remembered.",
-          "x": 59.9,
-          "y": 37.2
+          "text": "Open one to see its details and go to it.",
+          "x": 33.7,
+          "y": 19.4
         }
       ]
     },
     {
-      "id": "share-project",
-      "file": "share-project.png",
-      "alt": "Share this Project: a secret link for each role, and the people in the project",
+      "id": "library",
+      "file": "library.png",
+      "alt": "The Library: files, pasted text, links and voice recordings kept for this project",
       "steps": [
         {
-          "text": "Create a secret link for the role you want. It’s copied for you.",
-          "x": 21.7,
-          "y": 49.6
+          "text": "Add a file, paste some text, add a link or record audio.",
+          "x": 43.5,
+          "y": 13.2
         },
         {
-          "text": "Anyone who opens the link joins with that role.",
+          "text": "Everything you add is listed here, newest first.",
+          "x": 30.5,
+          "y": 28.5
+        }
+      ]
+    },
+    {
+      "id": "library-pills",
+      "file": "library-pills.png",
+      "alt": "A Library item named in a chat message, shown as a pill",
+      "steps": [
+        {
+          "text": "Add a Library item to your message, and it shows as a pill.",
+          "x": 50.9,
+          "y": 48.8
+        },
+        {
+          "text": "Click the pill to open the item in the Library.",
+          "x": 52.3,
+          "y": 48.7
+        }
+      ]
+    },
+    {
+      "id": "paste-pill",
+      "file": "paste-pill.png",
+      "alt": "A long paste in the message box, shown as a pill",
+      "steps": [
+        {
+          "text": "Paste something long and it becomes a pill, so your message stays readable.",
+          "x": 27.4,
+          "y": 65.1
+        },
+        {
+          "text": "Open it to read the text, or copy it.",
+          "x": 26,
+          "y": 65.1
+        }
+      ]
+    },
+    {
+      "id": "steer",
+      "file": "steer.png",
+      "alt": "A message typed into a busy agent’s work with Option+Enter",
+      "steps": [
+        {
+          "text": "Write to a busy agent and press ⌥↩ to steer it now, instead of waiting for it to finish.",
+          "x": 63.6,
+          "y": 49.5
+        },
+        {
+          "text": "Yoke shows that your words went into its current work.",
+          "x": 25,
+          "y": 65.1
+        }
+      ]
+    },
+    {
+      "id": "agents-rows",
+      "file": "agents-rows.png",
+      "alt": "The Agents panel: one row per agent, with a caret to open it",
+      "steps": [
+        {
+          "text": "Each agent is one row. Click its caret to see what it’s doing today.",
+          "x": 64.2,
+          "y": 16.9
+        },
+        {
+          "text": "Closed rows stay short, so you see every agent at once.",
+          "x": 64.2,
+          "y": 8.7
+        }
+      ]
+    },
+    {
+      "id": "swarm-share",
+      "file": "swarm-share.png",
+      "alt": "Each project’s share of the agents, and the split between them",
+      "steps": [
+        {
+          "text": "Drag a divider to give a project a bigger share of the agents.",
           "x": 50,
-          "y": 49
+          "y": 61.9
         },
         {
-          "text": "Press Revoke to stop a link working.",
-          "x": 54.9,
-          "y": 57.3
-        }
-      ]
-    },
-    {
-      "id": "go-back",
-      "file": "go-back.png",
-      "alt": "The keyboard shortcuts list, with Back on ⌘←",
-      "steps": [
-        {
-          "text": "Press ⌘← to go back, for example from a message to the task you came from.",
-          "x": 32.7,
-          "y": 42
-        },
-        {
-          "text": "Press ⌘/ any time to see every shortcut.",
-          "x": 38.1,
-          "y": 7.1
-        }
-      ]
-    },
-    {
-      "id": "switch-accounts",
-      "file": "switch-accounts.png",
-      "alt": "Settings → Usage limits, choosing when running agents move to another account",
-      "steps": [
-        {
-          "text": "Pick how full an account gets before its running agents move, or turn this off.",
-          "x": 64.8,
-          "y": 53.7
-        },
-        {
-          "text": "Agents move only to another of your own accounts.",
-          "x": 35.9,
-          "y": 53.7
+          "text": "Click a share to type it.",
+          "x": 22.7,
+          "y": 52.9
         }
       ]
     }

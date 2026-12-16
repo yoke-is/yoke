@@ -114,6 +114,11 @@ pub struct AgentState {
     /// Tickets waiting behind the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// The model and reasoning effort kitchen started it with; none for the runtime's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
@@ -170,6 +175,26 @@ pub struct Sent {
     pub message_id: String,
     /// What `kitchen ticket` printed (its ticket id, as JSON when it gives one).
     pub ticket: String,
+}
+
+/// A person's message to an agent on this Mac, followed by what an agent needs to use each
+/// Library item it names, from the Library of `thread`'s project. A guest's message, and any
+/// message to an agent on another Mac, goes as written: guests don't see the Library, and the
+/// Library's files stay on this Mac.
+fn with_library(
+    store: &Path,
+    project: &Project,
+    thread: &str,
+    author: &Author,
+    text: &str,
+) -> String {
+    if project.kitchen.host != LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(store, thread) {
+        Ok(library) => library.with_refs(text),
+        Err(_) => text.to_string(),
+    }
 }
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
@@ -1300,6 +1325,7 @@ impl KitchenBridge {
                 false
             }
         };
+        let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -1307,7 +1333,7 @@ impl KitchenBridge {
             &scope,
             author,
             &guidelines,
-            &preamble::with_context(context, text),
+            &preamble::with_context(context, &text),
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
@@ -3092,6 +3118,20 @@ HOME={root} exec /bin/sh -s
                 .collect::<Vec<_>>(),
             [false, true, false]
         );
+        // The model and effort kitchen started each agent with; null is the runtime's own.
+        let st = r#"{"agents":[{"active":null,"name":"a","role":"eng","state":"idle","model":"opus","effort":"high"},
+                     {"active":null,"name":"b","role":"eng","state":"idle","model":null,"effort":null}],"kitchen_id":"09d9"}"#;
+        let s = parse_status(st).unwrap();
+        assert_eq!(
+            s.agents
+                .iter()
+                .map(|a| (a.model.as_deref(), a.effort.as_deref()))
+                .collect::<Vec<_>>(),
+            [(Some("opus"), Some("high")), (None, None)]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["agents"][0]["model"], "opus");
+        assert!(json["agents"][1].get("model").is_none());
     }
 
     #[test]
@@ -3803,6 +3843,52 @@ esac
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_library_reference_is_expanded_only_for_a_persons_message_to_an_agent_on_this_mac() {
+        for host in [LOCAL, "box"] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let item = crate::library::Library::of(rig.bridge.store().dir(), &p.id)
+                    .unwrap()
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Text),
+                            title: "Brief".into(),
+                            text: Some("the plan".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let text = format!("see lib-{}", item.id);
+                rig.bridge
+                    .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                    .unwrap();
+                let calls = rig.calls();
+                let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+                assert!(body.contains(&text), "{host} {role:?}: {body}");
+                let expanded = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains("\"Brief\", pasted text"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+                assert_eq!(
+                    body.contains("the plan"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+            }
         }
     }
 
