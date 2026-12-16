@@ -155,6 +155,24 @@ describe("DELETE /api/account", () => {
     ]);
   });
 
+  it("turns off the person's shared item links before deleting their Clerk user, and no new one can be made", async () => {
+    const room = crypto.randomUUID().replaceAll("-", "");
+    const owned = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await owned.init("org_me", "user_me", { role: "org:admin", name: "Me", email: "me@example.com", issuer: env.CLERK_ISSUER }, "project", room, true);
+    expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName("user_me")).claimRoom(room, "org_me", "project", 1_000)).toBe(true);
+    const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
+    const publish = (id: string) => owned.fetch(at(id), {
+      method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+    });
+    expect((await publish("a")).status).toBe(201);
+    expect((await owned.fetch(at("a"))).status).toBe(200);
+    expect((await call()).status).toBe(204);
+    expect((await owned.fetch(at("a"))).status, "an Anyone link stops working").toBe(404);
+    // The deleted person's access token can still be within its lifetime.
+    expect((await publish("b")).status).toBe(404);
+    expect((await owned.fetch(at("b"))).status).toBe(404);
+  });
+
   it("retries a failed purge before touching Clerk", async () => {
     sparkleStatus = 503;
     expect((await call()).status).toBe(502);

@@ -138,6 +138,9 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
         (502, Some("previews_takedown_failed")) => {
             "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
         }
+        (502, Some("item_shares_revoke_failed")) => {
+            "Your Memory and preview sites were deleted, but your secret links couldn't all be turned off, so your account was kept. Try again."
+        }
         (502, Some("account_deletion_failed")) => {
             "Your Memory was deleted, but your sign-in account wasn't yet. Try again to finish."
         }
@@ -233,6 +236,11 @@ mod tests {
                 "502 Bad Gateway",
                 r#"{"error":"previews_takedown_failed"}"#,
                 "preview sites couldn't all be taken down",
+            ),
+            (
+                "502 Bad Gateway",
+                r#"{"error":"item_shares_revoke_failed"}"#,
+                "secret links couldn't all be turned off",
             ),
             (
                 "502 Bad Gateway",

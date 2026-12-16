@@ -399,8 +399,13 @@ impl Api {
     }
 
     pub fn with_token(room: &Room, token: Token) -> Api {
+        Api::at(&room.relay, &room.room, token)
+    }
+
+    /// The room `room` on `relay`, for a project this Mac no longer has a room record of.
+    pub fn at(relay: &str, room: &str, token: Token) -> Api {
         Api {
-            url: format!("{}/api/rooms/{}", room.relay, room.room),
+            url: format!("{relay}/api/rooms/{room}"),
             token,
         }
     }
@@ -597,6 +602,16 @@ impl Api {
 
     pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
         self.change_item_share("DELETE", id, None, &|| true)
+    }
+
+    /// Revoke a removed project's link. A room the relay no longer has holds no link either.
+    pub(crate) fn forget_item_share(&self, id: &str) -> Result<(), String> {
+        match self.item_request("DELETE", id, &|| true)?.call() {
+            Ok(response) if response.status() == 204 => Ok(()),
+            Err(ureq::Error::Status(404, _)) => Ok(()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
     }
 }
 

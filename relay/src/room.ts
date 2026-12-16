@@ -294,6 +294,16 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
+  /** Account deletion: every item `owner` shared from this room stops being readable, and none can
+   *  be shared again, as their access token may outlive the account. */
+  async closeItemShares(owner: string): Promise<void> {
+    if (this.meta("owner") !== owner) return;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL");
+      this.setMeta("shares_closed", "1");
+    });
+  }
+
   async deployOrganization(owner: string): Promise<string | null> {
     return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
   }
@@ -385,7 +395,7 @@ export class Room extends DurableObject<RoomEnv> {
     const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
     if (read instanceof Response) return read;
     // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
-    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user || this.meta("shares_closed")) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(

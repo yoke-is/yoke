@@ -1241,9 +1241,11 @@ async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
     s: State<'_, Arc<stop::Stop>>,
+    shares: ItemSharesState<'_>,
     id: String,
 ) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
+    let shares = Arc::clone(shares.inner());
     let bridge = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -1290,6 +1292,11 @@ async fn remove_project(
         std::thread::spawn(move || {
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
+            }
+            // Its shared links stop working too; one the relay didn't confirm is retried at launch.
+            let gone = |project: &str| project == id;
+            if let Err(e) = shares.forget_projects(&gone, &relay::base(), &relay::clerk_token()) {
+                eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
         Ok(library)
@@ -5490,6 +5497,7 @@ pub fn run() {
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let item_share_refresh = {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         item_share_snapshots::Refresh::new(
@@ -5767,7 +5775,17 @@ pub fn run() {
                 started.start_saved(
                     Arc::new(move |project: &str| drop(app.emit("room-changed", project))),
                     Arc::new(move |project: &str| drop(c.emit("room-canvas", project))),
-                )
+                );
+                // Finish revoking the shared links of projects removed before. Only with the
+                // project list read: one that can't be read revokes nothing.
+                if let Ok(Some(projects)) = forgetting_store.store().load_projects() {
+                    let gone = |id: &str| !projects.iter().any(|p| p.id == id);
+                    if let Err(e) =
+                        forgetting.forget_projects(&gone, &relay::base(), &relay::clerk_token())
+                    {
+                        eprintln!("yoke: revoking removed projects' shared links: {e}");
+                    }
+                }
             });
             Ok(())
         });

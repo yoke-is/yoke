@@ -1,6 +1,6 @@
 //! The host's saved item links. Only the sealed snapshot is sent to the relay.
 
-use crate::relay::{Api, ItemShareCreated, ITEM_SHARE_STOPPED};
+use crate::relay::{Api, ItemShareCreated, Token, ITEM_SHARE_STOPPED};
 use crate::room::{Room, MAX_PLAIN};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -321,6 +321,48 @@ impl Shares {
         self.save(shares)?;
         self.log(&revoked, "item_revoke", "create a new link");
         Ok(())
+    }
+
+    /// Revoke on the relay every link of a project that `gone` names. Each record is kept until
+    /// its relay confirms, so a later launch finishes what this one couldn't.
+    pub fn forget_projects(
+        &self,
+        gone: &dyn Fn(&str) -> bool,
+        base: &str,
+        token: &Token,
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let mut first = None;
+        let mut at = 0;
+        while at < shares.len() {
+            let share = &shares[at];
+            if !gone(&share.project) {
+                at += 1;
+                continue;
+            }
+            // Never send the sign-in to a relay this app no longer uses.
+            let revoked = if crate::relay::trusted(&share.relay, base) {
+                Api::at(&share.relay, &share.room, token.clone()).forget_item_share(&share.id)
+            } else {
+                Err(format!(
+                    "a link of {} is on a server Yoke no longer uses",
+                    share.project
+                ))
+            };
+            match revoked {
+                Ok(()) => {
+                    let revoked = shares.remove(at);
+                    self.save(&shares)?;
+                    self.log(&revoked, "item_revoke", "none: the project was removed");
+                }
+                Err(error) => {
+                    first.get_or_insert(error);
+                    at += 1;
+                }
+            }
+        }
+        first.map_or(Ok(()), Err)
     }
 
     pub fn refresh(
@@ -713,6 +755,56 @@ mod tests {
         let second_delete = incoming(&requests);
         assert_eq!(first_delete.lines().next(), second_delete.lines().next());
         assert_eq!(log(dir.path()).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_removed_projects_links_are_revoked_on_the_relay_and_kept_here_until_it_confirms() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(4, |at, _| match at {
+            0 | 1 => reply("201 Created", ""),
+            2 => reply("503 Service Unavailable", "{}"),
+            // The relay no longer has the room: no link of it is readable.
+            _ => reply("404 Not Found", r#"{"error":"not_found"}"#),
+        });
+        let kept = crate::room::new_room("kept", &room.relay, ROOM, "org_test", 0);
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let store = Shares::new(dir.path().into());
+        for (project, room) in [(PROJECT, &room), ("kept", &kept)] {
+            store
+                .create(
+                    project,
+                    &target,
+                    &snapshot,
+                    Visibility::Anyone,
+                    room,
+                    &api,
+                    &|| true,
+                )
+                .unwrap();
+            let _ = incoming(&requests);
+        }
+        let token: Token = Arc::new(|| Ok("host-token".into()));
+        let removed = |project: &str| project == PROJECT;
+        assert!(store
+            .forget_projects(&removed, "https://elsewhere.test", &token)
+            .is_err());
+        assert!(store
+            .forget_projects(&removed, &room.relay, &token)
+            .is_err());
+        let first = incoming(&requests);
+        assert!(first.starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/")));
+        assert!(first.contains("Bearer host-token"));
+        assert!(Shares::new(dir.path().into())
+            .get(PROJECT, &target, &room)
+            .unwrap()
+            .is_some());
+        store
+            .forget_projects(&removed, &room.relay, &token)
+            .unwrap();
+        assert_eq!(incoming(&requests).lines().next(), first.lines().next());
+        assert!(store.get(PROJECT, &target, &room).unwrap().is_none());
+        assert!(store.get("kept", &target, &kept).unwrap().is_some());
+        assert_eq!(log(dir.path()).matches("item_revoke").count(), 1);
     }
 
     #[test]
