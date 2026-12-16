@@ -42,7 +42,10 @@ import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
-import { promptRail, type Rail, type RailPrompt } from "./promptRail";
+import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { currentInbox } from "./inboxView";
+import type { InboxItem } from "../inboxLogic";
+import { firstLine } from "../attention";
 import { promptCards } from "./promptCard";
 import { waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -111,6 +114,25 @@ export function showInChat(project: string, key: string, onMissing?: () => void)
   setView("chat");
 }
 
+/** A waiting reply opens the question itself, rather than the message it replied to. */
+function answerKey(item: InboxItem, turn: Turn | undefined): string {
+  const replies = turn?.replies ?? [];
+  let fallback = item.key;
+  for (let n = replies.length - 1; n >= 0; n--) {
+    const r = replies[n];
+    if (!r.isFinal || r.note || r.at !== item.at) continue;
+    const key = `${item.key}#${n}`;
+    if (r.text === item.text) return key;
+    // Publishing a linked page can rewrite the reply's text between storage and rendering.
+    if (fallback === item.key) fallback = key;
+  }
+  return fallback;
+}
+
+export function showAnswerInChat(item: InboxItem) {
+  showInChat(item.project, answerKey(item, threadTurns(item.project).find((t) => t.id === item.key)));
+}
+
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
  *  including its Concierge. The host can also address other projects, Plow chats and Help. */
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
@@ -152,8 +174,11 @@ export function chatView(p: Project): HTMLElement {
   // reader at the very top stays there, to see the notice and project details above the turns.
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
   const known = knownMentions(p, "host");
-  const { groups, firstId } = groupTurns(threadTurns(p.id));
+  const turns = threadTurns(p.id);
+  const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
+  const answers = currentInbox().answer.filter((item) => item.project === p.id);
+  const answerIds = new Set(answers.map((item) => item.key));
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
   const mine = groups.filter(([first]) => isMine(first, viewer)).length;
@@ -165,6 +190,7 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
+  for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -183,12 +209,18 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
-  rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  const ticks = answers.flatMap((item): RailAnswer[] => {
+    const key = answerKey(item, turns.find((t) => t.id === item.key));
+    const el = msg(key);
+    return el ? [{ el, label: `Needs your answer: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+  });
+  ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  rail.update(prompts, ticks);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
   const target = jump?.project === p.id
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
@@ -238,11 +270,11 @@ export function chatView(p: Project): HTMLElement {
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
  *  `later`, then any group still waiting on the person beyond the window. */
-function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
-  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts);
+function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
+  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds);
   const wait = new Set(waiting);
   const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
-  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts);
+  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds);
   const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
@@ -250,7 +282,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
-function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
   const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);
   // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
@@ -279,7 +311,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const asks = agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)));
+  const shown = new Set(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id));
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
