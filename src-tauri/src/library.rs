@@ -398,7 +398,8 @@ impl Library {
             })
             .collect();
         let brief = format!(" (Library items on this Mac: {})", briefs.join("; "));
-        format!("{text}{}", brief.replace(['\n', '\r'], " "))
+        // Typed into a live session: no newline, escape or other control key may ride along.
+        format!("{text}{}", brief.replace(|c: char| c.is_control(), " "))
     }
 
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
@@ -693,6 +694,7 @@ mod tests {
     fn a_steer_names_each_item_on_the_same_line_by_title_kind_and_where_to_read_it() {
         let (_dir, l) = lib();
         let note = add_text(&l, "Brief\nv2", "the secret plan");
+        let odd = add_text(&l, "Esc\u{1b}[2J\tTab\u{3}", "x");
         let link = l
             .add(
                 NewItem {
@@ -705,10 +707,17 @@ mod tests {
             )
             .unwrap();
         let gone = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-        let msg = format!("use lib-{} and lib-{} not lib-{gone}", note.id, link.id);
+        let msg = format!(
+            "use lib-{} and lib-{} not lib-{gone}, lib-{}",
+            note.id, link.id, odd.id
+        );
         let out = l.with_refs_line(&msg);
         assert!(out.starts_with(&msg), "{out}");
-        assert!(!out.contains(['\n', '\r']), "one line: {out:?}");
+        assert!(
+            !out.chars().any(char::is_control),
+            "one line, no control keys: {out:?}"
+        );
+        assert!(out.contains("\"Esc [2J Tab \""), "{out:?}");
         let path = l.files().join(note.file.as_ref().unwrap());
         assert!(
             out.contains(&format!(

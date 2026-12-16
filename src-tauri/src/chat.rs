@@ -2076,6 +2076,10 @@ mod tests {
             let text = format!("lib-{} lib-{} lib-{}", item.id, long.id, long.id);
             let more = add(&"y".repeat(150));
             let text = format!("{text} lib-{}", more.id);
+            assert!(
+                lib.with_refs_line(&text).chars().count() > crate::agents::MAX_LINE,
+                "the case needs a spelled-out line over one line's length"
+            );
             let before = rig.calls().iter().filter(|c| c[0] == "type").count();
             let e = t
                 .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
