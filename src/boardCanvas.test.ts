@@ -662,7 +662,7 @@ describe("a card's canvases in a room", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)"));
     el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c2"]')!.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
-    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The host's Mac keeps the file.");
+    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The project owner's Mac keeps the file.");
     expect(addButton(el).hidden).toBe(true);
     const drawn: unknown[] = [];
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
@@ -703,7 +703,7 @@ describe("a card's canvases in a room", () => {
     const late = { ...box, id: "late", version: 1 };
     editor.mounts[0].link!.edit([late], {});
     sendButton(el).click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the host to send it to agents"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the project owner to send it to agents"));
     expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
     const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
     expect(order.lastIndexOf("update")).toBeGreaterThan(-1);

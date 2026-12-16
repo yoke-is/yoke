@@ -213,7 +213,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     const facts = page.locator('.facts');
     if (!before) {
       await round(facts, 2);
-      assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Host$/);
+      assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner$/);
       const hosts = page.locator('.thread [data-msg="01MSGHOST"] .who');
       assert.match(await hosts.textContent(), /^DROdiohost, /);
       await round(hosts, 1);

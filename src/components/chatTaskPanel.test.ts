@@ -99,6 +99,6 @@ it("uses the room snapshot for a guest and keeps its details read-only", async (
     await vi.waitFor(() => expect(panel.querySelector(".drawer h2")?.textContent).toBe(task.title));
     expect(panel.querySelector('[name="title"], [name="comment"]')).toBeNull();
     expect(app.call.mock.calls.some(([cmd])=>cmd === "bead_show")).toBe(false);
-    expect(panel.textContent).toContain("Comments stay on the host");
+    expect(panel.textContent).toContain("Comments stay on the project owner");
   } finally {app.state.role = "host";}
 });

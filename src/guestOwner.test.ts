@@ -79,7 +79,7 @@ describe("an Owner guest's people", () => {
     people();
     await settle();
     const [host, kim] = people();
-    expect(host.textContent).toContain("DROdio · Host");
+    expect(host.textContent).toContain("DROdio · Owner");
     expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,ZGFu");
     expect(app.call).toHaveBeenCalledWith("person_photo", { photo: at });
     // The host can't be removed or let in: only guests have buttons.

@@ -129,7 +129,7 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
  *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
   if(state.role !== "host") {
-    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return false;
+    notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -152,7 +152,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       changed: render,
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
-        if(state.role !== "host")throw new Error("Only the host can attach sketches.");
+        if(state.role !== "host")throw new Error("Only the project owner can attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
