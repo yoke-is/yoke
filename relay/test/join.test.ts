@@ -84,6 +84,11 @@ describe("join page", () => {
     expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
+    // A single-use invite carries a token in place of the room key.
+    const single = fakeWindow(`https://yoke.is/join/${ROOM}#i=INV&w=TOKEN`);
+    joinPage(single.w);
+    expect(single.els.open.href).toBe(`yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is`);
+    expect(single.els.missing.hidden).toBe(true);
   });
 
   it("tells the app which relay the room is on: the link's own, else this page's", () => {
@@ -197,7 +202,7 @@ describe("join page", () => {
   });
 
   it("says the link is incomplete when the fragment is missing or partial, and still clears it", () => {
-    for (const hash of ["", "#k=KEY", "#i=INV"]) {
+    for (const hash of ["", "#k=KEY", "#w=TOKEN", "#i=INV"]) {
       const { w, els, replaced } = fakeWindow(`https://yoke.is/join/${ROOM}${hash}`);
       joinPage(w);
       expect(replaced).toEqual(hash ? [`/join/${ROOM}`] : []);
