@@ -1,4 +1,6 @@
 import importlib.util
+import contextlib
+import io
 import os
 from pathlib import Path
 import socket
@@ -30,6 +32,11 @@ server.serve_forever()
 ''')
         self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
         self.port = self.free_port()
+        # Slots of its own: waiting for one of the Mac's while this test run holds another could deadlock.
+        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1"})
+        slots.start()
+        self.addCleanup(slots.stop)
+        os.environ.pop("YOKE_SLOT_HELD", None)
 
     @staticmethod
     def free_port():
@@ -83,6 +90,15 @@ server.serve_forever()
         result = self.run_check('import os, urllib.request; u=os.environ["YOKE_MOCK_URL"]; assert u.endswith("/dev/mock.html"); urllib.request.urlopen(u.replace("/dev/mock.html", "/"), timeout=1).read()')
         self.assertEqual(result, 0)
         self.assert_server_gone()
+
+    def test_missing_vite_names_dependency_install_without_starting_children(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), patch.object(ui.subprocess, "Popen") as spawn:
+            result = ui.check(self.repo, [sys.executable, "-c", "raise AssertionError('must not run')"])
+        self.assertEqual(result, 1)
+        self.assertIn("node_modules", error.getvalue())
+        self.assertIn("npm ci", error.getvalue())
+        spawn.assert_not_called()
 
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
@@ -157,16 +173,63 @@ server.serve_forever()
         self.assertEqual(self.run_check('import os,urllib.request; urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/"),timeout=2).read()'), 0)
         self.assert_server_gone()
 
-    def test_termination_of_the_wrapper_stops_its_owned_server(self):
+    def start_wrapper(self, code):
+        """Run check-ui.py itself, with a `node` that starts the stand-in server in place of Vite."""
+        vite = self.repo / "node_modules/vite/bin/vite.js"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
         binary = self.repo / "bin"
         binary.mkdir()
         node = binary / "node"
         node.write_text(f"#!/usr/bin/env python3\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
         node.chmod(0o755)
-        wrapper = subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
-                                    sys.executable, "-c", 'from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)'],
-                                   env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
+                                 sys.executable, "-c", code],
+                                env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_waits_for_a_heavy_work_slot_holds_it_for_the_run_and_gives_it_back(self):
+        hold = ["bash", str(Path(ui.__file__).with_name("slot.sh")), "--hold"]
+        with subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            self.assertEqual(other.stdout.readline(), b"held\n")
+            # The check itself asks for a slot too, as one that runs `slot.sh -- node ...` does.
+            wrapper = self.start_wrapper('import os, subprocess; from pathlib import Path; '
+                                         'Path("owner").write_text(Path(os.environ["YOKE_SLOT_DIR"], "0/owner").read_text()); '
+                                         'Path("group").write_text(str(os.getpgid(int(os.environ["YOKE_SLOT_HELD"])))); '
+                                         f'subprocess.run(["bash", {hold[1]!r}, "--", "touch", "nested"], check=True)')
+            try:
+                self.assertIn(b"waiting", wrapper.stderr.readline())
+                self.assertFalse((self.repo / "server.pid").exists())
+                other.stdin.close()
+                _out, error = wrapper.communicate(timeout=20)
+                self.assertEqual(wrapper.returncode, 0, error)
+                self.assertIn(f"check-ui {self.repo.resolve()}", (self.repo / "owner").read_text())
+                self.assertTrue((self.repo / "nested").exists())
+                # Ctrl-C reaches a terminal's whole process group, and the cleanup it starts needs the slot.
+                self.assertNotEqual(int((self.repo / "group").read_text()), os.getpgid(0))
+                self.assertEqual(list((self.repo / "slots").iterdir()), [])
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                wrapper.communicate(timeout=3)
+
+    def test_termination_while_waiting_for_a_slot_ends_the_wait(self):
+        hold = ["bash", str(Path(ui.__file__).with_name("slot.sh")), "--hold"]
+        with subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            self.assertEqual(other.stdout.readline(), b"held\n")
+            wrapper = self.start_wrapper("raise AssertionError('must not run')")
+            try:
+                self.assertIn(b"waiting", wrapper.stderr.readline())
+                wrapper.send_signal(signal.SIGTERM)
+                wrapper.communicate(timeout=10)
+                self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM)
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                wrapper.communicate(timeout=3)
+
+    def test_termination_of_the_wrapper_stops_its_owned_server(self):
+        wrapper = self.start_wrapper('from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)')
         try:
             deadline = time.monotonic() + 5
             while not (self.repo / "ready").exists() and time.monotonic() < deadline:
@@ -219,6 +282,35 @@ server.serve_forever()
         self.assertTrue(Path(path).is_absolute(), path)
         self.assertIn("chromium", path.lower())
         self.assertEqual(ui.chromium_path(self.repo), "")
+
+    def test_base_runs_the_check_again_against_the_refs_files_and_cleans_up(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        git("init", "-q")
+        (self.repo / "page.txt").write_text("old")
+        git("add", "server.py", "page.txt")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        (self.repo / "page.txt").write_text("new")
+        code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
+                'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
+                'raise SystemExit(3 if tag == "before" else 0)')
+        # Its own temporary root, so other runs' folders can't hide a leftover.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        with patch.object(ui.tempfile, "tempdir", scratch.name):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        # The after run's status is the result: a before run may fail where the change is missing.
+        self.assertEqual(result, 0)
+        self.assertEqual((self.repo / "after").read_text(), "new")
+        self.assertEqual((self.repo / "before").read_text(), "old")
+        self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
+        self.assert_server_gone()
+
+    def test_an_unknown_base_runs_nothing(self):
+        result = ui.compare(self.repo, [sys.executable, "-c", 'from pathlib import Path; Path("ran").touch()'],
+                            "no-such-ref", port=self.port, server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 1)
+        self.assertFalse((self.repo / "ran").exists())
 
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):

@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.19"
+version = "0.1.22"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -78,6 +78,10 @@ tauri-plugin-global-shortcut = "2"
 ureq = { version = "2", features = ["json"] }
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
+# Invite links without the room key: the host wraps it to the guest's one-time X25519 key.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+hmac = "0.12"
 # Pairing a phone: the control room's link as a QR code.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
@@ -100,6 +104,9 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
     "AVCaptureDevice",
     "AVMediaFormat",
 ] }
+# Natural speech requests must close when Stop or the provider preference cancels them.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 # Read-aloud on Mac voices (speech.rs); its synthesizer lives on the main queue.
 dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 objc2-avf-audio = { version = "0.3", optional = true, default-features = false, features = [
@@ -126,7 +133,7 @@ dev-tools = []
 # Test builds only: check every 15 s and restart from the update prompt by itself, standing
 # in for the click on "Restart to update" in an end-to-end test of the installed app.
 update-e2e = []
-voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2", "dep:objc2-foundation", "dep:objc2-app-kit"]
+voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2", "dep:objc2-foundation", "dep:objc2-app-kit"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -6,6 +6,8 @@
 // that predates per-agent instructions, where only agents Yoke added can change theirs.
 
 const params = new URLSearchParams(location.search);
+// app's and ops's tickets start with their bead (the task pill); mock's doesn't, so its pill is the bead claimed under its name.
+export const MOCK_TICKETS: Record<string, string> = { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" };
 const NAMES = "yoke-mock-agent-names";
 const names = (): Record<string, Record<string, string>> => JSON.parse(localStorage.getItem(NAMES) ?? "{}");
 export const mockAgentAliases = names;
@@ -135,7 +137,8 @@ function fakeScreen(cook: string, full: boolean) {
 }
 
 /** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. `?prompt=cut`:
- *  the prompt's first lines are off its screen, so it has no options. */
+ *  the prompt's first lines are off its screen, so it has no options. `?prompt=multi`: a
+ *  multi-select question, which has no options either. */
 let promptAnswered = false;
 export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
 const PROMPT = {
@@ -144,6 +147,8 @@ const PROMPT = {
   subject: "Bash command\ngit push origin concierge-asks\nPush the branch for review\nDo you want to proceed?",
   options: ["Yes", "Yes, and don't ask again for git push commands in this project", "No, and tell Claude what to do differently (esc)"],
 };
+
+const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {
   switch (cmd) {
@@ -159,8 +164,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     }
     case "agent_brief":
       return {
-        // app's and ops's tickets start with their bead (the task pill); mock's doesn't, so its pill is the bead claimed under its name.
-        tickets: { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" },
+        tickets: MOCK_TICKETS,
         last_reports: { app: "Fixed the login page and added a test", reviewer: "Chunk 1 has no Critical or Important findings" },
       };
     case "agent_instructions": {
@@ -194,7 +198,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
-      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}) }] : [];
+      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}) }] : [];
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";

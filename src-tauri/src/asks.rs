@@ -46,6 +46,9 @@ pub struct Ask {
     /// prompt whose first lines may be off screen (see [`Prompt::answerable`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// A question that takes several answers (see [`Prompt::multi_select`]): it has no options.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -63,6 +66,9 @@ pub struct Prompt {
     pub anchor: String,
     /// The open corner or rule that starts the prompt is on screen.
     pub topped: bool,
+    /// Its options are boxes to tick: pressing a number only ticks one and nothing submits,
+    /// so it is shown without options.
+    pub multi_select: bool,
 }
 
 impl Prompt {
@@ -96,10 +102,18 @@ fn ticking(line: &str) -> bool {
     hint.is_match(line) || spinner.is_match(line)
 }
 
-/// A line drawn across the screen to open a prompt that has no side bars.
+/// A line drawn across the screen to open a prompt that has no side bars. Claude Code's
+/// full-screen renderer (CLAUDE_CODE_NO_FLICKER) opens a plan prompt with ▔.
 fn rule(line: &str) -> bool {
     let t = line.trim();
-    t.chars().count() >= 8 && t.chars().all(|c| "─━".contains(c))
+    t.chars().count() >= 8 && t.chars().all(|c| "─━▔".contains(c))
+}
+
+/// An arrow that marks lines scrolled out of a frame: one at the end of a line ("… ↓"), or a
+/// count ("↑ 3 more lines").
+fn scrolled(line: &str) -> bool {
+    let t = line.trim();
+    t.ends_with(['↑', '↓']) || (t.starts_with(['↑', '↓']) && t.contains(" more line"))
 }
 
 /// A dashed line around what a prompt asks about (the command, the plan), inside the prompt.
@@ -222,15 +236,23 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
     // closing dashes and the question: the prompt began above that one.
     let inside = |i: usize| {
+        if !rule(&screen[i]) {
+            return false;
+        }
+        // A rule with an odd number of dashed lines under it is between the dashes, in what the
+        // prompt asks about (a plan can hold one): it never starts the prompt. This counts on the
+        // plan holding no dashed line of its own; one under such a rule evens the count.
+        if screen[i + 1..first].iter().filter(|l| dashes(l)).count() % 2 == 1 {
+            return true;
+        }
         let above = screen[..i].iter().rev().find(|l| !l.trim().is_empty());
         let below = screen[i + 1..].iter().find(|l| !l.trim().is_empty());
         // With the dashes off screen too, it's the rule with only the question under it: a real
         // top has a header there.
-        rule(&screen[i])
-            && above.map_or_else(
-                || below.is_some_and(|l| inner(l) == question),
-                |l| dashes(l),
-            )
+        above.map_or_else(
+            || below.is_some_and(|l| inner(l) == question),
+            |l| dashes(l),
+        )
     };
     let top = (0..first)
         .rfind(|&i| {
@@ -274,12 +296,26 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .max_by_key(|l| l.chars().count())
         .unwrap_or(&question)
         .to_string();
+    // A multi-select question draws a box before its labels: `1. [ ] Red`, ticked `1. [✔] Red`.
+    // Option 1 decides, so a differently drawn row further down still can't bring back answers
+    // that would only tick a box.
+    let multi_select = opts
+        .first()
+        .is_some_and(|(_, l)| l.starts_with("[ ] ") || l.starts_with("[✔] "));
+    let options = if multi_select {
+        Vec::new()
+    } else {
+        opts.into_iter().map(|(_, l)| l).collect()
+    };
     Some(Prompt {
         anchor,
-        topped: top.is_some(),
+        // A frame that scrolls hides part of what it asks about. Any arrow on screen counts: with
+        // the frame scrolled, the rule that passes for the top can sit below the arrow.
+        topped: top.is_some() && !screen.iter().any(|l| scrolled(l)),
+        multi_select,
         subject,
         question,
-        options: opts.into_iter().map(|(_, l)| l).collect(),
+        options,
         excerpt: screen[from..=end].join("\n").trim_matches('\n').to_string(),
     })
 }
@@ -315,6 +351,7 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         subject: p.subject.clone(),
         excerpt: p.excerpt.clone(),
         options: p.options.clone(),
+        multi_select: p.multi_select,
     }
 }
 
@@ -334,6 +371,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         subject: String::new(),
         excerpt: String::new(),
         options: Vec::new(),
+        multi_select: false,
     }
 }
 
@@ -544,6 +582,126 @@ Proceed with the deploy?
     }
 
     #[test]
+    fn a_rule_inside_a_plan_is_not_the_prompts_top() {
+        // Claude Code 2.1.347's plan prompt, captured 110 columns wide, for a plan that holds a
+        // line of 40 ─. With CLAUDE_CODE_NO_FLICKER set its top is ▔, otherwise ─: either top,
+        // whole on screen, keeps its options.
+        let plan = |top: &str| {
+            let (dashes, rule) = (
+                format!("  {}", "╌".repeat(106)),
+                format!("  {}", "─".repeat(106)),
+            );
+            let steps: String = (1..=12).map(|i| format!("   {i}. step {i}\n")).collect();
+            lines(&format!(
+                "{top}
+   Ready to code?
+   Here is Claude's plan:
+
+{dashes}
+   Plan: add hello.txt
+
+   Context
+
+   The project needs a simple hello.txt file at the repo root.
+   It is a small, self-contained addition with no code impact.
+   {body}
+   Steps
+
+{steps}{dashes}
+
+{rule}
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with this feedback",
+                body = "─".repeat(40),
+            ))
+        };
+        let claude = || Some("claude".to_string());
+        let tops = [plan(&"─".repeat(110)), plan(&"▔".repeat(110))];
+        for whole in &tops {
+            assert_eq!(prompt(whole).unwrap().answerable(claude).options.len(), 3);
+        }
+        for whole in tops {
+            // Every cut from just under the top down to the second rule (the question and its
+            // options stay on screen): whatever is left of the plan, above its own rule or below
+            // it, can't be answered from here.
+            let second = whole.iter().rposition(|l| super::rule(l)).unwrap();
+            for from in 1..=second {
+                let cut = prompt(&whole[from..]).unwrap().answerable(claude);
+                assert!(cut.options.is_empty(), "cut at {from}");
+                assert_eq!(cut.question, "Would you like to proceed?");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_scrolled_inside_its_frame_shows_without_options() {
+        // Claude Code 2.1.347 with CLAUDE_CODE_NO_FLICKER, 110 columns by 34 rows: the plan
+        // scrolls inside its own frame and an arrow marks the lines it hides, so the ▔ top is on
+        // screen while the end of the plan isn't.
+        let (top, dashes, rule) = (
+            "▔".repeat(110),
+            format!("  {}", "╌".repeat(106)),
+            format!("  {}", "─".repeat(106)),
+        );
+        let steps: String = (1..=8).map(|i| format!("   {i}. step {i}\n")).collect();
+        let screen = |head: &str, tail: &str| {
+            lines(&format!(
+                "{top}
+   Ready to code?
+   Here is Claude's plan:
+
+{head}{steps}   9. Check that the file exists.{tail}
+{rule}
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with this feedback"
+            ))
+        };
+        let claude = || Some("claude".to_string());
+        let down = format!("{}↓", " ".repeat(76));
+        let start = format!("{dashes}\n   Plan: add hello.txt\n\n   Steps\n\n");
+        let end = format!("\n{dashes}\n");
+        // As captured: the plan's start in its frame and its end below it. Then scrolled into
+        // the middle of a longer plan, and to its end, with only the count above.
+        for (head, tail) in [
+            (start.as_str(), down.as_str()),
+            ("   ↑ 4 more lines\n", down.as_str()),
+            ("   ↑ 4 more lines\n", end.as_str()),
+        ] {
+            let p = prompt(&screen(head, tail)).unwrap().answerable(claude);
+            assert!(p.options.is_empty(), "{head}{tail}");
+            assert_eq!(p.question, "Would you like to proceed?");
+        }
+    }
+
+    #[test]
+    fn scroll_arrows_are_the_frames_own() {
+        for line in [
+            "   9. Check it.          ↓",
+            "   ↑ 3 more lines",
+            " ↓ 1 more line",
+            "↑",
+        ] {
+            assert!(super::scrolled(line), "{line}");
+        }
+        for line in [
+            "   Latency ↓ by half",
+            "   ↑ 1.2k tokens",
+            "↑/↓ to navigate",
+            "   step 2",
+        ] {
+            assert!(!super::scrolled(line), "{line}");
+        }
+    }
+
+    #[test]
     fn a_codex_prompt_has_no_rule_and_keeps_its_options() {
         let codex = lines(
             "  Would you like to run the following command?\n\n  $ git push origin main\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)",
@@ -625,6 +783,74 @@ Proceed with the deploy?
                 "Type something else",
             ]
         );
+    }
+
+    /// Claude Code 2.1.348's multi-select AskUserQuestion, captured `width` columns wide.
+    fn claude_multi_select(width: usize) -> Vec<String> {
+        let green = if width < 80 {
+            "growth and\n           balance."
+        } else {
+            "growth and balance."
+        };
+        lines(&format!(
+            "{}
+  Ask · Colours
+
+  Which colours do you like?
+  ❯ 1. [ ] Red
+           A bold, warm colour associated with energy and passion.
+    2. [ ] Green
+           A natural, calming colour associated with {green}
+    3. [ ] Blue
+           A cool, steady colour associated with calm and trust.
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel",
+            "─".repeat(width)
+        ))
+    }
+
+    #[test]
+    fn a_multi_select_question_offers_no_one_click_answers() {
+        // Pressing a number only ticks a box; nothing submits the answer.
+        for width in [110, 72] {
+            let p = prompt(&claude_multi_select(width)).unwrap();
+            assert_eq!(p.question, "Which colours do you like?", "{width}");
+            assert!(p.options.is_empty(), "{width}: {:?}", p.options);
+            assert!(p.multi_select, "{width}");
+            let ask = prompt_ask("p", "sous", &p);
+            assert!(ask.options.is_empty() && ask.multi_select);
+        }
+        // Pressing 2 ticks Green (captured), and the question stays the same ask.
+        let ticked: Vec<String> = claude_multi_select(110)
+            .into_iter()
+            .map(|l| l.replace("2. [ ] Green", "2. [✔] Green"))
+            .collect();
+        let t = prompt(&ticked).unwrap();
+        assert!(t.multi_select && t.options.is_empty());
+        let unticked = prompt(&claude_multi_select(110)).unwrap();
+        assert_eq!(
+            prompt_ask("p", "sous", &t).id,
+            prompt_ask("p", "sous", &unticked).id
+        );
+        // A Submit row drawn as a numbered option of its own doesn't make it a plain choice.
+        let numbered: Vec<String> = claude_multi_select(110)
+            .into_iter()
+            .map(|l| l.replace("       Submit", "    5. Submit"))
+            .collect();
+        assert!(numbered.iter().any(|l| l.contains("    5. Submit")));
+        let n = prompt(&numbered).unwrap();
+        assert!(n.multi_select && n.options.is_empty());
+        // Options that merely start with a bracketed letter are an ordinary choice.
+        for single in [
+            "Pick one?\n❯ 1. Red\n  2. Blue",
+            "Go?\n❯ 1. [y] Yes\n  2. [n] No",
+        ] {
+            let single = prompt(&lines(single)).unwrap();
+            assert_eq!(single.options.len(), 2);
+            assert!(!single.multi_select && !prompt_ask("p", "sous", &single).multi_select);
+        }
     }
 
     #[test]

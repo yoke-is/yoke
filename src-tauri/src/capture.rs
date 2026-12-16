@@ -18,13 +18,51 @@ pub const MAX_REMOTE: u64 = 20 << 20;
 /// How long the person has to drag out a region before the capture gives up.
 const PICK_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The key that captures a region from any app into the message box on screen. macOS keeps
+/// ⌘⇧3, ⌘⇧4, ⌘⇧5 and ⌘⇧6 for its own screenshots; ⌘⇧2 is free there and in Yoke.
+pub const ANYWHERE_KEY: &str = "Command+Shift+2";
+/// What the window is told when that key is pressed: take a screenshot for the project on screen.
+pub const ANYWHERE_EVENT: &str = "capture-anywhere";
+
+/// Whether the key brings Yoke forward before the window hears it: a capture that can't run
+/// (stopped, or no Screen Recording) has to be explained where the person can see it. One that
+/// can runs with Yoke left where it is, and Yoke comes forward once it's done.
+pub fn forward_first(stopped: bool, access: &str) -> bool {
+    stopped || access == "not_granted"
+}
+
+/// Whether Yoke, left where it was for a capture, comes forward once it's done: unless the
+/// person cancelled. A window that stepped aside always comes back (`Comeback`).
+pub fn forward_unless_cancelled(shot: &Result<Shot>) -> bool {
+    !matches!(shot, Ok(Shot::Cancelled))
+}
+
+/// Brings a window that stepped aside back when dropped, however the capture ends: with a
+/// picture, an error, a panic, or the call abandoned.
+pub struct Comeback<F: FnMut()>(Option<F>);
+
+impl<F: FnMut()> Comeback<F> {
+    pub fn new(stepped_aside: bool, back: F) -> Self {
+        Self(stepped_aside.then_some(back))
+    }
+}
+
+impl<F: FnMut()> Drop for Comeback<F> {
+    fn drop(&mut self) {
+        if let Some(back) = self.0.as_mut() {
+            back();
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attachment {
     /// Where the project's agents can read it.
     pub path: String,
     /// What the composer calls it.
     pub name: String,
-    /// A small PNG of an image, as a data URL, for the composer to show; none for other files.
+    /// A small PNG of an image (a PDF's first page), as a data URL, for the composer to show;
+    /// none for other files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
     /// A readable PNG stored with the chat message, independent of the picked file.
@@ -36,59 +74,102 @@ pub struct Attachment {
 const THUMB_PX: u32 = 160;
 /// A thumbnail bigger than this isn't worth carrying to the UI.
 const THUMB_MAX: usize = 256 << 10;
-const IMAGE_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp",
+/// Files sips draws a picture of: images, and a PDF's first page.
+const PICTURED_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp", "pdf",
 ];
 
-/// A small PNG of `file` as a data URL when it is an image macOS's sips can read; None otherwise.
+/// A small PNG of `file` (a PDF's first page) as a data URL when macOS's sips can read it; None otherwise.
 fn thumbnail(file: &Path) -> Option<String> {
     thumbnail_in(file, &private_dir("yoke-thumbs").ok()?)
 }
 
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
-    image_in(file, dir, THUMB_PX, THUMB_MAX)
+    image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
 }
 
-fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<String> {
+/// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
+/// that is at most `max_bytes` before encoding. None, the run cut short, once `give_up` says so.
+fn image_in(
+    file: &Path,
+    dir: &Path,
+    pixels: u32,
+    max_bytes: usize,
+    format: &str,
+    give_up: &dyn Fn() -> bool,
+) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
+    if !PICTURED_EXTS.contains(&ext.as_str()) || give_up() {
         return None;
     }
-    let out = dir.join(format!("{}.png", ulid::Ulid::new()));
-    let args = [
+    let out = dir.join(format!("{}.{format}", ulid::Ulid::new()));
+    let mut args = vec![
         "-Z".to_string(),
         pixels.to_string(),
         "-s".into(),
         "format".into(),
-        "png".into(),
+        format.into(),
+    ];
+    if format == "jpeg" {
+        args.extend(["-s".into(), "formatOptions".into(), "70".into()]);
+    }
+    args.extend([
         file.to_string_lossy().into_owned(),
         "--out".into(),
         out.to_string_lossy().into_owned(),
-    ];
-    let ran = exec::run(Spec {
-        program: "/usr/bin/sips",
-        args: &args,
-        cwd: Path::new("/"),
-        path: "/usr/bin:/bin",
-        stdin: None,
-        timeout: Duration::from_secs(10),
-    });
+    ]);
+    let ran = exec::run_until(
+        Spec {
+            program: "/usr/bin/sips",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: None,
+            timeout: Duration::from_secs(10),
+        },
+        give_up,
+    );
     let bytes = fs::read(&out).ok();
     let _ = fs::remove_file(&out);
-    let bytes = bytes
-        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= max_bytes)?;
+    let bytes = bytes.filter(|b| {
+        ran.is_ok_and(|r| r.is_some_and(|r| r.success())) && !b.is_empty() && b.len() <= max_bytes
+    })?;
     Some(format!(
-        "data:image/png;base64,{}",
+        "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+/// `data` (a `data:image/<kind>;base64,` URL) made smaller: the first of PNG, then JPEG, at
+/// each of `sides` (longest side in pixels) whose data URL is at most `max` bytes, tried until
+/// `give_up` says so.
+pub fn shrink(data: &str, sides: &[u32], max: usize, give_up: &dyn Fn() -> bool) -> Option<String> {
+    use base64::Engine;
+    let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let dir = private_dir("yoke-images").ok()?;
+    let file = dir.join(format!("{}.{kind}", ulid::Ulid::new()));
+    if fs::write(&file, bytes).is_err() {
+        let _ = fs::remove_file(&file);
+        return None;
+    }
+    // The data URL's prefix is at most 23 bytes; base64 spends 4 for every 3.
+    let limit = max.saturating_sub(23) / 4 * 3;
+    let small = sides.iter().find_map(|&px| {
+        ["png", "jpeg"]
+            .into_iter()
+            .find_map(|format| image_in(&file, &dir, px, limit, format, give_up))
+    });
+    let _ = fs::remove_file(&file);
+    small
 }
 
 /// A readable preview, reducing dimensions if a lossless PNG is too large.
 fn message_preview(file: &Path) -> Option<String> {
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
+    if !PICTURED_EXTS.contains(&ext.as_str()) {
         return None;
     }
     let dimensions = exec::run(Spec {
@@ -126,7 +207,7 @@ fn message_preview(file: &Path) -> Option<String> {
     sizes.dedup();
     sizes
         .into_iter()
-        .find_map(|px| image_in(file, &dir, px, 4 << 20))
+        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png", &|| false))
 }
 
 /// Keep a small preview even when the larger conversion cannot be produced.
@@ -134,6 +215,140 @@ fn previews(file: &Path) -> (Option<String>, Option<String>) {
     let thumb = thumbnail(file);
     let image = message_preview(file).or_else(|| thumb.clone());
     (thumb, image)
+}
+
+/// The longest side of a PDF page in the viewer, in pixels: sharp at the viewer's width.
+const PAGE_PX: u32 = 1400;
+/// The most pages one call draws; the viewer asks for the next ones as the person scrolls.
+pub const PAGES_AT_ONCE: u32 = 4;
+/// A drawn page bigger than this isn't sent to the window.
+const PAGE_MAX: usize = 4 << 20;
+/// A page whose PNG is bigger than this (a scan or photo) is sent as a JPEG instead.
+const PNG_MAX: usize = 2 << 20;
+
+/// Draws pages `from`..`from + count` of the PDF `argv[0]` into folder `argv[1]`, `argv[2]`
+/// pixels on the longest side, as it shows (rotated), and prints the page count. Each page is
+/// `<index>.png`, or `<index>.jpg` when its PNG would be over `argv[5]` bytes (a scan or photo).
+const PDF_PAGES_JS: &str = r#"
+ObjC.import('Quartz');
+ObjC.import('AppKit');
+function run(argv) {
+  const [file, dir, px, from, count, max] = argv;
+  const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(file));
+  if (doc.isNil()) throw new Error('not a PDF');
+  if (doc.isLocked) throw new Error('locked');
+  const total = doc.pageCount;
+  const last = Math.min(total, Number(from) + Number(count));
+  for (let i = Number(from); i < last; i++) {
+    const page = doc.pageAtIndex(i);
+    const box = page.boundsForBox($.kPDFDisplayBoxCropBox);
+    const turned = Math.abs(page.rotation) % 180 === 90;
+    const w = turned ? box.size.height : box.size.width;
+    const h = turned ? box.size.width : box.size.height;
+    const s = Number(px) / Math.max(w, h, 1);
+    const size = $.NSMakeSize(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)));
+    const rep = $.NSBitmapImageRep.imageRepWithData(page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox).TIFFRepresentation);
+    const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    if (png.length <= Number(max)) png.writeToFileAtomically(dir + '/' + i + '.png', true);
+    else rep.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $.NSDictionary.dictionaryWithObjectForKey($.NSNumber.numberWithDouble(0.8), $.NSImageCompressionFactor)).writeToFileAtomically(dir + '/' + i + '.jpg', true);
+  }
+  return String(total);
+}
+"#;
+
+/// Some pages of a PDF, drawn for the viewer.
+#[derive(Debug, Serialize)]
+pub struct PdfPages {
+    /// How many pages the PDF has.
+    pub total: u32,
+    /// Pages `from` onward, each a PNG data URL.
+    pub pages: Vec<String>,
+}
+
+/// Pages `from`..`from + count` (at most `PAGES_AT_ONCE`) of the PDF at `file`, drawn by macOS's
+/// PDFKit. Only a `.pdf` file at an absolute path is read.
+pub fn pdf_pages(file: &Path, from: u32, count: u32) -> Result<PdfPages> {
+    pdf_pages_in(file, from, count, &private_dir("yoke-pdf-pages")?, PNG_MAX)
+}
+
+fn is_pdf(file: &Path) -> bool {
+    file.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// `pdf_pages`, drawn in `root`; a page whose PNG is over `max` bytes comes as a JPEG.
+fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path, max: usize) -> Result<PdfPages> {
+    use base64::Engine;
+    if !is_pdf(file) || !file.is_absolute() {
+        return Err(BridgeError::Invalid(
+            "Only a PDF's pages can be shown.".into(),
+        ));
+    }
+    let file = match fs::canonicalize(file) {
+        // Checked again once resolved: a link named .pdf may lead elsewhere.
+        Ok(f) if f.is_file() && is_pdf(&f) => f,
+        _ => {
+            return Err(BridgeError::Invalid(format!(
+                "{} isn't on this Mac.",
+                file.display()
+            )))
+        }
+    };
+    // Each call draws into its own folder, so two viewers never read each other's pages.
+    let dir = root.join(ulid::Ulid::new().to_string());
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let count = count.clamp(1, PAGES_AT_ONCE);
+    let args = [
+        "-l".to_string(),
+        "JavaScript".into(),
+        "-e".into(),
+        PDF_PAGES_JS.into(),
+        file.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
+        PAGE_PX.to_string(),
+        from.to_string(),
+        count.to_string(),
+        max.to_string(),
+    ];
+    let ran = exec::run(Spec {
+        program: "/usr/bin/osascript",
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    });
+    // Every page asked for comes back, or the call fails: a short batch would read as the end.
+    let read = |i: u32| {
+        [("png", "image/png"), ("jpg", "image/jpeg")]
+            .iter()
+            .find_map(|(ext, kind)| {
+                let bytes = fs::read(dir.join(format!("{i}.{ext}"))).ok()?;
+                (!bytes.is_empty() && bytes.len() <= PAGE_MAX).then(|| {
+                    format!(
+                        "data:{kind};base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )
+                })
+            })
+    };
+    let total = ran
+        .ok()
+        .filter(|r| r.success())
+        .and_then(|r| r.stdout.trim().parse::<u32>().ok());
+    let pages = total.and_then(|t| {
+        (from..t.min(from.saturating_add(count)))
+            .map(read)
+            .collect::<Option<Vec<_>>>()
+    });
+    let _ = fs::remove_dir_all(&dir);
+    match (total, pages) {
+        (Some(total), Some(pages)) => Ok(PdfPages { total, pages }),
+        _ => Err(BridgeError::Invalid(
+            "Couldn't read that PDF. It may be damaged or password-protected.".into(),
+        )),
+    }
 }
 
 /// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
@@ -409,6 +624,92 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn the_anywhere_key_is_command_shift_2_and_clashes_with_no_other_key() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let key: Shortcut = ANYWHERE_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Digit2)
+        );
+        let stop: Shortcut = crate::stop::GLOBAL_KEY.parse().unwrap();
+        assert_ne!(key, stop);
+        // macOS's own screenshot keys.
+        for own in [Code::Digit3, Code::Digit4, Code::Digit5, Code::Digit6] {
+            assert_ne!(
+                key,
+                Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), own)
+            );
+        }
+        let window: Vec<_> = crate::shortcuts::table()
+            .into_iter()
+            .filter(|s| s.id != "screenshot")
+            .filter_map(|s| s.accel.parse::<Shortcut>().ok().map(|k| (s.id, k)))
+            .collect();
+        assert!(
+            window.len() > 20,
+            "the window's keys parse: {}",
+            window.len()
+        );
+        for (id, k) in window {
+            assert_ne!(key, k, "{id} already uses it");
+        }
+    }
+
+    #[test]
+    fn the_window_lists_the_anywhere_key_as_the_same_key() {
+        let s = crate::shortcuts::table()
+            .into_iter()
+            .find(|s| s.id == "screenshot")
+            .expect("listed on the shortcut sheet");
+        let listed: tauri_plugin_global_shortcut::Shortcut = s.accel.parse().unwrap();
+        assert_eq!(listed, ANYWHERE_KEY.parse().unwrap());
+        assert!(
+            s.menu.is_none(),
+            "a menu item would claim the key in Yoke only"
+        );
+    }
+
+    #[test]
+    fn the_key_brings_yoke_forward_first_only_for_a_capture_that_cannot_run() {
+        assert!(forward_first(true, "granted"), "stopped");
+        assert!(forward_first(false, "not_granted"));
+        assert!(forward_first(true, "not_granted"));
+        assert!(!forward_first(false, "granted"));
+        assert!(!forward_first(false, "unavailable"));
+    }
+
+    #[test]
+    fn a_window_that_stepped_aside_comes_back_even_when_the_capture_panics() {
+        use std::cell::Cell;
+        let back = Cell::new(0);
+        drop(Comeback::new(true, || back.set(back.get() + 1)));
+        assert_eq!(back.get(), 1);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _back = Comeback::new(true, || back.set(back.get() + 1));
+            panic!("screencapture went away");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(back.get(), 2, "brought back while unwinding");
+        drop(Comeback::new(false, || back.set(back.get() + 1)));
+        assert_eq!(
+            back.get(),
+            2,
+            "a window that didn't step aside isn't touched"
+        );
+    }
+
+    #[test]
+    fn yoke_comes_forward_after_a_capture_unless_cancelled_from_another_app() {
+        let taken = || Ok(Shot::Taken(PathBuf::from("/t/a.png")));
+        assert!(forward_unless_cancelled(&taken()));
+        assert!(forward_unless_cancelled(&Ok(Shot::Blank)));
+        assert!(forward_unless_cancelled(&Err(BridgeError::Failed(
+            "screencapture: x".into()
+        ))));
+        assert!(!forward_unless_cancelled(&Ok(Shot::Cancelled)));
+    }
+
+    #[test]
     fn a_name_for_another_mac_keeps_only_safe_characters() {
         assert_eq!(safe_name("Screen Shot 1.png"), "Screen_Shot_1.png");
         assert_eq!(safe_name("../../etc/passwd"), "_.._etc_passwd");
@@ -573,6 +874,123 @@ mod tests {
         assert!(thumbnail_in(&png, own.path()).is_some());
         assert!(thumbnail_in(&fake, own.path()).is_none());
         assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
+    }
+
+    /// A PDF with two blank pages, 200x100 and 100x200 points.
+    #[cfg(target_os = "macos")]
+    const TWO_PAGES: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\n4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+
+    /// Width and height from a PNG data URL's header.
+    #[cfg(target_os = "macos")]
+    fn png_size(url: &str) -> (u32, u32) {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(
+                url.strip_prefix("data:image/png;base64,")
+                    .expect("a PNG data URL"),
+            )
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let n = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        (n(16), n(20))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_comes_with_a_picture_of_its_first_page() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("Report.PDF");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let a = attach(&rig.bridge, &p, &pdf).unwrap();
+        // The first page is the wide one.
+        let (w, h) = png_size(a.thumb.as_deref().expect("a thumbnail"));
+        assert_eq!((w, h), (THUMB_PX, THUMB_PX / 2));
+        let (w, h) = png_size(a.image.as_deref().expect("a picture for the message"));
+        assert!(w > h, "{w}x{h}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_is_drawn_a_few_pages_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("two.pdf");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let all = pdf_pages_in(&pdf, 0, 10, root.path(), PNG_MAX).unwrap();
+        assert_eq!(all.total, 2);
+        let sizes: Vec<_> = all.pages.iter().map(|p| png_size(p)).collect();
+        assert_eq!(sizes, [(PAGE_PX, PAGE_PX / 2), (PAGE_PX / 2, PAGE_PX)]);
+        let rest = pdf_pages_in(&pdf, 1, 1, root.path(), PNG_MAX).unwrap();
+        assert_eq!((rest.total, rest.pages.len()), (2, 1));
+        assert_eq!(png_size(&rest.pages[0]), (PAGE_PX / 2, PAGE_PX));
+        assert!(pdf_pages_in(&pdf, 2, 4, root.path(), PNG_MAX)
+            .unwrap()
+            .pages
+            .is_empty());
+        // Not a PDF, not there, or not readable as one: an error, never pages.
+        let txt = d.path().join("notes.txt");
+        fs::write(&txt, TWO_PAGES).unwrap();
+        let broken = d.path().join("broken.pdf");
+        fs::write(&broken, "not a pdf").unwrap();
+        // A link named .pdf to a file that isn't one (here holding PDF bytes, so only the name check stops it).
+        let link = d.path().join("link.pdf");
+        std::os::unix::fs::symlink(&txt, &link).unwrap();
+        // A relative path that does lead to the real PDF from here.
+        let depth = std::env::current_dir().unwrap().components().count() - 1;
+        let relative = PathBuf::from("../".repeat(depth)).join(pdf.strip_prefix("/").unwrap());
+        assert_eq!(
+            fs::canonicalize(&relative).unwrap(),
+            fs::canonicalize(&pdf).unwrap()
+        );
+        for f in [
+            txt,
+            d.path().join("gone.pdf"),
+            broken,
+            d.path().to_path_buf(),
+            link,
+            relative,
+        ] {
+            assert!(
+                pdf_pages_in(&f, 0, 1, root.path(), PNG_MAX).is_err(),
+                "{}",
+                f.display()
+            );
+        }
+        // Each call's pages are gone once read.
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_page_is_drawn_as_it_shows_and_a_heavy_one_as_a_jpeg() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // A wide page turned a quarter: it shows tall.
+        let turned = d.path().join("turned.pdf");
+        fs::write(
+            &turned,
+            TWO_PAGES.replace("/MediaBox[0 0 200 100]", "/MediaBox[0 0 200 100]/Rotate 90"),
+        )
+        .unwrap();
+        let got = pdf_pages_in(&turned, 0, 1, root.path(), PNG_MAX).unwrap();
+        assert_eq!(png_size(&got.pages[0]), (PAGE_PX / 2, PAGE_PX));
+        // Over the PNG limit: every page still comes, as a JPEG.
+        let pdf = d.path().join("two.pdf");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let heavy = pdf_pages_in(&pdf, 0, 4, root.path(), 1).unwrap();
+        assert_eq!(heavy.pages.len(), 2);
+        for page in &heavy.pages {
+            let jpeg = base64::engine::general_purpose::STANDARD
+                .decode(
+                    page.strip_prefix("data:image/jpeg;base64,")
+                        .expect("a JPEG data URL"),
+                )
+                .unwrap();
+            assert_eq!(&jpeg[..3], b"\xff\xd8\xff");
+        }
     }
 
     #[test]

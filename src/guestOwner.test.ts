@@ -24,6 +24,32 @@ const project = { id: "r", name: "Yoke" } as never;
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const yoke = { room: "r", name: "Yoke" };
 
+/** A clipboard that, like WebKit's, refuses any write that starts after the click's own turn. */
+function strictClipboard() {
+  let inClick = false;
+  const copied: string[] = [];
+  const refuse = () => Promise.reject(new DOMException("The request is not allowed", "NotAllowedError"));
+  class ClipboardItem {
+    constructor(readonly items: Record<string, Promise<Blob>>) {}
+  }
+  vi.stubGlobal("ClipboardItem", ClipboardItem);
+  vi.stubGlobal("navigator", {
+    clipboard: {
+      writeText: (t: string) => (inClick ? (copied.push(t), Promise.resolve()) : refuse()),
+      write: (items: ClipboardItem[]) => (inClick ? Promise.resolve(items[0].items["text/plain"]).then((b) => b.text()).then((t) => void copied.push(t)) : refuse()),
+    },
+  });
+  const click = (el: HTMLElement, text: string, allowed = true) => {
+    inClick = allowed;
+    try {
+      [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    } finally {
+      inClick = false;
+    }
+  };
+  return { copied, click };
+}
+
 describe("an Owner guest's people", () => {
   it("shows only to an admitted Owner still in the room", () => {
     app.state.joined = view({ access: "owner" });
@@ -40,6 +66,40 @@ describe("an Owner guest's people", () => {
       app.state.joined = view(over);
       expect(guestFacts(project).textContent?.includes("Copy invite link"), JSON.stringify(over)).toBe(shown);
     }
+  });
+
+  it("lists the host first, by the name and photo they share, once the people are asked for", async () => {
+    const at = "https://img.clerk.com/dan";
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_members" ? [{ id: "m1", name: "Sam", admitted: true, role: "owner" }, { id: "m2", name: "Kim", admitted: true, role: "viewer" }] : cmd === "person_photo" ? "data:image/png;base64,ZGFu" : null));
+    app.state.joined = view({ access: "owner", host: { name: "DROdio", photo: at } });
+    const people = () => [...ownerPeople(yoke, "m1").children].filter((row) => row.querySelector(".member-avatar"));
+    expect(people()).toHaveLength(0);
+    [...ownerPeople(yoke, "m1").querySelectorAll("button")].find((b) => b.textContent === "See who's here")!.click();
+    await settle();
+    people();
+    await settle();
+    const [host, kim] = people();
+    expect(host.textContent).toContain("DROdio · Host");
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,ZGFu");
+    expect(app.call).toHaveBeenCalledWith("person_photo", { photo: at });
+    // The host can't be removed or let in: only guests have buttons.
+    expect(host.querySelector("button")).toBeNull();
+    expect(kim.textContent).toContain("Kim · Viewer");
+    // An older Yoke doesn't say who its host is.
+    app.state.joined = view({ access: "owner", host: null });
+    expect(people().map((row) => row.textContent)).toEqual([expect.stringContaining("Kim")]);
+  });
+
+  it("calls you by the name in your profile now, not the one you joined under", async () => {
+    const { loadPerson } = await import("./signin");
+    app.state.joined = view({ member: "user_1", name: "drodio" });
+    expect(guestFacts(project).textContent).toContain("Youdrodio · Collaborator");
+    app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "DROdio", email: "", org: null, org_name: null } : null));
+    await loadPerson();
+    expect(guestFacts(project).textContent).toContain("YouDROdio · Collaborator");
+    // Someone else is signed in on this Mac now: this room was still joined as the one before.
+    app.state.joined = view({ member: "user_2", name: "Sam" });
+    expect(guestFacts(project).textContent).toContain("YouSam · Collaborator");
   });
 
   it("copies the link the host's app made for the picked role, naming the project", async () => {
@@ -60,12 +120,17 @@ describe("an Owner guest's people", () => {
   it("lists others as the host's app answers, with Admit for those waiting, and says why an ask failed", async () => {
     app.call.mockResolvedValueOnce([
       { id: "m1", name: "Sam", admitted: true, role: "owner" },
-      { id: "m2", name: "Kim", admitted: false, role: "viewer" },
+      { id: "m2", name: "Kim", admitted: false, role: "viewer", photo: "https://img.clerk.com/kim" },
     ]);
     [...ownerPeople(yoke, "m1").querySelectorAll("button")].find((b) => b.textContent === "See who's here")!.click();
     await settle();
     expect(app.call).toHaveBeenLastCalledWith("guest_members", { act: "list" });
+    app.call.mockResolvedValueOnce("data:kim");
     let el = ownerPeople(yoke, "m1");
+    expect(app.call).toHaveBeenLastCalledWith("person_photo", { photo: "https://img.clerk.com/kim" });
+    await settle();
+    el = ownerPeople(yoke, "m1");
+    expect(el.querySelector(".member-avatar img")!.getAttribute("src")).toBe("data:kim");
     expect(el.textContent).not.toContain("Sam ·");
     expect(el.textContent).toContain("Kim · Viewer · waiting");
     app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
@@ -185,5 +250,82 @@ describe("an Owner guest's people", () => {
     click(ownerLinks(ours), "Copy Owner link");
     await settle();
     expect(writeText).toHaveBeenLastCalledWith(alphaOwner.url);
+  });
+});
+
+describe("copying in the app's webview, which allows a write only within the click", () => {
+  it("copies the invite link the host's app makes after the click", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link");
+    await settle();
+    expect(copied).toEqual(["https://relay/join/r#k=K&i=I&n=Yoke"]);
+    expect(ownerPeople(yoke, "m1").textContent).toContain("Invite link copied.");
+  });
+
+  it("copies a new secret link the host's app makes after the click", async () => {
+    const { copied, click } = strictClipboard();
+    const owner = { id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke", created: 2, joined: 0 };
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    app.call.mockResolvedValueOnce([owner]);
+    click(ownerLinks(yoke), "Create Owner link");
+    await settle();
+    expect(copied).toEqual([owner.url]);
+    expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
+  });
+
+  it("says what the host's app answered when it couldn't make the link, not that the clipboard failed", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
+    click(ownerPeople(yoke, "m1"), "Copy invite link");
+    await settle();
+    expect(copied).toEqual([]);
+    expect(ownerPeople(yoke, "m1").textContent).toContain("didn't answer");
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "Create Owner link");
+    await settle();
+    expect(copied).toEqual([]);
+    expect(ownerLinks(yoke).textContent).toContain("didn't make the link");
+  });
+
+  it("says plainly when the clipboard refused, rather than the browser's error", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link", false);
+    await settle();
+    expect(copied).toEqual([]);
+    const text = ownerPeople(yoke, "m1").textContent;
+    expect(text).toContain("Couldn't copy the invite link.");
+    expect(text).not.toContain("not allowed");
+  });
+
+  it("keeps a refused one-time invite link in the note, at the end, so it isn't lost", async () => {
+    const { click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link", false);
+    await settle();
+    expect(ownerPeople(yoke, "m1").textContent?.trim()).toMatch(/Couldn't copy the invite link[^]*https:\/\/relay\/join\/r#k=K&i=I&n=Yoke$/);
+  });
+
+  it("says plainly when Copy link is refused, or there's no clipboard at all", async () => {
+    const { click } = strictClipboard();
+    const viewer = { id: "l1", role: "viewer", url: "https://relay/join/r#k=K&i=V&n=Yoke", created: 1, joined: 0 };
+    app.call.mockResolvedValueOnce([viewer]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    click(ownerLinks(yoke), "Copy Viewer link", false);
+    await settle();
+    expect(ownerLinks(yoke).textContent).toContain("Couldn't copy the link. Try again.");
+    vi.stubGlobal("navigator", {});
+    click(ownerLinks(yoke), "Copy Viewer link");
+    await settle();
+    const text = ownerLinks(yoke).textContent;
+    expect(text).toContain("Couldn't copy the link. Try again.");
+    expect(text).not.toMatch(/undefined|not allowed/);
   });
 });

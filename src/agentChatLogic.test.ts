@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -12,6 +12,35 @@ const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: n
 const here = new Set(["AD", "Cook A", "Cook B"]);
 
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
+
+describe("log rows", () => {
+  const known = new Set(["yoke-7k2.4", "yoke-ab1"]);
+  const row = (text: string, activity?: AgentChat["activity"]) => logRow({ ...agent, text, activity }, known);
+
+  it("takes a ticket's task out of the text it opens with, by its id or its shown name", () => {
+    expect(row("yoke-7k2.4: Detect **when** speech starts", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect when speech starts" });
+    expect(row("task-7k2.4 · Detect speech", "ticket")).toEqual({ task: "yoke-7k2.4", text: "Detect speech" });
+  });
+  it("finds the one task a ticket names later, and guesses at none when it names several or no known one", () => {
+    expect(row(`Review the change. ${"Read it all. ".repeat(30)}Bead yoke-ab1.`, "ticket").task).toBe("yoke-ab1");
+    expect(row("After yoke-ab1, build yoke-7k2.4", "ticket").task).toBeNull();
+    expect(row("yoke-zzz: not on this board", "ticket")).toEqual({ task: null, text: "yoke-zzz: not on this board" });
+  });
+  it("leaves a message or a report as it is, since only a ticket is about one task", () => {
+    expect(row("yoke-ab1 is done")).toEqual({ task: null, text: "yoke-ab1 is done" });
+    expect(row("yoke-ab1 is done", "report").task).toBeNull();
+  });
+  it("shortens a pull request's address to its name, whatever part of the page it points at", () => {
+    expect(row("Look at https://github.com/team/app/pull/12#issuecomment-99, then (https://github.com/team/site/pull/3/files).").text).toBe("Look at team/app#12, then (team/site#3).");
+    expect(row("Merged https://github.com/team/app/pull/12. Next: the docs").text).toBe("Merged team/app#12. Next: the docs");
+    expect(row("See https://github.com/team/app/issues/12").text).toBe("See https://github.com/team/app/issues/12");
+  });
+  it("cuts a long text between words, so no number is cut into another", () => {
+    expect(row(`${"x".repeat(152)} PR #1012 is next`).text).toBe(`${"x".repeat(152)} PR…`);
+    expect(row(`${"x".repeat(150)} PR #1012 is next`).text).toBe(`${"x".repeat(150)} PR #1012…`);
+    expect(row("y".repeat(400)).text).toBe(`${"y".repeat(160)}…`);
+  });
+});
 
 describe("agent chat visibility", () => {
   it("keeps every human-facing event in the project chat, and both agent directions in the log, oldest first", () => {
@@ -95,6 +124,57 @@ it("lets a message to the Concierge answer a question from an agent the viewer c
   // A message to an agent here answers only that agent, not the ones no one can write to.
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
   expect(projectChatEvents([retired, remote, askA, toA], HOST, here)).toEqual([retired, remote, toA]);
+});
+
+describe("Yoke's note that a message wasn't picked up", () => {
+  const MARK = "<!-- yoke:needs-answer -->";
+  const mine: ChatEvent = { type: "sent", id: "m1", at: 1, to: "p", label: "AP", text: "Fix the login page" };
+  const toA: ChatEvent = { ...mine, label: "Cook A", cook: "Cook A" };
+  const asked: ChatEvent = { ...agent, id: "m1", from: { name: "AD", project: "p" }, to: { name: "Cook A", project: "p" }, text: "@Cook-A Review the relay", file: "ask.md" };
+  const note: ChatEvent = { type: "agent_chat", id: "not-picked-up-m1", at: 5, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${MARK}\nNot picked up: AP isn't working on your message.` };
+  const shown = async (events: ChatEvent[]) => {
+    const { waitingOnYou } = await import("./thread");
+    const visible = projectChatEvents(events, HOST, here).includes(note);
+    expect(waitingOnYou(events, HOST, here)).toBe(visible ? 1 : 0);
+    return visible;
+  };
+
+  it("needs the person until its message is answered, cancelled or picked up", async () => {
+    const answer: ChatEvent = { type: "reply", id: "m1", at: 6, file: "m1.md", seq: null, is_final: true, text: "Done" };
+    const progress: ChatEvent = { ...answer, file: "m1.1.md", seq: 1, is_final: false, text: "On it" };
+    const pickedUp: ChatEvent = { ...note, id: "picked-up-m1", at: 6, text: "AP has now picked up your message." };
+    expect(await shown([mine, note])).toBe(true);
+    for (const after of [answer, progress, pickedUp, { type: "cancelled", id: "m1", at: 6 } as const]) expect(await shown([mine, note, after])).toBe(false);
+    // News of another message says nothing about this one.
+    expect(await shown([mine, note, { ...answer, id: "m2" }, { type: "cancelled", id: "m3", at: 7 }])).toBe(true);
+    // Nor does an answer that came before it.
+    expect(await shown([mine, progress, note])).toBe(true);
+  });
+
+  it("closes the same way for an agent's request", async () => {
+    const back: ChatEvent = { ...agent, id: "r1", from: { name: "Cook A", project: "p" }, to: { name: "AD", project: "p" }, reply_to: "m1", file: "m1.1.md", is_final: false, text: "Looking" };
+    expect(await shown([asked, note])).toBe(true);
+    expect(await shown([asked, note, back])).toBe(false);
+  });
+
+  it("is answered by writing to the same agent again or the Concierge, and not by writing to another", async () => {
+    const again = (cook: string): ChatEvent => ({ type: "sent", id: "m9", at: 9, to: "p", label: cook, cook, text: "Please fix the login page" });
+    for (const about of [mine, toA, asked]) expect(await shown([about, note, { ...mine, id: "m9", at: 9 }])).toBe(false);
+    for (const about of [toA, asked]) {
+      expect(await shown([about, note, again("Cook B")])).toBe(true);
+      expect(await shown([about, note, again("Cook A")])).toBe(false);
+      expect(await shown([about, again("Cook A"), note])).toBe(true);
+    }
+  });
+
+  it("leaves an agent's own question open when that agent says more on the same request", async () => {
+    const { pickupDoubted, waitingOnYou } = await import("./thread");
+    const from = { name: "Cook A", project: "p" };
+    const question: ChatEvent = { ...agent, id: "q1", from, reply_to: "m1", file: "m1.1.md", is_final: false, text: `${MARK}\nMay I change the schema?` };
+    const more: ChatEvent = { ...question, id: "q2", file: "m1.2.md", text: "Meanwhile, the tests pass." };
+    expect(waitingOnYou([asked, question, more], HOST, here)).toBe(1);
+    expect(pickupDoubted([asked, question], "m1")).toBe(false);
+  });
 });
 
 describe("interleaveByTime", () => {

@@ -1,0 +1,150 @@
+// The Library commands for the mock page, kept in memory for the page's life.
+// `?library=demo` starts each project with a few items of every kind.
+import type { EditVersion, LibraryItem, UndoEdit } from "../src/libraryLogic";
+
+interface Stored {
+  item: LibraryItem;
+  data?: string;
+}
+const shelves = new Map<string, Stored[]>();
+const removed = new Map<string, Stored>();
+const replaced = new Map<string, Stored>();
+let seq = 0;
+
+/** An id shaped like the core's ULIDs, so references to mock items work as they would. */
+const demoId = (n: number) => `01JFDEMQ${String(n).padStart(18, "0")}`;
+
+const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
+
+function checkVersion(item: LibraryItem, version: EditVersion) {
+  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)) {
+    throw { kind: "invalid", message: "This item has changed. Open it again to see the latest version." };
+  }
+}
+
+
+function demo(picture: string): Stored[] {
+  const at = Date.UTC(2026, 11, 15, 17);
+  const notes = "Launch checklist\n\n1. Freeze the release branch on Tuesday.\n2. Record the walkthrough video.\n3. Post the changelog and the Features page together.\n\nOwner: AD. Risks: the merge queue is slow before noon, so land the last PRs early.";
+  return [
+    { item: { id: demoId(1), kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(1)}.png`, added_by: "AD", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: demoId(2), kind: "text", title: "Launch checklist", mime: "text/plain", size: notes.length, excerpt: notes.slice(0, 280), file: `${demoId(2)}.txt`, added_by: "AD", added_at: at - 3_600_000 }, data: b64(notes) },
+    { item: { id: demoId(3), kind: "url", title: "yoke.is", mime: "", size: 0, excerpt: "https://yoke.is/docs", url: "https://yoke.is/docs", added_by: "AD", added_at: at - 7_200_000 } },
+    { item: { id: demoId(4), kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: `${demoId(4)}.wav`, added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
+    { item: { id: demoId(5), kind: "file", title: "Pricing model Q1.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 48_210, excerpt: "", file: `${demoId(5)}.xlsx`, added_by: "AD", added_at: at - 2 * 86_400_000 } },
+  ];
+}
+
+/** A valid, empty WAV, so the audio player has something to load. */
+function silentWav(): string {
+  const b = new Uint8Array(44);
+  const v = new DataView(b.buffer);
+  const s = (o: number, t: string) => [...t].forEach((c, i) => (b[o + i] = c.charCodeAt(0)));
+  s(0, "RIFF"); v.setUint32(4, 36, true); s(8, "WAVE"); s(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, "data"); v.setUint32(40, 0, true);
+  return btoa(String.fromCharCode(...b));
+}
+
+/** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; guest: { name: string; access: string } | null }): unknown {
+  const id = String(a.id);
+  if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
+  const shelf = shelves.get(id)!;
+  const g = opts.guest;
+  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) throw { kind: "invalid", message: "Only Owners can change or remove Library items." };
+  if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
+  switch (cmd) {
+    case "library_list":
+      return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
+    case "library_add": {
+      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
+      const itemId = demoId(100 + ++seq);
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now() };
+      let s: Stored;
+      if (n.kind === "url") {
+        if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
+        s = { item: { ...base, title: n.title || new URL(n.url!).host, mime: "", size: 0, excerpt: n.url!, url: n.url } };
+      } else if (n.kind === "text") {
+        const text = n.text ?? "";
+        if (!text.trim()) throw { kind: "invalid", message: "Paste some text to add." };
+        s = { item: { ...base, title: n.title?.trim() || text.trim().split("\n")[0].slice(0, 80), mime: "text/plain", size: text.length, excerpt: text.trim().slice(0, 280), file: `${itemId}.txt` }, data: b64(text) };
+      } else {
+        const size = Math.floor(((n.data ?? "").length * 3) / 4);
+        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: itemId }, data: n.data };
+      }
+      shelf.push(s);
+      return s.item;
+    }
+    // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
+    case "library_add_attachment": {
+      const name = String(a.path).split("/").pop() || "file";
+      const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now() }, data };
+      shelf.push(s);
+      return s.item;
+    }
+    case "library_content": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
+      return { mime: s.item.mime, data: s.data };
+    }
+    // The real ones open the file on the host Mac, or copy it into ~/Downloads and return its name.
+    case "library_open":
+    case "library_download": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
+      return cmd === "library_open" ? null : s.item.title;
+    }
+    case "library_edit": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s) throw { kind: "invalid", message: "no Library item" };
+      const change = a.change as { title?: string; text?: string; expected: EditVersion };
+      checkVersion(s.item, change.expected);
+      if (change.title !== undefined) {
+        if (!change.title.trim()) throw { kind: "invalid", message: "Give it a title." };
+        s.item = { ...s.item, title: change.title.trim().slice(0, 200) };
+      }
+      if (change.text !== undefined) {
+        if (s.item.kind !== "text") throw { kind: "invalid", message: "Only a text item's words can be changed." };
+        if (!change.text.trim()) throw { kind: "invalid", message: "A text item needs some words; remove it instead." };
+        if (s.item.file) replaced.set(s.item.file, { ...s });
+        s.item = { ...s.item, file: `${s.item.id}.${++seq}.txt`, size: change.text.length, excerpt: change.text.trim().slice(0, 280) };
+        s.data = b64(change.text);
+      }
+      return s.item;
+    }
+    case "library_remove": {
+      const at = shelf.findIndex((x) => x.item.id === a.item);
+      if (at < 0) throw { kind: "invalid", message: "no Library item" };
+      const [s] = shelf.splice(at, 1);
+      removed.set(s.item.id, s);
+      return s.item;
+    }
+    case "library_restore": {
+      if (a.edit) {
+        const s = shelf.find((x) => x.item.id === a.item);
+        if (!s) throw { kind: "invalid", message: "no Library item" };
+        const { before, expected } = a.edit as UndoEdit;
+        checkVersion(s.item, expected);
+        if (before.file) {
+          const old = replaced.get(before.file);
+          if (!old || old.item.id !== s.item.id) throw { kind: "invalid", message: "The earlier words aren't available any more." };
+          if (s.item.file) replaced.set(s.item.file, { ...s });
+          replaced.delete(before.file);
+          s.item = { ...s.item, file: before.file, excerpt: old.item.excerpt, size: old.item.size };
+          s.data = old.data;
+        }
+        if (before.title !== undefined) s.item = { ...s.item, title: before.title };
+        return s.item;
+      }
+      const s = removed.get(String(a.item));
+      if (!s) throw { kind: "invalid", message: "That item can't be brought back any more." };
+      removed.delete(s.item.id);
+      shelf.push(s);
+      return s.item;
+    }
+  }
+  throw { kind: "invalid", message: `unknown ${cmd}` };
+}

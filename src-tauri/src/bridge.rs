@@ -12,7 +12,7 @@ use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -114,6 +114,11 @@ pub struct AgentState {
     /// Tickets waiting behind the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// The model and reasoning effort kitchen started it with; none for the runtime's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
@@ -130,10 +135,14 @@ pub struct AgentState {
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owners::OwnerView>,
-    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
-    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    /// The saved account it runs on, filled in by `hired_on::stamp`; none for its kitchen's
+    /// usual login.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The account kitchen says it was hired on, by its name in `kitchen.json`; null for the
+    /// usual login, and from a kitchen too old to say.
+    #[serde(default, rename(deserialize = "account"), skip_serializing)]
+    pub kitchen_account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -172,6 +181,35 @@ pub struct Sent {
     pub ticket: String,
 }
 
+impl Sent {
+    /// The id kitchen gave the ticket, as `kitchen status --full` lists it; None when it
+    /// printed something else.
+    pub fn ticket_id(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(self.ticket.trim()).ok()?;
+        let id = v.get("ticket")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+}
+
+/// A person's message to an agent on this Mac, followed by what an agent needs to use each
+/// Library item it names, from the Library of `thread`'s project. Messages from a room member
+/// go as written. Messages to another Mac also go as written because the files stay here.
+fn with_library(
+    store: &Path,
+    project: &Project,
+    thread: &str,
+    author: &Author,
+    text: &str,
+) -> String {
+    if project.kitchen.host != LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(store, thread) {
+        Ok(library) => library.with_refs(text),
+        Err(_) => text.to_string(),
+    }
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
@@ -182,7 +220,7 @@ fn refused_before_queueing(detail: &str) -> bool {
 
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
-fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
+pub(crate) fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
     const QUOTE: usize = 300;
     let mut quoted: String = text.trim().chars().take(QUOTE).collect();
     if text.trim().chars().count() > QUOTE {
@@ -535,6 +573,34 @@ impl KitchenBridge {
         let mut c = self.config.lock().unwrap();
         let mut next = c.clone();
         next.no_ai_enabled = !on;
+        self.save_config(&next)?;
+        *c = next;
+        Ok(on)
+    }
+
+    pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Backlog sweeps weren't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.backlog_sweep = enabled;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(enabled)
+    }
+
+    pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Natural voices weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.natural_speech = on;
         self.save_config(&next)?;
         *c = next;
         Ok(on)
@@ -1103,18 +1169,19 @@ impl KitchenBridge {
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
-    /// Claude Code's status-line windows, which kitchen shows per cook, and the kitchen.json
-    /// account the cook was hired under (none for this Mac's own login). A kitchen that can't be
-    /// read is skipped.
+    /// Claude Code's status-line windows, which kitchen shows per cook, and the saved account the
+    /// cook runs on (none for this Mac's own login). A kitchen that can't be read is skipped.
     pub fn cook_usage(&self) -> Vec<(Option<String>, serde_json::Value)> {
         let Ok(kitchens) = self.list_kitchens(LOCAL) else {
             return Vec::new();
         };
+        let root = crate::account_launch::kitchen_root();
+        let saved = crate::account_launch::kitchen_accounts(self.store(), &root);
         kitchens
             .iter()
             .filter(|k| k.running)
             .filter_map(|k| self.kitchen_call(LOCAL, &k.id, &["status"]).ok())
-            .flat_map(|out| parse_usage(&out))
+            .flat_map(|out| parse_usage(&out, &saved))
             .collect()
     }
 
@@ -1300,6 +1367,7 @@ impl KitchenBridge {
                 false
             }
         };
+        let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -1307,13 +1375,18 @@ impl KitchenBridge {
             &scope,
             author,
             &guidelines,
-            &preamble::with_context(context, text),
+            &preamble::with_context(context, &text),
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
         if project.kitchen.host != LOCAL {
-            crate::remote_recovery::running(self)
-                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+            crate::remote_recovery::running(self).map_err(|e| {
+                if author.role == Role::Guest {
+                    BridgeError::Refused(e.to_string())
+                } else {
+                    BridgeError::NotDelivered(e.to_string())
+                }
+            })?;
         }
         // Once kitchen ran, a failure or timeout may come after the supervisor queued the
         // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.
@@ -1464,6 +1537,18 @@ impl KitchenBridge {
 
     /// Move shown reply files into `~/.yoke/replies/shown/`.
     pub fn ack_replies(&self, project: &Project, message_id: &str, files: &[String]) -> Result<()> {
+        self.ack_replies_noting(project, message_id, files, false)
+    }
+
+    /// `ack_replies`, and with `note`, beside each moved file a `<file>.msg` naming the message
+    /// it answers (`msg-<message_id>`), so the agent can cite it later.
+    pub fn ack_replies_noting(
+        &self,
+        project: &Project,
+        message_id: &str,
+        files: &[String],
+        note: bool,
+    ) -> Result<()> {
         check_id(message_id)?;
         for f in files {
             if parse_reply_name(message_id, f).is_none() {
@@ -1475,7 +1560,8 @@ impl KitchenBridge {
         if files.is_empty() {
             return Ok(());
         }
-        let script = format!("set -- {}\n{ACK_SCRIPT}", sh_join(files));
+        let id = if note { message_id } else { "" };
+        let script = format!("set -- {} {}\n{ACK_SCRIPT}", sh_quote(id), sh_join(files));
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
@@ -1500,22 +1586,62 @@ impl KitchenBridge {
 
     /// Move posted outbox files into its `sent/` folder.
     pub fn ack_outbox(&self, project: &Project, files: &[String]) -> Result<()> {
+        self.ack_outbox_noting(project, files, &[])
+    }
+
+    /// `ack_outbox`, and beside each sent file named in `ids` a `<file>.msg` holding
+    /// `msg-<id>`, the id Yoke gave its message, so the agent can cite it later.
+    pub fn ack_outbox_noting(
+        &self,
+        project: &Project,
+        files: &[String],
+        ids: &[(String, String)],
+    ) -> Result<()> {
         check_id(&project.id)?;
         if let Some(f) = files.iter().find(|f| !outbox_name(f)) {
             return Err(BridgeError::Invalid(format!("not an outbox file: {f}")));
         }
+        for (f, id) in ids {
+            if !files.contains(f) {
+                return Err(BridgeError::Invalid(format!("not a sent outbox file: {f}")));
+            }
+            check_id(id)?;
+        }
         if files.is_empty() {
             return Ok(());
         }
+        let noted: Vec<String> = ids
+            .iter()
+            .flat_map(|(f, id)| [f.clone(), id.clone()])
+            .collect();
         let script = format!(
-            "set -- {} {}\n{OUTBOX_ACK_SCRIPT}",
+            "set -- {} {} -- {}\n{OUTBOX_ACK_SCRIPT}",
             sh_quote(&project.id),
-            sh_join(files)
+            sh_join(files),
+            sh_join(&noted)
         );
         let out = self.run_script(&project.kitchen.host, &script)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "moving outbox files: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+        self.no_guest()?;
+        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing presence: {}",
                 out.stderr.trim()
             )));
         }
@@ -1994,9 +2120,13 @@ for f in "$d/$1".*.md "$d/$1".md; do
 done
 "#;
 
-const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+/// `$1`: the message id to note beside each moved reply (`<file>.msg`), or empty for none.
+const ACK_SCRIPT: &str = r#"d="$HOME/.yoke/replies"; id=$1; shift
 mkdir -p "$d/shown" || exit 1
-for n; do mv -f "$d/$n" "$d/shown/$n" || exit 1; done
+for n; do
+  mv -f "$d/$n" "$d/shown/$n" || exit 1
+  [ -z "$id" ] || printf 'msg-%s\n' "$id" > "$d/shown/$n.msg" || exit 1
+done
 "#;
 
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
@@ -2017,11 +2147,29 @@ for f in "$c"/*.md; do
 done
 "#;
 
+/// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
+pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
+t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
+printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
+"#;
+
+/// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
+/// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
-for n; do
+while [ $# -gt 0 ] && [ "$1" != -- ]; do
+  n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
+  rm -f "$d/sent/$n.msg"
+done
+[ $# -gt 0 ] && shift
+while [ $# -gt 1 ]; do
+  [ -e "$d/sent/$1" ] && { printf 'msg-%s\n' "$2" > "$d/sent/$1.msg" || exit 1; }
+  shift 2
 done
 "#;
 
@@ -2313,7 +2461,7 @@ fn title_case(s: &str) -> String {
     }
 }
 
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
         Ok(())
     } else {
@@ -2385,7 +2533,12 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
         .map_err(|e| BridgeError::Parse(format!("kitchen ls: {e}")))
 }
 
-fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
+/// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
+/// of it, else that name.
+fn parse_usage(
+    stdout: &str,
+    saved: &BTreeMap<String, String>,
+) -> Vec<(Option<String>, serde_json::Value)> {
     let status: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
     status["agents"]
         .as_array()
@@ -2393,7 +2546,9 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"].as_str().map(str::to_string);
+            let account = a["account"]
+                .as_str()
+                .map(|name| saved.get(name).cloned().unwrap_or_else(|| name.into()));
             (account, a["rate_limits"].clone())
         })
         .collect()
@@ -2409,7 +2564,7 @@ fn pause_reason<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-fn parse_status(stdout: &str) -> Result<KitchenStatus> {
+pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
         #[serde(default)]
@@ -2450,6 +2605,31 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_id_is_read_from_what_kitchen_printed() {
+        let sent = |out: &str| Sent {
+            message_id: "m".into(),
+            ticket: out.into(),
+        };
+        assert_eq!(
+            sent(r#"{"status":"queued","ticket":"t1"}"#)
+                .ticket_id()
+                .as_deref(),
+            Some("t1")
+        );
+        let pretty = "{\n  \"status\": \"queued\",\n  \"ticket\": \"8dec2bd0\"\n}\n";
+        assert_eq!(sent(pretty).ticket_id().as_deref(), Some("8dec2bd0"));
+        for other in [
+            "",
+            "queued",
+            r#"{"status":"queued"}"#,
+            r#"{"ticket":""}"#,
+            r#"{"ticket":7}"#,
+        ] {
+            assert_eq!(sent(other).ticket_id(), None, "{other}");
+        }
+    }
 
     #[test]
     fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {
@@ -2591,17 +2771,27 @@ pub(crate) mod tests {
         let d = home.path().join(".yoke/replies");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join(format!("{ID}.md")), "a").unwrap();
-        let script = format!("set -- {}\n{ACK_SCRIPT}", sh_join(&[format!("{ID}.md")]));
-        let st = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .env_clear()
-            .env("HOME", home.path())
-            .status()
-            .unwrap();
-        assert!(st.success());
+        let run = |id: &str, name: String| {
+            let script = format!("set -- {} {}\n{ACK_SCRIPT}", sh_quote(id), sh_quote(&name));
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("HOME", home.path())
+                .status()
+                .unwrap()
+        };
+        assert!(run("", format!("{ID}.md")).success());
         assert!(!d.join(format!("{ID}.md")).exists());
         assert!(d.join(format!("shown/{ID}.md")).exists());
+        // Without a message id there's no note; with one, the note names it.
+        assert!(!d.join(format!("shown/{ID}.md.msg")).exists());
+        fs::write(d.join(format!("{ID}.1.md")), "b").unwrap();
+        assert!(run(ID, format!("{ID}.1.md")).success());
+        assert_eq!(
+            fs::read_to_string(d.join(format!("shown/{ID}.1.md.msg"))).unwrap(),
+            format!("msg-{ID}\n")
+        );
     }
 
     #[test]
@@ -2633,6 +2823,33 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |json: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let d = home.path().join(".yoke");
+        write(r#"{"mode":"away","automatic":true}"#);
+        write(r#"{"mode":"here","automatic":false}"#);
+        assert_eq!(
+            fs::read_to_string(d.join("presence.json")).unwrap(),
+            "{\"mode\":\"here\",\"automatic\":false}\n"
+        );
+        let names: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["presence.json"]);
     }
 
     #[test]
@@ -2730,21 +2947,24 @@ pub(crate) mod tests {
             {"name":"sous","ctx_percent":3.0},
             {"name":"a","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":5}}},
             {"name":"b","account":"work","rate_limits":{"seven_day":{"used_percentage":20,"resets_at":9}}},
-            {"name":"c","account":"work","rate_limits":null}]}"#;
+            {"name":"c","account":"work","rate_limits":null},
+            {"name":"d","account":"other","rate_limits":{}}]}"#;
+        let saved = BTreeMap::from([("work".to_string(), "01work".to_string())]);
         assert_eq!(
-            parse_usage(out),
+            parse_usage(out, &saved),
             vec![
                 (
                     None,
                     serde_json::json!({"five_hour":{"used_percentage":10,"resets_at":5}})
                 ),
                 (
-                    Some("work".into()),
+                    Some("01work".into()),
                     serde_json::json!({"seven_day":{"used_percentage":20,"resets_at":9}})
                 ),
+                (Some("other".into()), serde_json::json!({})),
             ]
         );
-        assert!(parse_usage("not json").is_empty());
+        assert!(parse_usage("not json", &saved).is_empty());
     }
 
     /// Every SSH invocation is handled by this private script, including failures.
@@ -3092,6 +3312,20 @@ HOME={root} exec /bin/sh -s
                 .collect::<Vec<_>>(),
             [false, true, false]
         );
+        // The model and effort kitchen started each agent with; null is the runtime's own.
+        let st = r#"{"agents":[{"active":null,"name":"a","role":"eng","state":"idle","model":"opus","effort":"high"},
+                     {"active":null,"name":"b","role":"eng","state":"idle","model":null,"effort":null}],"kitchen_id":"09d9"}"#;
+        let s = parse_status(st).unwrap();
+        assert_eq!(
+            s.agents
+                .iter()
+                .map(|a| (a.model.as_deref(), a.effort.as_deref()))
+                .collect::<Vec<_>>(),
+            [(Some("opus"), Some("high")), (None, None)]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["agents"][0]["model"], "opus");
+        assert!(json["agents"][1].get("model").is_none());
     }
 
     #[test]
@@ -3192,7 +3426,11 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
-  list) [ -e {dir}/list.json ] && exec cat {dir}/list.json
+  # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
+  # A `show.json` file is what `show` prints.
+  show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
+  list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
+    [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
@@ -3236,6 +3474,8 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
+                // Most fixtures test transport, not the asynchronous reply reviewer.
+                no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
             };
@@ -3243,6 +3483,10 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             let store = Store::new(d.join("support"));
             let bridge = KitchenBridge::with_config(store, config, d.join("control"));
             Rig { dir, bridge }
+        }
+
+        pub(crate) fn review_replies(&self) {
+            self.bridge.config.lock().unwrap().no_reply_review = false;
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -3803,6 +4047,52 @@ esac
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_library_reference_is_expanded_only_for_a_persons_message_to_an_agent_on_this_mac() {
+        for host in [LOCAL, "box"] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let item = crate::library::Library::of(rig.bridge.store().dir(), &p.id)
+                    .unwrap()
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Text),
+                            title: "Brief".into(),
+                            text: Some("the plan".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let text = format!("see lib-{}", item.id);
+                rig.bridge
+                    .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                    .unwrap();
+                let calls = rig.calls();
+                let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+                assert!(body.contains(&text), "{host} {role:?}: {body}");
+                let expanded = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains("\"Brief\", pasted text"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+                assert_eq!(
+                    body.contains("the plan"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+            }
         }
     }
 
@@ -4711,6 +5001,24 @@ esac
     }
 
     #[test]
+    fn backlog_sweep_defaults_off_and_only_changes_after_a_successful_save() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().backlog_sweep);
+        assert!(bridge.set_backlog_sweep(true).unwrap());
+        assert!(bridge.config().backlog_sweep);
+        assert!(bridge.store().load_config().unwrap().backlog_sweep);
+        assert!(!bridge.set_backlog_sweep(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().backlog_sweep);
+
+        let file = bridge.store().dir().join("config.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(bridge.set_backlog_sweep(true).is_err());
+        assert!(!bridge.config().backlog_sweep);
+    }
+
+    #[test]
     fn switch_threshold_defaults_to_90_turns_off_and_keeps_the_old_choice_on_a_failed_save() {
         let rig = Rig::new();
         let b = &rig.bridge;
@@ -4922,6 +5230,20 @@ esac
             crate::beads::list(&rig.bridge, &down),
             Err(BridgeError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn a_bead_list_that_takes_45s_is_waited_for_not_killed_at_the_call_timeout() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "45").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        let beads = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(45));
+        assert!(started.elapsed() > CALL_TIMEOUT);
+        assert_eq!(beads[0].title, "Remote bead");
     }
 
     #[test]

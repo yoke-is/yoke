@@ -21,6 +21,8 @@ export interface Bead {
   created_at: string | null;
   updated_at: string | null;
   closed_at: string | null;
+  /** Who created it, as bd recorded them: a person or an agent. */
+  created_by?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }
@@ -64,8 +66,15 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   if (b.status === "blocked" || needsYou(b) || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
     return "blocked";
   }
-  if (b.status === "in_progress") return "in_progress";
+  // A task nobody is Responsible for waits in Backlog, whatever bd's status says.
+  if (b.status === "in_progress") return startRefusal(b) ? "backlog" : "in_progress";
   return "backlog";
+}
+
+/** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
+ *  epic's status comes from its tasks. The same rule refuses the write in the backend. */
+export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string | null {
+  return b.issue_type !== "epic" && !b.assignee?.trim() ? "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." : null;
 }
 
 /** One-line reason a blocked card is blocked. */
@@ -169,25 +178,48 @@ export function needsYou(b: Bead): boolean {
 
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
- * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
- * you, green on track (it or a task is under way, or some are done), gray not started, and the
- * board's done colour once it's closed or all its tasks are.
+ * follow its status from its tasks (epicColumn): red when it or an open task needs you, amber
+ * when it or a task is blocked, green on track (it or a task is under way, or some are done),
+ * gray not started, and the board's done colour once it's closed or all its tasks are, unless
+ * it still needs you.
  */
 export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
-  const column = columnOf(b, byId);
   if (!isEpic(b)) {
+    const column = columnOf(b, byId);
     const needs = needsYou(b);
     return { epic: false, color: pillDot(column, needs), words: pillWords(column, needs) };
   }
   const s = summarizeEpic(b, all, byId);
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
-  if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
+  const column = epicColumn(b, all, byId);
+  if (column === "done") return mark(STATUS_COLOR.done, "done");
   // Something only its person can do outranks a wait, as on the project light.
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
-  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
-  if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
+  if (column === "blocked") return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  if (column === "in_progress") return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
+}
+
+/**
+ * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
+ * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
+ * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
+ */
+export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
+  const own = columnOf(epic, byId);
+  const kids = all.filter((k) => k.parent === epic.id).map((k) => columnOf(k, byId));
+  if (own === "done") return "done";
+  if (needsYou(epic)) return "blocked";
+  if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
+  if (own === "blocked" || kids.includes("blocked")) return "blocked";
+  if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
+  return "backlog";
+}
+
+/** The status any bead shows: an epic's from its tasks (epicColumn), a task's its own. */
+export function statusColumn(b: Bead, all: Bead[], byId: Map<string, Bead>): Column {
+  return isEpic(b) ? epicColumn(b, all, byId) : columnOf(b, byId);
 }
 
 /** The pill's tooltip words for its status. */
@@ -490,6 +522,11 @@ export function moveTicket(b: Bead, to: Column, reason = ""): string {
   return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
 }
 
+/** The Concierge's ticket when the host presses Start now on a task nobody holds yet. */
+export function assignTicket(b: Bead): string {
+  return `Start ${name(b)}: assign an agent to it. It stays in Backlog until someone is Responsible for it.`;
+}
+
 /** The bead comment a move leaves. */
 export function moveComment(to: Column, actor: string, reason = ""): string {
   return `Moved to ${columnTitle(to)} by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}`;
@@ -514,4 +551,50 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
     return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
   };
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
+}
+
+/** One change of who is Accountable for a task, as the host's app logged it. */
+export interface AccountableChange {
+  at: number;
+  by: string;
+  before: string | null;
+  after: string | null;
+  /** The same person, who goes by another name now. */
+  renamed?: boolean;
+}
+
+/** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
+export interface AuditEntry {
+  at: number;
+  who: string;
+  text: string;
+  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  change?: true;
+}
+
+/** What files a comment in the audit log: the preamble has agents start a status note, evidence
+ *  or a handoff with it. */
+const LOG_NOTE = /^\s*log[ \t]*:\s*/i;
+
+/** A task's comments for its page. Only one marked "Log:" goes to the audit log, and not when it
+ *  still asks something: a question mark, or "Unblock:" anywhere (agents write it mid-line too,
+ *  where UNBLOCK doesn't look). All the rest stay in Comments. */
+export function splitComments(all: readonly Comment[]): { comments: Comment[]; notes: Comment[] } {
+  const isNote = (c: Comment) => LOG_NOTE.test(c.text) && !/unblock\s*:|\?/i.test(c.text);
+  return {
+    comments: all.filter((c) => !isNote(c)),
+    notes: all.filter(isNote).map((c) => ({ ...c, text: c.text.replace(LOG_NOTE, "") })),
+  };
+}
+
+/** A task's audit log, newest first: its log notes and each change of who is Accountable. */
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
+  const accountable = (c: AccountableChange) =>
+    c.renamed ? `Changed their name from ${c.before}`
+    : c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+  const entries: AuditEntry[] = [
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+  ];
+  return entries.sort((a, b) => b.at - a.at);
 }

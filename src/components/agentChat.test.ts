@@ -11,7 +11,7 @@ vi.mock("../signin", () => ({ signedInPerson: () => session.person }));
 /** The agent-to-agent chat log, opened for the test project. */
 async function logPanel() {
   const log = await import("./agentChatLogPanel");
-  if (!log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
+  log.openAgentChatLog("p");
   return (project: unknown) => log.agentChatLogPanel(project as never)!;
 }
 
@@ -37,13 +37,17 @@ it("keeps routine agent lines out of the project chat and shows both directions 
     { type: "posted", id: "post", at: 5, file: "update.md", text: "Update for you" },
   ]);
   const ids = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
-  expect(ids(chatView(p as never))).toEqual(["human", "human#0", "post#0"]);
+  const view = chatView(p as never);
+  expect(ids(view)).toEqual(["human", "human#0", "post#0"]);
+  expect(view.textContent).not.toContain("Agents exchanged");
+  expect(view.textContent).not.toContain("Check delivery");
   const panel = agentChatLogPanel(p as never);
   expect(panel.querySelector(".side-panel-head h3")?.textContent).toBe("Agent-to-agent chat log");
-  expect(ids(panel)).toEqual(["a", "b"]);
-  expect([...panel.querySelectorAll('.agent-chat .chat-agent-pill')].map((p) => p.textContent)).toEqual(["AD", "AP", "AP", "AD"]);
+  // The newest line is at the top.
+  expect(ids(panel)).toEqual(["b", "a"]);
+  expect([...panel.querySelectorAll('.agent-chat .chat-agent-pill')].map((p) => p.textContent)).toEqual(["AP", "AD", "AD", "AP"]);
   document.body.replaceChildren(panel);
-  const firstAgent = panel.querySelector<HTMLDetailsElement>('details.agent-chat')!;
+  const firstAgent = panel.querySelector<HTMLDetailsElement>('details[data-msg="a"]')!;
   firstAgent.open = true;
   firstAgent.dispatchEvent(new Event("toggle"));
   expect(panel.querySelector('.agent-chat strong')?.textContent).toBe("delivery");
@@ -51,40 +55,44 @@ it("keeps routine agent lines out of the project chat and shows both directions 
   expect(chat.threads.get("p")).toHaveLength(5);
 });
 
-it("replaces the agent chats checkbox with a monitor button that opens and closes the log, by X and by Escape", async () => {
-  const { toolbar } = await import("./toolbar");
+it("opens the log from its monitor button, and closes it by X and by Escape, back to that button", async () => {
   const log = await import("./agentChatLogPanel");
-  if (log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
-  const bar = toolbar();
-  expect(bar.querySelector('input[type="checkbox"]')).toBeNull();
-  expect(bar.textContent).not.toContain("Show agent chats");
-  // The right of the bar, past the spacer, then Read aloud, then the host's Invite and Add agent.
-  expect(bar.querySelector('.spacer ~ [aria-label="Agent-to-agent chat log"] + .read-aloud + .bar-acts')).not.toBeNull();
-  const monitor = () => toolbar().querySelector<HTMLButtonElement>('button[aria-label="Agent-to-agent chat log"]')!;
-  expect(monitor().getAttribute("aria-pressed")).toBe("false");
+  const { closeSidePanel } = await import("./sidePanel");
+  log.dropAgentChatLogs(new Set());
+  const button = log.agentChatLogButton(p as never) as HTMLButtonElement;
+  expect(button.title).toBe("Agent-to-agent chat log");
+  document.body.replaceChildren(button);
   expect(log.agentChatLogPanel(p as never)).toBeNull();
-  monitor().click();
+  button.click();
   expect(app.render).toHaveBeenCalled();
-  expect(monitor().getAttribute("aria-pressed")).toBe("true");
   const open = log.agentChatLogPanel(p as never)!;
+  document.body.append(open);
   expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
+  // The same monitor starts the panel's heading.
+  expect(open.querySelector(".side-panel-head")?.firstElementChild?.innerHTML).toBe(button.querySelector("svg")!.innerHTML);
   expect(open.querySelector(".side-panel-resize")).not.toBeNull();
+  // The panel stays the same element across redraws, so focus and a drag survive a poll.
+  expect(log.agentChatLogPanel(p as never)).toBe(open);
   open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
   expect(log.agentChatLogPanel(p as never)).toBeNull();
-  monitor().click();
-  document.body.replaceChildren(log.agentChatLogPanel(p as never)!);
+  expect(document.activeElement).toBe(button);
+  button.blur();
+  button.click();
+  document.body.append(log.agentChatLogPanel(p as never)!);
   // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
-  const { closeSidePanel } = await import("./sidePanel");
   expect(closeSidePanel()).toBe(true);
   expect(log.agentChatLogPanel(p as never)).toBeNull();
-  expect(monitor().getAttribute("aria-pressed")).toBe("false");
-  // The button and the panel stay the same elements across redraws, so focus and a drag survive a poll.
-  const button = monitor();
-  button.focus();
-  button.click();
-  expect(monitor()).toBe(button);
-  expect(log.agentChatLogPanel(p as never)).toBe(log.agentChatLogPanel(p as never));
+  expect(document.activeElement).toBe(button);
+  // Opened from the sidebar in a view without the agents panel, it gives the focus to that row.
+  const row = document.createElement("button");
+  row.dataset.focusKey = "agent-talk:p";
+  document.body.replaceChildren(row);
+  log.openAgentChatLog("p");
+  document.body.append(log.agentChatLogPanel(p as never)!);
+  closeSidePanel();
+  expect(document.activeElement).toBe(row);
   // A project that is gone takes its open log with it.
+  log.openAgentChatLog("p");
   log.dropAgentChatLogs(new Set());
   expect(log.agentChatLogOpen("p")).toBe(false);
 });
@@ -145,11 +153,12 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
+  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
   expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
   expect(view.querySelector('details.agent-needs-you')).toBeNull();
   expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
+  expect(view.querySelector(".agent-needs-you .review-badge")?.textContent).toBe("Unreviewed");
 });
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
@@ -164,10 +173,10 @@ it("renders lifecycle and ticket/report labels with both Mac names in the log wi
   expect(view.querySelector('details.agent-chat')).toBeNull();
   const rows = [...agentChatLogPanel(p as never).querySelectorAll('details.agent-chat')];
   expect(rows).toHaveLength(4);
-  expect(rows.map((r) => r.querySelector('.agent-activity-label')?.textContent)).toEqual(["Ticket", "Report", undefined, undefined]);
-  expect(rows[2].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
-  expect(rows[3].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
-  expect(rows[0].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
+  expect(rows.map((r) => r.querySelector('.agent-activity-label')?.textContent)).toEqual([undefined, undefined, "Report", "Ticket"]);
+  expect(rows[1].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
+  expect(rows[0].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
+  expect(rows[3].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
   expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
 });
 
@@ -195,7 +204,7 @@ it.each([true, false])("describes lifecycle history without inventing a requeste
     activity, text: "Observed roster change", ...{ observed },
   })));
   document.body.replaceChildren(chatView(p as never));
-  expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engjoined the roster", "engleft the roster"]);
+  expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engleft the roster", "engjoined the roster"]);
   expect(document.querySelector('details.agent-chat')?.hasAttribute('open')).toBe(false);
 });
 
@@ -204,7 +213,7 @@ const longLog = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ 
 
 async function openLog(id: string) {
   const log = await import("./agentChatLogPanel");
-  if (!log.agentChatLogOpen(id)) log.toggleAgentChatLog(id);
+  log.openAgentChatLog(id);
   return log;
 }
 
@@ -217,14 +226,24 @@ it("draws a bounded window of a long agent log, so a redraw costs the same at 3,
   const list = panel.querySelector<HTMLElement>(".agent-chat-log")!;
   const rows = [...list.querySelectorAll<HTMLElement>("details.agent-chat")];
   expect(rows).toHaveLength(log.LOG_PAGE);
-  expect(rows.at(-1)!.dataset.msg).toBe("L2999");
-  expect(rows[0].dataset.msg).toBe(`L${3000 - log.LOG_PAGE}`);
+  expect(rows[0].dataset.msg).toBe("L2999");
+  expect(rows.at(-1)!.dataset.msg).toBe(`L${3000 - log.LOG_PAGE}`);
   // The DOM a redraw re-attaches stays small: about a dozen nodes per drawn row.
   expect(list.getElementsByTagName("*").length).toBeLessThan(log.LOG_PAGE * 15);
   expect(list.querySelector(".agent-log-earlier")?.textContent).toBe(`Show ${log.LOG_PAGE} earlier (${3000 - log.LOG_PAGE} more)`);
 });
 
-it("draws earlier lines on request and keeps the window still while scrolled up as new lines arrive", async () => {
+/** happy-dom lays nothing out: lines 22px high in a 220px view. */
+function laidOut(list: HTMLElement) {
+  Object.defineProperty(list, "clientHeight", { configurable: true, get: () => 220 });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(22);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const at = [...list.children].indexOf(this);
+    return { top: at < 0 ? 0 : at * 22 - list.scrollTop } as DOMRect;
+  });
+}
+
+it("draws earlier lines under the others on request, and keeps the reader's place as new lines arrive above", async () => {
   const { chat } = await import("../chat");
   const log = await openLog("long2");
   const long = { ...p, id: "long2" };
@@ -234,27 +253,67 @@ it("draws earlier lines on request and keeps the window still while scrolled up 
   const panel = log.agentChatLogPanel(long as never)!;
   const list = panel.querySelector<HTMLElement>(".agent-chat-log")!;
   document.body.replaceChildren(panel);
+  laidOut(list);
+  const top = () => Math.round(list.querySelector<HTMLElement>('[data-msg="L450"]')!.getBoundingClientRect().top);
+  // Reading line 450, 5px of the line above it still in view.
+  list.scrollTop = 49 * 22 - 5;
+  list.dispatchEvent(new Event("scroll"));
+  expect(top()).toBe(5);
+  chat.threads.set("long2", longLog(505));
+  expect(ids()[0]).toBe("L504");
+  list.scrollTop = 0; // as re-inserting the list does
+  await Promise.resolve();
+  expect(top()).toBe(5);
   list.querySelector<HTMLButtonElement>(".agent-log-earlier")!.click();
   expect(app.render).toHaveBeenCalled();
   let drawn = ids();
-  expect(drawn).toHaveLength(2 * log.LOG_PAGE);
-  expect(drawn[0]).toBe(`L${500 - 2 * log.LOG_PAGE}`);
-  // Scrolled up reading: new lines append below without dropping the oldest drawn line.
-  chat.threads.set("long2", [...longLog(500), ...longLog(5, 500)]);
-  drawn = ids();
-  expect(drawn[0]).toBe(`L${500 - 2 * log.LOG_PAGE}`);
-  expect(drawn.at(-1)).toBe("L504");
+  expect(drawn.at(-1)).toBe(`L${505 - 2 * log.LOG_PAGE - 5}`);
+  expect(list.lastElementChild?.className).toContain("agent-log-earlier");
+  await Promise.resolve();
+  expect(top()).toBe(5);
   // The last press reveals only what is left, then the button goes.
+  const before = list.lastElementChild!.previousElementSibling as HTMLElement;
   list.querySelector<HTMLButtonElement>(".agent-log-earlier")!.click();
   drawn = ids();
   expect(drawn).toHaveLength(505);
-  expect(log.agentChatLogPanel(long as never)!.querySelector(".agent-log-earlier")).toBeNull();
-  // The pressed button is gone, so the keyboard lands on the first row.
+  expect(list.querySelector(".agent-log-earlier")).toBeNull();
+  // The pressed button is gone, so the keyboard lands on the line that took its place.
   await Promise.resolve();
-  expect(document.activeElement).toBe(list.querySelector("details > summary"));
-  // Back at the bottom, the window shrinks to one page.
+  expect(document.activeElement).toBe(before.nextElementSibling!.querySelector("summary"));
+  // Back at the newest line the window shrinks to one page and follows new lines.
+  list.scrollTop = 0;
   list.dispatchEvent(new Event("scroll"));
   expect(ids()).toHaveLength(log.LOG_PAGE);
+  chat.threads.set("long2", longLog(506));
+  ids();
+  await Promise.resolve();
+  expect(list.scrollTop).toBe(0);
+  // Unless a line there is open: new ones would push its text away while it is being read.
+  list.querySelector<HTMLDetailsElement>('[data-msg="L505"]')!.open = true;
+  list.dispatchEvent(new Event("scroll"));
+  chat.threads.set("long2", longLog(508));
+  expect(ids()[0]).toBe("L507");
+  await Promise.resolve();
+  expect(list.scrollTop).toBe(44);
+  vi.restoreAllMocks();
+});
+
+it("gives the keyboard to the line that takes Show earlier's place, also under one that waits on the viewer", async () => {
+  const { chat } = await import("../chat");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const log = await openLog("long3");
+  const lines = longLog(log.LOG_PAGE + 2);
+  // The oldest line of the first page, which is drawn anew each time.
+  lines[2] = { ...lines[2], from: { name: "AP", project: "remote" }, to: { name: "AD", project: "long3" }, text: `${NEEDS_ANSWER_MARKER}\nMay I restart it?` };
+  chat.threads.set("long3", lines);
+  const draw = () => document.body.replaceChildren(log.agentChatLogPanel({ ...p, id: "long3" } as never)!);
+  draw();
+  const earlier = document.querySelector<HTMLButtonElement>(".agent-log-earlier")!;
+  expect(earlier.previousElementSibling?.className).toContain("agent-needs-you");
+  earlier.click();
+  draw();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(document.querySelector('[data-msg="L1"] > summary'));
 });
 
 it("names the Macs of a real cross-Mac exchange from its projects, and none for a same-Mac one", async () => {
@@ -269,8 +328,114 @@ it("names the Macs of a real cross-Mac exchange from its projects, and none for 
     ]);
     const panel = agentChatLogPanel(p as never);
     const macs = [...panel.querySelectorAll("details.agent-chat")].map((r) => r.querySelector(".agent-chat-mac")?.textContent ?? null);
-    expect(macs).toEqual(["this Mac → imac", null]);
+    expect(macs).toEqual([null, "this Mac → imac"]);
   } finally {
     app.state.projects = [p];
   }
+});
+
+it("shares the right-hand column with a task: the one opened last has it, and closing the task brings the log back", async () => {
+  const log = await import("./agentChatLogPanel");
+  const { openChatTask, clearChatTask } = await import("./chatTaskPanel");
+  log.openAgentChatLog("p");
+  openChatTask("p", "yoke-7k2", null);
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
+  clearChatTask();
+  expect(log.agentChatLogPanel(p as never)).not.toBeNull();
+  log.dropAgentChatLogs(new Set());
+  openChatTask("p", "yoke-7k2", null);
+  expect(log.agentChatLogOpen("p")).toBe(false);
+  log.openAgentChatLog("p");
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  // The same task, opened again from a pill in the log.
+  openChatTask("p", "yoke-7k2", null);
+  expect(log.agentChatLogOpen("p")).toBe(false);
+  clearChatTask();
+});
+
+/** One ticket to an agent in this swarm, about a task and a pull request on this board. */
+async function ticketLine() {
+  const { chat, noteBeads } = await import("../chat");
+  (await import("./agentChatLogPanel")).dropAgentChatLogs(new Set());
+  const agentChatLogPanel = await logPanel();
+  app.state.status.set("p", { agents: [{ name: "cook", role: "eng", state: "busy", backend: "codex" }] });
+  const task = { id: "yoke-7k2", title: "Review it", description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: "cook", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
+  noteBeads("p", [task] as never);
+  const line = { type: "agent_chat" as const, id: "t", at: 1, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, activity: "ticket" as const, text: "yoke-7k2: Review team/app#12 for yoke-7k2, then merge team/app#12" };
+  chat.threads.set("p", [line]);
+  const draw = () => document.body.replaceChildren(agentChatLogPanel(p as never));
+  const row = () => document.querySelector<HTMLDetailsElement>('details[data-msg="t"]')!;
+  draw();
+  return { chat, line, draw, row, prioritize: (priority: number) => noteBeads("p", [{ ...task, priority }] as never) };
+}
+
+it("gives a ticket's line its task's pill in place of the word Ticket, and names each thing in a pill once", async () => {
+  const { chat, line, draw, row } = await ticketLine();
+  expect(row().querySelector(".agent-activity-label")).toBeNull();
+  expect([...row().querySelectorAll(".pill-id, .pr-label")].map((n) => n.textContent)).toEqual(["task-7k2", "team/app#12"]);
+  expect(row().querySelector(".agent-chat-preview")?.textContent).toMatch(/^Review team\/app#12 .* for task-7k2, then merge team\/app#12$/);
+  // The second time it is the message's own words.
+  chat.threads.set("p", [line, { ...line, id: "t2", at: 2, text: "Check PR #12, then merge PR #12" }]);
+  draw();
+  const again = document.querySelector('[data-msg="t2"] .agent-chat-preview')!;
+  expect(again.querySelectorAll(".pr-pill")).toHaveLength(1);
+  expect(again.textContent).toMatch(/then merge PR #12$/);
+});
+
+it("opens what a pill in a line names, and the line only from the rest of it", async () => {
+  const { row } = await ticketLine();
+  const click = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  const pr = row().querySelector<HTMLButtonElement>(".pr-pill")!;
+  // Closed, a line is one stop for the Tab key; opened, its pills are stops too.
+  expect(pr.tabIndex).toBe(-1);
+  click(pr);
+  expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://github.com/team/app/pull/12" });
+  const { chatTask, clearChatTask } = await import("./chatTaskPanel");
+  // All of a task's pill opens it, the priority beside its name too.
+  for (const part of ["button", ".prio"]) {
+    click(row().querySelector(`.task-id-pill ${part}`)!);
+    expect(chatTask("p")).toBe("yoke-7k2");
+    expect(row().open).toBe(false);
+    clearChatTask();
+  }
+  // An agent of this swarm opens its live screen; one elsewhere has none to open.
+  const [from, to] = row().querySelector(".agent-chat-direction")!.querySelectorAll(".chat-agent-pill, .agent-pill");
+  expect(from.matches("button")).toBe(false);
+  expect(to.matches("button.agent-pill")).toBe(true);
+  click(to);
+  expect(row().open).toBe(false);
+  click(row().querySelector(".agent-chat-time")!);
+  expect(row().open).toBe(true);
+  expect(pr.tabIndex).toBe(0);
+});
+
+it("keeps a line's pills when another line arrives, and draws them again when what they show changes", async () => {
+  const { chat, line, draw, row, prioritize } = await ticketLine();
+  const details = row();
+  const pill = () => row().querySelector(".task-id-pill");
+  const first = pill();
+  chat.threads.set("p", [line, { ...line, id: "t2", at: 2 }]);
+  draw();
+  expect(pill()).toBe(first);
+  prioritize(1);
+  draw();
+  expect(row()).toBe(details);
+  expect(pill()).not.toBe(first);
+  expect(pill()?.querySelector(".prio")?.textContent).toBe("P1");
+});
+
+it("reads an open log's pull requests again after a minute, as they change without this app", async () => {
+  (await import("../stopSignal")).observeStop(false);
+  const { draw } = await ticketLine();
+  const reads = () => app.call.mock.calls.filter(([cmd]: unknown[]) => cmd === "pull_request").length;
+  await vi.waitFor(() => expect(document.querySelector(".pr-pill")?.textContent).toContain("state unavailable"));
+  const before = reads();
+  draw();
+  expect(reads()).toBe(before);
+  const realNow = Date.now.bind(Date);
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_001);
+  try {
+    draw();
+    await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  } finally { clock.mockRestore(); }
 });

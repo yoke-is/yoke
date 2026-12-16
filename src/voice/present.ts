@@ -3,6 +3,7 @@
 import { type LevelSample, type Mode, type VoiceView } from "./controller";
 
 export const BACKGROUND = "Paused while Yoke is in the background";
+export const OUTPUT_PAUSED = "Paused while Yoke speaks";
 
 export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";
 
@@ -14,6 +15,7 @@ export interface BarState {
   levels: boolean;
   /** Why a pause won't send in Speak with Auto-send on; empty otherwise. */
   hint?: string;
+  sendNow?: boolean;
   /** How much of the send countdown has run, 0..1, while one runs. */
   progress?: number;
 }
@@ -43,13 +45,14 @@ export function barState(v: VoiceView): BarState {
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
   if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
+  if (v.outputPlaying) return { visible: true, caption: OUTPUT_PAUSED, tone: "muted", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };
     if (v.countdown) {
       const progress = 1 - v.countdown.fraction;
       if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
-      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress };
+      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress, sendNow: true };
     }
     // Quiet, with words not yet committed: the pause is being transcribed.
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
@@ -81,7 +84,7 @@ function speakHint(v: VoiceView): string {
 }
 
 export function countdownLabel(remainingMs: number): string {
-  return `Sending in ${Math.max(1, Math.ceil(remainingMs / 1000))} s`;
+  return `Sending in ${Math.max(1, Math.ceil(remainingMs / 1000))}s`;
 }
 
 export interface Banner {

@@ -10,9 +10,10 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
+import { memberAvatar, photoAt } from "./photos";
 import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
-import { icon } from "./components/icons";
-import { Link, Mail, Users } from "lucide";
+import { icon, iconButton } from "./components/icons";
+import { Check, Copy, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -26,6 +27,8 @@ const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.
 export interface Member {
   id: string;
   name: string;
+  /** Where their photo is, when they have one. */
+  photo?: string | null;
   admitted: boolean;
   role?: RoomRole;
 }
@@ -34,6 +37,7 @@ export interface Held {
   id: string;
   text: string;
   context?: string;
+  cook?: string;
 }
 export interface RoomView {
   online: boolean;
@@ -163,26 +167,114 @@ async function loadLinks(p: Project) {
   render();
 }
 
-/** Make (or show again) the role's secret link, and copy it. */
-function createLink(p: Project, role: RoomRole, bead?: string) {
+/** How long a role's copy icon shows its check. */
+export const COPIED_MS = 2000;
+/** The role whose link was just copied, per project, until COPIED_MS passes. */
+const copied = new Map<string, RoomRole>();
+const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const COPY_FAILED = "Couldn't copy. Select the link and copy it.";
+function showCopied(p: Project, role: RoomRole) {
+  if (notes.get(p.id) === COPY_FAILED) notes.delete(p.id);
+  copied.set(p.id, role);
+  clearTimeout(copiedTimers.get(p.id));
+  copiedTimers.set(
+    p.id,
+    setTimeout(() => {
+      copied.delete(p.id);
+      copiedTimers.delete(p.id);
+      render();
+    }, COPIED_MS),
+  );
+  render();
+}
+function copyFailed(p: Project) {
+  notes.set(p.id, COPY_FAILED);
+  render();
+}
+
+/** The role card open over the others, per project. */
+const openCards = new Map<string, RoomRole>();
+function toggleCard(p: Project, role: RoomRole) {
+  if (openCards.get(p.id) === role) openCards.delete(p.id);
+  else openCards.set(p.id, role);
+  render();
+}
+
+/** Write `text` now. A refused or missing clipboard rejects rather than throws. */
+function writeNow(text: string): Promise<void> {
+  try {
+    return navigator.clipboard.writeText(text);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
+/** A clipboard write for text that isn't known yet. The app's webview (WebKit) refuses a write
+ *  that starts after an await, such as the relay making the link, so the write starts now, in the
+ *  click, and takes the text once it is known. `give` resolves true once the text is on the clipboard. */
+function clipboardSlot() {
+  let fill: ((text: string) => void) | undefined;
+  let drop: ((e: unknown) => void) | undefined;
+  let written: Promise<void> | null = null;
+  let stale: ReturnType<typeof setTimeout> | undefined;
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    const text = new Promise<string>((resolve, reject) => ((fill = resolve), (drop = reject)));
+    text.catch(() => {});
+    try {
+      written = navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+    } catch (e) {
+      written = Promise.reject(e);
+    }
+    written.catch(() => {});
+    // A slot never filled (sign-in abandoned) doesn't hold the clipboard.
+    stale = setTimeout(() => drop?.(new Error("not copied")), 60_000);
+  }
+  return {
+    give(text: string): Promise<boolean> {
+      clearTimeout(stale);
+      const slot = written;
+      written = null;
+      fill?.(text);
+      // No slot, or one refused (or gone stale): a plain write. It comes after an await, so
+      // WebKit usually refuses it too; it helps other browsers.
+      return (slot ? slot.catch(() => writeNow(text)) : writeNow(text)).then(() => true, () => false);
+    },
+    fail(e: unknown) {
+      clearTimeout(stale);
+      drop?.(e);
+      written = null;
+    },
+  };
+}
+
+/** Make (or show again) the role's secret link, open its card, and copy it. */
+function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) {
+  const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
-      const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+      let l: LinkView;
+      try {
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+      } catch (e) {
+        slot.fail(e);
+        throw e;
+      }
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
-      await navigator.clipboard.writeText(linkOn(l.url, bead));
-      notes.set(p.id, copiedNote(role, bead));
+      openCards.set(p.id, role);
+      render();
+      if (await slot.give(linkOn(l.url, bead, canvas))) showCopied(p, role);
+      else copyFailed(p);
     }),
   );
 }
 
-const copiedNote = (role: RoomRole, bead?: string) => `${roleLabel(role)} link copied.${bead ? ` It opens on ${bead}.` : ""}`;
-
-function copyLink(p: Project, l: LinkView, bead?: string) {
-  void run(p, async () => {
-    await navigator.clipboard.writeText(linkOn(l.url, bead));
-    notes.set(p.id, copiedNote(l.role, bead));
-  });
+/** Straight from the click, not after an await or a microtask: WebKit may refuse it then. */
+function copyLink(p: Project, l: LinkView, bead?: string, canvas?: string) {
+  writeNow(linkOn(l.url, bead, canvas)).then(
+    () => showCopied(p, l.role),
+    () => copyFailed(p),
+  );
 }
 
 function revokeLink(p: Project, l: LinkView) {
@@ -196,41 +288,57 @@ function revokeLink(p: Project, l: LinkView) {
   );
 }
 
-/** One role's card: Create secret link, or the link with Copy and Revoke. */
-function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], bead?: string): HTMLElement {
+/** One role's card: its name opens it over the others, with the link, copy and Revoke. Closed,
+ *  a card without a link offers Create secret link, which makes, copies and opens it. */
+function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
   const l = linkFor(links.get(p.id), card.role);
   const label = `${card.label} secret link`;
+  const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  return h(
-    "div",
-    { class: `share-role${l ? " has-link" : ""}` },
-    h("div", { class: "share-role-name" }, card.label),
-    h("div", { class: "share-role-can" }, card.can),
-    l
-      ? h(
-          "div",
-          { class: "share-link" },
-          h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead), "aria-label": label }),
+  const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead, canvas), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
+  const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
+  const name = button(card.label, () => toggleCard(p, card.role), "share-role-name");
+  name.setAttribute("aria-expanded", String(open));
+  const body = !open
+    ? [unread ? h("div", { class: "share-joined" }, "…") : l ? joined : create()]
+    : l
+      ? [
           h(
             "div",
-            { class: "share-link-acts" },
-            button("Copy", () => copyLink(p, l, bead), "btn"),
-            button("Revoke", () => revokeLink(p, l), "link"),
-            l.joined === null ? null : h("span", { class: "share-joined" }, joinedText(l.joined)),
+            { class: "share-link" },
+            h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead, canvas), "aria-label": label }),
+            copied.get(p.id) === card.role
+              ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
+              : iconButton(Copy, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
-        )
-      : unread
-        ? h("div", { class: "share-joined" }, "…")
-        : withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p)),
+          h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
+        ]
+      : [unread ? h("div", { class: "share-joined" }, "…") : create()];
+  return h(
+    "div",
+    { class: `share-role${l ? " has-link" : ""}${open ? " open" : ""}`, "data-at": String(at) },
+    name,
+    h("div", { class: "share-role-can" }, card.can),
+    ...body,
   );
 }
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
+/** Email invites opened in the mail app, per project, newest last; the relay keeps no addresses. */
+type Emailed = { email: string; role: RoomRole };
+const emailed = new Map<string, Emailed[]>();
+/** The invite whose Mail opened line shows, per project, until the next one or until it is forgotten. */
+const lastEmailed = new Map<string, Emailed>();
+function forgetEmailed(p: Project, x: Emailed) {
+  emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
+  if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
+  render();
+}
 
 /** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
-function emailInvite(p: Project, bead?: string): HTMLElement {
+function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
   to.dataset.draft = key;
@@ -249,13 +357,25 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
-        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         emailDrafts.delete(key);
-        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
+        const same = email.toLowerCase();
+        const sent = { email, role };
+        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), sent]);
+        lastEmailed.set(p.id, sent);
       }),
     );
   });
   return form;
+}
+
+/** The last email invite opened in the mail app, which stays until the next one. */
+function emailSent(p: Project): HTMLElement | null {
+  const last = lastEmailed.get(p.id);
+  if (!last) return null;
+  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`);
+  sent.title = "Whoever opens the link first can join: send it only to them.";
+  return sent;
 }
 
 function rolePicker(p: Project): HTMLSelectElement {
@@ -318,9 +438,9 @@ export async function prepareInvite(p: Project) {
   signedIn(sharing(p), () => create(true), true);
 }
 
-/** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
- *  the invite link opens on that card. */
-export function roomFacts(p: Project, bead?: string): HTMLElement {
+/** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
+ *  the invite link opens on that canvas of that card. */
+export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
   const r = rooms.get(p.id);
   if (r === undefined && !failedReads.has(p.id)) void load(p.id);
   const note = notes.get(p.id);
@@ -342,13 +462,13 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         ? h(
             "span",
             {},
-            "Forget it? Its guests can't be removed from the relay without it. ",
+            "Forget it? People who joined can't be removed from the relay without it. ",
             button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
   // A held message from someone not listed yet: read who has joined, once per person.
@@ -362,26 +482,25 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     }
   }
   const linkError = linkErrors.get(p.id);
-  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
+  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone who joined";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
+    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
-  return h(
+  const root = h(
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
     section(
       Link,
       "Share a secret link",
-      h("p", { class: "share-lead" }, "Anyone with the link is added to this project as:"),
-      h("div", { class: "share-roles" }, ...ROLE_CARDS.map((c) => roleCard(p, c, bead))),
+      h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
-    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead))),
-    r.members.length
+    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
+    r.members.length || emailed.get(p.id)?.length
       ? section(
           Users,
           "People",
@@ -389,32 +508,54 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             h(
               "div",
               { class: "share-person" },
+              memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
-              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
+              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+            ),
+          ),
+          ...(emailed.get(p.id) ?? []).map((x) =>
+            h(
+              "div",
+              { class: "share-person invited" },
+              h("span", { class: "share-person-name" }, x.email),
+              h("span", { class: "share-person-role" }, roleLabel(x.role)),
+              h("span", { class: "share-person-role" }, "Mail opened"),
+              iconButton(X, `Forget ${x.email}`, () => forgetEmailed(p, x), "share-forget"),
             ),
           ),
         )
       : null,
     // A room from before Hold left the dialog keeps holding until the host stops it here.
-    r.hold ? h("div", { class: "room-note" }, "Guest messages wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
-    ...r.held.map((x) =>
-      h(
+    r.hold ? h("div", { class: "room-note" }, "Messages from Owners and Collaborators wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
+    ...r.held.map((x) => {
+      const recipient = x.cook ? `@${x.cook}` : null;
+      return h(
         "div",
         { class: "room-held" },
-        h("b", {}, `${nameOf(x.member)}: `),
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
         x.text,
-        // What goes to the sous ahead of the text: the host approves all of it.
+        // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
+        admitted(x.member) ? button(recipient ? `Send to ${recipient}` : "Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
         " · ",
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
-      ),
-    ),
+      );
+    }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
+  // A click anywhere but the role cards closes the open one.
+  root.addEventListener("click", (e) => {
+    if (!openCards.has(p.id) || (e.target instanceof Element && e.target.closest(".share-role"))) return;
+    openCards.delete(p.id);
+    // A click inside any form here waits for the next task to redraw, so a submit it starts (Email
+    // invite, or Enter in its address box, which clicks it) lands first: replacing the form drops it.
+    if (e.target instanceof Element && e.target.closest("form")) setTimeout(render);
+    else render();
+  });
+  return root;
 }
 
 /** When each project's header last tried to read its room and failed. */
@@ -447,6 +588,34 @@ async function peek(id: string) {
   render();
 }
 
+/** People the host hasn't let in yet; read like the header's avatars, so a sidebar light needs no
+ *  open dialog. A guest's own Yoke has no say in who joins. */
+export function waitingToJoin(p: Project): Member[] {
+  if (state.role === "guest") return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.members.filter((m) => !m.admitted) ?? [];
+}
+
+/** One card at the end of the host's chat for each person waiting to join, with the Share dialog's actions. */
+export function waitingCards(p: Project): HTMLElement[] {
+  return waitingToJoin(p).map((m) =>
+    h(
+      "section",
+      { class: "agent-prompt", "aria-label": `${m.name} is waiting to join` },
+      h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), `${m.name} is waiting to join`),
+      // A Viewer can't send, so there are no messages to wait.
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them."}`),
+      h(
+        "div",
+        { class: "options" },
+        withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+      ),
+    ),
+  );
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
  *  when it has no room or no one has been admitted yet. */
 export function memberAvatars(p: Project): HTMLElement | null {
@@ -455,11 +624,10 @@ export function memberAvatars(p: Project): HTMLElement | null {
   if (r === undefined && state.relayUp) void peek(p.id);
   const { shown, more } = avatarRow(r?.members ?? []);
   if (!shown.length) return null;
-  const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => circle(initials(m.name), m.name)),
-    more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
+    ...shown.map((m) => memberAvatar(initials(m.name), m.name, photoAt(m.photo))),
+    more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

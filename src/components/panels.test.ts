@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
+const rows = vi.hoisted(() => ({ allOpen: true }));
+vi.mock("../agentOpen", async () => {
+  const real = await vi.importActual<typeof import("../agentOpen")>("../agentOpen");
+  return { ...real, isOpen: (p: string, c: string) => rows.allOpen || real.isOpen(p, c) };
+});
+
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
@@ -30,7 +37,7 @@ describe("agents panel", () => {
     app.state.status = new Map([
       ["p", { kitchen_id: "k", agents: [
         { name: "sous", role: "sous", state: "idle", active: null },
-        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2 },
+        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2, model: "opus", effort: "high" },
         { name: "rev", role: "reviewer", state: "idle", active: null },
         { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
       ] }],
@@ -42,6 +49,95 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+    rows.allOpen = false;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    try {
+      // app works on a task, so open it would show the task's pill.
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      let el = await panel();
+      const app1 = row(el, "app");
+      const caret = app1.querySelector<HTMLElement>(".who .caret")!;
+      expect(caret.getAttribute("aria-expanded")).toBe("false");
+      expect(caret.getAttribute("aria-label")).toBe("Details for app");
+      // Closed, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
+      expect(caret.classList).toContain("agent-pill");
+      expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
+      expect(app1.querySelector("button.name, .pencil")).toBeNull();
+      // Closed: nothing below the name, and only the role beside it, without the model...
+      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
+      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      // ...except why an agent is held, which a person may have to act on.
+      expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
+      app.render.mockClear();
+      click(caret);
+      expect(app.render).toHaveBeenCalled();
+      expect(JSON.parse(saved.get("yoke.agents-open")!)).toEqual(["p:app"]);
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      // Open, the same pill holds two buttons: the mark and arrow close it, the name renames.
+      const pill = row(el, "app").querySelector(".who .agent-pill")!;
+      expect(pill.tagName).toBe("SPAN");
+      expect([pill.querySelector(".caret .kind") !== null, pill.querySelector("button.name")?.getAttribute("title")]).toEqual([true, "Rename"]);
+      // Open, the role and the model kitchen started it with sit beside the name.
+      expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".peek")).not.toBeNull();
+      // Only that agent opened; a new module (as after a restart) reads it back.
+      expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      vi.resetModules();
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      click(row(el, "app").querySelector(".caret"));
+      el = await panel();
+      expect(row(el, "app").querySelector(".peek")).toBeNull();
+      // No lines between agents, open or closed.
+      const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
+      expect(css).toMatch(/^\.agent \{[^}]*border-bottom: none/m);
+      expect(css).toMatch(/\.agent \.agent-pill \{[^}]*background: /);
+      // The closed pill is a .caret too: the pill's rule comes after .caret's so its padding wins.
+      expect(css.indexOf(".agent .agent-pill {")).toBeGreaterThan(css.indexOf(".agent .caret {"));
+    } finally {
+      rows.allOpen = true;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("makes a closed row's held line the live-screen button, so it opens in one click", async () => {
+    rows.allOpen = false;
+    try {
+      const held = row(await panel(), "ops").querySelector<HTMLButtonElement>("button.peek")!;
+      expect([held.querySelector(".now")?.textContent, held.getAttribute("aria-label"), held.closest(".agent")?.querySelector(".caret")?.getAttribute("aria-expanded")]).toEqual(["Blocked: login", "Live view of ops: Blocked: login", "false"]);
+      click(held);
+      const { liveCook, closeLive } = await import("./liveView");
+      expect(liveCook()).toEqual({ project: "p", cook: "ops" });
+      closeLive();
+      // A guest has no live view: the held line stays words.
+      app.state.role = "guest";
+      const guest = row(await panel(), "ops");
+      expect([guest.querySelector(".now")?.textContent, guest.querySelector(".peek")]).toEqual(["Blocked: login", null]);
+    } finally {
+      rows.allOpen = true;
+      app.state.role = "host";
+    }
+  });
+
+  it("offers the agent-to-agent log only on the host's Mac, since the room never carries it", async () => {
+    expect((await panel()).querySelector(".panel-head .agent-log-button")).not.toBeNull();
+    app.state.role = "guest";
+    try {
+      expect((await panel()).querySelector(".panel-head .agent-log-button")).toBeNull();
+    } finally {
+      app.state.role = "host";
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;
@@ -52,6 +148,18 @@ describe("agents panel", () => {
   async function pick(name: string, label: string) {
     click((await menuOf(name)).find((b) => b.textContent === label)!);
   }
+
+  it("keeps read-aloud off an open agent's row and its ⋯ menu, and gives the Concierge no menu", async () => {
+    const { setVoicePreview, voices } = await import("../voices");
+    setVoicePreview(() => {});
+    // app has a voice and a speed an earlier version saved for it.
+    voices.choices = { voices: { system: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.25 } } };
+    voices.list = [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+    expect((await menuOf("app")).map((i) => i.textContent)).toContain("Instructions");
+    const el = await panel();
+    expect(row(el, "app").textContent).not.toMatch(/Read aloud|Voice|Speed/);
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
+  });
 
   it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
     const el = await panel();
@@ -70,6 +178,14 @@ describe("agents panel", () => {
     expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
     expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
+  });
+
+  it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
+    const el = await panel();
+    expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+    // A narrow panel cuts it short; the whole text is still there on hover.
+    expect(row(el, "app").querySelector(".role")!.getAttribute("title")).toBe("eng · Opus, high effort");
+    expect(row(el, "rev").querySelector(".role")!.textContent).toBe("reviewer");
   });
 
   it("puts the agent's complete task pill below its name; a click opens that card beside Chat", async () => {
@@ -284,6 +400,31 @@ describe("agents panel", () => {
     } finally { app.state.role = "host"; }
   });
 
+  it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[1].task = "yoke-7k2.4";
+    st.agents.push({ name: "solo", role: "eng", state: "busy", active: "t9" });
+    call.mockImplementation(async (cmd: unknown) => cmd === "beads_list"
+      ? [{ id: "yoke-7k2.4", title: "Detect when speech starts and stops", description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }]
+      : null);
+    app.state.role = "guest";
+    try {
+      await panel();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.objectContaining({ id: "p" })));
+      // The host’s brief is never asked for.
+      expect(call).not.toHaveBeenCalledWith("agent_brief", expect.anything());
+      await vi.waitFor(async () => expect(row(await panel(), "app").querySelector(".task-pill")?.getAttribute("data-bead-id")).toBe("yoke-7k2.4"));
+      const app1 = row(await panel(), "app");
+      expect(app1.querySelector(".now")!.textContent).toBe("Detect when speech starts and stops");
+      expect([...(await panel()).querySelectorAll(".now")].map((n) => n.textContent)).not.toContainEqual(expect.stringContaining("t1"));
+      // No task named: busy, without the ticket's id.
+      expect(row(await panel(), "solo").querySelector(".now")!.textContent).toBe("Working");
+    } finally {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    }
+  }, 20_000);
+
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
     const el = await panel();
@@ -308,7 +449,9 @@ describe("agents panel", () => {
     for (const name of ["Concierge", "app", "rev"]) expect(row(el, name).querySelector("button.name svg.pencil")).toBeTruthy();
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).toMatch(/\.agent button\.name \.pencil \{[^}]*opacity: 0/);
-    expect(css).toContain(".agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }");
+    // The pencil shows over the name itself, never for hovering elsewhere on the row.
+    expect(css).toContain(".agent button.name:is(:hover, :focus-visible) .pencil { opacity: 1; }");
+    expect(css).not.toContain(".agent:hover button.name");
     // Nothing appears over the name on hover: no hover layer, no Rename in its place.
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
@@ -373,14 +516,21 @@ describe("agents panel", () => {
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // The time left heads the ⋯ menu, above Keep; the row keeps its name and height.
+    // Hovered or focused, the row says in words how long is left and offers Retire now; the
+    // line is there only then (agents.css), and the time left also heads the ⋯ menu, above Keep.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
+    const line = row(el, "rev").querySelector(".retire-line")!;
+    expect(line.querySelector("[data-retires-at]")!.textContent).toBe("5 min until retired");
+    const now = [...line.querySelectorAll("button")].find((b) => b.textContent === "Retire now")!;
+    expect(now.getAttribute("aria-label")).toBe("Retire rev now");
+    click(now);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", expect.objectContaining({ cook: "rev" })));
     await menuOf("rev");
     el = await panel();
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).not.toMatch(/padding-bottom/);
-    expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 2;/);
+    expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
@@ -540,12 +690,34 @@ describe("remote agents", () => {
     expect(agentsPanel(ph as never).querySelector(".remote-group")).toBeNull();
   });
 
+  it("puts a monitor icon for the agent-to-agent chat log by the Agents heading, and by Remote for each agent that has one", async () => {
+    const chat = await import("../chat");
+    const saved = vi.spyOn(chat, "savedThread");
+    const { agentsPanel } = await import("./agentsPanel");
+    const logs = (heading: string) => {
+      const head = [...agentsPanel(p as never).querySelectorAll(".panel-head")].find((h) => h.querySelector("h2")?.textContent === heading)!;
+      return [...head.querySelectorAll("button")].map((b) => b.title);
+    };
+    const line = { type: "agent_chat", id: "x", at: 1, from: { name: "AP", project: "ph" }, to: { name: "ph-1", project: "ph" }, text: "Build it" } as const;
+    expect(logs("Agents in Yoke")).toEqual(["Agent-to-agent chat log"]);
+    saved.mockReturnValue([{ ...line, activity: "hired" }]);
+    expect(logs("Remote")).toEqual([]);
+    saved.mockReturnValue([line]);
+    expect(logs("Remote")).toEqual(["Agent-to-agent chat log: Pool House iMac"]);
+    const { toolbar } = await import("./toolbar");
+    expect(toolbar().querySelector('[title^="Agent-to-agent"]')).toBeNull();
+    // It opens that Mac's own log.
+    click(agentsPanel(p as never).querySelector(".remote-group .panel-head button"));
+    expect(app.select).toHaveBeenCalledWith("ph");
+    const { agentChatLogOpen } = await import("./agentChatLogPanel");
+    expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
+  });
+
   it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
-    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click(agentsPanel(p as never).querySelector(".remote-group [role=menuitem][aria-label='Add to Projects list']"));
+    click(agentsPanel(ph as never).querySelector(".remote-switch button"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
@@ -560,10 +732,9 @@ describe("remote agents", () => {
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
       ["Rename", "Change its name in Yoke"],
-      ["Add to Projects list", "List it with your projects"],
       ["Forget", "Remove it from Yoke; imac keeps it"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Add to Projects list", "Forget"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget"]);
   });
 
   it("forgets a remote agent from its Remote row, after asking", async () => {

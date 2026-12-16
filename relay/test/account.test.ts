@@ -31,7 +31,7 @@ beforeEach(async () => {
     seen.push({ url: url.href, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
     // Cloudflare's API is the deploy code's own client; the checks below are for Sparkle and Clerk.
     if (url.origin === "https://cf.test") return cfStatus === 200 ? Response.json({ success: true, result: null }) : new Response(null, { status: cfStatus });
-    expect(init?.redirect).toBe("error");
+    expect(new Request(input, init).redirect).toBe("manual");
     const status = url.origin === "https://sparkle.test" ? sparkleStatus : url.origin === "https://api.clerk.test" ? clerkStatus : 599;
     // Upstream bodies carry both secrets, so a leak shows up in the response text.
     return new Response(status === 204 ? null : `${partner} ${secret}`, { status });
@@ -118,16 +118,16 @@ describe("DELETE /api/account", () => {
     expect(seen).toHaveLength(0);
   });
 
-  it("leaves the Clerk user alone when the Memory purge fails, and redacts the upstream body", async () => {
-    sparkleStatus = 500;
+  it.each([500, 307])("leaves the Clerk user alone when the Memory purge returns HTTP %i, and redacts the upstream body", async (status) => {
+    sparkleStatus = status;
     const response = await call();
     expect(response.status).toBe(502);
     expect(await response.text()).toBe('{"error":"memory_purge_failed"}');
     expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
   });
 
-  it("can be retried after a partial failure, and treats an already deleted Clerk user as done", async () => {
-    clerkStatus = 500;
+  it.each([500, 307])("can retry Clerk HTTP %i and treats an already deleted user as done", async (status) => {
+    clerkStatus = status;
     const first = await call();
     expect(first.status).toBe(502);
     expect(await first.text()).toBe('{"error":"account_deletion_failed"}');
