@@ -25,6 +25,7 @@ import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
+import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -94,7 +95,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "inbox"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -142,6 +143,7 @@ function renderWindow() {
 }
 
 function draw(top: HTMLElement[]) {
+  if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
@@ -151,6 +153,7 @@ function draw(top: HTMLElement[]) {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
+  else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
   else if (!p)
     main = h(
       "main",

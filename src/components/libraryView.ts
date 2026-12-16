@@ -2,12 +2,12 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Search, Square, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -26,7 +26,20 @@ interface Shelf {
   /** The title of the item whose reference was copied last. */
   copied?: string;
   reads: Reads;
+  /** The item being edited, with its fields, kept across redraws. */
+  editing?: Editing;
+  /** The item edited last, as it was, for Undo. */
+  edited?: { item: string; title: string; edit: UndoEdit };
 }
+
+interface Editing extends EditState {
+  before: LibraryItem;
+  title: HTMLInputElement;
+  /** A text item's words box; absent for other kinds. */
+  box?: HTMLTextAreaElement;
+}
+/** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
+let editReads = 0;
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
@@ -137,6 +150,7 @@ async function remove(p: Project, item: LibraryItem) {
     contents.delete(item.id);
     previews.delete(item.id);
     s.removed = [...undoable(s.removed, at), { item, at }];
+    s.edited = undefined;
     s.error = undefined;
     s.copied = undefined;
     next = focusAfterRemove(shown, item.id);
@@ -174,6 +188,116 @@ async function downloadItem(p: Project, item: LibraryItem) {
     s.error = `Couldn't download ${item.title}: ${(e as UiError).message}`;
   }
   render();
+}
+
+function startEdit(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  const title = h("input", { class: "lib-title", "aria-label": "Title", maxlength: "200" }) as HTMLInputElement;
+  title.value = i.title;
+  const e: Editing = { id: i.id, before: i, title, saving: false };
+  if (i.kind === "text") {
+    const read = ++editReads;
+    e.read = read;
+    e.words = "loading";
+    e.box = h("textarea", { class: "lib-paste", rows: "8", "aria-label": "Words", disabled: "" }) as HTMLTextAreaElement;
+    void call<{ mime: string; data: string }>("library_content", { id: p.id, item: i.id }).then(
+      (c) => {
+        if (!readAnswers(s.editing, i.id, read)) return;
+        const saved = new TextDecoder().decode(fromBase64(c.data));
+        e.words = { saved };
+        e.box!.value = saved;
+        e.box!.disabled = false;
+        render();
+      },
+      (err) => {
+        if (!readAnswers(s.editing, i.id, read)) return;
+        e.words = { failed: (err as UiError).message };
+        s.editing = undefined;
+        s.error = `Couldn't read ${i.title} to edit it: ${(err as UiError).message}`;
+        render();
+      },
+    );
+  }
+  s.editing = e;
+  s.error = undefined;
+  render();
+  title.focus();
+}
+
+async function saveEdit(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  const e = s.editing;
+  if (!e || e.id !== i.id || !canSaveEdit(e)) return;
+  const saved = typeof e.words === "object" && "saved" in e.words ? e.words.saved : undefined;
+  const change: { title?: string; text?: string } = {};
+  if (e.title.value.trim() !== e.before.title) change.title = e.title.value;
+  if (e.box && saved !== undefined && e.box.value !== saved) change.text = e.box.value;
+  if (!("title" in change) && !("text" in change)) {
+    s.editing = undefined;
+    render();
+    return;
+  }
+  const version = (item: LibraryItem): EditVersion => ({
+    ...("title" in change ? { title: item.title } : {}),
+    ...("text" in change ? { file: item.file } : {}),
+  });
+  const before = version(e.before);
+  e.saving = true;
+  render();
+  try {
+    const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { ...change, expected: before } });
+    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === i.id ? after : x));
+    if ("text" in change) {
+      contents.delete(i.id);
+      previews.delete(i.id);
+    }
+    s.edited = { item: i.id, title: e.before.title, edit: { before, expected: version(after) } };
+    s.editing = undefined;
+    s.error = undefined;
+  } catch (err) {
+    e.saving = false;
+    s.error = `Couldn't save ${i.title}: ${(err as UiError).message}`;
+  }
+  render();
+}
+
+async function undoEdit(p: Project) {
+  const s = shelf(p.id);
+  const was = s.edited;
+  if (!was) return;
+  s.edited = undefined;
+  render();
+  try {
+    const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
+    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === back.id ? back : x));
+    contents.delete(back.id);
+    previews.delete(back.id);
+    s.error = undefined;
+  } catch (err) {
+    s.edited ??= was;
+    s.error = `Couldn't undo the change to ${was.title}: ${(err as UiError).message}`;
+  }
+  render();
+}
+
+function editor(p: Project, i: LibraryItem, e: Editing): HTMLElement {
+  const save = button(e.saving ? "Saving…" : "Save", () => void saveEdit(p, i), "lib-btn primary");
+  save.disabled = !canSaveEdit(e);
+  const cancel = button("Cancel", () => {
+    shelf(p.id).editing = undefined;
+    render();
+  }, "lib-btn");
+  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.box ?? null, h("div", { class: "lib-panel-row" }, save, cancel));
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      cancel.click();
+    } else if (ev.key === "Enter" && (ev.target === e.title || ev.metaKey)) {
+      ev.preventDefault();
+      void saveEdit(p, i);
+    }
+  });
+  return form;
 }
 
 async function undoRemove(p: Project) {
@@ -457,8 +581,10 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
     // Open and Download act on the host's Mac (host-only commands): a guest previews instead.
-    i.file && state.role === "host" ? iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon") : null,
-    i.file && state.role === "host" ? iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon") : null,
+    // Each redraws the Library; the keys hand focus to the new buttons.
+    i.file && state.role === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
+    i.file && state.role === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
+    rights().edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
     rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
 }
@@ -507,9 +633,11 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url
     ? button(i.title, () => openLink(i.url!), "lib-name link")
     : i.file && state.role === "host"
-      ? button(i.title, () => void openItem(p, i), "lib-name link")
+      ? focusKeyed(button(i.title, () => void openItem(p, i), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
+  const e = shelf(p.id).editing;
+  if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
   // box or a memory's text, the item goes in as its reference.
@@ -560,6 +688,7 @@ export function libraryView(p: Project): HTMLElement {
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
+    s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
   if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
@@ -575,7 +704,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
-    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
+    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,
