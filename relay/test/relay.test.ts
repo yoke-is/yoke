@@ -1086,6 +1086,22 @@ describe("sockets", () => {
     expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
   });
 
+  it("a waiting guest's message that only starts like a key ask counts as a message", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const host = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    const bodies = ["keyask.junk", "keyask.k1.junk", keyAsk.body + "A", keyAsk.body.slice(0, -1)];
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: bodies[i % bodies.length] });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(bodies[i % bodies.length]);
+    for (const body of [...bodies, "hi"]) {
+      gc.send({ type: "send", body });
+      expect(await gc.next(), body).toEqual({ v: 1, type: "error", error: "held_full" });
+    }
+    gc.send({ type: "send", body: keyAsk.body });
+    expect((await host.next()).body).toBe(keyAsk.body);
+  });
+
   it("someone invited again can ask for the key again, however often they asked under the invite before", async () => {
     const r = await createRoom();
     const g = await guest(r, { admit: false });
