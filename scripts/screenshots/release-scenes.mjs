@@ -11,7 +11,8 @@ const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.
  * element, so return a stable class selector for those, after waiting for what loads.
  */
 const frame = async (locator) => {
-  await locator.evaluate((el) => el.setAttribute('data-release-frame', ''));
+  // The window remembers it marked something, so a mark a redraw drops can be told from none.
+  await locator.evaluate((el) => { el.setAttribute('data-release-frame', ''); window.__releaseFramed = true; });
   return '[data-release-frame]';
 };
 
@@ -234,12 +235,12 @@ export const SCENES = {
   'go-back': {
     alt: 'The keyboard shortcuts list, with Back on ⌘←',
     steps: [
-      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '[data-release-frame]' },
+      // The sheet is drawn again on every redraw of the app, so the row is found by its text, not a mark.
+      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '.shortcut-sheet dt:text-is("Back")' },
       { text: 'Press ⌘/ any time to see every shortcut.', at: '.shortcut-sheet h2' },
     ],
     run: async ({ page }) => {
       await page.keyboard.press('Meta+/');
-      await frame(page.locator('.shortcut-sheet').getByText('Back', { exact: true }));
       return { selector: '.shortcut-sheet' };
     },
   },
