@@ -24,7 +24,7 @@ export function joinPage(w: JoinWindow): void {
     return;
   }
   // The app reaches the room on the relay the link names, else on the one serving this page.
-  if (!/(^|&)r=[^&]+/.test(frag)) frag += "&r=" + w.location.origin;
+  if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
   d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi

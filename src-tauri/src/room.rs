@@ -1994,13 +1994,13 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
 
 /// The invite link a guest opens: the key and invite secret ride in the
 /// fragment, which never reaches a server. A room on Yoke's staging relay gets a
-/// link on yoke.is, whose join page is the same, with `&r=` naming the relay the
+/// link on yoke.is, whose join page is the same, with `&relay=` naming the relay the
 /// room is on so the guest's Yoke goes there.
 pub fn invite_link(room: &Room, secret: &str) -> String {
     let relay = room.relay.trim_end_matches('/');
     if relay.eq_ignore_ascii_case(crate::relay::STAGING_RELAY) {
         return format!(
-            "{}/join/{}#k={}&i={secret}&r={}",
+            "{}/join/{}#k={}&i={secret}&relay={}",
             crate::relay::PRODUCTION_RELAY,
             room.room,
             room.key,

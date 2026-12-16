@@ -80,7 +80,7 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
 
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`. Either form may name the
-/// room's relay in `&r=`; it counts only when it is one of Yoke's own relays or
+/// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
 /// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     let bad = || "That isn't a Yoke invite link. Paste the whole link the host sent.".to_string();
@@ -131,13 +131,13 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             .map(str::to_string)
     };
     let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
-    // The first non-empty `r=`, as the join page reads it.
+    // The first non-empty `relay=`, as the join page reads it.
     let named = frag
         .split('&')
-        .filter_map(|kv| kv.strip_prefix("r="))
+        .filter_map(|kv| kv.strip_prefix("relay="))
         .find(|v| !v.is_empty());
     let relay = match named {
-        Some(r) if crate::relay::trusted(&r, default_relay) => {
+        Some(r) if crate::relay::trusted(r, default_relay) => {
             r.trim_end_matches('/').to_ascii_lowercase()
         }
         _ => relay,
@@ -1811,7 +1811,9 @@ mod tests {
         let link = invite_link(&room, "abc");
         assert_eq!(
             link,
-            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r=https://relay-staging.yoke.is")
+            format!(
+                "https://yoke.is/join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is"
+            )
         );
         let staging = Invite {
             relay: "https://relay-staging.yoke.is".into(),
@@ -1821,11 +1823,20 @@ mod tests {
         };
         // Pasted, or opened from the join page by a Yoke whose default is production.
         assert_eq!(parse_link(&link, "https://yoke.is").unwrap(), staging);
-        let opened = format!("yoke://join/{ROOM}#k={key}&i=abc&r=https://relay-staging.yoke.is");
+        let opened =
+            format!("yoke://join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is");
         assert_eq!(parse_link(&opened, "https://yoke.is").unwrap(), staging);
-        // A link handed out before, opened from the staging join page, which adds `r=`.
+        // A link handed out before, opened from the staging join page, which adds `relay=`.
         let old = format!("https://relay-staging.yoke.is/join/{ROOM}#k={key}&i=abc");
         assert_eq!(parse_link(&old, "https://yoke.is").unwrap(), staging);
+        // A role (`r=`) in the same link is not a relay, before or after `relay=`.
+        for both in [
+            format!("{link}&r=viewer"),
+            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r=owner&relay=https://relay-staging.yoke.is"),
+            format!("yoke://join/{ROOM}#k={key}&r=viewer&i=abc&relay=https://relay-staging.yoke.is"),
+        ] {
+            assert_eq!(parse_link(&both, "https://yoke.is").unwrap(), staging, "{both}");
+        }
         // A room on any other relay keeps its link on that relay.
         room.relay = "https://yoke.is".into();
         assert_eq!(
@@ -1838,7 +1849,7 @@ mod tests {
     fn a_links_relay_names_only_yokes_own_relays_or_the_configured_one() {
         let key = RoomKey::random().encode();
         let local = "http://127.0.0.1:8787";
-        // (r=, relay with this Yoke on a local relay, relay with this Yoke on production)
+        // (relay=, relay with this Yoke on a local relay, relay with this Yoke on production)
         for (r, on_local, on_production) in [
             ("https://evil.example", "https://yoke.is", "https://yoke.is"),
             (
@@ -1862,14 +1873,14 @@ mod tests {
             // Empty, or empty before the relay the join page added: that one counts.
             ("", "https://yoke.is", "https://yoke.is"),
             (
-                "&r=https://relay-staging.yoke.is",
+                "&relay=https://relay-staging.yoke.is",
                 "https://relay-staging.yoke.is",
                 "https://relay-staging.yoke.is",
             ),
         ] {
-            let link = format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r={r}");
+            let link = format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&relay={r}");
             assert_eq!(parse_link(&link, local).unwrap().relay, on_local, "{r}");
-            let opened = format!("yoke://join/{ROOM}#k={key}&i=abc&r={r}");
+            let opened = format!("yoke://join/{ROOM}#k={key}&i=abc&relay={r}");
             assert_eq!(
                 parse_link(&opened, "https://yoke.is").unwrap().relay,
                 on_production,
