@@ -41,6 +41,16 @@ pub struct Frame {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// An outgoing Library reply's destination. The relay strips it when delivering it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// In the relay's host hello, whether it routes private Library replies.
+    #[serde(
+        default,
+        rename = "libraryUnicast",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub library_unicast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// A relay `member` frame's new member, in plain beside an empty body.
@@ -670,6 +680,8 @@ pub struct HostRoom {
     store_dir: PathBuf,
     /// Guests' Library asks, until their last part is in.
     library_in: crate::library_room::Assembler,
+    /// The connected relay advertised private delivery in its hello.
+    library_unicast: bool,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
 }
@@ -723,6 +735,7 @@ impl HostRoom {
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
+            library_unicast: false,
             library_budget: std::collections::HashMap::new(),
         })
     }
@@ -807,7 +820,11 @@ impl HostRoom {
         self.out(
             "presence",
             "host",
-            &serde_json::json!({"host": "online", "libraryRecipient": true}),
+            &serde_json::json!({
+                "host": "online",
+                "libraryRecipient": self.library_unicast,
+                "libraryUnicast": self.library_unicast,
+            }),
         )
     }
 
@@ -897,6 +914,7 @@ impl HostRoom {
         match f.kind.as_str() {
             "hello" => {
                 self.backlog_until = f.seq;
+                self.library_unicast = f.library_unicast == Some(true);
                 return Vec::new();
             }
             // Never stored, so nothing to persist; only a guest's is ours to read.
@@ -1405,6 +1423,10 @@ impl HostRoom {
     /// or Collaborator may add, confirmed with the relay as Owner asks are.
     fn on_library(&mut self, member: &str, body: &str, members: &dyn Members) -> Vec<Frame> {
         use crate::library_room::{self as lr, Reply};
+        // A relay that cannot deliver the reply must not leave an unconfirmed Library write.
+        if !self.library_unicast {
+            return Vec::new();
+        }
         let let_in = self
             .member(member)
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
@@ -1421,10 +1443,10 @@ impl HostRoom {
             }
         };
         let req = p.req.clone();
-        let recipient = match p.recipient.as_deref() {
-            Some(id) if id == member => Some(member),
+        let addressed = match p.recipient.as_deref() {
+            Some(id) if id == member => true,
             Some(_) => return Vec::new(),
-            None => None,
+            None => false,
         };
         let Some(message) = self.library_in.take(member, p, std::time::Instant::now()) else {
             return Vec::new();
@@ -1437,17 +1459,20 @@ impl HostRoom {
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
         let room = &self.room.room;
-        lr::seal_reply(&self.key, room, &req, recipient, &reply, &payload).unwrap_or_else(|error| {
-            lr::seal_reply(
-                &self.key,
-                room,
-                &req,
-                recipient,
-                &Reply::Refused { error },
-                &[],
-            )
-            .unwrap_or_default()
-        })
+        lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
+            |error| {
+                lr::seal_reply(
+                    &self.key,
+                    room,
+                    &req,
+                    member,
+                    addressed,
+                    &Reply::Refused { error },
+                    &[],
+                )
+                .unwrap_or_default()
+            },
+        )
     }
 
     fn library_answer(
@@ -3820,7 +3845,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn host_room(dir: &Path) -> HostRoom {
-        HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap()
+        let mut h =
+            HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap();
+        h.library_unicast = true;
+        h
     }
 
     /// A guest's Library ask as the relay passes it to the host.

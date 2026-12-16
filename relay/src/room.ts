@@ -18,7 +18,10 @@ import {
   type InviteEmailEnv,
 } from "./inviteEmail";
 
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
+const LIBRARY_REPLY = "library-reply";
+// The Library part ID prefix in src-tauri/src/library_room.rs.
+const LIBRARY_PREFIX = "lib-";
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
@@ -78,6 +81,8 @@ export interface Frame {
   from: string;
   type: FrameType | "member";
   body: string;
+  /** Relay-only destination of the host's ephemeral Library reply. */
+  to?: string;
   /** Which of the owner's devices sent it; stamped by the relay, absent on a guest's frame. */
   device?: "host" | "remote";
   // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
@@ -840,7 +845,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), host: this.meta("owner"), seq: this.seq }));
   }
 
   private replay(ws: WebSocket, att: Attachment) {
@@ -914,6 +919,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
+    const to = type === LIBRARY_REPLY ? msg.to : undefined;
+    if (type === LIBRARY_REPLY) {
+      if (att.role !== "host") return this.reject(ws, "host_only");
+      if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
+        return this.reject(ws, "bad_library_reply");
+      }
+    }
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
       // Key asks and messages each have their own count: someone who wrote a lot today can still join
@@ -933,7 +945,8 @@ export class Room extends DurableObject<RoomEnv> {
 
     // `from` comes from the authenticated socket, never from the frame (D14).
     const device = att.role === "guest" ? undefined : att.role;
-    const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type, body: msg.body };
+    // Forward as ordinary, unstored presence so older guests can still read their own replies.
+    const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type: type === LIBRARY_REPLY ? "presence" : type, body: msg.body, ...(typeof to === "string" && { to }) };
     this.forward(frame, ws);
     // A host's `notify` is the one thing that wakes the owner's phone (the relay only lets the host send
     // it); only a control room can hold devices.
@@ -956,7 +969,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
     if (frame.type !== "presence") frame.seq = this.store(frame);
-    const text = JSON.stringify(frame);
+    const { to: _to, ...wire } = frame;
+    const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {
       if (other !== sender && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
     }
@@ -1023,9 +1037,9 @@ function post(ws: WebSocket, text: string) {
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
-  // Only the host handles guest Library requests. lib- is the ID prefix in src-tauri/src/library_room.rs.
-  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith("lib-")) return false;
+  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }
