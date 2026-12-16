@@ -159,7 +159,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   // Once asked, the request lives in Chat: a small link there instead of the button.
   const asking = undocumented
     ? h("div", { class: "deploy-ask" },
-      state.sent ? h("span", { class: "deploy-asked" }, "Asked the Concierge. ", button("View request in Chat", () => setView("chat"), "link deploy-view-request")) : ask,
+      state.sent ? h("span", { class: "deploy-asked" }, "Asked the Concierge. ", button("View request in Chat", () => setView("chat"), "link deploy-view-request"), ". Press Refresh once it has written the file.") : ask,
       state.sendError ? h("p", { role: "alert" }, state.sendError) : null)
     : null;
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
@@ -175,6 +175,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
+      value.methods.some(m => m.candidate) ? h("p", { class: "deploy-none" }, "Candidates come from recent GitHub activity and aren't proven to be live.") : null,
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate", title: CANDIDATE }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", { class: "deploy-none" }, "No shipping method was identified in the recent GitHub sample."),
       knightwatchSection(value.knightwatch ?? [], reviews),
       value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,

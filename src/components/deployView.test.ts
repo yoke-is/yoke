@@ -19,6 +19,7 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("Checks unavailable");
  expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
  expect(view.querySelector(".deploy-candidate")?.getAttribute("title")).toContain("does not prove");
+ expect(view.textContent).toContain("aren't proven to be live");
  expect(view.querySelector("h2")?.textContent).toBe("How the Search project ships");
  expect(view.querySelector(".deploy-document")).toBeNull();
 });
@@ -36,8 +37,21 @@ it("puts the request to document deployment at the top, under a breadcrumb and a
 it("once asked, offers a small link to the request in Chat instead of the button", () => {
  const view = discoveryView(project, { loading: false, sending: false, sent: true, value: { repository: null, methods: [], instructions: null, warnings: [], needs_instructions: true } }, vi.fn());
  expect(view.querySelector(".deploy-document")).toBeNull();
+ expect(view.textContent).toContain("Press Refresh once it has written the file.");
  view.querySelector<HTMLButtonElement>(".deploy-view-request")!.click();
  expect(setView).toHaveBeenCalledWith("chat");
+});
+it("asks nothing while loading or once the project's shipping is documented", () => {
+ const loading = discoveryView(project, { loading: true, sending: false, sent: false }, vi.fn());
+ expect(loading.querySelector("h2")?.textContent).toBe("How the Search project ships");
+ expect(loading.querySelector(".deploy-ask")).toBeNull();
+ const documented = discoveryView(project, { loading: false, sending: false, sent: true, value: { repository: null, methods: [], instructions: "Ship with make release.", warnings: [], needs_instructions: false } }, vi.fn());
+ expect(documented.querySelector(".deploy-ask")).toBeNull();
+ expect(documented.textContent).not.toContain("aren't proven");
+});
+it("says a failed request in place of the link", () => {
+ const view = discoveryView(project, { loading: false, sending: false, sent: false, sendError: "The request was not sent. Try again from Chat.", value: { repository: null, methods: [], instructions: null, warnings: [], needs_instructions: true } }, vi.fn());
+ expect(view.querySelector('.deploy-ask [role="alert"]')?.textContent).toBe("The request was not sent. Try again from Chat.");
 });
 it("hands the head's checks to the preview, and none while nothing is loaded", () => {
  const head_checks = { sha: "a".repeat(40), state: "failing" as const, failing: ["test"], pending: [] };
