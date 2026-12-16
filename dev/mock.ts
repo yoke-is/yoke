@@ -16,8 +16,9 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
-import type { SavedMemory } from "../src/memoryLogic";
+import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 import type { AgentRequestState } from "../src/agentRequestLogic";
@@ -199,6 +200,8 @@ const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.strin
 type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
 const feedbackLog = (project: string): MockFeedback[] => JSON.parse(localStorage.getItem(`yoke-mock-feedback-${project}`) ?? "[]");
 const dismissedFinds = (project: string) => [...new Map(feedbackLog(project).map((action) => [action.moment, action])).values()].filter((action) => action.dismissed);
+const libraryFinds = new Map<string, Moment[]>();
+const foundMoments = (project: string) => [...hooliMoments(), ...(libraryFinds.get(project) ?? [])];
 
 const hooli = params.has("hooli");
 let attachFailed = false;
@@ -936,7 +939,30 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
-    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest };
+    const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
+    if (cmd === "library_memory_available") return available();
+    if (cmd === "library_make_memories") {
+      if (!available()) throw { kind: "invalid", message: "Turn on AI and Memory for this project." };
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to find memories." };
+      const items = libraryMock("library_list", a, opts) as LibraryItem[];
+      const item = items.find((i) => i.id === a.item);
+      if (!item || !isMemorySource(item)) {
+        throw { kind: "invalid", message: "Choose a pasted note or a .txt or .md file." };
+      }
+      if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
+      const { data } = libraryMock("library_content", a, opts) as { data: string };
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
+      const id = `library-moment-${item.id}-${item.file}`;
+      const found = libraryFinds.get(a.id) ?? [];
+      if (!found.some((moment) => moment.id === id)) {
+        found.push({ id, kind: "memory", title: null, text: text.trim().split("\n")[0], speaker: { key: "person:AD", name: "AD" }, at: Date.now(), turn_ids: [], library_item: item.id });
+        libraryFinds.set(a.id, found);
+      }
+      return 1;
+    }
+    return libraryMock(cmd, a, opts);
   }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
@@ -1695,7 +1721,10 @@ mockIPC(async (cmd, args) => {
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       v.agent_projects = v.agent_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
-      if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+      if (!a.on) {
+        localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+        libraryFinds.delete(a.id);
+      }
       return v.projects;
     }
     case "allow_memory_agents": {
@@ -1737,7 +1766,7 @@ mockIPC(async (cmd, args) => {
     }
     case "memory_noise": {
       const rows = new Map<string, { kind: string; fires: number; dismissed: number }>();
-      for (const project of sparkle().projects) for (const moment of hooliMoments()) {
+      for (const project of sparkle().projects) for (const moment of foundMoments(project)) {
         const row = rows.get(moment.kind) ?? { kind: moment.kind, fires: 0, dismissed: 0 };
         row.fires += 1;
         row.dismissed += Number(dismissedFinds(project).some((action) => action.moment === moment.id));
@@ -1754,7 +1783,7 @@ mockIPC(async (cmd, args) => {
     case "memory_feedback": {
       const project = String(a.id);
       if (!sparkle().projects.includes(project)) throw { kind: "invalid", message: "Memory is off for this project." };
-      if (!hooliMoments().some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
+      if (!foundMoments(project).some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
       const actions = feedbackLog(project);
       const latest = [...actions].reverse().find((action) => action.moment === a.moment);
       if (!a.dismissed && latest?.action !== Number(a.expected)) throw { kind: "invalid", message: "This dismissal changed. Reload Memory before undoing it." };
@@ -1769,19 +1798,20 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
       const askAgents = !v.agent_projects.includes(a.id);
+      const moments = foundMoments(a.id);
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, notice };
+      if (notice) return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, notice };
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, key: "own" };
+      if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, reading: true };
-      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents };
+      if (params.get("memory") === "reading") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, reading: true };
+      return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
