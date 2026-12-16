@@ -45,6 +45,15 @@ export function fileName(path: string): string {
   return (path.split("/").pop() ?? path).replace(REMOTE_COPY, "");
 }
 
+/** The paths kept by the Screenshot button and by capture.rs when it copies one to another Mac. */
+export function isCapturedScreenshot(file: SentFile): boolean {
+  const path = file.path;
+  if (!path || !file.picture || file.pdf) return false;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (/\/yoke-shots\/Screenshot-[0-9A-HJKMNP-TV-Z]+\.png$/.test(path)) return true;
+  return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
+}
+
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac
  *  has a name with only letters, digits, `.`, `-` and `_`). */
 function names(alt: string, path: string): boolean {

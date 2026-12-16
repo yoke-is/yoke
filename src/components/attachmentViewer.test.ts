@@ -180,6 +180,22 @@ describe("attachment thumbnails", () => {
     expect(strip.querySelector(".attach-kind")).toBeNull();
   });
 
+  it("opens a sent screenshot from its kept image and keeps other attachments on the regular viewer", () => {
+    const viewScreenshot = vi.fn();
+    const strip = document.body.appendChild(sentAttachmentStrip([
+      { path: "/tmp/yoke-shots/Screenshot-1.png", name: "Screenshot-1.png", picture: page(1), pdf: false },
+      { path: "/Users/me/photo.png", name: "photo.png", picture: page(2), pdf: false },
+    ], false, "msg", undefined, viewScreenshot));
+    const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
+    shot.click();
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
+    expect(opener()).toBe(shot);
+    photo.click();
+    expect(viewScreenshot).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(page(2));
+  });
+
   /** Every path-like string a person could see or hear: text, tooltips and labels. */
   const seen = (el: HTMLElement) => [el.textContent ?? "", ...[...el.querySelectorAll("*")].flatMap((e) => ["title", "aria-label", "alt"].map((a) => e.getAttribute(a) ?? ""))].join("\n");
   const files = () => [
