@@ -127,8 +127,12 @@
   .board-view .drawer-actions { gap: 4px; }
 }
 @container task-drawer (max-width: 320px) {
-  .board-view .drawer-head { margin-inline: -10px; gap: 4px; }
+  .board-view .drawer-head { margin-inline: -12px; gap: 4px; }
   .board-view .drawer-head > .chip.task-id-pill { max-width: min(40%, 76px); }
+  .board-view .drawer-head .drawer-actions { gap: 2px; }
+  .board-view .drawer-head .drawer-actions button:is(.close, .refer, .secret-link-button, .task-canvas-toggle) {
+    width: 24px; height: 26px; padding: 0;
+  }
 }
 .board-view .drawer h2 { font-size: 17px; margin: 14px 0 10px; }
 .board-view .drawer-head .task-title {
