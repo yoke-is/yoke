@@ -261,6 +261,33 @@ describe("@ a cook", () => {
     expect(el.querySelectorAll(".working button").length).toBe(0);
   });
 
+  // "Go on" is a steer: it shows to whoever the host lets steer, and to no one else.
+  it.each([
+    ["the host", null, true],
+    ["an Owner", "owner", true],
+    ["a Collaborator", "collaborator", null],
+    ["a Viewer", "viewer", false],
+  ] as const)("offers the way back after an interrupt to %s only if they may steer", async (_, access, offered) => {
+    const { steerRefusal } = await import("../steerLogic");
+    const steers = offered ?? typeof steerRefusal("guest", { kind: "cook", project: "p", cook: "codex-1", label: "Builder", body: "go on" }, undefined, access!) !== "string";
+    app.state.status = new Map([["p", idle("codex-1")]]);
+    if (access) {
+      app.state.role = "guest";
+      Object.assign(app.state, { joined: { member: "g", room: "p", name: "Sam", outbox: [], admitted: true, access } });
+    }
+    const m = await load();
+    if (access) m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1", ...(access ? { author: { id: "g", name: "Sam", role: "guest" } } : {}) },
+      { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1", author: { id: "h", name: "Dana", role: "host" } },
+    ] as never);
+    const waiting = m.draw().querySelector(".interrupted-wait")!;
+    expect(waiting.textContent).toBe(`Builder was interrupted, so no answer will come until it's told to go on. ${steers ? "Tell it to go on" : ""}`);
+    if (!steers) return;
+    waiting.querySelector("button")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
+  });
+
   it("offers one way back after an interrupt, on the latest message, even past 10 minutes, and sends it once", async () => {
     app.state.status = new Map([["p", idle("codex-1")]]);
     const m = await load();

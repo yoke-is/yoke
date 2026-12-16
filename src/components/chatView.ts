@@ -12,7 +12,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { askAgain, askInterrupt, cancelMessage, chat, GO_ON, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -36,6 +36,7 @@ import { reviewBadge } from "./reviewBadge";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
+import { steerRefusal } from "../steerLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
@@ -818,7 +819,9 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
  *  work, which a "go on" would be typed into. */
 function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, grouped: boolean): HTMLElement {
   const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
-  const back = roleIn(p.id) === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // "Go on" is a steer, so it's offered to whoever may steer this agent.
+  const steers = typeof steerRefusal(roleIn(p.id), { kind: "cook", project: t.to, cook: t.cook!, label: name, body: GO_ON }, undefined, state.joined?.access) !== "string";
+  const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
   const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
