@@ -7,7 +7,7 @@ import { scriptName } from "../src/deploy";
 
 const RELAY = "https://relay-staging.yoke.is";
 const CHECK_KEY = "local-only-test-key-not-a-real-secret";
-type Row = { id: string; made: number; expires: number; used: number | null };
+type Row = { id: string; made: number; expires: number | null; used: number | null };
 type Stored = { id: string; expires: number; used?: unknown };
 
 let sequence = 0;
@@ -124,12 +124,14 @@ describe("a link for one person", () => {
     const ada = browser("user_ada");
     expect(await ada.file()).toBe(403);
     expect(await ada.open()).toBe(403);
-    expect((await list())[0]).toMatchObject({ id, used: null });
+    const [unused] = await list();
+    expect(unused).toMatchObject({ id, used: null });
+    expect(unused!.expires! - unused!.made).toBe(7 * 24 * 60 * 60 * 1000);
     expect(await ada.open(secret)).toBe(200);
     // Without the link, and with it again, as when the first answer was lost on the way.
     for (const link of [undefined, secret]) expect(await browser("user_ada").open(link)).toBe(200);
     const [link] = await list();
-    expect(link!.expires - link!.made).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(link).toMatchObject({ id, expires: null });
     expect(Math.abs(Date.now() - link!.used!)).toBeLessThan(60_000);
   });
 
@@ -289,7 +291,7 @@ describe("a link for one person", () => {
     expect((await ask(new Request(`${RELAY}/api/deploys/site/links/${id}`, { method: "DELETE" }))).status).toBe(401);
     expect((await mac("PUT", "/links")).status).toBe(405);
     expect((await mac("GET", `/links/${id}`)).status).toBe(405);
-    expect(await list()).toEqual([{ id, made: expect.any(Number), expires: expect.any(Number), used: expect.any(Number) }]);
+    expect(await list()).toEqual([{ id, made: expect.any(Number), expires: null, used: expect.any(Number) }]);
     expect(answers.filter((body) => body.includes(secret))).toHaveLength(1);
     expect(answers.filter((body) => body.includes("user_ada"))).toEqual([]);
     expect(JSON.stringify(await stored("access_links"))).not.toContain(secret);
@@ -303,13 +305,16 @@ describe("a link for one person", () => {
     const account = env.CREDITS.get(env.CREDITS.idFromName(owner));
     await account.setDeployBlocked(true);
     expect(await make()).toEqual([403, '{"error":"blocked"}']);
-    expect(await ada.file()).toBe(403);
-    for (const link of [undefined, unused.secret]) expect((await browser("user_sam").grant(link)).status).toBe(403);
+    // Nobody can open it, which isn't the link's doing, and the answer doesn't say it is.
+    expect(await ada.file()).toBe(404);
+    for (const link of [undefined, unused.secret]) expect((await browser("user_sam").grant(link)).status).toBe(404);
     await account.setDeployBlocked(false);
     expect(await ada.file()).toBe(200);
-    expect(await browser("user_sam").open(unused.secret)).toBe(200);
     await runInDurableObject(meter(), async (_, state) => { await state.storage.delete("guarded"); });
     expect(await make()).toEqual([409, '{"error":"redeploy_required"}']);
+    for (const link of [undefined, unused.secret]) expect((await browser("user_sam").grant(link)).status).toBe(404);
+    await runInDurableObject(meter(), async (_, state) => { await state.storage.put("guarded", true); });
+    expect(await browser("user_sam").open(unused.secret)).toBe(200);
     expect((await mac("DELETE")).status).toBe(200);
     expect(await make()).toEqual([404, '{"error":"nothing_live"}']);
   });

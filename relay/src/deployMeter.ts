@@ -103,10 +103,10 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       return { status: await this.refusal() };
     });
   }
-  /** Why someone was refused: the preview is paused (402) or not up (404), else it isn't open to them (403). */
+  /** Why someone was refused: the preview is paused (402) or nobody can open it (404), else it isn't open to them (403). */
   async refusal(): Promise<402 | 403 | 404> {
-    const { state } = await this.status();
-    return state === "paused" ? 402 : state === "live" ? 403 : 404;
+    if ((await this.status()).state === "paused") return 402;
+    return await this.open() && await this.guarded() ? 403 : 404;
   }
   private async signingKey(): Promise<CryptoKey> {
     let bytes = await this.ctx.storage.get<Uint8Array>("access_key");
@@ -139,9 +139,9 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return (await this.ctx.storage.get<AccessLink[]>("access_links") ?? []).filter(l => l.used || l.expires > now);
   }
 
-  /** For the owner, who sees that a link was used and when, never by whom. */
-  async listLinks(): Promise<{ id: string; made: number; expires: number; used: number | null }[]> {
-    return (await this.links()).map(({ id, made, expires, used }) => ({ id, made, expires, used: used?.at ?? null }));
+  /** For the owner, who sees that a link was used and when, never by whom. A used one no longer expires. */
+  async listLinks(): Promise<{ id: string; made: number; expires: number | null; used: number | null }[]> {
+    return (await this.links()).map(({ id, made, expires, used }) => ({ id, made, expires: used ? null : expires, used: used?.at ?? null }));
   }
 
   async makeLink(owner: string): Promise<{ ok: true; id: string; secret: string; expires: number } | { ok: false; error: "nothing_live" | "redeploy_required" | "too_many_links" }> {
