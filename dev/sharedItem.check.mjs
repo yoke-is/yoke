@@ -145,7 +145,7 @@ try {
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);
   await outsider.getByText(
-    "Switch accounts or ask the person who sent the link to admit you to the project.", { exact: true },
+    "Ask the person who sent the link to admit you to the project.", { exact: true },
   ).waitFor({ timeout: 5000 });
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
   await outsider.screenshot({ path: join(directory, "not-member.png") });
