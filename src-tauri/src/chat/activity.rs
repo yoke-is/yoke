@@ -7,6 +7,7 @@ use crate::store::{read_json, write_json, LOCAL};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::TryLockError;
+use std::time::{Duration, Instant};
 
 /// Appended to a ticket or report whose source time is unknown; Yoke's words, not the agent's.
 pub(crate) const OBSERVED_NOTE: &str =
@@ -106,41 +107,117 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
     ulid::Ulid::from_bytes(digest[..16].try_into().unwrap()).to_string()
 }
 
+/// How often a project on another Mac has its agent activity read: each read is an SSH call,
+/// and the chat poll that triggers it runs every few seconds.
+const REMOTE_EVERY: Duration = Duration::from_secs(30);
+/// How long to leave a Mac alone after reading its activity failed: it is asleep, out of
+/// reach, or runs a kitchen too old for full status.
+const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
+
 impl Threads {
-    /// Host-only local observation. A capture failure is visible and does not
-    /// discard replies arriving through their normal channel.
+    /// Host-only observation of the project's swarm, on this Mac or over SSH on another; a
+    /// project on another Mac is left alone while everything is stopped. A capture failure is
+    /// visible and does not discard replies arriving through their normal channel.
     pub fn poll_with_activity(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         since: Option<u64>,
+        stopped: bool,
     ) -> Result<Polled> {
-        let capture = self.capture_activity(bridge, thread);
+        let capture = self.capture_activity(bridge, thread, stopped);
         let mut result = self.poll_since(bridge, thread, since)?;
-        if let Err(error) = capture {
-            result.errors.push((
-                thread.into(),
-                format!("Reading local agent activity: {error}"),
-            ));
+        if let Err((host, error)) = capture {
+            let what = if host == LOCAL {
+                "Reading local agent activity".to_string()
+            } else {
+                format!("Reading agent activity on {host}")
+            };
+            result
+                .errors
+                .push((thread.into(), format!("{what}: {error}")));
         }
         Ok(result)
     }
 
-    fn capture_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<()> {
+    /// Reads the activity of a project on another Mac when it is due, for the poll that runs
+    /// for every project whether or not a message waits for an answer, so agents talking
+    /// among themselves still reach the log. A failure waits for the next chat poll to show.
+    pub fn poll_remote_activity(&self, bridge: &KitchenBridge, thread: &str, stopped: bool) {
+        let remote = bridge
+            .store()
+            .load_projects()
+            .ok()
+            .flatten()
+            .is_some_and(|ps| ps.iter().any(|p| p.id == thread && p.kitchen.host != LOCAL));
+        if remote {
+            let _ = self.capture_activity(bridge, thread, stopped);
+        }
+    }
+
+    fn capture_activity(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        stopped: bool,
+    ) -> std::result::Result<(), (String, BridgeError)> {
         let _capture = match self.audit.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(()),
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
         };
+        let local = |e: BridgeError| (LOCAL.to_string(), e);
         let Some(project) = bridge
             .store()
-            .load_projects()?
+            .load_projects()
+            .map_err(|e| local(e.into()))?
             .unwrap_or_default()
             .into_iter()
-            .find(|p| p.id == thread && p.kitchen.host == LOCAL && !p.kitchen.name.is_empty())
+            .find(|p| p.id == thread && !p.kitchen.name.is_empty())
         else {
             return Ok(());
         };
+        let host = project.kitchen.host.clone();
+        if host != LOCAL && !self.remote_due(thread, stopped) {
+            return Ok(());
+        }
+        let captured = self.capture_from(bridge, &project, thread);
+        match captured {
+            Err(error) if host != LOCAL => {
+                self.remote_activity
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(thread.into(), Instant::now() + REMOTE_BACKOFF);
+                // An unreachable Mac already shows in the project's own state; saying so on
+                // every poll would only repeat it.
+                if matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
+                    Ok(())
+                } else {
+                    Err((host, error))
+                }
+            }
+            other => other.map_err(|e| (host, e)),
+        }
+    }
+
+    /// Whether a project on another Mac may have its activity read now, and if so, when next.
+    fn remote_due(&self, thread: &str, stopped: bool) -> bool {
+        if stopped {
+            return false;
+        }
+        let now = Instant::now();
+        let mut next = self
+            .remote_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if next.get(thread).is_some_and(|at| now < *at) {
+            return false;
+        }
+        next.insert(thread.into(), now + REMOTE_EVERY);
+        true
+    }
+
+    fn capture_from(&self, bridge: &KitchenBridge, project: &Project, thread: &str) -> Result<()> {
         check_name(thread)?;
         let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
         let previous: Option<Checkpoint> = read_json(&path)?;
@@ -149,7 +226,7 @@ impl Threads {
             if let Some(cursor) = cursor {
                 args.extend(["--since", cursor]);
             }
-            let text = bridge.kitchen_call(LOCAL, &project.kitchen.name, &args)?;
+            let text = bridge.kitchen_call(&project.kitchen.host, &project.kitchen.name, &args)?;
             serde_json::from_str(&text)
                 .map_err(|e| BridgeError::Parse(format!("agent activity status --full: {e}")))
         };
@@ -166,7 +243,7 @@ impl Threads {
         {
             snapshot = fetch(None)?;
         }
-        self.ingest_activity(&project, snapshot, previous, &path)
+        self.ingest_activity(project, snapshot, previous, &path)
     }
 
     fn ingest_activity(
@@ -621,26 +698,21 @@ mod tests {
     }
 
     #[test]
-    fn source_errors_are_visible_and_remote_projects_are_not_probed() {
+    fn source_errors_are_visible_and_unattached_projects_are_not_probed() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "local", "/");
         let t = Threads::new(rig.bridge.store().dir());
         // The default rig returns compact status, not full history: reject it
         // rather than treating missing arrays as an empty roster.
-        let polled = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
         assert_eq!(polled.errors.len(), 1);
         assert!(polled.events.is_empty());
-        let remote = rig.project("box", "remote", "/");
         let calls = rig.calls().len();
-        assert!(t
-            .poll_with_activity(&rig.bridge, &remote.id, None)
-            .unwrap()
-            .errors
-            .is_empty());
-        assert_eq!(rig.calls().len(), calls);
         let unattached = rig.project(LOCAL, "", "/");
         assert!(t
-            .poll_with_activity(&rig.bridge, &unattached.id, None)
+            .poll_with_activity(&rig.bridge, &unattached.id, None, false)
             .unwrap()
             .errors
             .is_empty());
@@ -666,7 +738,9 @@ mod polling_tests {
         let rig = Rig::with_status(&value.to_string());
         let p = rig.project(LOCAL, "local", "/");
         let t = Threads::new(rig.bridge.store().dir());
-        let first = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
+        let first = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
         assert!(first.errors.is_empty());
         assert_eq!(first.events.len(), 1);
         let script = rig.dir.path().join("kitchen");
@@ -677,7 +751,7 @@ mod polling_tests {
         fs::write(&script, expired).unwrap();
         let reopened = Threads::new(rig.bridge.store().dir());
         let again = reopened
-            .poll_with_activity(&rig.bridge, &p.id, None)
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
             .unwrap();
         assert!(again.errors.is_empty());
         assert_eq!(again.events, first.events);
@@ -686,6 +760,115 @@ mod polling_tests {
         assert!(calls.iter().all(|args| args[0] == "status"));
         assert!(calls[1].windows(2).any(|args| args == ["--since", "old.1"]));
         assert!(!calls[2].contains(&"--since".into()));
+    }
+
+    #[test]
+    fn a_remote_swarms_tickets_reach_its_log_at_a_measured_pace() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","from":"lead","text":"Remote ticket", "queued_at":100}
+        ], "reports":[
+            {"id":"r1","ticket":"t1","cook":"eng","text":"Remote report", "received_at":101}
+        ]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        let kinds: Vec<_> = polled
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::AgentChat { activity, .. } => *activity,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, [AgentActivity::Ticket, AgentActivity::Report]);
+        let calls = rig.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0][..2], ["status".to_string(), "--kitchen".into()]);
+        assert!(calls[0].contains(&"--full".into()));
+        t.poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
+        assert_eq!(
+            rig.calls().len(),
+            1,
+            "another Mac is read at most every 30 seconds"
+        );
+    }
+
+    #[test]
+    fn the_every_project_poll_reads_a_remote_swarm_but_never_a_local_one() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","from":"lead","text":"Remote ticket", "queued_at":100}
+        ], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let local = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_remote_activity(&rig.bridge, &local.id, false);
+        assert!(rig.calls().is_empty());
+        let remote = rig.project("box", "remote", "/");
+        t.poll_remote_activity(&rig.bridge, &remote.id, true);
+        assert!(
+            rig.calls().is_empty(),
+            "nothing is read while everything is stopped"
+        );
+        t.poll_remote_activity(&rig.bridge, &remote.id, false);
+        assert_eq!(t.load(&remote.id).unwrap().len(), 1);
+        t.poll_remote_activity(&rig.bridge, &remote.id, false);
+        assert_eq!(rig.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_remote_swarm_is_not_read_while_everything_is_stopped() {
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, true)
+            .unwrap();
+        assert!(polled.errors.is_empty());
+        assert!(rig.calls().iter().all(|c| c[0] != "status"));
+        assert!(t.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_or_older_remote_swarm_is_left_alone_for_a_while() {
+        let rig = Rig::new();
+        let down = rig.project("down", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let polled = t.poll_with_activity(&rig.bridge, &down.id, None, false);
+        assert!(
+            polled.as_ref().map_or(true, |p| !p
+                .errors
+                .iter()
+                .any(|(_, e)| e.contains("agent activity"))),
+            "an unreachable Mac shows once, as the project's own state"
+        );
+        assert!(t.remote_activity.lock().unwrap()[&down.id] > Instant::now() + REMOTE_EVERY);
+        // The default rig's status is compact, as a kitchen without full status answers.
+        let old = rig.project("box", "remote", "/");
+        let polled = t
+            .poll_with_activity(&rig.bridge, &old.id, None, false)
+            .unwrap();
+        assert!(
+            polled
+                .errors
+                .iter()
+                .any(|(_, e)| e.starts_with("Reading agent activity on box")),
+            "{:?}",
+            polled.errors
+        );
+        let calls = rig.calls().len();
+        let again = t
+            .poll_with_activity(&rig.bridge, &old.id, None, false)
+            .unwrap();
+        assert_eq!(rig.calls().len(), calls, "a failed read waits five minutes");
+        assert!(again
+            .errors
+            .iter()
+            .all(|(_, e)| !e.contains("agent activity")));
     }
 
     /// Supply a real, read-only Kitchen full-status snapshot outside the repo.
@@ -698,7 +881,9 @@ mod polling_tests {
         let p = rig.project(LOCAL, "local", "/");
         let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        let captured = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
+        let captured = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
         assert!(captured.errors.is_empty(), "{:?}", captured.errors);
         assert!(captured.events.iter().any(|event| matches!(
             event,
@@ -720,7 +905,7 @@ mod polling_tests {
         let reopened = Threads::new(rig.bridge.store().dir());
         assert_eq!(
             reopened
-                .poll_with_activity(&rig.bridge, &p.id, None)
+                .poll_with_activity(&rig.bridge, &p.id, None, false)
                 .unwrap()
                 .events,
             captured.events
