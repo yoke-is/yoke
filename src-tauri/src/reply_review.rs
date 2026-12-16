@@ -1053,7 +1053,7 @@ mod failure_tests {
         };
         let sent = tickets();
 
-        let first = sweep(&rig.bridge, std::time::SystemTime::now()).unwrap();
+        let first = sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
         assert_eq!(
             first,
             Swept {
@@ -1076,7 +1076,7 @@ mod failure_tests {
 
         // A restart, or the next hour's sweep, finds nothing more to do.
         assert_eq!(
-            sweep(&rig.bridge, std::time::SystemTime::now()).unwrap(),
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
             Swept::default()
         );
         assert_eq!(snapshot(&threads_dir), before);
@@ -1098,7 +1098,7 @@ mod failure_tests {
         aged(&old, 20);
         assert!(settled(&rig.bridge, &hash).unwrap());
         assert_eq!(
-            sweep(&rig.bridge, std::time::SystemTime::now())
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
                 .unwrap()
                 .removed,
             0
@@ -1142,7 +1142,7 @@ mod failure_tests {
         // Unread for 15 days, it goes; asking again starts a fresh review rather than reusing it.
         aged(&old, 15);
         assert_eq!(
-            sweep(&rig.bridge, std::time::SystemTime::now())
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
                 .unwrap()
                 .removed,
             1
@@ -1151,40 +1151,40 @@ mod failure_tests {
         assert!(pending.exists() && queued.exists());
         assert!(!settled(&rig.bridge, &hash).unwrap());
         assert_eq!(
-            sweep(&rig.bridge, std::time::SystemTime::now()).unwrap(),
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
             Swept::default()
         );
     }
 
     #[test]
-    fn a_review_whose_late_answer_couldnt_be_read_is_kept_for_a_later_sweep() {
+    fn a_removed_projects_record_ages_out_and_nothing_is_swept_while_stopped() {
         let rig = reviewer_rig();
-        let path = rig
-            .bridge
-            .store()
-            .dir()
-            .join("reply-reviews/unreachable.json");
+        let path = rig.bridge.store().dir().join("reply-reviews/gone.json");
         let review = Review {
-            id: "unreachable".into(),
+            id: "gone".into(),
             at: 1,
             verdict: None,
             sent: true,
             retried: true,
-            project: "gone".into(),
+            project: "removed-project".into(),
             swept: false,
         };
         store::write_json(&path, &review).unwrap();
         aged(&path, 30);
-        let swept = sweep(&rig.bridge, std::time::SystemTime::now()).unwrap();
         assert_eq!(
-            swept,
-            Swept {
-                removed: 0,
-                polled: 2
-            }
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| true).unwrap(),
+            Swept::default()
         );
-        let kept: Review = store::read_json(&path).unwrap().unwrap();
-        assert!(!kept.swept, "a failed read isn't counted as a look");
+        assert!(
+            path.exists(),
+            "nothing is read or removed while everything is stopped"
+        );
+        let swept = sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap();
+        assert_eq!(swept.removed, 1);
+        assert!(
+            !path.exists(),
+            "a project removed from Yoke has no reviewer left to ask"
+        );
     }
 
     #[test]
@@ -1213,7 +1213,7 @@ mod failure_tests {
                 .unwrap();
         }
         assert_eq!(
-            sweep(&rig.bridge, std::time::SystemTime::now())
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false)
                 .unwrap()
                 .removed,
             2
@@ -1261,8 +1261,12 @@ pub(crate) struct Swept {
 
 static LAST_SWEEP: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
-/// `sweep`, at most once an hour (once more after each launch).
-pub(crate) fn sweep_if_due(bridge: &KitchenBridge) -> Result<()> {
+/// `sweep`, at most once an hour (once more after each launch), and never while everything is
+/// stopped.
+pub(crate) fn sweep_if_due(bridge: &KitchenBridge, stopped: &dyn Fn() -> bool) -> Result<()> {
+    if stopped() {
+        return Ok(());
+    }
     let now = crate::chat::now_ms();
     {
         let mut last = LAST_SWEEP.lock().unwrap_or_else(|e| e.into_inner());
@@ -1271,7 +1275,7 @@ pub(crate) fn sweep_if_due(bridge: &KitchenBridge) -> Result<()> {
         }
         *last = now;
     }
-    sweep(bridge, std::time::SystemTime::now()).map(|_| ())
+    sweep(bridge, std::time::SystemTime::now(), stopped).map(|_| ())
 }
 
 /// Keeps `reply-reviews/` bounded. A review whose reviewer answered after its reply was already
@@ -1280,7 +1284,12 @@ pub(crate) fn sweep_if_due(bridge: &KitchenBridge) -> Result<()> {
 /// Settled records nobody has read for `RETAIN_MS` go, then the least recently read beyond
 /// `KEEP`; a record still pending, or with a reply waiting in the review queue, always stays, so
 /// a retry keeps its identity. Running it again changes nothing more.
-pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Result<Swept> {
+/// `stopped` is asked before each remote read; once it says so, the sweep ends where it is.
+pub(crate) fn sweep(
+    bridge: &KitchenBridge,
+    now: std::time::SystemTime,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Swept> {
     let dir = bridge.store().dir().join("reply-reviews");
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -1289,6 +1298,8 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
     };
     let queued = queued_hashes(bridge)?;
     let mut swept = Swept::default();
+    // A review whose read failed isn't read again in the same sweep.
+    let mut unreachable = std::collections::HashSet::new();
     let mut settled = Vec::new();
     for entry in entries {
         let path = entry?.path();
@@ -1307,9 +1318,16 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
             continue;
         }
         if abandoned(&review) && !review.swept && swept.polled < POLLS_PER_SWEEP {
+            if stopped() {
+                return Ok(swept);
+            }
             swept.polled += 1;
-            // A failed read (an unknown project, an unreachable Mac) leaves it for the next sweep.
-            if let Ok(late) = collect_late(bridge, &hash, &review) {
+            // A failed read (an unreachable Mac) leaves it for the next sweep.
+            let late = collect_late(bridge, &hash, &review);
+            if late.is_err() {
+                unreachable.insert(hash.clone());
+            }
+            if let Ok(late) = late {
                 // Another poll may have stored a verdict meanwhile; never write over it.
                 let Ok(Some(mut current)) = store::read_json::<Review>(&path) else {
                     continue;
@@ -1318,8 +1336,12 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
                     current.verdict = late;
                 }
                 current.swept = true;
+                // The sweep's own look isn't a read: the record keeps its last-read time.
+                let read = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 store::write_json(&path, &current)?;
-                touch_now(&path, now);
+                if let Some(read) = read {
+                    touch_now(&path, read);
+                }
                 review = current;
             }
         }
@@ -1340,8 +1362,11 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
         // One last look, so a late answer's files don't outlive their record. Without it (no reads
         // left this sweep, or the read failed) the record waits for a later sweep.
         if abandoned(&review) {
-            if swept.polled >= POLLS_PER_SWEEP {
+            if swept.polled >= POLLS_PER_SWEEP || unreachable.contains(&hash) {
                 continue;
+            }
+            if stopped() {
+                return Ok(swept);
             }
             swept.polled += 1;
             if collect_late(bridge, &hash, &review).is_err() {
@@ -1362,7 +1387,10 @@ fn abandoned(review: &Review) -> bool {
 /// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
 /// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look.
 fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<Option<Verdict>> {
-    let project = bridge.store().get_project(&review.project)?;
+    // A project removed from Yoke has no reviewer left to read; its record just ages out.
+    let Ok(project) = bridge.store().get_project(&review.project) else {
+        return Ok(None);
+    };
     let replies = bridge.poll_replies(&project, &review.id)?;
     let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
     let verdict = finals.iter().find_map(|r| {
@@ -1375,6 +1403,7 @@ fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<O
     Ok(verdict)
 }
 
+/// Sets the record's last-read time (its file's modified time).
 fn touch_now(path: &std::path::Path, now: std::time::SystemTime) {
     let _ = std::fs::File::options()
         .write(true)
