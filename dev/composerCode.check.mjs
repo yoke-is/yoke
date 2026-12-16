@@ -8,7 +8,8 @@ import { chromium } from 'playwright-core';
 const out = process.env.COMPOSER_SHOTS ?? mkdtempSync(join(tmpdir(), 'composer-code-'));
 const tag = process.env.SHOT_TAG ?? 'after';
 mkdirSync(out, { recursive: true });
-const browser = await chromium.launch({ headless: true });
+// Headless Chromium hides scroll bars unless told not to.
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 });
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
@@ -31,5 +32,14 @@ try {
       assert.equal(await box.inputValue(), words);
     }
     console.log({ tag, name, path });
+  }
+  if (tag !== 'before') {
+    // A Mac set to always show scroll bars takes their width off the box; the layer drawing its
+    // words must wrap at the same width, or the caret drifts off them.
+    await page.addStyleTag({ content: '::-webkit-scrollbar { width: 15px; } ::-webkit-scrollbar-thumb { background: #999; }' });
+    await box.fill('Trace:\n```\n' + Array.from({ length: 30 }, (_, i) => `frame ${i} at handleRequest (server/routes/projects/index.ts:${100 + i}:17) and then some more words`).join('\n') + '\n```');
+    const widths = await page.locator('.composer-wrap .vc-field').first().evaluate((f) => [f.querySelector('.vc-text').clientWidth, f.querySelector('.vc-ghost').clientWidth]);
+    assert.equal(widths[0], widths[1], `box ${widths[0]}px wide, layer ${widths[1]}px`);
+    console.log({ tag, scrollbarWidths: widths });
   }
 } finally { await browser.close(); }
