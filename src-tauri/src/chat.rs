@@ -156,6 +156,9 @@ pub enum Event {
         context: Option<String>,
         #[serde(default)]
         author: Author,
+        /// The id the recipient's kitchen gave this message's ticket, when it gave one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
     },
     /// One reply file's text, for message `id`.
     Reply {
@@ -959,6 +962,7 @@ impl Threads {
     ) -> Result<Event> {
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let id = crate::store::new_id();
+        let mut ticket = None;
         let unconfirmed = match bridge.send_ticket_in_thread(
             to,
             cook.unwrap_or("sous"),
@@ -969,7 +973,10 @@ impl Threads {
             thread,
             self,
         ) {
-            Ok(_) => None,
+            Ok(sent) => {
+                ticket = sent.ticket_id();
+                None
+            }
             // The words stay in the thread, so nobody is invited to send them a second time.
             Err(BridgeError::Unconfirmed(detail)) => Some(Event::Posted {
                 id: crate::store::new_id(),
@@ -991,6 +998,7 @@ impl Threads {
                 name: display_name(&author.name),
                 ..author.clone()
             },
+            ticket,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
@@ -1652,6 +1660,7 @@ mod tests {
 
     fn sent(id: &str, at: u64) -> Event {
         Event::Sent {
+            ticket: None,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -1772,6 +1781,7 @@ mod tests {
     #[test]
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
         let e = Event::Sent {
+            ticket: None,
             id: "A".into(),
             at: 1,
             text: "hi".into(),
@@ -1789,6 +1799,22 @@ mod tests {
             .contains("context"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
+    }
+
+    #[test]
+    fn a_sent_message_keeps_the_ticket_id_its_kitchen_gave() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, ticket, .. } = t.send(&rig.bridge, &p.id, &p, "ship it").unwrap()
+        else {
+            panic!("expected a sent message")
+        };
+        assert_eq!(ticket.as_deref(), Some("t1"));
+        let kept = t.load(&p.id).unwrap();
+        assert!(kept.iter().any(
+            |e| matches!(e, Event::Sent { id: i, ticket: Some(k), .. } if *i == id && k == "t1")
+        ));
     }
 
     #[test]
@@ -2818,6 +2844,7 @@ exit 5
                     text: "No pictures here.".into(),
                 },
                 Event::Sent {
+                    ticket: None,
                     id: "01PICS".into(),
                     at: 2,
                     text: format!(
@@ -3188,6 +3215,7 @@ exit 5
         let p = rig.project("box", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let msg = |id: &str, at: u64, role: Role| Event::Sent {
+            ticket: None,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -3242,6 +3270,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: "Rename the relay".into(),
@@ -3280,6 +3309,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
                 id: "01BADCOOK".into(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -3309,6 +3339,7 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -3344,6 +3375,7 @@ exit 5
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
         let send = |id: &str, to: &str| Event::Sent {
+            ticket: None,
             id: id.into(),
             at: now_ms(),
             text: "q".into(),
