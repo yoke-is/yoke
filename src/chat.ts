@@ -72,12 +72,12 @@ const polling = new Set<string>();
 const held = new Map<string, Held>();
 
 /** Each project's latest backend copy of its thread, before lines only shown are merged in. */
-const saved = new Map<string, ChatEvent[]>();
+const savedCopies = new Map<string, ChatEvent[]>();
 
 /** A project's thread as the backend saved it, in the order it saved it; undefined until read.
  *  Unlike the thread on screen it holds no line that was only shown, and nothing is merged into it. */
 export function savedThread(id: string): readonly ChatEvent[] | undefined {
-  return saved.get(id);
+  return savedCopies.get(id);
 }
 
 export function threadTurns(projectId: string): Turn[] {
@@ -237,7 +237,7 @@ export async function loadThreads(projects: Project[]) {
         try {
           const events = await call<ChatEvent[]>("chat_history", { id: p.id });
           baseline(p.id, events);
-          saved.set(p.id, events);
+          savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
@@ -325,6 +325,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   render();
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
+    savedToo(p.id, e);
     chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
@@ -379,6 +380,7 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
     chat.sendError.set(p.id, `couldn't save to the thread; what's shown stays until Yoke quits: ${(err as UiError).message}`);
   }
   const mine = e.type === "bot" && e.role === "me";
+  if (saved) savedToo(p.id, e);
   if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   noteThread(p.id, chat.threads.get(p.id) ?? [], chat.viewer);
   render();
@@ -511,8 +513,10 @@ async function sendTo(p: Project, to: string, text: string, context?: string, co
     text = await withSavedKeys(p, text);
     const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
-    if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
-    else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
+    if (e) {
+      savedToo(p.id, e);
+      chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    } else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
     render();
     if (to !== p.id) refreshProject(to);
     return true;
@@ -532,10 +536,20 @@ function baseline(id: string, events: ChatEvent[]) {
   if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, chat.viewer));
 }
 
-/** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. */
-function tookBackendCopy(id: string, events: ChatEvent[]) {
-  saved.set(id, events);
+/** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. True when
+ *  the saved copy changed, which the inbox reads even if the thread on screen didn't grow. */
+function tookBackendCopy(id: string, events: ChatEvent[]): boolean {
+  const was = savedCopies.get(id);
+  savedCopies.set(id, events);
   countRoomConversations(id, events);
+  return !was || was.length !== events.length || (events.length > 0 && was[was.length - 1] !== events[events.length - 1]);
+}
+
+/** A line the backend just confirmed it saved, drawn before the next poll brings it: it joins the
+ *  saved copy now, so the person who watched it arrive has seen it. */
+function savedToo(id: string, e: ChatEvent) {
+  const copy = savedCopies.get(id);
+  if (copy) savedCopies.set(id, [...copy, e]);
 }
 
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
@@ -597,10 +611,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       if (errorsChanged || requestChanged) render();
       return;
     }
-    tookBackendCopy(id, events);
+    const savedChanged = tookBackendCopy(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || errorsChanged || requestChanged;
+    // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
+    const changed = grew || savedChanged || errorsChanged || requestChanged;
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
