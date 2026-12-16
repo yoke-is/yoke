@@ -282,7 +282,9 @@ const HOST_ONLY: &[&str] = &[
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
-    // Sending a chat to Sparkle and its key are the host's choice.
+    // Sending chat or Library content to Sparkle is the host's choice.
+    "library_memory_available",
+    "library_make_memories",
     "memory_read",
     "memories_list",
     "memory_save",
@@ -2111,6 +2113,7 @@ async fn chat_agent_action(
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -2120,8 +2123,10 @@ async fn chat_poll(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(t.poll_with_activity(b, &id, since)?.refer_images(&id))
+        Ok(t.poll_with_activity(b, &id, since, &|| stop.is_stopped())?
+            .refer_images(&id))
     })
     .await
 }
@@ -2148,13 +2153,26 @@ async fn chat_outbox(
     let reviews = app
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
+    let (reader, bridge, halt, project) = (
+        Arc::clone(&t),
+        Arc::clone(b.inner()),
+        Arc::clone(&stop),
+        id.clone(),
+    );
+    // Apart from the outbox, so a slow Mac never holds up a delivery; what this adds arrives
+    // with the next poll.
+    // one-shot: one paced read of the project's agent activity
+    tauri::async_runtime::spawn_blocking(move || {
+        reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
+    });
     blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        Ok(
-            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-                .refer_images(&id),
-        )
+        let mut polled = t
+            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+            .refer_images(&id);
+        polled.errors.extend(t.activity_error(&id));
+        Ok(polled)
     })
     .await
 }
@@ -3429,6 +3447,92 @@ async fn library_restore(
 fn project_library(b: &KitchenBridge, id: &str) -> R<library::Library> {
     let p = b.store().get_project(id)?;
     Ok(library::Library::of(b.store().dir(), &p.id)?)
+}
+
+/// Whether the host has enabled AI and Memory for this project. The Library asks locally.
+#[tauri::command]
+fn library_memory_available(b: State<'_, Bridge>, id: String) -> bool {
+    let config = b.config();
+    !config.no_ai_enabled && config.sparkle_projects.contains(&id)
+}
+
+/// Send one explicitly selected Library item's text to Sparkle using funded Memory credits.
+#[tauri::command]
+async fn library_make_memories(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    item: String,
+    expected_file: String,
+) -> R<usize> {
+    let g = Arc::clone(g.inner());
+    let stop = Arc::clone(stop.inner());
+    blocking(&b, move |b| {
+        let available = || {
+            if stop.is_stopped() {
+                return Err("Everything is stopped. Resume to make memories.".into());
+            }
+            if g.mode() != guest::Mode::Host {
+                return Err("Only the host can send Library text to Memory.".into());
+            }
+            let config = b.config();
+            if config.no_ai_enabled {
+                return Err("AI Enabled is off on this Mac.".into());
+            }
+            if !config.sparkle_projects.contains(&id) {
+                return Err("Memory is off for this project.".into());
+            }
+            Ok(())
+        };
+        available().map_err(BridgeError::Invalid)?;
+        let lib = project_library(b, &id)?;
+        let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        let check = || {
+            available()?;
+            if auth::local_user() != who {
+                return Err(auth::READER_CHANGED.into());
+            }
+            Ok(())
+        };
+        let text = lib.memory_text(&item, &expected_file)?;
+        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
+            .map_err(BridgeError::Invalid)?;
+        let seconds =
+            match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
+                sparkle::LibraryProgress::Upload => input.seconds(),
+                sparkle::LibraryProgress::Collect => 1,
+                sparkle::LibraryProgress::Complete(count) => {
+                    check().map_err(BridgeError::Invalid)?;
+                    return Ok(count);
+                }
+            };
+        check().map_err(BridgeError::Invalid)?;
+        let enabled = || check().is_ok();
+        let funded =
+            memory_credits::Funded::authorize(seconds, &enabled).map_err(BridgeError::Invalid)?;
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, &mut || {
+                available()?;
+                change()
+            })
+            .map_err(|e| e.to_string())
+        };
+        let result = sparkle::classify_library_held(&funded, &dir, &id, &input, &check, &hold);
+        // Turning off Memory can delete the cache while a checkpoint is being written.
+        if !b.config().sparkle_projects.contains(&id) {
+            auth::while_user(&who, &mut || {
+                if !b.config().sparkle_projects.contains(&id) {
+                    sparkle::forget(&dir, &id);
+                }
+                Ok(())
+            })
+            .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        }
+        check().map_err(BridgeError::Invalid)?;
+        Ok(result.map_err(BridgeError::Invalid)?)
+    })
+    .await
 }
 
 /// The project's saved memories (`bd memories`).
@@ -5377,6 +5481,8 @@ pub fn run() {
             library_edit,
             library_remove,
             library_restore,
+            library_memory_available,
+            library_make_memories,
             memory_read,
             memories_list,
             memory_save,

@@ -1,7 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
+
+describe("Library memory sources", () => {
+  it("uses the saved file type and requires a bounded, nonempty file", () => {
+    expect(isMemorySource(item({ kind: "text", file: "1.txt" }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.md", title: "Renamed document" }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.pdf", title: "Renamed document.md" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "audio", file: "1.txt" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "url", title: "a.txt" }))).toBe(false);
+    expect(isMemorySource(item({ kind: "text", file: "1.txt", size: 0 }))).toBe(false);
+    expect(isMemoryTextFile("notes.TXT", MEMORY_MAX_CHARS * 4)).toBe(true);
+    expect(isMemoryTextFile("notes.txt", MEMORY_MAX_CHARS * 4 + 1)).toBe(false);
+  });
+
+  it("limits Unicode characters and allows only plain, nonblank text", () => {
+    const full = "🌿".repeat(MEMORY_MAX_CHARS);
+    expect(isMemoryText(full)).toBe(true);
+    expect(isMemoryText(` ${full}`)).toBe(false);
+    expect(isMemoryText("line\r\n\tnext line")).toBe(true);
+    expect(isMemoryText(" \r\n\t")).toBe(false);
+    expect(isMemoryText("one\0two")).toBe(false);
+    expect(isMemoryText("one\u0080two")).toBe(false);
+  });
+});
 
 describe("library logic", () => {
   it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
