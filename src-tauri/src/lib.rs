@@ -1137,11 +1137,10 @@ async fn site_deploy_state(
         let pack = (local && !stop.is_stopped())
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
-        let up = pack
-            .as_ref()
-            .is_some_and(|p| matches!(p.state.as_str(), "live" | "paused"));
+        // Only a preview that is up has an access to show: the next deploy sets its own.
+        let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
-            access: up
+            access: (up && local && !stop.is_stopped())
                 .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten(),
             local,

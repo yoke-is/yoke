@@ -372,7 +372,6 @@ pub fn deploy_for_room_at(
 
 /// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
 /// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
-/// The relay answers the same for a project with no preview, so ask only about one that is up.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
     let response = ureq::AgentBuilder::new()
@@ -386,7 +385,10 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let value: serde_json::Value =
         serde_json::from_reader(std::io::Read::take(response.into_reader(), 1024)).ok()?;
     match value.get("access")? {
-        serde_json::Value::Null => Some("ungated".into()),
+        // The relay also answers null for a preview this account never deployed.
+        serde_json::Value::Null => pack_at(base, token, id)
+            .filter(Pack::is_up)
+            .map(|_| "ungated".into()),
         access => access
             .as_str()
             .filter(|v| ["public", "permissioned"].contains(v))
@@ -529,6 +531,13 @@ pub struct Pack {
     pub state: String,
     pub paid_until: Option<i64>,
     pub price_credits: u32,
+}
+
+impl Pack {
+    /// The preview is up: serving its site, or the paused page.
+    pub fn is_up(&self) -> bool {
+        matches!(self.state.as_str(), "live" | "paused")
+    }
 }
 
 /// The relay's billing for project `id`'s preview; None when it can't say (signed out, offline,
@@ -782,12 +791,26 @@ mod tests {
     #[test]
     fn an_older_preview_without_a_gate_is_open_to_anyone_and_opens_at_its_address() {
         let preview = "https://ydp-test.example.workers.dev";
-        let (base, _) = relay(vec![("200 OK", r#"{"access":null}"#); 2]);
+        let null = ("200 OK", r#"{"access":null}"#);
+        let up = r#"{"state":"live","paid_until":null,"price_credits":5}"#;
+        let (base, _) = relay(vec![null, ("200 OK", up), null, ("200 OK", up)]);
         assert_eq!(access_at(&base, &token(), "p").as_deref(), Some("ungated"));
         assert_eq!(
             open_access_at(&base, &token(), "p", preview, false).unwrap(),
             preview
         );
+        // Another account's preview gets the same null, and no grant.
+        let none = r#"{"state":"none","paid_until":null,"price_credits":5}"#;
+        let refused = ("404 Not Found", "{}");
+        let (base, _) = relay(vec![
+            null,
+            ("200 OK", none),
+            null,
+            ("200 OK", none),
+            refused,
+        ]);
+        assert_eq!(access_at(&base, &token(), "p"), None);
+        assert!(open_access_at(&base, &token(), "p", preview, false).is_err());
         let (base, _) = relay(vec![("200 OK", "{}"), ("200 OK", r#"{"access":"odd"}"#)]);
         assert_eq!(access_at(&base, &token(), "p"), None);
         assert_eq!(access_at(&base, &token(), "p"), None);
