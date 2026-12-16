@@ -703,19 +703,25 @@ it("reads the history again when someone joins, and hides it while a read is fai
   // Dee opens the invite: the room tells the window, which reads the room, and so the history.
   watchRooms();
   const changed = events.listen.mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
+  // A guest's message changes the room but not its invites: no read.
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  let before = reads();
+  room = { ...openRoom, members: [] as never[], held: [{ member: "user_x", id: "c1", text: "hi" }] as never[] };
+  await changed({ payload: p.id });
+  expect(reads()).toBe(before);
   used = true;
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[] };
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[], invites: 1 } as typeof room;
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("UsedMade by you · Dec 14DeeWaiting for Admit"));
   // Closed, Share stops reading on every room change; opened again, it reads at once.
   shareClosed();
-  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
-  const before = reads();
+  before = reads();
+  room = { ...room, invites: 2 } as typeof room;
   await changed({ payload: p.id });
   expect(reads()).toBe(before);
   await prepareInvite(p);
   failing = true;
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[] };
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[], invites: 3 } as typeof room;
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
   expect(document.querySelector(".share-invite")).toBeNull();
@@ -738,7 +744,28 @@ it("reads the history again when someone joins, and hides it while a read is fai
     if (cmd === "room_history") return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee", "user_eve"] }];
     return [];
   });
-  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
+  room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[], invites: 4 } as typeof room;
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("EveWaiting for Admit"));
+});
+
+it("a room made from Share reads its invites again when someone joins it", async () => {
+  let room: (typeof openRoom & { invites?: number }) | null = null;
+  let joined = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return room;
+    if (cmd === "room_create") return (room = { ...openRoom, invites: 0 });
+    if (cmd === "room_history") return joined ? [{ id: "l", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_fay"] }] : [];
+    return null;
+  });
+  const p = project("sharing-history-first-share");
+  mount(p);
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  joined = true;
+  room = { ...openRoom, members: [{ id: "user_fay", name: "Fay", admitted: true }] as never[], invites: 1 };
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
 });
