@@ -7,6 +7,7 @@ import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from 
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
+  deliverable,
 } from "../src/room";
 
 const BASE = "https://relay.test";
@@ -1014,6 +1015,18 @@ describe("membership", () => {
 });
 
 describe("sockets", () => {
+  it("routes a guest's Library presence only to the host", () => {
+    const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
+    const remote = { ...host, role: "remote" } as const;
+    const peer = { deadline: 0, member: "viewer", role: "guest", admitted: true } as const;
+    const upload = { v: 1, from: "collaborator", type: "presence", body: "lib-request-0.sealed" } as const;
+    expect(deliverable(upload, host)).toBe(true);
+    expect(deliverable(upload, peer)).toBe(false);
+    expect(deliverable(upload, remote)).toBe(false);
+    expect(deliverable({ ...upload, body: "cursor.sealed" }, peer)).toBe(true);
+    expect(deliverable({ ...upload, from: host.member, device: "host" }, peer)).toBe(true);
+  });
+
   it("rejects a bad token", async () => {
     const { room } = await createRoom();
     const c = await connect(room);

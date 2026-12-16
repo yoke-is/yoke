@@ -900,13 +900,16 @@ function post(ws: WebSocket, text: string) {
 
 /**
  * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
- * un-admitted. `send`, `member` and `control` reach the host only; `ask` and `notify` reach the
- * host's own phone and no guest. The host and its phone are one member, told apart by device.
+ * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only.
+ * `ask` and `notify` reach the host's own phone and no guest. The host and its phone are one
+ * member, told apart by device.
  */
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
   if (to.role === "host") return true;
+  // Only the host handles guest Library requests. lib- is the ID prefix in src-tauri/src/library_room.rs.
+  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith("lib-")) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }
