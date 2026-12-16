@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { auditLog, splitComments } from "./boardLogic";
+import { optionTexts, selectPerson } from "./boardPeopleTestHelpers";
 import { hostTask } from "./boardTestFixtures";
+
+vi.mock("./app", () => ({ state: { relayUp: false } }));
 
 const c = (author: string, text: string, at = "2026-12-16T05:00:00Z") => ({ author, text, created_at: at });
 
@@ -76,11 +79,10 @@ describe("the task page's audit log", () => {
     expect(audit().open).toBe(false);
     expect([...drawer.querySelectorAll(".comment .text")].map((n) => n.textContent)).toEqual(["Unblock: approve the colour?", "Make it blue."]);
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Tests pass at 78a7916a.");
-    await vi.waitFor(() => expect(document.querySelector(".accountable-pick")).not.toBeNull());
-    const pick = document.querySelector<HTMLSelectElement>(".accountable-pick")!;
+    const pick = () => document.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+    await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
     changes.push(made("DROdio"));
-    pick.value = "DROdio";
-    pick.dispatchEvent(new Event("change"));
+    selectPerson(pick(), "DROdio");
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
     expect(audit().querySelector(".audit-list li")!.textContent).toContain("Made DROdio Accountable");
   });
@@ -100,7 +102,7 @@ describe("the task page's audit log", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const call = await openTask([c("finch", "Log: Tests pass.")], async () => [made("Ana")], undefined, true);
     await vi.advanceTimersByTimeAsync(POLL_MS + 1);
-    expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the host's Mac.");
+    expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the project owner's Mac.");
     expect(audit()).toBeNull();
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
   });

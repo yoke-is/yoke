@@ -157,6 +157,10 @@ mod tests {
         );
         let text = format!("Deploy without waiting.{}", s.trailer());
         assert_eq!(split(&text), ("Deploy without waiting.", Some(s)));
+        // An invited person who gave no name reads back as one, the way Memory shows who said it.
+        let nameless =
+            "Ship Fridays. (said by an invited person, 2026-12-13 01:20 UTC, yoke message 01JX9)";
+        assert_eq!(split(nameless).1.unwrap().by, "an invited person");
     }
 
     #[test]

@@ -7,8 +7,9 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import type { ChatEvent } from "../thread";
 import { firstLine } from "../attention";
-import { showInChat } from "./chatView";
+import { showAnswerInChat, showInChat } from "./chatView";
 import { agentChatLogOpen } from "./agentChatLogPanel";
+import { isGuestIn, ownProjects, viewerIn } from "../role";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -40,10 +41,10 @@ function names(now: number): string[] {
 /** The last inbox worked out, and what it was worked out from: the sidebar and the page share it. */
 let memo: { from: string; inbox: Inbox } | null = null;
 
-/** The inbox as it stands: every project's loaded thread, against the viewer's read cursors. */
+/** The inbox as it stands: each of the host's projects' loaded threads, against the viewer's read cursors. */
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
-  const projects = state.projects.filter((p) => !isRemoteAgent(p)).map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  const projects = ownProjects().filter((p) => !isRemoteAgent(p)).map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
   let read = readCursors(chat.viewer);
   const start = startCursors(projects, threads, read);
   if (start) read = saveCursors(chat.viewer, start);
@@ -67,7 +68,7 @@ export function currentInbox(now = Date.now()): Inbox {
 /** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
 function savedThreads(): Map<string, readonly ChatEvent[]> {
   const out = new Map<string, readonly ChatEvent[]>();
-  for (const p of state.projects) {
+  for (const p of ownProjects()) {
     const saved = savedThread(p.id);
     if (saved) out.set(p.id, saved);
   }
@@ -75,14 +76,14 @@ function savedThreads(): Map<string, readonly ChatEvent[]> {
 }
 
 /** Mark each of `threads` seen to its end, never moving a cursor back. */
-function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>) {
-  const now = readCursors(chat.viewer);
+function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>, viewer = chat.viewer) {
+  const now = readCursors(viewer);
   const to: Record<string, ReturnType<typeof seenAll>> = {};
   for (const [id, events] of threads) {
     const next = seenAll(events);
     if (isAhead(events, now[id], next)) to[id] = next;
   }
-  if (Object.keys(to).length) saveCursors(chat.viewer, to);
+  if (Object.keys(to).length) saveCursors(viewer, to);
 }
 
 /** Whether the host's name is known, so mentions of them can be found. */
@@ -104,27 +105,28 @@ export function noteInboxSeen() {
   if (state.view === "chat") seen.push([state.selected, events]);
   // The agents' conversation is read in its log, which stays open beside any project view.
   if (agentChatLogOpen(state.selected)) seen.push([agentsCursor(state.selected), events]);
-  if (seen.length) markSeen(seen);
+  if (seen.length) markSeen(seen, viewerIn(state.selected));
 }
 
-/** How many lines of `kind` in a project the host hasn't seen; 0 for a guest. A thread first seen
+/** How many lines of `kind` in a project the host hasn't seen; 0 on a Mac that is only a guest. A thread first seen
  *  here starts at its end, as the inbox's do, so old history doesn't count. */
 export function unreadCount(project: string, kind: UnreadKind): number {
   if (state.role === "guest") return 0;
   const events = savedThread(project);
   if (!events) return 0;
+  const viewer = viewerIn(project);
   const key = kind === "agents" ? agentsCursor(project) : project;
-  const cursor = readCursors(chat.viewer)[key];
+  const cursor = readCursors(viewer)[key];
   if (!cursor) {
-    saveCursors(chat.viewer, { [key]: seenAll(events) });
+    saveCursors(viewer, { [key]: seenAll(events) });
     return 0;
   }
   // A saved copy is replaced, never changed, so it and the cursor say whether the count changed.
   const memo = counted.get(events) ?? new Map<string, number>();
   counted.set(events, memo);
-  const at = `${kind}|${cursor.k}|${cursor.n}|${chat.viewer.role}|${chat.viewer.id ?? ""}`;
+  const at = `${kind}|${cursor.k}|${cursor.n}|${viewer.role}|${viewer.id ?? ""}`;
   let n = memo.get(at);
-  if (n === undefined) memo.set(at, (n = unreadIn(events, cursor, chat.viewer, kind)));
+  if (n === undefined) memo.set(at, (n = unreadIn(events, cursor, viewer, kind)));
   return n;
 }
 
@@ -134,7 +136,7 @@ const talked = new WeakMap<readonly ChatEvent[], boolean>();
 /** Whether a project's agents have talked to each other (not only been hired or retired): its row
  *  under Agent conversations. */
 export function hasAgentTalk(project: string): boolean {
-  if (state.role === "guest") return false;
+  if (isGuestIn(project)) return false;
   const events = savedThread(project);
   if (!events) return false;
   let has = talked.get(events);
@@ -142,10 +144,11 @@ export function hasAgentTalk(project: string): boolean {
   return has;
 }
 
-function open(item: InboxItem) {
+function open(item: InboxItem, answer: boolean) {
   setMode({ kind: "view" });
   select(item.project);
-  showInChat(item.project, item.key);
+  if (answer) showAnswerInChat(item);
+  else showInChat(item.project, item.key);
 }
 
 function ago(at: number, now: number): string {
@@ -156,7 +159,7 @@ function ago(at: number, now: number): string {
   return hrs < 24 ? `${hrs} h ago` : `${Math.floor(hrs / 24)} d ago`;
 }
 
-function section(title: string, empty: string, items: InboxItem[], now: number): HTMLElement {
+function section(title: string, empty: string, items: InboxItem[], now: number, answer = false): HTMLElement {
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
@@ -168,7 +171,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number):
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-          ], () => open(i), "inbox-item");
+          ], () => open(i, answer), "inbox-item");
           row.setAttribute("title", `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))
@@ -191,7 +194,7 @@ export function inboxView(): HTMLElement {
     "main",
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, h("p", { class: "muted" }, "Across every project. Questions stay until you answer them; the rest clear once you've seen them."), markRead),
-    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now),
+    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),
   );

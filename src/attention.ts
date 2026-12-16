@@ -4,7 +4,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
-import { authorName, isMine, isRoomConversation, needsAnswer, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { toast } from "./components/toast";
+import { authorName, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -21,16 +22,17 @@ export interface Banner {
 /** Another person's message, what the Concierge posted unasked, and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge"): Item[] {
+  events = events.filter(e => !(["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && isQuiet(e.text)));
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "" } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text }));
   for (const e of events) {
-    if (e.type === "agent_chat" && needsAnswer(e.text)) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
+    if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = mine.get(e.id);
     if (!t) continue;
-    if (e.type === "reply" && e.is_final && !isRoomConversation(e.text)) out.push({ key: `reply|${e.id}|${e.file}`, who: t.label, text: e.text });
+    if (e.type === "reply" && e.is_final && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text))) out.push({ key: `reply|${e.id}|${e.file}`, who: t.label, text: e.text });
     if (e.type === "bot" && e.role === "bot") out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text });
   }
   return out;
@@ -122,8 +124,11 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
 /** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
  *  the background, a notice in the window while it's in front. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (inFront()) showNotice(`${title}: ${body}`);
-  else void call("notify", { thread, title, body }).catch(() => {});
+  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
+  showNotice(`${title}: ${body}`);
+  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
+  // chat has it far above what's on screen, and the other pages don't have it.
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */

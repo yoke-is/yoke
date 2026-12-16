@@ -1937,7 +1937,7 @@ mod tests {
         assert_eq!(pick(&mut State::default(), &[h], 0).unwrap().name, "Finch");
     }
     #[test]
-    fn a_connected_sessions_name_is_never_picked_for_a_new_agent_in_its_project() {
+    fn session_list_reserves_names_and_staffing_survives_corruption() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("box", "chef", "/");
         let other = rig.project("box", "other", "/");
@@ -1951,6 +1951,12 @@ mod tests {
         };
         assert_eq!(picked(&p), "Cedar");
         assert_eq!(picked(&other), "Atlas");
+
+        let file = rig.bridge.store().dir().join("session-members.json");
+        std::fs::write(&file, "{").unwrap();
+        assert_eq!(picked(&p), "Atlas");
+        assert_eq!(picked(&other), "Atlas");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
     }
     #[test]
     fn ready_queue_excludes_people_retros_epics_assigned_and_blocked_tasks() {

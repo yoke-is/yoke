@@ -8,6 +8,7 @@ import { boardView as beadsBoard, type DetailPresentation } from "../board";
 import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
+import { isGuestIn, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
@@ -15,6 +16,7 @@ import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
@@ -47,21 +49,22 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
-    pageAccess: () => pageDeployAccess(p.id, state.role !== "host"),
+  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+    pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
-    memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    secretLink: (read) => secretLinkButton(p.id, read),
+    memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const omitted = state.role === "guest" ? (state.joined?.omitted_beads ?? 0) : 0;
+  const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
 }

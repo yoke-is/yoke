@@ -1,7 +1,7 @@
 // A local stand-in for Clerk, so the relay and the Yoke app can run end to end
 // on one Mac without a Clerk instance:
 //
-//   node scripts/fake-clerk.mjs <dir> [port]
+//   node scripts/fake-clerk.mjs <dir> [port] [browser-origin]
 //
 // It makes an RSA keypair, serves the Backend API routes the relay asks
 // (GET /v1/organizations/<org>/memberships?user_id= and GET /v1/users/<id>), and writes:
@@ -9,6 +9,8 @@
 //   <dir>/app.env    YOKE_TEST_ORG and an access token for a host and a guest in that org
 //   <dir>/host.json, <dir>/visitor.json  {token, org, exp} for the host and for a person on
 //                    another team (org_fake_other), for checks that need two teams
+//   <dir>/browser.json  optional local browser-session tokens for the guest and visitor,
+//                      with azp set to browser-origin
 // Then it keeps serving until stopped. Nothing it makes is a real secret.
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -16,9 +18,9 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { SignJWT, decodeJwt, importPKCS8 } from "jose";
 
-const [dir, port = "8799"] = process.argv.slice(2);
+const [dir, port = "8799", browserOrigin] = process.argv.slice(2);
 if (!dir) {
-  console.error("usage: node scripts/fake-clerk.mjs <dir> [port]");
+  console.error("usage: node scripts/fake-clerk.mjs <dir> [port] [browser-origin]");
   process.exit(2);
 }
 
@@ -46,6 +48,15 @@ const token = (user) =>
     .setIssuer(ISSUER)
     .setIssuedAt()
     .setExpirationTime("12h")
+    .sign(key);
+
+const session = (user) =>
+  new SignJWT({ azp: browserOrigin, sid: "sess_" + user })
+    .setProtectedHeader({ alg: "RS256" })
+    .setSubject(user)
+    .setIssuer(ISSUER)
+    .setIssuedAt()
+    .setExpirationTime("10m")
     .sign(key);
 
 const server = createServer((req, res) => {
@@ -84,6 +95,12 @@ server.listen(Number(port), "127.0.0.1", async () => {
     `CLERK_SECRET_KEY=${SECRET}`,
     `CLERK_API_URL=http://127.0.0.1:${port}`,
   ];
+  if (browserOrigin) {
+    relayEnv.push(`DEPLOY_LOGIN_ORIGIN=${browserOrigin}`);
+    relayEnv.push(`CLERK_PUBLISHABLE_KEY=pk_test_${Buffer.from(new URL(ISSUER).hostname + "$").toString("base64url")}`);
+    const browser = { guest: await session("user_guest"), visitor: await session("user_visitor") };
+    writeFileSync(join(dir, "browser.json"), JSON.stringify(browser), { mode: 0o600 });
+  }
   writeFileSync(join(dir, "relay.env"), relayEnv.join("\n") + "\n", { mode: 0o600 });
   const appEnv = [
     `export YOKE_TEST_ORG=${ORG}`,

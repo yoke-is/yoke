@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), view: "board" } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), view: "board", mode: { kind: "view" } } };
 vi.mock("../app", () => app);
 vi.mock("../board", () => ({ openBead: vi.fn() }));
 
@@ -68,6 +68,33 @@ describe("showing a message from a card", () => {
       spy.mockRestore();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("reports a shared message missing only when it never appeared", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chat } = await import("../chat");
+      const { chatView, showInChat, JUMP_MS } = await import("./chatView");
+      app.state.view = "chat";
+      const missing = vi.fn();
+      chat.threads.set("p", []);
+      showInChat("p", "arriving", missing);
+      chatView(p as never);
+      vi.advanceTimersByTime(JUMP_MS + 1);
+      chat.threads.set("p", [{ type: "sent", id: "arriving", at: 1, text: "Shared update", to: "p", label: "AD" }]);
+      expect(chatView(p as never).querySelector('[data-msg="arriving"].shown')).not.toBeNull();
+      await Promise.resolve();
+      vi.advanceTimersByTime(10_000);
+      expect(missing).not.toHaveBeenCalled();
+
+      showInChat("p", "deleted", missing);
+      chatView(p as never);
+      vi.advanceTimersByTime(10_000);
+      expect(missing).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      app.state.view = "board";
     }
   });
 });

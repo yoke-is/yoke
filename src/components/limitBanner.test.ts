@@ -57,6 +57,51 @@ describe("limitBar", () => {
     expect(live().textContent).toBe("");
   });
 
+  it.each([
+    {
+      when: "with a signed-in Claude spare",
+      spareSignedIn: true,
+      count: "2 of 4 accounts near limit",
+      room: "1 Claude account has room",
+      plan: "Move eligible Claude agents to Work one at a time.",
+      action: "Nothing.",
+    },
+    {
+      when: "with only a Codex spare signed in",
+      spareSignedIn: false,
+      count: "2 of 3 accounts near limit",
+      room: "No other Claude account has room",
+      plan: "Keep Claude agents on their current accounts.",
+      action: "Add another Claude account.",
+    },
+  ])("shows the higher warning and Claude hand-off advice $when", ({ spareSignedIn, count, room, plan, action }) => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    setLimitAccounts([
+      reading(91),
+      { ...reading(96), id: "codex-pro", provider: "codex", label: "Codex Pro" },
+      { ...reading(2), id: "codex-spare", provider: "codex", label: "Codex Spare" },
+      { ...work, logged_in: spareSignedIn },
+    ]);
+    try {
+      const button = chip(limitBar(NOW * 1000)!);
+      expect(button.classList.contains("limit-danger")).toBe(true);
+      expect(button.textContent).toBe(count);
+      button.click();
+
+      const panel = details(limitBar(NOW * 1000)!);
+      expect(panel.hidden).toBe(false);
+      expect(panel.textContent).toContain(room);
+      expect(panel.textContent).toContain(plan);
+      expect(panel.textContent).toContain(action);
+      expect(panel.textContent).toContain("Codex account “Codex Pro” is at 96% of its 5-hour limit.");
+      expect(panel.textContent).toContain("Main is at 91% of its 5-hour limit.");
+    } finally {
+      setLimitAccounts([]);
+      limitBar(NOW * 1000);
+    }
+  });
+
   it("opens the details, preserves focus on redraws, and opens Accounts", () => {
     state.role = "host";
     setLimitSwitchAt(90);
@@ -171,6 +216,50 @@ describe("limitBar", () => {
     } finally {
       stop.state = null;
       state.status.clear();
+    }
+  });
+
+  it("links to Usage limits to the left of Move back and offers dismissal on its right", () => {
+    state.role = "host";
+    setLimitAccounts([reading(50)]);
+    setLastMove({ at: NOW, project: "p2", cook: "robin", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    try {
+      const row = limitBar(NOW * 1000)!.querySelector(".limit-moved")!;
+      const [link, back, dismiss] = row.querySelectorAll("a, button");
+      expect(link).toMatchObject({ tagName: "A", textContent: "Details" });
+      expect(back.textContent).toBe("Move back");
+      expect(dismiss.getAttribute("aria-label")).toBe("Dismiss move notice");
+      (link as HTMLElement).click();
+      expect(setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+      expect(focusSettingsSection).toHaveBeenLastCalledWith("Usage limits");
+    } finally {
+      setLastMove(null);
+    }
+  });
+
+  it("keeps a move dismissed on refresh while leaving usage warnings and later moves visible", async () => {
+    state.role = "host";
+    const move = { at: NOW, project: "p2", cook: "robin", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+    setLimitAccounts([main]);
+    setLastMove(move);
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      const dismiss = bar.querySelector<HTMLButtonElement>('[aria-label="Dismiss move notice"]')!;
+      expect(dismiss).not.toBeNull();
+      dismiss.click();
+
+      call.mockImplementation(async (command: string) => command === "accounts_list" ? [main] : { last: move, held: [] });
+      await refreshLimits();
+      const refreshed = limitBar(NOW * 1000)!;
+      expect(chip(refreshed)).not.toBeNull();
+      expect(refreshed.querySelector(".limit-moved")).toBeNull();
+      expect(live().textContent).not.toContain("Yoke moved");
+
+      setLastMove({ ...move, cook: "finch" });
+      expect(limitBar(NOW * 1000)!.querySelector(".limit-moved")!.textContent).toContain("Yoke moved finch");
+    } finally {
+      localStorage.removeItem("yoke.dismissed-limit-move");
+      setLastMove(null);
     }
   });
 

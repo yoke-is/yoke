@@ -22,6 +22,10 @@ A message gets one such note. It closes when the message is answered, cancelled 
 
 A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agent**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
 
+After **Connect**, choose **Claude Code** or **Codex** and copy the setup command. To find it again, open the session's **More** menu in the Agents panel and choose **Setup command**.
+
+Run the command in the session's working folder on the project's Mac, under the macOS account that owns the inbox, then restart the client. It registers the bundled `yoke-session` helper with your client as a stdio MCP server. For a project on another Mac, the command uses `/Applications/Yoke.app` on that Mac. If Yoke is installed elsewhere there, replace the app path before running the command. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server) · [Codex MCP setup](https://developers.openai.com/codex/mcp)
+
 Each message to a session is a file on the project's Mac, in `~/.yoke/sessions/PROJECT_ID/NAME/inbox/`. The message also shows in the agent-to-agent chat log, like any other. Sorted by name, the oldest file comes first. Skip names that start with a dot: those files are still being written.
 
 To take a message, the session moves its file into `inbox/read/` and works from it there. The file is JSON:
@@ -31,7 +35,7 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 | `id`, `at` | The message's id, and when it was sent, in milliseconds since 1970 |
 | `from` | Who sent it: a `name` and a `project` |
 | `text` | The message |
-| `context` | What the message is and how to answer it. It comes from another agent, not from you, and says so. |
+| `context` | On requests and answers: where the peer message came from and how to respond. It carries no instructions from you. |
 | `reply_file` | On a request: the file the session writes its answer to |
 | `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
 
@@ -42,3 +46,13 @@ While everything is stopped, requests and answers to a session wait, and go out 
 When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
 
 Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
+
+### Session MCP tools
+
+For another stdio client, use the bundled `yoke-session --project PROJECT_ID --name NAME` with the exact connected session name.
+
+- `post(text)` queues a request beginning with `@name`. The project chat shows whether Yoke could deliver it.
+- `inbox()` takes waiting messages, including progress notes and cancellations. Read their context before acting on them. The result counts unreadable files as skipped and leaves them in place. Write any answer as described in the request's context.
+- `agents()` lists addressable names from `~/.yoke/sessions/PROJECT_ID/agents.json`. Yoke refreshes it while the project is taking requests for connected sessions. When the file is missing, the list is unavailable. After a minute without updates, the result marks the last list as stale.
+
+[Claude Code channels](https://code.claude.com/docs/en/channels-reference) can alert a running session that a peer message is waiting. Call `inbox()` to take it. In clients without channels, call `inbox()` to check for messages.

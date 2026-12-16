@@ -92,7 +92,7 @@ it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("d
 it("explains that only the host can start a shared task", async () => {
   const { start, el } = await setup({}, false, true);
   expect(start().disabled).toBe(true);
-  expect(el.textContent).toContain("Only the host can start this task");
+  expect(el.textContent).toContain("Only the project owner can start this task");
 });
 
 it("stays asked when bd marks the task in progress with still nobody on it", async () => {

@@ -27,7 +27,7 @@ const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_EVERY: Duration = Duration::from_millis(250);
+pub(crate) const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
@@ -361,10 +361,43 @@ fn invite_answer(
     }
 }
 
+/// Whether the relay may be handed `link` to email: a key-less invite's, with no field but those
+/// `relay/src/inviteEmail.ts` takes. Above all not the room key (`k=`).
+fn emailable(link: &str) -> bool {
+    link.split_once('#').is_some_and(|(_, fields)| {
+        fields.split('&').all(|f| {
+            matches!(
+                f.split_once('='),
+                Some(("i" | "relay" | "w" | "b" | "c" | "r" | "n", _))
+            )
+        })
+    })
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
+#[derive(Clone)]
 pub struct Api {
     url: String,
     token: Token,
+}
+
+const MAX_ITEM_SHARE_REPLY: u64 = 256 * 1024;
+pub(crate) const ITEM_SHARE_STOPPED: &str = "Everything is stopped. Resume to share an item.";
+
+pub(crate) enum ItemShareCreated {
+    Created,
+    IdUsed,
+}
+
+fn item_share_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(404 | 405, _) => {
+            "This shared item is unavailable. Make a new link if the sharing service supports it."
+                .into()
+        }
+        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        error => identity(error),
+    }
 }
 
 impl Api {
@@ -381,6 +414,14 @@ impl Api {
 
     /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
     pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+        self.new_invite(role).map(|(id, secret, _)| (id, secret))
+    }
+
+    /// `invite`, and whether the relay says it can email this one's link.
+    pub fn new_invite(
+        &self,
+        role: crate::room::RoomRole,
+    ) -> Result<(String, String, bool), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -388,16 +429,34 @@ impl Api {
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        invite_answer(&r, role).inspect_err(|_| {
+        let (id, secret) = invite_answer(&r, role).inspect_err(|_| {
             // The relay made an invite nobody will hold the link to: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
             }
-        })
+        })?;
+        Ok((id, secret, r["email"] == true))
+    }
+
+    /// Ask the relay to email `link` to `to`, naming `project`. True once the relay has sent it.
+    /// False when it couldn't (the email service failing, a send limit, or no sign-in), or when
+    /// `link` isn't one the relay may see: then nothing goes to it.
+    pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
+        let (true, Ok(auth)) = (emailable(link), bearer(&self.token)) else {
+            return false;
+        };
+        agent()
+            .post(&format!("{}/invite-email", self.url))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({ "to": to, "link": link, "project": project }))
+            .ok()
+            .and_then(|r| r.into_json::<serde_json::Value>().ok())
+            .is_some_and(|v| v["sent"] == true)
     }
 
     /// Withdraw an invite; one already gone is fine.
-    pub fn drop_invite(&self, id: &str) -> Result<(), String> {
+    /// True when the relay says the invite (or its room) was already gone.
+    pub fn drop_invite(&self, id: &str) -> Result<bool, String> {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
@@ -405,7 +464,146 @@ impl Api {
                 .call(),
             &["no_invite", "no_room"],
         )
-        .map(drop)
+    }
+
+    pub(crate) fn is_for_item_room(&self, room: &Room) -> bool {
+        self.url == format!("{}/api/rooms/{}", room.relay, room.room)
+    }
+
+    fn item_request(
+        &self,
+        method: &str,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("That isn't a shared-item link id.".into());
+        }
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let auth = bearer(&self.token)?;
+        // Getting the access token can refresh it over the network.
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
+        let url = format!(
+            "{}/api/rooms/{room}/shares/{id}",
+            base.trim_end_matches('/')
+        );
+        Ok(ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .request(method, &url)
+            .set("Authorization", &auth))
+    }
+
+    pub(crate) fn create_item_share(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ItemShareCreated, String> {
+        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        match self.item_request("POST", id, may_send)?.send_json(body) {
+            Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
+            Err(ureq::Error::Status(409, response)) => {
+                let mut reader = response.into_reader();
+                let code: serde_json::Value =
+                    serde_json::from_reader(std::io::Read::take(&mut reader, 512))
+                        .unwrap_or_default();
+                if code["error"] == "share_id_used" {
+                    Ok(ItemShareCreated::IdUsed)
+                } else {
+                    Err(SHARING_FAILED.into())
+                }
+            }
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    pub(crate) fn read_item_share(
+        &self,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
+        match self.item_request("GET", id, may_send)?.call() {
+            Ok(response) if response.status() == 200 => {
+                #[derive(serde::Deserialize)]
+                struct Item {
+                    sealed: String,
+                }
+                let item = serde_json::from_reader::<_, Item>(std::io::Read::take(
+                    response.into_reader(),
+                    MAX_ITEM_SHARE_REPLY,
+                ))
+                .map_err(|_| SHARING_FAILED.to_string())?;
+                Ok(Some(item.sealed))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    fn change_item_share(
+        &self,
+        method: &str,
+        id: &str,
+        body: Option<serde_json::Value>,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let request = self.item_request(method, id, may_send)?;
+        let response = match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        }
+        .map_err(item_share_error)?;
+        if response.status() == 204 {
+            Ok(())
+        } else {
+            Err(SHARING_FAILED.into())
+        }
+    }
+
+    pub(crate) fn replace_item_share(
+        &self,
+        id: &str,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PUT",
+            id,
+            Some(serde_json::json!({ "sealed": sealed })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn set_item_share_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PATCH",
+            id,
+            Some(serde_json::json!({ "visibility": visibility })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
+        self.change_item_share("DELETE", id, None, &|| true)
     }
 }
 
@@ -461,11 +659,7 @@ impl crate::room::Links for Api {
         })
     }
 
-    fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
-        #[derive(serde::Deserialize)]
-        struct List {
-            invites: Vec<crate::room::RelayInvite>,
-        }
+    fn invites(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -476,11 +670,7 @@ impl crate::room::Links for Api {
                 Err(_) => NO_LINKS.into(),
             });
         }
-        let r: List = r
-            .map_err(identity)?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        Ok(r.invites)
+        r.map_err(identity)?.into_json().map_err(|e| e.to_string())
     }
 }
 
@@ -524,7 +714,7 @@ impl Members for Api {
         )
         .map(drop)
     }
-    fn drop_invite(&self, invite: &str) -> Result<(), String> {
+    fn drop_invite(&self, invite: &str) -> Result<bool, String> {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
@@ -711,8 +901,17 @@ fn refused(e: tungstenite::Error) -> String {
     }
 }
 
+/// A second handle on `ws`'s connection, so Stop can shut it down while a write is blocked.
+pub(crate) fn tcp_of(ws: &Socket) -> Option<TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.try_clone().ok(),
+        MaybeTlsStream::Rustls(s) => s.get_ref().try_clone().ok(),
+        _ => None,
+    }
+}
+
 /// How long a read on `ws` waits for something to arrive.
-fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
+pub(crate) fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
     match ws.get_ref() {
         MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(wait)),
         MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(Some(wait)),
@@ -833,8 +1032,9 @@ fn session(
                             changed();
                             // Invites outlive the backlog: catch anyone whose `member` frame
                             // aged out. Read without the room locked, as it can be slow.
+                            let before = lock().removals();
                             match members.list() {
-                                Ok(list) => lock().merge(list),
+                                Ok(list) => lock().merge_read(list, before),
                                 Err(e) => eprintln!("yoke: listing room members: {e}"),
                             }
                             changed();
@@ -914,6 +1114,8 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
     }
 }
 
+#[cfg(test)]
+pub(crate) use tests::{json_reply, read_whole};
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,9 +1216,15 @@ mod tests {
         }
     }
 
-    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
-    /// races a body still on its way; its request line.
+    /// One whole HTTP request's request line.
     fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let whole = read_whole(tcp);
+        whole.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
+    /// races a body still on its way.
+    pub(crate) fn read_whole(tcp: &mut std::net::TcpStream) -> String {
         let mut got = Vec::new();
         let mut buf = [0; 1024];
         loop {
@@ -1033,11 +1241,11 @@ mod tests {
                     })
                     .unwrap_or(0);
                 if body.len() >= len {
-                    return head.lines().next().unwrap_or_default().to_string();
+                    return text;
                 }
             }
             if n == 0 {
-                return text.lines().next().unwrap_or_default().to_string();
+                return text;
             }
         }
     }
@@ -1100,7 +1308,7 @@ mod tests {
         (base, rx)
     }
 
-    fn json_reply(status: &str, body: &str) -> String {
+    pub(crate) fn json_reply(status: &str, body: &str) -> String {
         format!(
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
@@ -1151,6 +1359,77 @@ mod tests {
                 refused(json_reply("502 Bad Gateway", body)),
                 "HTTP error: 502 Bad Gateway"
             );
+        }
+    }
+
+    #[test]
+    fn an_invite_email_counts_as_sent_only_when_the_relay_says_it_sent_it() {
+        let room = |base: &str| crate::room::new_room("p", base, "r1", "org_1", 0);
+        for (reply, sent) in [
+            (json_reply("200 OK", r#"{"sent":true}"#), true),
+            (
+                json_reply(
+                    "503 Service Unavailable",
+                    r#"{"error":"email_unavailable"}"#,
+                ),
+                false,
+            ),
+            (
+                json_reply("502 Bad Gateway", r#"{"error":"email_failed"}"#),
+                false,
+            ),
+            (
+                json_reply("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+                false,
+            ),
+            (
+                json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+                false,
+            ),
+            (json_reply("200 OK", r#"{}"#), false),
+        ] {
+            let (base, rx) = reply_once(reply.clone());
+            let api = Api::with_token(&room(&base), tokens());
+            assert_eq!(
+                api.email_invite("ada@example.com", KEYLESS, "Site"),
+                sent,
+                "{reply}"
+            );
+            assert_eq!(
+                rx.recv().unwrap(),
+                "POST /api/rooms/r1/invite-email HTTP/1.1"
+            );
+        }
+        let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
+        assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
+            .email_invite("a@b.co", KEYLESS, "p"));
+    }
+
+    const KEYLESS: &str = "https://yoke.is/join/r1#i=b&w=t&r=viewer&n=Site";
+
+    #[test]
+    fn a_link_with_the_room_key_is_never_handed_to_the_relay() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let api = Api::with_token(
+            &crate::room::new_room("p", &base, "r1", "org_1", 0),
+            tokens(),
+        );
+        for keyed in [
+            KEYLESS.replace('#', "#k=K&"),
+            format!("{KEYLESS}&k=K"),
+            format!("{KEYLESS}&k="),
+            format!("{KEYLESS}&K"),
+            format!("{KEYLESS}&key=K"),
+            KEYLESS.replace('#', ""),
+        ] {
+            assert!(
+                !api.email_invite("ada@example.com", &keyed, "Site"),
+                "{keyed}"
+            );
+            // Nobody called: there is no connection to take.
+            assert!(l.accept().is_err(), "{keyed}");
         }
     }
 
@@ -1382,7 +1661,7 @@ mod tests {
             ),
             (Some("auth"), Some(expect_token), Some(expect_since))
         );
-        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
         ws.send(Message::text(hello.to_string())).unwrap();
         // In one burst: the host has them all once it has the first.
         for f in frames {
@@ -1913,7 +2192,7 @@ mod tests {
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
         assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
-        // Each connection announces the host, sealed.
+        // Each connection announces the host and its Library capability, sealed.
         for got in [&relay.0, &relay.1] {
             let p = got
                 .iter()
@@ -1930,7 +2209,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
-                serde_json::json!({"host": "online"})
+                serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true})
             );
         }
     }

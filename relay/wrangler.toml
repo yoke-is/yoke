@@ -24,6 +24,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
 # `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
+# Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
+# key, email invites go through the host's own mail app.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
@@ -38,7 +41,7 @@ keep_names = false
 [vars]
 DEPLOY_ACCESS_SERVICE = "yoke-relay-staging"
 DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is"
-# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
+WEB_JOIN_RELAY = "https://relay-staging.yoke.is"
 # Bound staging provider use while testing the proposed price.
 SPEECH_ENABLED = "true"
 SPEECH_MONTHLY_CHARS = "100000"
@@ -46,7 +49,7 @@ SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]
@@ -107,6 +110,7 @@ routes = [
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
   { pattern = "yoke.is/join/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },

@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
+import { createViewerAnnotation } from "./viewerAnnotation";
+
+vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
 
 const page = (n: number) => `data:image/png;base64,${btoa(`page${n}`)}`;
 const flush = async () => {
@@ -45,6 +48,79 @@ describe("the attachment viewer", () => {
     expect(document.querySelector(".image-scrim")).not.toBeNull();
     document.querySelector<HTMLElement>(".image-scrim")!.click();
     expect(document.querySelector(".image-scrim")).toBeNull();
+  });
+
+  it("offers each image action, keeps the viewer open for copy and download, and closes for Chat", async () => {
+    const copy = vi.fn(async () => {});
+    const download = vi.fn(async () => true);
+    const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
+    const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
+    expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
+    expect(buttons[3].getAttribute("aria-disabled")).toBe("true");
+    expect(buttons[3].title).toContain("coming soon");
+    buttons[3].click();
+    for (const action of [copy, download, chat]) expect(action).not.toHaveBeenCalled();
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(buttons[0]);
+    viewer.querySelector("img")!.src = page(1);
+    buttons[0].click();
+    await flush();
+    expect(copy).toHaveBeenCalledOnce();
+    expect(copy).toHaveBeenCalledWith(page(1));
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied.");
+    buttons[1].click();
+    await flush();
+    expect(download).toHaveBeenCalledOnce();
+    expect(download).toHaveBeenCalledWith(page(1));
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image saved.");
+    expect(viewer.isConnected).toBe(true);
+    buttons[4].click();
+    expect(chat).toHaveBeenCalledOnce();
+    expect(chat).toHaveBeenCalledWith(page(1));
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("reports image action failures and leaves the status blank when the save picker is dismissed", async () => {
+    const copy = vi.fn(async () => { throw new Error("Clipboard refused the write"); });
+    const download = vi.fn(async () => false);
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat: vi.fn() })!;
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Copy"]')!.click();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the image. Try again.");
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Download"]')!.click();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("");
+  });
+
+  it("makes Chat available for a selection with no text after applying an annotation", () => {
+    const editor = { el: document.createElement("section"), mount: vi.fn(), dispose: vi.fn() };
+    const annotation = vi.mocked(createViewerAnnotation).mockReturnValue(editor);
+    const ask = vi.fn();
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, {
+      copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
+    })!;
+    const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    expect(chat.getAttribute("aria-disabled")).toBe("true");
+    chat.click();
+    expect(ask).not.toHaveBeenCalled();
+    annotate.click();
+    expect(viewer.querySelector("img")?.hidden).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(editor.dispose).toHaveBeenCalledOnce();
+    expect(chat.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(annotate);
+
+    annotate.click();
+    annotation.mock.lastCall?.[1](page(1));
+    expect(editor.dispose).toHaveBeenCalledTimes(2);
+    expect(chat.getAttribute("aria-disabled")).toBeNull();
+    chat.click();
+    expect(ask).toHaveBeenCalledExactlyOnceWith(page(1));
   });
 
   it("shows a PDF's first page at once, then its pages from this Mac", async () => {
@@ -112,7 +188,7 @@ describe("the attachment viewer", () => {
     host = false;
     openViewer({ name: "x.pdf", picture: page(0), pdf: { path: "/tmp/x.pdf" } });
     await flush();
-    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing the first page only. The PDF is on the host's Mac.");
+    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing the first page only. The PDF is on the project owner's Mac.");
     expect(call).toHaveBeenCalledTimes(1);
   });
 });
@@ -135,6 +211,22 @@ describe("attachment thumbnails", () => {
     ]);
     expect([...strip.children].map((c) => [!!c.querySelector(".attach-tile"), c.textContent])).toEqual([[true, "shot.png"], [false, "notes.txt"]]);
     expect(strip.querySelector(".attach-kind")).toBeNull();
+  });
+
+  it("opens a sent screenshot from its kept image and keeps other attachments on the regular viewer", () => {
+    const viewScreenshot = vi.fn();
+    const strip = document.body.appendChild(sentAttachmentStrip([
+      { path: "/tmp/yoke-shots/Screenshot-1.png", name: "Screenshot-1.png", picture: page(1), pdf: false },
+      { path: "/Users/me/photo.png", name: "photo.png", picture: page(2), pdf: false },
+    ], false, "msg", undefined, viewScreenshot));
+    const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
+    shot.click();
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
+    expect(opener()).toBe(shot);
+    photo.click();
+    expect(viewScreenshot).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(page(2));
   });
 
   /** Every path-like string a person could see or hear: text, tooltips and labels. */

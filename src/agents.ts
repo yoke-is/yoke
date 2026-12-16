@@ -7,6 +7,7 @@ import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
+import { ownProjects } from "./role";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -85,14 +86,14 @@ export async function sweepIdle(now = Date.now()) {
   sweeping = true;
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
-  const onScreen = () => JSON.stringify([state.projects.map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
+  const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
   const before = onScreen();
   try {
     const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string } }[] }>("autoscale_state");
     autoRetire.staffed = new Set(staffing?.enabled ? staffing.managed.map(m => clockKey(m.change.project, m.change.name)) : []);
   } catch { /* Keep the last known staffing clocks while the backend is unavailable. */ }
   await Promise.allSettled(
-    state.projects.map(async (p) => {
+    ownProjects().map(async (p) => {
       const publish = statusWriter(p.id);
       const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
       publish(st);

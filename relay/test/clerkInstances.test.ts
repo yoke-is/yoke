@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ClerkUnavailable, membership, profile, verifyToken, type Person } from "../src/clerk";
+import { ClerkUnavailable, membership, profile, verifyToken, type Person, type Verified } from "../src/clerk";
 import worker, { type Env, type Room } from "../src/index";
 
 // The relay's own instance is the test config's; the second stands in for the one apps move to.
@@ -96,6 +96,22 @@ describe("a relay that accepts two Clerk instances", () => {
       }
       expect(await room.person("user_same", ALT.CLERK_ALT_ISSUER)).toBeNull();
       expect(asked).toEqual([main, `GET /v1/users/user_same ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    });
+  });
+
+  it("checks the issuer of an admitted member before granting access to a shared item", async () => {
+    const user = "user_shared";
+    const stub = env.ROOMS.get(env.ROOMS.idFromName("shared-item-issuer"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "shared-item-issuer", true);
+    await runInDurableObject(stub, (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES (?, 0, 1)", user);
+      state.storage.sql.exec(
+        "INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?, '', '', '', 0, ?)", user, env.CLERK_ISSUER,
+      );
+      const room = relay as unknown as { shareMember(actor: Verified): boolean };
+      const actor = { user, issuer: env.CLERK_ISSUER, exp: 0 };
+      expect(room.shareMember(actor)).toBe(true);
+      expect(room.shareMember({ ...actor, issuer: ALT.CLERK_ALT_ISSUER })).toBe(false);
     });
   });
 

@@ -680,6 +680,7 @@ trait Hands {
     fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()>;
     fn interrupted(&self, name: &str) -> Result<Vec<InterruptedTicket>>;
     fn retire(&self, name: &str) -> Result<()>;
+    fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>>;
     fn hand_off(&self, name: &str, text: &str, original: Option<&str>) -> Result<()>;
 }
 
@@ -715,6 +716,13 @@ fn rehire(
             m.cook
         ))
     })?;
+    let tasks = h.transfer_tasks(&m.cook, &name).map_err(|error| {
+        eprintln!("yoke: couldn't confirm task handover from {} to {name}: {error}", m.cook);
+        BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}{} was retired. Yoke couldn't confirm that its tasks moved to {name}. Check the Board and {name}'s queue before resending tickets.{}",
+            m.cook, pending_detail(pending)
+        ))
+    })?;
     let tickets: Vec<_> = h
         .interrupted(&m.cook)
         .or_else(|_| h.interrupted(&m.cook))
@@ -735,14 +743,20 @@ fn rehire(
     }
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
+    let mut brief = handoff_text(&handoff);
+    if !tasks.is_empty() {
+        brief.push_str(&format!(
+            "\n\nThese tasks are now assigned to you. {}.",
+            tasks.join(", ")
+        ));
+    }
     if tickets.is_empty() {
-        let mut text = handoff_text(&handoff);
         if let Some(active) = &m.active {
-            text.push_str(&format!(
+            brief.push_str(&format!(
                 " Check whether its previous ticket {active} still needs attention."
             ));
         }
-        h.hand_off(&name, &text, None).map_err(|_| {
+        h.hand_off(&name, &brief, None).map_err(|_| {
             BridgeError::Failed(format!(
                 "{HANDOFF_PROBLEM}{} was retired. Check {name}'s queue and the interrupted work before resending any tickets.",
                 m.cook
@@ -755,13 +769,13 @@ fn rehire(
             .as_deref()
             .map(|from| format!(" from {from}"))
             .unwrap_or_default();
-        let brief = if i == 0 {
-            format!("{}\n\n", handoff_text(&handoff))
+        let lead = if i == 0 {
+            format!("{brief}\n\n")
         } else {
             String::new()
         };
         let text = format!(
-            "{brief}Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
+            "{lead}Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
             ticket.id, ticket.text,
         );
         h.hand_off(&name, &text, Some(&ticket.short_id)).map_err(|error| {
@@ -1063,6 +1077,18 @@ impl Hands for LiveHands<'_> {
             eprintln!("yoke: couldn't update the records for retired agent {name}: {e}");
         }
         Ok(())
+    }
+
+    fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        let check_stop = || {
+            if self.stop.is_stopped() {
+                Err(failed("Stop is on"))
+            } else {
+                Ok(())
+            }
+        };
+        check_stop()?;
+        crate::beads::transfer_tasks(self.b, self.project, from, to, check_stop)
     }
 
     fn hand_off(&self, name: &str, text: &str, original: Option<&str>) -> Result<()> {
@@ -1959,6 +1985,7 @@ mod tests {
         after: &'static str,
         steps: RefCell<Vec<String>>,
         tickets: RefCell<Vec<String>>,
+        in_progress_task_assignee: RefCell<Option<String>>,
     }
 
     impl Hands for FakeHands {
@@ -1987,6 +2014,19 @@ mod tests {
                 Ok(())
             }
         }
+        fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>> {
+            let mut assignee = self.in_progress_task_assignee.borrow_mut();
+            if assignee.as_deref() != Some(from) {
+                return Ok(Vec::new());
+            }
+            assert!(self
+                .steps
+                .borrow()
+                .iter()
+                .any(|s| s == &format!("retire {from}")));
+            *assignee = Some(to.into());
+            Ok(vec!["task-build".into()])
+        }
         fn hand_off(&self, name: &str, text: &str, _original: Option<&str>) -> Result<()> {
             self.steps.borrow_mut().push(format!("ticket {name}"));
             self.tickets.borrow_mut().push(text.into());
@@ -2007,7 +2047,32 @@ mod tests {
             after: r#"{"tickets":[],"reports":[]}"#,
             steps: RefCell::default(),
             tickets: RefCell::default(),
+            in_progress_task_assignee: RefCell::default(),
         }
+    }
+
+    #[test]
+    fn an_in_progress_task_follows_the_replacement_in_both_directions() {
+        let mut h = hands(Ok(None));
+        h.in_progress_task_assignee.replace(Some("eng".into()));
+        let forward = eng_to_work();
+        let moved = rehire(&h, &forward, &[], &[]).unwrap();
+        assert_eq!(
+            h.in_progress_task_assignee.borrow().as_deref(),
+            Some(moved.as_str())
+        );
+        assert!(h.tickets.borrow()[0].contains("task-build"));
+
+        h.names = vec![moved.clone()];
+        let back = Move {
+            cook: moved,
+            from: forward.to.clone(),
+            to: forward.from.clone(),
+            ..forward
+        };
+        assert_eq!(rehire(&h, &back, &[], &[]).unwrap(), "eng");
+        assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
+        assert!(h.tickets.borrow()[1].contains("task-build"));
     }
 
     #[test]
@@ -2079,9 +2144,11 @@ mod tests {
     fn an_unconfirmed_retirement_does_not_replay_live_tickets() {
         let h = FakeHands {
             retire_fails: true,
+            in_progress_task_assignee: RefCell::new(Some("eng".into())),
             ..hands(Ok(None))
         };
         assert!(rehire(&h, &eng_to_work(), &[], &[]).is_err());
+        assert_eq!(h.in_progress_task_assignee.borrow().as_deref(), Some("eng"));
         assert_eq!(
             *h.steps.borrow(),
             ["hire eng-moved", "prepare eng-moved", "retire eng"]

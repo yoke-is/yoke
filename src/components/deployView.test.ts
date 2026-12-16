@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
+vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
-import { discoveryView, deployView, knightwatchSection } from "./deployView";
+import { discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import { sitePreview } from "./sitePreview";
@@ -18,7 +18,26 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("previous inspection");
  expect(view.textContent).toContain("Checks unavailable");
  expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
- expect(view.textContent).toContain("does not prove");
+ expect(view.querySelector("h2")?.textContent).toBe("How the Search project ships");
+ expect(view.textContent).toContain("Check run: Vercel preview");
+ expect(view.querySelector(".deploy-document")).toBeNull();
+});
+it("puts the project breadcrumb and its single documentation action above deployment details", () => {
+ const value = { repository: "hooli/search", methods: [], instructions: null, warnings: ["Checks unavailable"], needs_instructions: true };
+ const view = discoveryView(project, { loading: false, sending: false, sent: false, value }, vi.fn());
+ const header = view.querySelector("header")!;
+ const breadcrumb = header.querySelector('nav[aria-label="Breadcrumb"]')!;
+ expect(breadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe("Deploy");
+ const back = breadcrumb.querySelector("button")!;
+ expect(back.textContent).toBe("Search");
+ back.click();
+ expect(setView).toHaveBeenCalledWith("board");
+ expect(header.querySelector("h2")?.textContent).toBe("Document how the Search project ships");
+ const actions = view.querySelectorAll(".deploy-document");
+ expect(actions).toHaveLength(1);
+ expect(header.contains(actions[0])).toBe(true);
+ expect(actions[0].textContent).toBe("Ask Concierge to document deployment");
+ expect(view.textContent).not.toMatch(/How this project ships|Recent GitHub evidence|The Concierge can investigate/);
 });
 it("hands the head's checks to the preview, and none while nothing is loaded", () => {
  const head_checks = { sha: "a".repeat(40), state: "failing" as const, failing: ["test"], pending: [] };
@@ -39,6 +58,13 @@ it("asks the project's Concierge once and switches to Chat only after sending su
  expect(setView).not.toHaveBeenCalled();
  resolve(true); await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
  expect(state.sent).toBe(true);
+ const sent = discoveryView(project, state, vi.fn());
+ expect(sent.querySelector(".deploy-document")).toBeNull();
+ const chat = sent.querySelector<HTMLButtonElement>(".deploy-chat-link")!;
+ expect(chat.textContent).toBe("View request in Chat");
+ chat.click();
+ expect(setView).toHaveBeenCalledTimes(2);
+ expect(sendMessage).toHaveBeenCalledTimes(1);
 });
 it("renders a failed request without claiming the file was written", async () => {
  vi.mocked(sendMessage).mockResolvedValue(false);
@@ -136,4 +162,73 @@ it("leaves out a missing review time rather than a dangling separator", () => {
 });
 it("draws no Knightwatch section when nothing is saved", () => {
  expect(knightwatchSection([])).toBeNull();
+});
+
+it("shows the Concierge's note in the tab once it is written, without a Refresh", async () => {
+ vi.useFakeTimers();
+ try {
+  const p = {...project,id:"note-arrives"};
+  const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+  vi.mocked(call).mockResolvedValue(empty);
+  vi.mocked(sendMessage).mockResolvedValue(true);
+  deployView(p);
+  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
+  expect(deployView(p).querySelector("pre")).toBeNull();
+  vi.mocked(call).mockResolvedValue({...empty,instructions:"Ships through the release workflow.",needs_instructions:false});
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
+  expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through the release workflow.");
+  const reads = vi.mocked(call).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
+  expect(vi.mocked(call).mock.calls.length).toBe(reads);
+ } finally { vi.useRealTimers(); }
+});
+it("lets the person write the note, and shows it after saving", async () => {
+ const p = {...project,id:"note-by-hand"};
+ const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+ let saved: string | null = null;
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  if (cmd === "deploy_note_save") { saved = (a as {text:string}).text; return null; }
+  return saved ? {...empty,instructions:saved,needs_instructions:false} : empty;
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-text")).not.toBeNull());
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ box.value = "  Ships through https://github.com/hooli/search/actions/workflows/release.yml  ";
+ box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through https://github.com/hooli/search/actions/workflows/release.yml"));
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-by-hand",text:"Ships through https://github.com/hooli/search/actions/workflows/release.yml"});
+});
+it("says why a typed note couldn't be saved, and keeps it", async () => {
+ const p = {...project,id:"note-refused"};
+ const empty = {repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true};
+ vi.mocked(call).mockImplementation(async (cmd: string) => { if (cmd === "deploy_note_save") throw { message: "Couldn't write .yoke/deploy.md: the project already has one." }; return empty; });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-text")).not.toBeNull());
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ box.value = "Ships by hand"; box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector("[role=alert]")?.textContent).toContain("already has one"));
+ expect(deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!.value).toBe("Ships by hand");
+});
+it("stops looking for the note when everything is stopped", async () => {
+ vi.useFakeTimers();
+ const { stop } = await import("../stop");
+ const was = stop.state;
+ try {
+  const p = {...project,id:"note-stopped"};
+  vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
+  vi.mocked(sendMessage).mockResolvedValue(true);
+  deployView(p);
+  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  stop.state = { stopped: true } as typeof stop.state;
+  const reads = vi.mocked(call).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
+  expect(vi.mocked(call).mock.calls.length).toBe(reads);
+ } finally { stop.state = was; vi.useRealTimers(); }
 });

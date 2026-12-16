@@ -44,3 +44,4 @@ it("creates a fresh Invite dialog after closing and reopening it", async () => {
   openDialog("invite", "p");
   expect(dialogOverlay()).not.toBe(first);
 });
+

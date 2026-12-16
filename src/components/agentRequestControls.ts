@@ -5,6 +5,7 @@ import { requestActions, requestStatus } from "../agentRequestLogic";
 import type { AgentChat } from "../agentChatLogic";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { roleIn } from "../role";
 
 type View = { el: HTMLElement; confirm: boolean; acknowledged: boolean; error: string };
 /** Each log row's controls. The log drops rows it no longer draws, and their controls go with them. */
@@ -13,7 +14,7 @@ const views = new WeakMap<HTMLElement, View>();
 /** Host actions stay inside the disclosure (`row`, one person's view of `event`) and never become questions in the stream. */
 export function agentRequestControls(p: Project, event: AgentChat, row: HTMLElement): HTMLElement | null {
   const request = chat.agentRequests.get(p.id)?.find(r => r.id === event.id);
-  if (state.role !== "host" || !request) return null;
+  if (roleIn(p.id) !== "host" || !request) return null;
   const person = chatPreferencePerson();
   let view = views.get(row);
   if (!view) {
