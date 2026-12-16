@@ -10,13 +10,14 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
   const bridge = createGuestBridge(storage, { ...transport, token: force => auth.getAccessToken(force), stale: () => { stale = true; void auth.answer('auth_sign_out'); } }, sub, config.relay, trusted);
   auth.storageHooks(async person => { if (!stale) await storage.signOut(person); stale = false; bridge.drop(); }, async person => !await storage.valid(person));
   auth.onSignedOut(() => bridge.drop());
-  if (sub()) await bridge.check();
+  if (sub()) { await bridge.check(); await bridge.recoverPending(); }
   async function adopt(person: { user_id: string; name: string; email: string }) {
     let expected: string | undefined;
     for (;;) {
       const outcome = await storage.signIn({ sub: person.user_id, name: person.name || person.email || 'another person', signedIn: true }, expected);
       if (!outcome.confirm) {
         if (outcome.previous) authEnv.channel?.postMessage({ type: 'signed-out', sub: outcome.previous });
+        await bridge.recoverPending();
         return person;
       }
       if (!await confirm(`This browser has ${outcome.old!.name}'s projects. Signing in as ${person.name} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {

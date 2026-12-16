@@ -68,3 +68,16 @@ it('a reopened reusable link keeps the saved room instead of re-redeeming', asyn
     expect((await store.rooms(sub))[0]).toEqual(saved);
   } finally { bridge.dispose(); }
 });
+
+it('connects a stored pending invite before redeeming when the link is reopened', async () => {
+  const { encode } = await import('./seal');
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'd'.repeat(32), key = encode(new Uint8Array(32));
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const pending = { room, relay: 'https://yoke.is', key, name: 'A', secret: 'spent-invite' }; await store.write(sub, pending);
+  let redeems = 0, sockets = 0;
+  const bridge = createGuestBridge(store, { fetch: (async () => { redeems++; throw new Error('must recover first'); }) as typeof fetch, token: async () => 'test', socket: () => { sockets++; return { close: () => {} } as WebSocket; }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=spent-invite`, name: 'new display name' });
+    expect(sockets).toBe(1); expect(redeems).toBe(0); expect(await store.rooms(sub)).toEqual([pending]);
+  } finally { bridge.dispose(); }
+});

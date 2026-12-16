@@ -3,6 +3,7 @@ import { GuestRoom, parseLink, type GuestEnv } from './guest';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[]) {
   let room: GuestRoom | null = null;
+  const recoveries = new Map<string, GuestRoom>();
   const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
   const emit = (name: string, payload?: unknown) => listeners.get(name)?.forEach(fn => fn({ payload }));
   const roomEnv = (person: string): GuestEnv => ({ ...env, changed: () => { env.changed(); emit('guest-changed'); }, stale: () => { if (sub() === person) env.stale(); } });
@@ -12,7 +13,23 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       const event = value as { type?: string; to?: string };
       return event.type === 'sent' ? { ...event, to: room!.record.room } : event;
     });
-  const drop = () => { room?.stop(); room = null; emit('guest-changed'); };
+  const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
+  async function openStored(record: GuestRoom['record'], person: string, select = true) {
+    if (room?.record.room === record.room && room.sub === person) return room;
+    let opened = recoveries.get(record.room);
+    const fresh = !opened;
+    if (!opened) { opened = new GuestRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
+    if (select) {
+      if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
+      room = opened; recoveries.delete(record.room);
+    }
+    if (fresh) await opened.connect();
+    return opened;
+  }
+  async function recoverPending() {
+    const person = sub();
+    for (const record of await store.rooms(person)) if (record.secret) await openStored(record, person, !room);
+  }
   async function check() { if (!await store.valid(sub())) { drop(); env.stale(); } }
   const lifecycle = () => void check();
   if (typeof window !== 'undefined') { window.addEventListener('pageshow', lifecycle); document.addEventListener('visibilitychange', lifecycle); }
@@ -27,12 +44,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const record = { ...parseLink(args.link, relay, trusted), name: String(args.name ?? '') };
         const person = sub();
         const saved = await store.stageJoin(person, record);
-        if (saved?.member && !saved.secret) {
-          // Saved membership opens the room without spending an invite again.
-          if (room?.record.room !== saved.room) {
-            drop(); room = new GuestRoom(store, person, saved, roomEnv(person)); await room.connect();
-          }
-          result = room.view(); break;
+        if (saved?.member || saved?.secret) {
+          // A pending POST may have landed: hello recovers it before any retry of the invite.
+          result = (await openStored(saved, person)).view(); break;
         }
         const joined = new GuestRoom(store, person, record, roomEnv(person));
         // Redeem without touching an existing room or its live connection on refusal.
@@ -43,7 +57,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'guest_open': {
         const record = records.find(r => r.room === args.room);
         if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
-        drop(); room = new GuestRoom(store, sub(), record, roomEnv(sub())); await room.connect(); result = room.view(); break;
+        result = (await openStored(record, sub())).view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
       case 'list_projects': result = records.filter(r => r.member && !r.secret).map(r => ({ id: r.room, name: 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
@@ -65,7 +79,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     }
     return result as T;
   }
-  return { invoke, drop, check, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
+  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
 }
 
 type Bridge = ReturnType<typeof createGuestBridge>;
