@@ -13,7 +13,7 @@ function deps(answer: { prefilled: boolean } | Error, copyFails = false) {
     },
     copy: async (t) => {
       if (copyFails) throw new Error("denied");
-      copied.push(t);
+      copied.push(await t);
     },
     toast: (t) => void toasts.push(t),
   };
@@ -21,6 +21,40 @@ function deps(answer: { prefilled: boolean } | Error, copyFails = false) {
 }
 
 describe("openInApp", () => {
+  it("starts the write before a plain-text launch completes", async () => {
+    const r = deps({ prefilled: false });
+    let writing = false;
+    const copy = r.d.copy;
+    r.d.copy = (text) => { writing = true; return copy(text); };
+    const opening = openInApp("grok", "a long message", r.d);
+    const startedInClick = writing;
+    await opening;
+    expect(startedInClick).toBe(true);
+  });
+
+  it("starts the clipboard write in the click while the draft and launch are pending", async () => {
+    let ready!: (text: string) => void;
+    const draft = new Promise<string>((resolve) => { ready = resolve; });
+    let launched!: (answer: { prefilled: boolean }) => void;
+    const launch = new Promise<{ prefilled: boolean }>((resolve) => { launched = resolve; });
+    const r = deps({ prefilled: false });
+    r.d.call = async <T,>() => await launch as T;
+    let writing = false;
+    const copy = r.d.copy;
+    r.d.copy = (text) => { writing = true; return copy(text); };
+
+    const opening = openInApp("grok", draft, r.d);
+    const startedInClick = writing;
+    ready("the prepared draft");
+    await Promise.resolve();
+    expect(r.copied).toEqual([]);
+    launched({ prefilled: false });
+    await opening;
+
+    expect(startedInClick).toBe(true);
+    expect(r.copied).toEqual(["the prepared draft"]);
+  });
+
   it("opens the app with the message in its composer, and says nothing more", async () => {
     const r = deps({ prefilled: true });
     await openInApp("codex", "  fix the build  ", r.d);
@@ -42,9 +76,22 @@ describe("openInApp", () => {
     expect([r.copied, r.toasts]).toEqual([[], []]);
   });
 
+  it("keeps the clipboard when the draft fails or is empty", async () => {
+    const failed = deps({ prefilled: false });
+    await openInApp("grok", Promise.reject(new Error("missing image")), failed.d);
+    expect([failed.calls, failed.copied]).toEqual([[], []]);
+    expect(failed.toasts).toEqual(["Couldn't load this message's images, so it wasn't drafted. Try again."]);
+
+    const empty = deps({ prefilled: false });
+    await openInApp("grok", Promise.resolve("  "), empty.d);
+    expect(empty.calls).toEqual([["open_in_app", { app: "grok" }]]);
+    expect([empty.copied, empty.toasts]).toEqual([[], []]);
+  });
+
   it("says why when the app won't open or the copy fails", async () => {
     const missing = deps(new Error("Yoke couldn't open Codex. Is it installed on this Mac? Install it and sign in once, then try again"));
     await openInApp("codex", "hi", missing.d);
+    expect(missing.copied).toEqual([]);
     expect(missing.toasts).toEqual(["Yoke couldn't open Codex. Is it installed on this Mac? Install it and sign in once, then try again"]);
     const noCopy = deps({ prefilled: false }, true);
     await openInApp("codex", "hi", noCopy.d);
