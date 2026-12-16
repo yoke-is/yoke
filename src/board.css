@@ -107,7 +107,8 @@
 .board-view .task-panel-resize:hover, .board-view .task-panel-resize:focus-visible { background: rgba(21, 20, 15, .12); outline: none; }
 .board-view .drawer-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; container-type: inline-size; }
 .board-view .drawer button.close, .board-view .drawer button.refer { padding: 2px 10px; font-size: 16px; }
-.board-view .drawer-head > .task-id-pill { flex: none; max-width: 40%; overflow: hidden; }
+.board-view .drawer-head > .chip.task-id-pill { flex: none; flex-wrap: nowrap; max-width: 40%; overflow: hidden; }
+.board-view .drawer-head .pill-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-view .drawer-actions { flex: none; display: inline-flex; gap: 6px; white-space: nowrap; }
 .board-view .drawer-actions button { display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
 .board-view .drawer-head .drawer-actions button:is(.close, .refer, .secret-link-button) { width: 28px; height: 26px; padding: 0; }
@@ -143,9 +144,11 @@
 .board-view .drawer .unblock.needs-you { border-color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock.needs-you h3 { color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how { margin: 0 0 6px; }
-.board-view .drawer .unblock .how { white-space: pre-wrap; }
+.board-view .drawer .unblock :is(.how, .proposal) { white-space: pre-wrap; }
+.board-view .drawer .needs-you-part + .needs-you-part { margin-top: 8px; }
+.board-view .drawer .needs-you-part :is(.why, .proposal, .how) { margin-bottom: 0; overflow-wrap: anywhere; }
 .board-view .drawer .unblock-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.board-view .drawer .unblock-actions button { padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
+.board-view .drawer .unblock-actions button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
 .board-view .drawer .unblock-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .mentions-in-chat { margin: 18px 0 0; }

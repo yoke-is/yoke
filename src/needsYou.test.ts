@@ -21,7 +21,7 @@ it("shows Needs you only in Blocked and explains the request in plain words", as
   await vi.waitFor(()=>expect(el.querySelector('.unblock h3')?.textContent).toBe('Needs you'));
   expect(el.querySelector('.unblock')?.textContent).toContain('Ask the Concierge to explain these technical terms');
   expect(el.querySelector('.comment')?.textContent).toContain('org_id and kid with a capture');
-  expect(el.querySelector('.how')?.textContent).toContain('Approve sharing org_id');
+  expect(el.querySelector('.needs-you-action .how')?.textContent).toContain('Approve sharing org_id');
   expect(el.querySelector('.approve')).not.toBeNull();
 });
 

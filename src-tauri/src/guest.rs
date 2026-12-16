@@ -3149,7 +3149,14 @@ pub(crate) mod tests {
         }
         // A Viewer lists and opens items.
         let (r, _) = library_round(&mut h, &mut g, &viewer, Ask::List {}, &[]).unwrap();
-        assert!(matches!(r, Reply::Items { items } if items == [kept.clone()]));
+        // A guest gets the item without whether it is still the host's own.
+        let shared = crate::library::Item {
+            host_added: false,
+            titled: false,
+            ..kept.clone()
+        };
+        assert!(kept.host_added);
+        assert!(matches!(r, Reply::Items { items } if items == [shared]));
         let get = Ask::Get {
             item: kept.id.clone(),
         };
@@ -4482,11 +4489,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let online =
             |rooms: &Rooms| wait_for("its own room", 60, || rooms.view(&own.id).unwrap().online);
         // What its own project's thread, and the joined one's, hold from and for whom.
-        let wrote = |thread: &[Event], text: &str| {
-            thread.iter().any(
-                |e| matches!(e, Event::Sent { text: t, author, .. } if t == text && author.name.starts_with(other)),
-            )
-        };
         let answered = |thread: &[Event], by: &str| {
             let by = format!("{by}'s agents are on it.");
             thread
@@ -4511,6 +4513,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         };
         tell("link", &link);
         let room = guest.join(&hear("link"), me).unwrap().room;
+        let joined_as = guest.with(&room, |r| r.j.member.clone()).unwrap();
         let is = |g: &Guest| (g.mode(), g.mode_in(&own.id), g.mode_in(&room));
         assert_eq!(is(&guest), (Mode::Host, Mode::Host, Mode::Guest));
         done("opened the invite, and still hosts");
@@ -4534,10 +4537,17 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         wait_for("the shared project", 90, || {
             admit_waiting();
             if opened() == Ok(true) {
-                tell("in", "");
+                tell("in", &joined_as);
             }
             opened() == Ok(true) && meet.join(format!("{other}.in")).exists()
         });
+        // Clerk profile names can differ from the test's local labels.
+        let other_member = hear("in");
+        let wrote = |thread: &[Event], text: &str| {
+            thread.iter().any(
+                |e| matches!(e, Event::Sent { text: t, author, .. } if t == text && author.id == other_member),
+            )
+        };
         assert_eq!(guest.projects()[0].name, theirs);
         assert_eq!(
             bridge.store().load_projects().unwrap().unwrap(),

@@ -1,0 +1,881 @@
+//! The host's saved item links. Only the sealed snapshot is sent to the relay.
+
+use crate::relay::{Api, ItemShareCreated, ITEM_SHARE_STOPPED};
+use crate::room::{Room, MAX_PLAIN};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+const FILE: &str = "item-shares.json";
+const BAD_ROOM: &str = "This project's sharing room isn't available.";
+const NO_LINK: &str = "This item has no working share link. Create a new one to share it.";
+const LOCAL_READ: &str = "Yoke couldn't read the shared-item links saved on this Mac.";
+const LOCAL_WRITE: &str = "Yoke couldn't save the shared-item links on this Mac.";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Message,
+    Task,
+    Epic,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Target {
+    pub kind: Kind,
+    pub id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    Anyone,
+    Members,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    pub kind: Kind,
+    pub id: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+pub struct LinkView {
+    pub url: String,
+    pub visibility: Visibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<LinkPending>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum LinkPending {
+    Visibility,
+    Revoke,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Publication {
+    Pending { sealed: String },
+    Live,
+    Revoking,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    project: String,
+    target: Target,
+    room: String,
+    relay: String,
+    id: String,
+    key: String,
+    visibility: Visibility,
+    #[serde(default)]
+    pending_visibility: Option<Visibility>,
+    digest: String,
+    #[serde(default)]
+    refresh_pending: bool,
+    publication: Publication,
+}
+
+impl Saved {
+    fn matches(&self, project: &str, target: &Target, room: &Room) -> bool {
+        self.project == project
+            && &self.target == target
+            && self.room == room.room
+            && self.relay == room.relay.trim_end_matches('/')
+    }
+
+    fn view(&self) -> Option<LinkView> {
+        if !matches!(self.publication, Publication::Live) {
+            return None;
+        }
+        if self.pending_visibility.is_some() {
+            return Some(self.unconfirmed(LinkPending::Visibility));
+        }
+        Some(LinkView {
+            url: format!("{}/s/{}/{}#k={}", self.relay, self.room, self.id, self.key),
+            visibility: self.visibility,
+            pending: None,
+        })
+    }
+
+    fn unconfirmed(&self, pending: LinkPending) -> LinkView {
+        LinkView {
+            url: String::new(),
+            visibility: self.visibility,
+            pending: Some(pending),
+        }
+    }
+}
+
+pub struct Shares {
+    dir: PathBuf,
+    operations: Mutex<()>,
+}
+
+impl Shares {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            operations: Mutex::new(()),
+        }
+    }
+
+    fn load(&self) -> Result<Vec<Saved>, String> {
+        match fs::read(self.dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| LOCAL_READ.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(LOCAL_READ.into()),
+        }
+    }
+
+    fn save(&self, shares: &[Saved]) -> Result<(), String> {
+        let value = serde_json::to_value(shares).map_err(|_| LOCAL_WRITE.to_string())?;
+        fs::create_dir_all(&self.dir).map_err(|_| LOCAL_WRITE.to_string())?;
+        crate::setup::write_private(&self.dir.join(FILE), &value)
+            .map_err(|_| LOCAL_WRITE.to_string())
+    }
+
+    pub fn get(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+    ) -> Result<Option<LinkView>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self
+            .load()?
+            .iter()
+            .find(|share| share.matches(project, target, room))
+            .and_then(|share| match share.publication {
+                Publication::Revoking => Some(share.unconfirmed(LinkPending::Revoke)),
+                _ => share.view(),
+            }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let at = shares
+            .iter()
+            .position(|share| share.matches(project, target, room));
+        let at = if let Some(at) = at {
+            if let Some(link) = shares[at].view() {
+                return Ok(link);
+            }
+            if matches!(shares[at].publication, Publication::Revoking) {
+                // Finish an earlier explicit revoke before a new link can be made.
+                self.finish_revoke(&mut shares, at, api)?;
+                self.prepare(&mut shares, project, target, snapshot, visibility, room)?
+            } else {
+                at
+            }
+        } else {
+            self.prepare(&mut shares, project, target, snapshot, visibility, room)?
+        };
+        let share = &shares[at];
+        let Publication::Pending { sealed } = &share.publication else {
+            return Err(NO_LINK.into());
+        };
+        if let ItemShareCreated::IdUsed =
+            api.create_item_share(&share.id, share.visibility, sealed, may_send)?
+        {
+            // The previous POST may have landed before a crash or timeout. An id alone
+            // also names a tombstone or a conflicting share, so verify the actual bytes.
+            if api.read_item_share(&share.id, may_send)?.as_deref() != Some(sealed.as_str()) {
+                shares.remove(at);
+                self.save(&shares)?;
+                return Err(NO_LINK.into());
+            }
+        }
+        shares[at].publication = Publication::Live;
+        self.save(&shares)?;
+        let share = &shares[at];
+        self.log(share, "item_create", "revoke the link");
+        share.view().ok_or_else(|| NO_LINK.into())
+    }
+
+    fn prepare(
+        &self,
+        shares: &mut Vec<Saved>,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        visibility: Visibility,
+        room: &Room,
+    ) -> Result<usize, String> {
+        let plain = snapshot_bytes(target, snapshot)?;
+        let key = random::<32>()?;
+        let sealed = seal(&key, &plain)?;
+        let id = random::<16>()?
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        shares.retain(|share| share.project != project || &share.target != target);
+        let at = shares.len();
+        shares.push(Saved {
+            project: project.into(),
+            target: target.clone(),
+            room: room.room.clone(),
+            relay: room.relay.trim_end_matches('/').into(),
+            id,
+            key: B64.encode(key),
+            visibility,
+            pending_visibility: None,
+            digest: fingerprint(&plain),
+            refresh_pending: false,
+            publication: Publication::Pending { sealed },
+        });
+        // Keep the only copy of the link key and the exact POST before contacting the relay.
+        self.save(shares)?;
+        Ok(at)
+    }
+
+    pub fn set_visibility(
+        &self,
+        project: &str,
+        target: &Target,
+        visibility: Visibility,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
+        let before = shares[at].visibility;
+        let pending = shares[at].pending_visibility;
+        if pending.is_some() || before != visibility {
+            shares[at].pending_visibility = Some(visibility);
+            self.save(&shares)?;
+            api.set_item_share_visibility(&shares[at].id, visibility, may_send)?;
+            shares[at].visibility = visibility;
+            shares[at].pending_visibility = None;
+            self.save(&shares)?;
+            if before != visibility || pending.is_some_and(|requested| requested != visibility) {
+                let undo = match before {
+                    Visibility::Anyone => "allow anyone with the link again",
+                    Visibility::Members => "limit the link to project members again",
+                };
+                self.log(&shares[at], "item_visibility", undo);
+            }
+        }
+        shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    pub fn revoke(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+        api: &Api,
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        let mut shares = self.load()?;
+        let Some(at) = shares
+            .iter()
+            .position(|share| share.matches(project, target, room))
+        else {
+            return Ok(());
+        };
+        if !matches!(shares[at].publication, Publication::Revoking) {
+            shares[at].publication = Publication::Revoking;
+            // A lost DELETE response must never let the window redisplay the old link.
+            self.save(&shares)?;
+        }
+        self.finish_revoke(&mut shares, at, api)
+    }
+
+    fn finish_revoke(&self, shares: &mut Vec<Saved>, at: usize, api: &Api) -> Result<(), String> {
+        api.revoke_item_share(&shares[at].id)?;
+        let revoked = shares.remove(at);
+        self.save(shares)?;
+        self.log(&revoked, "item_revoke", "create a new link");
+        Ok(())
+    }
+
+    pub fn refresh(
+        &self,
+        project: &str,
+        target: &Target,
+        snapshot: &Snapshot,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        if target.kind == Kind::Message || !may_send() {
+            return Ok(false);
+        }
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        let mut shares = self.load()?;
+        let Some(at) = live_at(&shares, project, target, room) else {
+            return Ok(false);
+        };
+        let plain = snapshot_bytes(target, snapshot)?;
+        let digest = fingerprint(&plain);
+        let share = &shares[at];
+        if share.pending_visibility.is_some()
+            || (share.digest == digest && !share.refresh_pending)
+            || !may_send()
+        {
+            return Ok(false);
+        }
+        let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
+        let sealed = seal(&key, &plain)?;
+        // A timed-out write may have arrived. Refresh again even if the item reverted
+        // to its previously confirmed text before the next pass.
+        if !shares[at].refresh_pending {
+            shares[at].refresh_pending = true;
+            self.save(&shares)?;
+        }
+        api.replace_item_share(&shares[at].id, &sealed, may_send)?;
+        shares[at].digest = digest;
+        shares[at].refresh_pending = false;
+        self.save(&shares)?;
+        Ok(true)
+    }
+
+    pub fn live_items(&self) -> Result<Vec<(String, Target)>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|share| {
+                share.target.kind != Kind::Message
+                    && matches!(share.publication, Publication::Live)
+                    && share.pending_visibility.is_none()
+            })
+            .map(|share| (share.project, share.target))
+            .collect())
+    }
+
+    fn log(&self, share: &Saved, action: &str, undo: &str) {
+        crate::rooms::log_link(
+            &self.dir,
+            &share.project,
+            action,
+            &share.id,
+            None,
+            undo,
+            None,
+        );
+    }
+}
+
+fn live_at(shares: &[Saved], project: &str, target: &Target, room: &Room) -> Option<usize> {
+    shares.iter().position(|share| {
+        matches!(share.publication, Publication::Live) && share.matches(project, target, room)
+    })
+}
+
+fn check_room(project: &str, room: &Room, api: &Api) -> Result<(), String> {
+    let relay = tauri::Url::parse(&room.relay).map_err(|_| BAD_ROOM)?;
+    if project != room.project
+        || room.room.len() != 32
+        || !room
+            .room
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        || !api.is_for_item_room(room)
+        || !matches!(relay.scheme(), "http" | "https")
+        || relay.host_str().is_none()
+        || !relay.username().is_empty()
+        || relay.password().is_some()
+        || relay.query().is_some()
+        || relay.fragment().is_some()
+    {
+        return Err(BAD_ROOM.into());
+    }
+    Ok(())
+}
+
+fn snapshot_bytes(target: &Target, snapshot: &Snapshot) -> Result<Vec<u8>, String> {
+    if target.id.is_empty() || target.kind != snapshot.kind || target.id != snapshot.id {
+        return Err("That snapshot doesn't match the selected item.".into());
+    }
+    let bytes = serde_json::to_vec(snapshot).map_err(|_| "Yoke couldn't prepare this item.")?;
+    if bytes.len() > MAX_PLAIN {
+        return Err("This item is too large to share as a link.".into());
+    }
+    Ok(bytes)
+}
+
+fn fingerprint(plain: &[u8]) -> String {
+    B64.encode(Sha256::digest(plain))
+}
+
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    getrandom::getrandom(&mut bytes).map_err(|_| "Yoke couldn't make a secure link.")?;
+    Ok(bytes)
+}
+
+fn seal(key: &[u8], plain: &[u8]) -> Result<String, String> {
+    let failed = |_| "Yoke couldn't encrypt this shared item.".to_string();
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(failed)?);
+    let nonce = random::<12>()?;
+    let mut body = plain.to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut body)
+        .map_err(failed)?;
+    let mut envelope = nonce.to_vec();
+    envelope.extend(body);
+    Ok(B64.encode(envelope))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const PROJECT: &str = "p";
+    const ROOM: &str = "0123456789abcdef0123456789abcdef";
+    const CONTENT: &str = "only the selected item's text";
+
+    fn serve(
+        requests: usize,
+        mut reply: impl FnMut(usize, &str) -> String + Send + 'static,
+    ) -> (Room, Api, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (send, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            for at in 0..requests {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = crate::relay::read_whole(&mut socket);
+                let response = reply(at, &request);
+                send.send(request).unwrap();
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let room = crate::room::new_room(PROJECT, &base, ROOM, "org_test", 0);
+        let api = Api::with_token(&room, Arc::new(|| Ok("host-token".into())));
+        (room, api, received)
+    }
+
+    fn item(kind: Kind, text: &str) -> (Target, Snapshot) {
+        (
+            Target {
+                kind,
+                id: "only-this-item".into(),
+            },
+            Snapshot {
+                kind,
+                id: "only-this-item".into(),
+                title: "Selected item".into(),
+                text: text.into(),
+            },
+        )
+    }
+
+    fn incoming(rx: &mpsc::Receiver<String>) -> String {
+        rx.recv_timeout(Duration::from_secs(4)).unwrap()
+    }
+
+    fn body(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    fn reply(status: &str, body: &str) -> String {
+        crate::relay::json_reply(status, body)
+    }
+
+    fn decrypt(link: &LinkView, sealed: &str) -> serde_json::Value {
+        let key = B64.decode(link.url.split_once("#k=").unwrap().1).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+        let mut envelope = B64.decode(sealed).unwrap();
+        let nonce = Nonce::try_assume_unique_for_key(&envelope[..12]).unwrap();
+        serde_json::from_slice(
+            key.open_in_place(nonce, Aad::empty(), &mut envelope[12..])
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn log(dir: &std::path::Path) -> String {
+        fs::read_to_string(dir.join(crate::rooms::LINK_LOG)).unwrap()
+    }
+
+    #[test]
+    fn publishes_only_the_envelope_and_keeps_the_link_key_private_through_restart_and_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Shares::new(dir.path().into());
+        let (room, api, requests) = serve(4, |at, _| {
+            if at == 0 {
+                reply("201 Created", "")
+            } else {
+                reply("204 No Content", "")
+            }
+        });
+        let (target, selected) = item(Kind::Task, CONTENT);
+        let active = &|| true;
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Members,
+                &room,
+                &api,
+                active,
+            )
+            .unwrap();
+        let create = incoming(&requests);
+        assert!(create.starts_with(&format!("POST /api/rooms/{ROOM}/shares/")));
+        let key = link.url.split_once("#k=").unwrap().1;
+        for hidden in [CONTENT, selected.title.as_str(), key, room.key.as_str()] {
+            assert!(!create.contains(hidden));
+        }
+        let sent = body(&create);
+        let sealed = sent["sealed"].as_str().unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({ "visibility": "members", "sealed": sealed })
+        );
+        assert_eq!(
+            decrypt(&link, sealed),
+            serde_json::to_value(&selected).unwrap()
+        );
+        let permissions = fs::metadata(dir.path().join(FILE)).unwrap().permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o600);
+
+        let reopened = Shares::new(dir.path().into());
+        assert_eq!(
+            reopened.get(PROJECT, &target, &room).unwrap().unwrap().url,
+            link.url
+        );
+        let other = crate::room::new_room(PROJECT, &room.relay, &"a".repeat(32), "org_test", 0);
+        assert!(reopened.get(PROJECT, &target, &other).unwrap().is_none());
+        let wider = reopened
+            .set_visibility(PROJECT, &target, Visibility::Anyone, &room, &api, active)
+            .unwrap();
+        assert_eq!(wider.url, link.url);
+        let patch = incoming(&requests);
+        assert!(patch.starts_with("PATCH "));
+        assert_eq!(body(&patch), serde_json::json!({ "visibility": "anyone" }));
+        assert!(!reopened
+            .refresh(PROJECT, &target, &selected, &room, &api, active)
+            .unwrap());
+        let (_, changed) = item(Kind::Task, "new selected text");
+        assert!(reopened
+            .refresh(PROJECT, &target, &changed, &room, &api, active)
+            .unwrap());
+        let put = incoming(&requests);
+        assert!(put.starts_with("PUT "));
+        let sent = body(&put);
+        let refreshed = sent["sealed"].as_str().unwrap();
+        assert_eq!(sent, serde_json::json!({ "sealed": refreshed }));
+        assert_ne!(
+            B64.decode(sealed).unwrap()[..12],
+            B64.decode(refreshed).unwrap()[..12]
+        );
+        assert_eq!(
+            decrypt(&link, refreshed),
+            serde_json::to_value(&changed).unwrap()
+        );
+        reopened.revoke(PROJECT, &target, &room, &api).unwrap();
+        assert!(incoming(&requests).starts_with("DELETE "));
+        assert!(reopened.get(PROJECT, &target, &room).unwrap().is_none());
+        reopened.revoke(PROJECT, &target, &room, &api).unwrap();
+        let entries = log(dir.path());
+        assert_eq!(entries.lines().count(), 3);
+        assert!(
+            entries.contains("item_create")
+                && entries.contains("item_visibility")
+                && entries.contains("item_revoke")
+        );
+        assert!(!entries.contains(key) && !entries.contains(CONTENT) && !entries.contains("#k="));
+    }
+
+    #[test]
+    fn retries_the_same_create_after_the_relay_landed_it_without_acknowledging_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wire = None;
+        let (room, api, requests) = serve(3, move |at, request| match at {
+            0 => {
+                wire = body(request)["sealed"].as_str().map(str::to_string);
+                reply("503 Service Unavailable", "{}")
+            }
+            1 => reply("409 Conflict", r#"{"error":"share_id_used"}"#),
+            _ => reply("200 OK", &serde_json::json!({ "sealed": wire }).to_string()),
+        });
+        let (target, selected) = item(Kind::Message, CONTENT);
+        let first = Shares::new(dir.path().into());
+        assert!(first
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true
+            )
+            .is_err());
+        assert!(first.get(PROJECT, &target, &room).unwrap().is_none());
+        let sent = incoming(&requests);
+        let restarted = Shares::new(dir.path().into());
+        let (_, changed) = item(Kind::Message, "different text after restart");
+        let link = restarted
+            .create(
+                PROJECT,
+                &target,
+                &changed,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let retry = incoming(&requests);
+        assert_eq!(sent.lines().next(), retry.lines().next());
+        assert_eq!(body(&sent), body(&retry));
+        assert!(incoming(&requests).starts_with("GET "));
+        assert_eq!(
+            decrypt(&link, body(&sent)["sealed"].as_str().unwrap()),
+            serde_json::to_value(&selected).unwrap()
+        );
+        assert_eq!(log(dir.path()).lines().count(), 1);
+        assert!(restarted.live_items().unwrap().is_empty());
+        assert!(!restarted
+            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .unwrap());
+    }
+
+    #[test]
+    fn a_lost_revoke_reply_hides_the_link_through_restart_and_retries_without_duplicating_the_log()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            1 => reply("503 Service Unavailable", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, snapshot) = item(Kind::Epic, CONTENT);
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(store.revoke(PROJECT, &target, &room, &api).is_err());
+        let first_delete = incoming(&requests);
+        let restarted = Shares::new(dir.path().into());
+        let pending = restarted.get(PROJECT, &target, &room).unwrap().unwrap();
+        assert!(pending.url.is_empty());
+        assert!(pending.pending == Some(LinkPending::Revoke));
+        assert!(restarted.live_items().unwrap().is_empty());
+        assert!(!restarted
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        restarted.revoke(PROJECT, &target, &room, &api).unwrap();
+        let second_delete = incoming(&requests);
+        assert_eq!(first_delete.lines().next(), second_delete.lines().next());
+        assert_eq!(log(dir.path()).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_lost_visibility_reply_stops_copying_and_refresh_until_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            1 => reply("503 Service Unavailable", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(store
+            .set_visibility(PROJECT, &target, Visibility::Anyone, &room, &api, &|| true)
+            .is_err());
+        let first_patch = incoming(&requests);
+        let restarted = Shares::new(dir.path().into());
+        let pending = restarted.get(PROJECT, &target, &room).unwrap().unwrap();
+        assert!(pending.url.is_empty());
+        assert!(pending.pending == Some(LinkPending::Visibility));
+        assert!(restarted.live_items().unwrap().is_empty());
+        let (_, changed) = item(Kind::Task, "New snapshot");
+        assert!(!restarted
+            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .unwrap());
+        let restored = restarted
+            .set_visibility(PROJECT, &target, Visibility::Members, &room, &api, &|| true)
+            .unwrap();
+        assert_eq!(
+            incoming(&requests).lines().next(),
+            first_patch.lines().next()
+        );
+        assert_eq!(restored.url, link.url);
+        assert!(restored.pending.is_none());
+    }
+
+    #[test]
+    fn an_id_tombstoned_before_the_create_retry_is_never_redisplayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("503 Service Unavailable", "{}"),
+            1 => reply("409 Conflict", r#"{"error":"share_id_used"}"#),
+            _ => reply("404 Not Found", r#"{"error":"not_found"}"#),
+        });
+        let (target, selected) = item(Kind::Task, CONTENT);
+        let first = Shares::new(dir.path().into());
+        assert!(first
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true
+            )
+            .is_err());
+        let initial = incoming(&requests);
+        let restarted = Shares::new(dir.path().into());
+        assert!(restarted
+            .create(
+                PROJECT,
+                &target,
+                &selected,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true
+            )
+            .is_err());
+        assert_eq!(incoming(&requests).lines().next(), initial.lines().next());
+        assert!(incoming(&requests).starts_with("GET "));
+        assert!(restarted.get(PROJECT, &target, &room).unwrap().is_none());
+        assert!(!dir.path().join(crate::rooms::LINK_LOG).exists());
+    }
+
+    #[test]
+    fn an_unconfirmed_refresh_is_retried_even_if_text_reverted_to_the_last_confirmed_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            1 => reply("503 Service Unavailable", "{}"),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let (_, changed) = item(Kind::Task, "this might already be at the relay");
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(store
+            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .is_err());
+        assert!(incoming(&requests).starts_with("PUT "));
+        let restarted = Shares::new(dir.path().into());
+        assert!(restarted
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        let put = incoming(&requests);
+        assert!(put.starts_with("PUT "));
+        assert_eq!(
+            decrypt(&link, body(&put)["sealed"].as_str().unwrap()),
+            serde_json::to_value(snapshot).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_stop_during_token_refresh_keeps_the_prepared_link_private_and_prevents_the_post() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let room = crate::room::new_room(PROJECT, &base, ROOM, "org_test", 0);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let during_auth = Arc::clone(&stopped);
+        let api = Api::with_token(
+            &room,
+            Arc::new(move || {
+                during_auth.store(true, SeqCst);
+                Ok("host-token".into())
+            }),
+        );
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let store = Shares::new(dir.path().into());
+        assert_eq!(
+            store
+                .create(
+                    PROJECT,
+                    &target,
+                    &snapshot,
+                    Visibility::Anyone,
+                    &room,
+                    &api,
+                    &|| !stopped.load(SeqCst),
+                )
+                .err()
+                .as_deref(),
+            Some(ITEM_SHARE_STOPPED)
+        );
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(store.get(PROJECT, &target, &room).unwrap().is_none());
+    }
+}
