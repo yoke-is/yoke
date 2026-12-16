@@ -14,7 +14,9 @@ const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
-const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, closed: [] as string[] }));
+const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
+vi.mock("./components/attachments", () => attachments);
+const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -25,7 +27,7 @@ vi.mock("./commandPalette", () => palette);
 const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
 vi.mock("./nav", () => nav);
 // Each overlay closes itself (and leaves the page) when asked, as the real ones do.
-const shut = (name: "report" | "whatsNew") => {
+const shut = (name: "report" | "whatsNew" | "account") => {
   if (!overlays[name]) return false;
   overlays[name] = false;
   overlays.closed.push(name);
@@ -33,6 +35,7 @@ const shut = (name: "report" | "whatsNew") => {
 };
 vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
 vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
+vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("account") }));
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -161,7 +164,6 @@ it("lets keys through to the page under a modal, except Settings, the stop and t
 it.each([
   ["Digit3", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
   ["BracketLeft", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
-  ["KeyS", { metaKey: true, shiftKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "kitchens" })],
   ["KeyN", { metaKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" })],
   ["KeyM", { metaKey: true, shiftKey: true }, () => expect(app.setView).toHaveBeenCalledWith("memory")],
   ["KeyA", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("bots", "a")],
@@ -245,14 +247,16 @@ it("Escape leaves a full-window panel, but not from a field or under a dialog", 
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
-it("Escape closes only the topmost overlay: the report, then What's new, then the full-window panel", () => {
+it("Escape closes only the topmost overlay: the report, then What's new, then the account menu, then the full-window panel", () => {
   dispose = installShortcuts();
   app.state.mode = { kind: "settings" };
-  Object.assign(overlays, { report: true, whatsNew: true, closed: [] });
+  Object.assign(overlays, { report: true, whatsNew: true, account: true, closed: [] });
   expect(press("Escape").defaultPrevented).toBe(true);
   expect(overlays.closed).toEqual(["report"]);
   press("Escape");
   expect(overlays.closed).toEqual(["report", "whatsNew"]);
+  press("Escape");
+  expect(overlays.closed).toEqual(["report", "whatsNew", "account"]);
   expect(app.setMode).not.toHaveBeenCalled();
   press("Escape");
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
@@ -358,6 +362,36 @@ it("marks a control with its pill and keys, leaving its text and title alone", (
   expect([b.title, b.textContent]).toEqual(["Board", "Board"]);
 });
 
+const pressedAnywhere = () => (events.listen.mock.calls.find(([n]) => n === "capture-anywhere")![1] as () => void)();
+
+it("takes a screenshot into the message box on screen when ⌘⇧2 is pressed in any app", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { view: "board" });
+  pressedAnywhere();
+  expect(app.setView).toHaveBeenCalledWith("chat");
+  expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
+});
+
+it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  pressedAnywhere();
+  app.state.role = "host";
+  app.selectedProject.mockReturnValueOnce(undefined as never);
+  pressedAnywhere();
+  expect(attachments.screenshot).not.toHaveBeenCalled();
+});
+
+it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {
+  dispose = installShortcuts();
+  press("Digit2", { metaKey: true, shiftKey: true });
+  expect(attachments.screenshot).toHaveBeenCalledTimes(1);
+  expect(app.select).not.toHaveBeenCalled();
+  press("Digit2", { metaKey: true });
+  expect(app.select).toHaveBeenCalledWith("b");
+  expect(attachments.screenshot).toHaveBeenCalledTimes(1);
+});
+
 it("removes its listeners when disposed", async () => {
   const unlisten = vi.fn();
   events.listen.mockResolvedValue(unlisten);
@@ -366,7 +400,7 @@ it("removes its listeners when disposed", async () => {
   press("Comma", { metaKey: true });
   await Promise.resolve();
   await Promise.resolve();
-  expect(unlisten).toHaveBeenCalledTimes(2);
+  expect(unlisten).toHaveBeenCalledTimes(3);
   expect(app.setMode).not.toHaveBeenCalled();
   events.listen.mockReset();
   events.listen.mockImplementation(async () => vi.fn());

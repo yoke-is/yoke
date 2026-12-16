@@ -536,6 +536,22 @@ pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     (last.action != "take_down").then_some(last)
 }
 
+/// Every project `deploys.jsonl` names, newest first, each once.
+pub fn logged_projects(store: &Store) -> Vec<String> {
+    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
+    let mut seen: Vec<String> = Vec::new();
+    for e in text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+    {
+        if !seen.contains(&e.project) {
+            seen.push(e.project);
+        }
+    }
+    seen
+}
+
 /// How many of the project's log lines the Deploy tab lists.
 const HISTORY: usize = 20;
 

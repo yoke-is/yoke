@@ -1,0 +1,148 @@
+// What the Library view decides, apart from the DOM.
+
+export type LibraryKind = "file" | "text" | "url" | "audio";
+
+/** One item as the core lists it. */
+export interface LibraryItem {
+  id: string;
+  kind: LibraryKind;
+  title: string;
+  /** The content's media type; empty for a link. */
+  mime: string;
+  size: number;
+  /** The start of a text item, or the link's address. */
+  excerpt: string;
+  url?: string;
+  /** The content's file name in the project's Library folder; absent for a link. */
+  file?: string;
+  added_by: string;
+  added_at: number;
+}
+
+export type Density = "compact" | "normal" | "expanded";
+export const DENSITIES: { key: Density; label: string }[] = [
+  { key: "compact", label: "Compact" },
+  { key: "normal", label: "Normal" },
+  { key: "expanded", label: "Expanded" },
+];
+
+/** The largest item the core keeps; checked here too so a huge file is never read into memory. */
+export const MAX_BYTES = 25 * 1024 * 1024;
+
+export function readDensity(saved: string | null): Density {
+  return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
+}
+
+/** Items whose title, text or address contains every word of `query`, case ignored. */
+export function matching(items: LibraryItem[], query: string): LibraryItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter((i) => {
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export type Preview = "image" | "audio" | "video" | "pdf" | "text" | "link" | "none";
+
+/** How the Expanded view shows an item's content. */
+export function previewOf(i: LibraryItem): Preview {
+  if (i.kind === "url") return "link";
+  if (i.kind === "text") return "text";
+  if (i.kind === "audio" || i.mime.startsWith("audio/")) return "audio";
+  if (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(i.mime)) return "image";
+  if (i.mime.startsWith("video/")) return "video";
+  if (i.mime === "application/pdf") return "pdf";
+  if (i.mime.startsWith("text/") || i.mime === "application/json") return "text";
+  return "none";
+}
+
+/** Whether Expanded reads the item's saved content to show it. */
+export function loadsContent(i: LibraryItem): boolean {
+  const p = previewOf(i);
+  return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+}
+
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** What the item is, in a word or two: "PDF", "Pasted text", "Link", "Voice recording". */
+export function kindWord(i: LibraryItem): string {
+  if (i.kind === "url") return "Link";
+  if (i.kind === "text") return "Pasted text";
+  if (i.kind === "audio") return "Voice recording";
+  const ext = /\.([a-z0-9]{1,8})$/i.exec(i.title)?.[1];
+  return ext ? ext.toUpperCase() : "File";
+}
+
+/** A web address from what someone typed: a bare domain gets https://; anything else that
+ *  isn't http(s) is refused (null). */
+export function webAddress(typed: string): string | null {
+  const t = typed.trim();
+  if (!t || /\s/.test(t)) return null;
+  // `localhost:3000` is a host and port, not a scheme; a local one is plain http.
+  const hostPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:[/?#]|$)/i.test(t);
+  const typedScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !hostPort;
+  const withScheme = typedScheme ? t : hostPort || /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `https://${t}` : null;
+  if (!withScheme) return null;
+  try {
+    const u = new URL(withScheme);
+    // A name and password before the host hide where the link really goes.
+    if (!(u.protocol === "https:" || u.protocol === "http:") || !u.hostname || u.username || u.password) return null;
+    const local = /^(?:localhost|(?:[a-z0-9-]+\.)+local|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)$/i.test(u.hostname);
+    return !typedScheme && local ? `http://${t}` : withScheme;
+  } catch {
+    return null;
+  }
+}
+
+/** How long a removed item's file is kept, so Undo can bring it back (the core's KEEP_REMOVED_MS). */
+export const KEEP_REMOVED_MS = 24 * 60 * 60 * 1000;
+
+/** An item taken out of the Library, and when. */
+export interface Removal {
+  item: LibraryItem;
+  at: number;
+}
+
+/** The removals Undo can still bring back, oldest first: each within the day its file is kept.
+ *  Undo brings back the last, then the one before it. */
+export function undoable(removals: readonly Removal[], now: number): Removal[] {
+  return removals.filter((r) => now - r.at < KEEP_REMOVED_MS);
+}
+
+/** After a failed Undo of `id`: it goes behind the others, so Undo reaches them first and tries it last. */
+export function setAside(removals: readonly Removal[], id: string): Removal[] {
+  const failed = removals.filter((r) => r.item.id === id);
+  return [...failed, ...removals.filter((r) => r.item.id !== id)];
+}
+
+/** mm:ss for a recording's length. */
+export function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The recording's title: when it was made, in the person's own clock. */
+export function recordingTitle(at: Date): string {
+  return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+}
+
+/** What someone may do in a project's Library: the host everything; a guest as their role
+ *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
+ *  The host's app checks the role again on every guest add. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
+  if (role === "host") return { add: true, remove: true };
+  return { add: access === "owner" || access === "collaborator", remove: false };
+}
+
+/** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
+ *  the one before when it was last; null when it was the only one (or isn't shown). */
+export function focusAfterRemove(shown: string[], removed: string): string | null {
+  const at = shown.indexOf(removed);
+  if (at < 0) return null;
+  return shown[at + 1] ?? shown[at - 1] ?? null;
+}

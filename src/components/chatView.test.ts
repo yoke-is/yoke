@@ -70,6 +70,83 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a sent message's attachments", () => {
+  const pic = "data:image/png;base64,AAAA";
+  const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
+
+  it("show the host a Finder link under their own picture, and a guest's file name as plain text", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const sent = { type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" } as const;
+    chat.threads.set("p", [sent]);
+    let view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")?.textContent).toBe("Shot-1.png");
+    expect(view.textContent).not.toContain("/private");
+    // A guest chose the path their message names: the host's Finder doesn't go there.
+    chat.threads.set("p", [{ ...sent, author: { id: "g1", name: "Sam", role: "guest" } }]);
+    view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")).toBeNull();
+    expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+
+  it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const { keepingFocus } = await import("../dom");
+    const root = document.body.appendChild(document.createElement("main"));
+    // As main.ts's render() does: the whole window is rebuilt inside keepingFocus.
+    const redraw = async () => {
+      keepingFocus(() => root.replaceChildren(chatView(p as never)));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await redraw();
+    const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
+    first.focus();
+    await redraw();
+    expect(root.querySelector("button.attach-caption")).not.toBe(first);
+    expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
+    const other = document.body.appendChild(document.createElement("button"));
+    other.focus();
+    await redraw();
+    expect(document.activeElement).toBe(other);
+    // A click away that leaves the name in place: focus stays on the page, not the name.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    (document.activeElement as HTMLElement).blur();
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    // A name that had focus and left with its thread doesn't take focus when it is drawn again.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    keepingFocus(() => root.replaceChildren());
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    root.remove();
+    other.remove();
+  });
+
+  it("keep focus on the second of two pictures of the same file, not the first", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const twice = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: twice, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    const names = () => [...root.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
+    expect(names().length).toBe(2);
+    names()[1].focus();
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    expect(document.activeElement).toBe(names()[1]);
+    root.remove();
+  });
+});
+
 describe("the user's own message bubble", () => {
   it("renders Markdown, keeping @-mentions and links", async () => {
     const { chat } = await import("../chat");
@@ -151,8 +228,7 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
-      expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
       [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
@@ -251,11 +327,15 @@ describe("reply controls", () => {
     for (const key of ["source", "source#0"]) {
       const message = view.querySelector(`[data-msg="${key}"]`)!;
       const copy = message.querySelector('.copy')!;
-      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      // Reply is its own button right after Copy, then the More menu.
+      const reply = copy.nextElementSibling as HTMLButtonElement;
+      expect([reply.className, reply.getAttribute("aria-label")]).toEqual(["message-reply", "Reply"]);
+      const menu = reply.nextElementSibling as HTMLDetailsElement;
       expect(menu.className).toBe("msg-menu");
       menu.open = true;
       menu.dispatchEvent(new Event("toggle"));
-      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(menu.querySelector(".items")!.firstElementChild?.className).toBe("message-menu-id");
+      expect(menu.querySelector(".message-reply")).toBeNull();
       expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
     }
     const response = view.querySelector('[data-msg="response"]')!;
@@ -305,4 +385,31 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
   const view = chatView(project as never);
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
   expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
+});
+
+describe("a project with an empty chat", () => {
+  it("offers Add agent, and Invite people while the relay is up, to the host only", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", []);
+    const start = () => chatView(p as never).querySelector(".chat-start");
+    const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
+    expect(labels()).toEqual(["Add agent"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
+    (app.state as { relayUp?: boolean }).relayUp = true;
+    expect(labels()).toEqual(["Add agent", "Invite people"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
+    Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
+    expect(start()).toBeNull();
+    Object.assign(app.state, { role: "host", joined: undefined });
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "hi", to: "p", label: "Concierge" }]);
+    expect(start()).toBeNull();
+    // Before the thread has loaded, an empty chat isn't known yet.
+    chat.threads.delete("p");
+    expect(start()).toBeNull();
+    (app.state as { relayUp?: boolean }).relayUp = false;
+  });
 });

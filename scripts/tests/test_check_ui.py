@@ -200,6 +200,55 @@ server.serve_forever()
             for item, handler in original.items():
                 signal.signal(item, handler)
 
+    def test_a_missing_pinned_chromium_names_the_matching_install_command(self):
+        missing = str(self.repo / "chromium-1228" / "chrome")
+        self.assertIn("npx playwright-core install chromium", ui.browser_hint(missing, {}))
+        Path(missing).parent.mkdir()
+        Path(missing).touch()
+        self.assertIsNone(ui.browser_hint(missing, {}))
+        # A browser the caller chose, or no playwright-core to ask, is left to the check.
+        self.assertIsNone(ui.browser_hint(str(self.repo / "absent"), {"CHROME": "/opt/chrome"}))
+        self.assertIsNone(ui.browser_hint(str(self.repo / "absent"), {"CHROME_PATH": "/opt/chrome"}))
+        self.assertIsNone(ui.browser_hint("", {}))
+
+    def test_asks_the_repos_playwright_core_for_its_chromium(self):
+        repo = Path(ui.__file__).resolve().parent.parent
+        if not (repo / "node_modules/playwright-core").exists():
+            self.skipTest("needs npm ci")
+        path = ui.chromium_path(repo)
+        self.assertTrue(Path(path).is_absolute(), path)
+        self.assertIn("chromium", path.lower())
+        self.assertEqual(ui.chromium_path(self.repo), "")
+
+    def test_base_runs_the_check_again_against_the_refs_files_and_cleans_up(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        git("init", "-q")
+        (self.repo / "page.txt").write_text("old")
+        git("add", "server.py", "page.txt")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        (self.repo / "page.txt").write_text("new")
+        code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
+                'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
+                'raise SystemExit(3 if tag == "before" else 0)')
+        # Its own temporary root, so other runs' folders can't hide a leftover.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        with patch.object(ui.tempfile, "tempdir", scratch.name):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        # The after run's status is the result: a before run may fail where the change is missing.
+        self.assertEqual(result, 0)
+        self.assertEqual((self.repo / "after").read_text(), "new")
+        self.assertEqual((self.repo / "before").read_text(), "old")
+        self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
+        self.assert_server_gone()
+
+    def test_an_unknown_base_runs_nothing(self):
+        result = ui.compare(self.repo, [sys.executable, "-c", 'from pathlib import Path; Path("ran").touch()'],
+                            "no-such-ref", port=self.port, server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 1)
+        self.assertFalse((self.repo / "ran").exists())
+
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):
             ui.check(self.repo, [])

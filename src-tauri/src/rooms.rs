@@ -234,6 +234,7 @@ impl Rooms {
                 bridge: &bridge,
                 threads: &threads,
                 project: project.clone(),
+                tickets: Default::default(),
             };
             let changed = || {
                 if let Some(n) = &notify {
@@ -437,6 +438,7 @@ impl Rooms {
             bridge: &self.bridge,
             threads: &self.threads,
             project: project.into(),
+            tickets: Default::default(),
         };
         let api = Api::new(&h.room);
         let (t, frames) = f(&mut h, &sous, &api);
@@ -461,8 +463,12 @@ impl Rooms {
         self.with(project, |h, _, api| {
             let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
-                room::invite_link_on(&h.room, &secret, bead)
-                    .map(|l| room::invite_link_named(l, name.unwrap_or_default()))
+                room::invite_link_on(&h.room, &secret, bead).map(|l| {
+                    room::invite_link_named(
+                        room::invite_link_role(l, role),
+                        name.unwrap_or_default(),
+                    )
+                })
             });
             (link, Vec::new())
         })
@@ -567,6 +573,9 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
+/// Sharing found no signed-in person (a saved session that stopped working reads as none).
+pub const SIGN_IN_FIRST: &str = "Sign in first to share this project.";
+
 /// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
 fn signed_in_org() -> Result<Option<String>, String> {
     org_of(crate::auth::person().map_err(|e| e.to_string())?)
@@ -574,7 +583,7 @@ fn signed_in_org() -> Result<Option<String>, String> {
 
 fn org_of(p: Option<crate::auth::Person>) -> Result<Option<String>, String> {
     match p {
-        None => Err("Sign in first to share this project.".into()),
+        None => Err(SIGN_IN_FIRST.into()),
         Some(p) => Ok(p.org.filter(|o| !o.is_empty())),
     }
 }
@@ -627,7 +636,7 @@ mod tests {
         for org in [None, Some("")] {
             assert_eq!(org_of(Some(person(org))).unwrap(), None);
         }
-        assert!(org_of(None).unwrap_err().contains("Sign in first"));
+        assert_eq!(org_of(None).unwrap_err(), SIGN_IN_FIRST);
     }
 
     fn project(id: &str) -> Project {

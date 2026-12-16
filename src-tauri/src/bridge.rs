@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
+/// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
+pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const SSH_UNREACHABLE: i32 = 255;
 /// Exit code the remote wrapper uses when the project folder is missing.
@@ -111,6 +114,11 @@ pub struct AgentState {
     /// Tickets waiting behind the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// The model and reasoning effort kitchen started it with; none for the runtime's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
@@ -167,6 +175,36 @@ pub struct Sent {
     pub message_id: String,
     /// What `kitchen ticket` printed (its ticket id, as JSON when it gives one).
     pub ticket: String,
+}
+
+impl Sent {
+    /// The id kitchen gave the ticket, as `kitchen status --full` lists it; None when it
+    /// printed something else.
+    pub fn ticket_id(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(self.ticket.trim()).ok()?;
+        let id = v.get("ticket")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+}
+
+/// A person's message to an agent on this Mac, followed by what an agent needs to use each
+/// Library item it names, from the Library of `thread`'s project. A guest's message, and any
+/// message to an agent on another Mac, goes as written: guests don't see the Library, and the
+/// Library's files stay on this Mac.
+fn with_library(
+    store: &Path,
+    project: &Project,
+    thread: &str,
+    author: &Author,
+    text: &str,
+) -> String {
+    if project.kitchen.host != LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(store, thread) {
+        Ok(library) => library.with_refs(text),
+        Err(_) => text.to_string(),
+    }
 }
 
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
@@ -465,6 +503,11 @@ impl KitchenBridge {
 
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
+        self.tools_within(host, RESOLVE_TIMEOUT)
+    }
+
+    /// `tools`, looking them up within `timeout` when this host's aren't known yet.
+    fn tools_within(&self, host: &str, timeout: Duration) -> Result<ToolPaths> {
         self.no_guest()?;
         if host == LOCAL {
             return Ok(self.config.lock().unwrap().tools.clone());
@@ -474,7 +517,7 @@ impl KitchenBridge {
                 return Ok(t.clone());
             }
         }
-        let out = self.ssh(host, RESOLVE_SCRIPT, RESOLVE_TIMEOUT)?;
+        let out = self.ssh(host, RESOLVE_SCRIPT, timeout)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "resolving tools on {host}: {}",
@@ -494,6 +537,27 @@ impl KitchenBridge {
         c.no_auto_update = !on;
         self.save_config(&c)?;
         Ok(on)
+    }
+
+    /// Set the switch threshold (from Settings): one of the percents it offers, or 0 for off.
+    /// The choice takes effect only once it is saved.
+    pub fn set_switch_at(&self, percent: u8) -> Result<u8> {
+        if !crate::limit_move::SWITCH_AT_CHOICES.contains(&percent) {
+            return Err(BridgeError::Invalid(format!(
+                "{percent}% isn't a switch threshold Settings offers"
+            )));
+        }
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The switch threshold wasn't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.switch_at = Some(percent);
+        self.save_config(&next)?;
+        *c = next;
+        Ok(percent)
     }
 
     /// Persist the person's preference only after its config write succeeds.
@@ -919,6 +983,22 @@ impl KitchenBridge {
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
     /// up, and kept by its empty name when that fails, so the stop shows it as not found.
     pub fn project_kitchens(&self) -> std::result::Result<Vec<KitchenRef>, String> {
+        self.stop_targets().map(|(targets, _)| targets)
+    }
+
+    /// `project_kitchens`, plus why that list may be missing a running swarm: a host that
+    /// couldn't say which swarms it runs, or repair history that couldn't be read.
+    pub fn stop_targets(&self) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        self.stop_targets_within(STOP_LIST_TIMEOUT)
+    }
+
+    /// `stop_targets`, giving each host `list_timeout` to list its swarms.
+    pub(crate) fn stop_targets_within(
+        &self,
+        list_timeout: Duration,
+    ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        let mut problems: Vec<String> = Vec::new();
+        let mut unasked: Vec<String> = Vec::new();
         let projects = self
             .store
             .load_projects()
@@ -930,15 +1010,46 @@ impl KitchenBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let needs_lookup = |p: &Project| p.kitchen.name.is_empty() || pending.contains(&p.id);
+        let mut to_ask: Vec<&str> = Vec::new();
+        for p in projects.iter().filter(|p| needs_lookup(p)) {
+            if !to_ask.contains(&p.kitchen.host.as_str()) {
+                to_ask.push(&p.kitchen.host);
+            }
+        }
+        // All at once, so several slow hosts cost one deadline, not one each.
+        // one-shot: one listing per host, each bounded by `list_timeout`.
+        let listed: Vec<Result<Vec<KitchenInfo>>> = std::thread::scope(|scope| {
+            let asks: Vec<_> = to_ask
+                .iter()
+                .map(|host| scope.spawn(move || self.list_kitchens_by(host, list_timeout)))
+                .collect();
+            asks.into_iter()
+                .map(|ask| {
+                    ask.join()
+                        .unwrap_or_else(|_| Err(BridgeError::Failed("listing panicked".into())))
+                })
+                .collect()
+        });
         let mut hosts = std::collections::BTreeMap::new();
+        for (host, kitchens) in to_ask.iter().zip(listed) {
+            let kitchens = kitchens.unwrap_or_else(|e| {
+                eprintln!("yoke: Stop couldn't list the swarms on {host}: {e}");
+                unasked.push(if *host == LOCAL {
+                    "this Mac".to_string()
+                } else {
+                    host.to_string()
+                });
+                Vec::new()
+            });
+            hosts.insert(host.to_string(), kitchens);
+        }
         for p in &projects {
             if !p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
                 out.push(p.kitchen.clone());
             }
-            if p.kitchen.name.is_empty() || pending.contains(&p.id) {
-                let kitchens = hosts
-                    .entry(p.kitchen.host.clone())
-                    .or_insert_with(|| self.list_kitchens(&p.kitchen.host).unwrap_or_default());
+            if needs_lookup(p) {
+                let kitchens = hosts.get(&p.kitchen.host).map(Vec::as_slice).unwrap_or(&[]);
                 let mut found = false;
                 for k in kitchens.iter().filter(|k| k.running) {
                     let matches = !p.folder.is_empty()
@@ -969,9 +1080,15 @@ impl KitchenBridge {
                 }
             }
         }
+        if !unasked.is_empty() {
+            problems.insert(0, unasked_sentence(&unasked));
+        }
         // A routing repair must not erase Stop's knowledge of the previous swarm.
         let actions = self.store.actions().unwrap_or_else(|error| {
             eprintln!("yoke: could not read additional Stop targets from repair history: {error}");
+            problems.push(
+                "Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.".into(),
+            );
             Vec::new()
         });
         for action in actions {
@@ -985,7 +1102,7 @@ impl KitchenBridge {
                 }
             }
         }
-        Ok(out)
+        Ok((out, (!problems.is_empty()).then(|| problems.join(" "))))
     }
 
     /// The PATH Yoke gives the CLIs it runs on this Mac.
@@ -994,7 +1111,30 @@ impl KitchenBridge {
     }
 
     pub fn list_kitchens(&self, host: &str) -> Result<Vec<KitchenInfo>> {
-        parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
+        self.list_kitchens_within(host, CALL_TIMEOUT)
+    }
+
+    fn list_kitchens_within(&self, host: &str, timeout: Duration) -> Result<Vec<KitchenInfo>> {
+        parse_kitchens(&self.kitchen_call_within(host, "", &["ls"], timeout)?)
+    }
+
+    /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
+    /// aren't known yet, and then the listing, in whatever time is left.
+    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+        let deadline = Instant::now() + budget;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
+        // The listing would look again for a missing tool, with a deadline of its own.
+        if host != LOCAL && tools.kitchen.is_none() {
+            return Err(BridgeError::MissingTool(format!("kitchen on {host}")));
+        }
+        let remaining = left();
+        if remaining.is_zero() {
+            return Err(BridgeError::Timeout(format!(
+                "{host}: finding its tools used the time to list its swarms"
+            )));
+        }
+        self.list_kitchens_within(host, remaining)
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
@@ -1195,6 +1335,7 @@ impl KitchenBridge {
                 false
             }
         };
+        let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -1202,7 +1343,7 @@ impl KitchenBridge {
             &scope,
             author,
             &guidelines,
-            &preamble::with_context(context, text),
+            &preamble::with_context(context, &text),
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
@@ -1411,6 +1552,24 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "moving outbox files: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+        self.no_guest()?;
+        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing presence: {}",
                 out.stderr.trim()
             )));
         }
@@ -1656,9 +1815,27 @@ impl KitchenBridge {
     }
 }
 
+/// Stop's sentence naming the places it couldn't ask: "this Mac", "this Mac and box",
+/// "a, b and c".
+pub(crate) fn unasked_sentence(places: &[String]) -> String {
+    let names = match places {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let verb = if places.len() == 1 { "it's" } else { "they're" };
+    format!("Couldn't ask {names} which swarms {verb} running.")
+}
+
 impl crate::stop::Kitchens for KitchenBridge {
     fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
         self.project_kitchens()
+    }
+
+    fn targets_and_warning(
+        &self,
+    ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        self.stop_targets()
     }
 
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>> {
@@ -1892,6 +2069,15 @@ for f in "$c"/*.md; do
   cat "$f"
   printf '\n\036YOKE-END\n'
 done
+"#;
+
+/// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
+t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
+printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
 "#;
 
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
@@ -2286,7 +2472,7 @@ fn pause_reason<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-fn parse_status(stdout: &str) -> Result<KitchenStatus> {
+pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
         #[serde(default)]
@@ -2327,6 +2513,31 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_id_is_read_from_what_kitchen_printed() {
+        let sent = |out: &str| Sent {
+            message_id: "m".into(),
+            ticket: out.into(),
+        };
+        assert_eq!(
+            sent(r#"{"status":"queued","ticket":"t1"}"#)
+                .ticket_id()
+                .as_deref(),
+            Some("t1")
+        );
+        let pretty = "{\n  \"status\": \"queued\",\n  \"ticket\": \"8dec2bd0\"\n}\n";
+        assert_eq!(sent(pretty).ticket_id().as_deref(), Some("8dec2bd0"));
+        for other in [
+            "",
+            "queued",
+            r#"{"status":"queued"}"#,
+            r#"{"ticket":""}"#,
+            r#"{"ticket":7}"#,
+        ] {
+            assert_eq!(sent(other).ticket_id(), None, "{other}");
+        }
+    }
 
     #[test]
     fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {
@@ -2510,6 +2721,33 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |json: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let d = home.path().join(".yoke");
+        write(r#"{"mode":"away","automatic":true}"#);
+        write(r#"{"mode":"here","automatic":false}"#);
+        assert_eq!(
+            fs::read_to_string(d.join("presence.json")).unwrap(),
+            "{\"mode\":\"here\",\"automatic\":false}\n"
+        );
+        let names: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["presence.json"]);
     }
 
     #[test]
@@ -2969,6 +3207,20 @@ HOME={root} exec /bin/sh -s
                 .collect::<Vec<_>>(),
             [false, true, false]
         );
+        // The model and effort kitchen started each agent with; null is the runtime's own.
+        let st = r#"{"agents":[{"active":null,"name":"a","role":"eng","state":"idle","model":"opus","effort":"high"},
+                     {"active":null,"name":"b","role":"eng","state":"idle","model":null,"effort":null}],"kitchen_id":"09d9"}"#;
+        let s = parse_status(st).unwrap();
+        assert_eq!(
+            s.agents
+                .iter()
+                .map(|a| (a.model.as_deref(), a.effort.as_deref()))
+                .collect::<Vec<_>>(),
+            [(Some("opus"), Some("high")), (None, None)]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["agents"][0]["model"], "opus");
+        assert!(json["agents"][1].get("model").is_none());
     }
 
     #[test]
@@ -3069,7 +3321,9 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
-  list) [ -e {dir}/list.json ] && exec cat {dir}/list.json
+  # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
+  list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
+    [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
@@ -3092,6 +3346,13 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
+# Hosts named slow… never answer, like a Mac that's asleep or on a bad link.
+case "$host" in slow*) exec sleep 60 ;; esac
+# Answers once, with no tools, and never again.
+if [ "$host" = bare ]; then
+  [ -e {home}/bare-asked ] && exec sleep 60
+  : >{home}/bare-asked; exit 0
+fi
 shift
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
@@ -3106,6 +3367,8 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
+                // Most fixtures test transport, not the asynchronous reply reviewer.
+                no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
             };
@@ -3113,6 +3376,16 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             let store = Store::new(d.join("support"));
             let bridge = KitchenBridge::with_config(store, config, d.join("control"));
             Rig { dir, bridge }
+        }
+
+        pub(crate) fn review_replies(&self) {
+            self.bridge.config.lock().unwrap().no_reply_review = false;
+        }
+
+        /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
+        /// it runs, which can take over a second: too long for a test with a short deadline.
+        pub(crate) fn start_scripts(&self) {
+            self.bridge.list_kitchens("box").unwrap();
         }
 
         /// Each logged kitchen call as its argv (without argv[0]).
@@ -3313,6 +3586,13 @@ esac
     #[test]
     fn remote_resume_timeout_reports_uncertainty_and_cleans_its_own_job() {
         let rig = gui_rig();
+        rig.start_scripts();
+        for script in ["uname", "launchctl"] {
+            let _ = std::process::Command::new(rig.dir.path().join(script))
+                .args(["print", "gui/0"])
+                .output()
+                .unwrap();
+        }
         fs::write(rig.dir.path().join("no-result"), "").unwrap();
         let err = rig
             .bridge
@@ -3505,6 +3785,7 @@ esac
             stub.replacen("exec /bin/sh -c \"$1\"", "/bin/sh -c \"$1\" | /bin/cat", 1),
         )
         .unwrap();
+        rig.start_scripts();
         let fifo = rig.dir.path().join("profile-input");
         assert!(std::process::Command::new("/usr/bin/mkfifo")
             .arg(&fifo)
@@ -3659,6 +3940,52 @@ esac
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_library_reference_is_expanded_only_for_a_persons_message_to_an_agent_on_this_mac() {
+        for host in [LOCAL, "box"] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let item = crate::library::Library::of(rig.bridge.store().dir(), &p.id)
+                    .unwrap()
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Text),
+                            title: "Brief".into(),
+                            text: Some("the plan".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let text = format!("see lib-{}", item.id);
+                rig.bridge
+                    .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                    .unwrap();
+                let calls = rig.calls();
+                let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+                assert!(body.contains(&text), "{host} {role:?}: {body}");
+                let expanded = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains("\"Brief\", pasted text"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+                assert_eq!(
+                    body.contains("the plan"),
+                    expanded,
+                    "{host} {role:?}: {body}"
+                );
+            }
         }
     }
 
@@ -4567,6 +4894,31 @@ esac
     }
 
     #[test]
+    fn switch_threshold_defaults_to_90_turns_off_and_keeps_the_old_choice_on_a_failed_save() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        assert_eq!(b.config().switch_at(), Some(90));
+        assert_eq!(b.set_switch_at(80).unwrap(), 80);
+        assert_eq!(b.store().load_config().unwrap().switch_at(), Some(80));
+        b.set_switch_at(0).unwrap();
+        assert_eq!(b.store().load_config().unwrap().switch_at(), None);
+        for bad in [1, 60, 89, 100] {
+            assert!(b.set_switch_at(bad).is_err(), "{bad}");
+        }
+        assert_eq!(b.config().switch_at(), None);
+        let by_hand = Config {
+            switch_at: Some(60),
+            ..Config::default()
+        };
+        assert_eq!(by_hand.switch_at(), Some(90));
+        let file = b.store().dir().join("config.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(b.set_switch_at(95).is_err());
+        assert_eq!(b.config().switch_at(), None);
+    }
+
+    #[test]
     fn an_unreadable_config_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("support"));
@@ -4756,6 +5108,20 @@ esac
     }
 
     #[test]
+    fn a_bead_list_that_takes_45s_is_waited_for_not_killed_at_the_call_timeout() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "45").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        let beads = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(45));
+        assert!(started.elapsed() > CALL_TIMEOUT);
+        assert_eq!(beads[0].title, "Remote bead");
+    }
+
+    #[test]
     fn a_local_bead_list_reruns_bd_only_when_the_store_changes() {
         let rig = Rig::new();
         let folder = rig.dir.path().join("proj");
@@ -4934,5 +5300,71 @@ esac
     fn title_cases_kitchen_names() {
         assert_eq!(title_case("yoke"), "Yoke");
         assert_eq!(title_case(""), "");
+    }
+
+    #[test]
+    fn stop_names_hosts_too_slow_to_list_their_swarms_without_waiting_for_the_call_timeout() {
+        let rig = Rig::new();
+        let near = rig.project("local", "chef", "/work/chef");
+        // `slow`'s tools are known, so only its listing waits; `slow2`'s aren't, so finding
+        // them waits too, within the same deadline.
+        let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
+        let a = rig.project("slow", "", "/work/a");
+        let b = rig.project("slow2", "", "/work/b");
+        // A host that answers still has its swarm found by folder alongside the slow ones.
+        let fast = rig.project("box", "", "/work/chef");
+        rig.start_scripts();
+        let started = std::time::Instant::now();
+        let (targets, warning) = rig
+            .bridge
+            .stop_targets_within(Duration::from_secs(2))
+            .unwrap();
+        let took = started.elapsed();
+        // Both hosts are asked at once, each within the deadline: far short of CALL_TIMEOUT.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        for k in [&near.kitchen, &a.kitchen, &b.kitchen] {
+            assert!(targets.contains(k), "{k:?} in {targets:?}");
+        }
+        let found = KitchenRef {
+            host: "box".into(),
+            name: "chef".into(),
+        };
+        assert!(targets.contains(&found), "{targets:?}");
+        assert!(
+            !targets.contains(&fast.kitchen),
+            "found, so not kept unresolved"
+        );
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask slow and slow2 which swarms they're running.")
+        );
+        assert!(STOP_LIST_TIMEOUT < CALL_TIMEOUT);
+    }
+
+    #[test]
+    fn stop_looks_once_for_the_tools_of_a_host_without_kitchen() {
+        let rig = Rig::new();
+        let bare = rig.project("bare", "", "/work/a");
+        rig.start_scripts();
+        let started = std::time::Instant::now();
+        let (targets, warning) = rig
+            .bridge
+            .stop_targets_within(Duration::from_secs(5))
+            .unwrap();
+        let took = started.elapsed();
+        assert!(rig.dir.path().join("bare-asked").exists());
+        // A second lookup would get RESOLVE_TIMEOUT, outside Stop's deadline.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        assert!(targets.contains(&bare.kitchen), "{targets:?}");
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask bare which swarms it's running.")
+        );
     }
 }

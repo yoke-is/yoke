@@ -36,6 +36,9 @@ pub enum LocalUser {
     Unresolved,
 }
 
+/// What a saved session that no longer works reads as; the window asks the person to sign in again.
+pub const SIGNED_OUT: &str = "signed out; sign in again";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     NotConfigured(String),
@@ -51,7 +54,7 @@ impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
-            AuthError::SignedOut => write!(f, "signed out; sign in again"),
+            AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),

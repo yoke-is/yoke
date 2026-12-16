@@ -10,6 +10,14 @@ export const MemoryIcon = memorySvg;
 export const CanvasIcon = canvasSvg;
 export type Icon = IconNode | typeof MemoryIcon;
 
+/** A Lucide icon as a CSS mask image: a button draws it with one pseudo-element instead of an
+ *  SVG per message, which keeps a long thread's element count down. */
+export function maskUrl(node: IconNode): string {
+  const parts = node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${parts}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
 export function icon(node: Icon, size = 16): SVGElement {
   const svg = typeof node === "string"
     ? new DOMParser().parseFromString(node, "image/svg+xml").documentElement as unknown as SVGElement

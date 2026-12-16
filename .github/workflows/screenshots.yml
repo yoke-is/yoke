@@ -6,6 +6,10 @@ on:
     paths:
       - 'src/**'
       - 'dev/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.*'
+      - 'src-tauri/tauri.conf.json'
       - 'scripts/screenshots/**'
       - 'scripts/screenshots.test.ts'
       - 'scripts/check-ui.py'
@@ -37,6 +41,17 @@ jobs:
           path: ${{ runner.temp }}/app-images
           retention-days: 90
           if-no-files-found: error
+      # A renamed label or class strands a release scene until the next release needs it.
+      - name: Check every release scene still captures
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: release-scenes-${{ github.sha }}
+          path: ${{ runner.temp }}/release-scenes
+          retention-days: 7
+          if-no-files-found: ignore
   publish:
     needs: capture
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

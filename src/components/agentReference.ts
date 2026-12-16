@@ -33,13 +33,33 @@ export function agentReferences(
     if (index > start) runs.push(text.slice(start, index));
     const agent = names.get(match[0])!;
     const kind = kindOf(agent.backend);
-    const { color, why } = markColor(p, agent);
-    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), `chip agent-pill mark-${color}`);
-    pill.title = why;
-    pill.setAttribute("aria-label", `Live view of ${match[0]}: ${why}`);
+    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
+    pill.dataset.agent = agent.name;
+    pill.dataset.said = match[0];
+    paint(p, pill, agent);
     runs.push(pill);
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));
   return runs.length ? runs : [text];
+}
+
+/** An agent pill's colour and the words that explain it, from the agent's current state. */
+function paint(p: Project, pill: HTMLElement, agent: AgentState) {
+  const { color, why } = markColor(p, agent);
+  for (const c of [...pill.classList]) if (c.startsWith("mark-")) pill.classList.remove(c);
+  pill.classList.add(`mark-${color}`);
+  pill.title = why;
+  pill.setAttribute("aria-label", `Live view of ${pill.dataset.said}: ${why}`);
+}
+
+/** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now. */
+export function repaintAgentPills(p: Project, nodes: Node[], roster: AgentState[]) {
+  for (const node of nodes) {
+    if (!(node instanceof Element)) continue;
+    for (const pill of node.querySelectorAll<HTMLElement>(".agent-pill[data-agent]")) {
+      const agent = roster.find((a) => a.name === pill.dataset.agent);
+      if (agent) paint(p, pill, agent);
+    }
+  }
 }

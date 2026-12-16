@@ -1,31 +1,159 @@
 {
-  "version": "0.1.18",
-  "source": "ebe87b31e2233237464485a8ec0d1bd71d71d02e",
+  "version": "0.1.21",
+  "source": "14352167f13b560880c028c5e4bfb48ad25dc13b",
   "images": [
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Invite people: an email address, and the role the person joins as"
+      "id": "chat-search",
+      "file": "chat-search.png",
+      "alt": "Command-K finding a past chat message",
+      "steps": [
+        {
+          "text": "Press ⌘K and type a few words from something said in a chat.",
+          "x": 47.2,
+          "y": 23.1
+        },
+        {
+          "text": "Pick a message to open its chat right at it.",
+          "x": 50,
+          "y": 51.7
+        }
+      ]
     },
     {
-      "id": "task-assignee",
-      "file": "task-assignee.png",
-      "alt": "A task’s panel, with a picker for who it’s assigned to"
+      "id": "interrupt",
+      "file": "interrupt.png",
+      "alt": "Interrupt beside a message a busy agent is working on",
+      "steps": [
+        {
+          "text": "Press Interrupt on your message to stop that agent’s current turn.",
+          "x": 72.5,
+          "y": 61.2
+        },
+        {
+          "text": "Yoke says what stops and asks before it does.",
+          "x": 48.9,
+          "y": 61.3
+        }
+      ]
     },
     {
-      "id": "read-aloud",
-      "file": "read-aloud.png",
-      "alt": "The Read aloud switch, on, in the top bar"
+      "id": "picture-names",
+      "file": "picture-names.png",
+      "alt": "Pictures in a sent message, each with its file name",
+      "steps": [
+        {
+          "text": "Each picture you send shows its file name.",
+          "x": 52.2,
+          "y": 72.5
+        },
+        {
+          "text": "On the host’s Mac, click the name to show the file in Finder.",
+          "x": 53.8,
+          "y": 52.1
+        }
+      ]
     },
     {
-      "id": "board-view",
-      "file": "board-view.png",
-      "alt": "The Board, with tasks in columns"
+      "id": "library-undo",
+      "file": "library-undo.png",
+      "alt": "The Library after a removal, with Undo",
+      "steps": [
+        {
+          "text": "Removed something by mistake? Press Undo.",
+          "x": 41.6,
+          "y": 21.4
+        },
+        {
+          "text": "Press it again for the one before: every removal from the last day comes back.",
+          "x": 32.6,
+          "y": 21.5
+        }
+      ]
     },
     {
-      "id": "account-usage",
-      "file": "account-usage.png",
-      "alt": "Settings → Accounts, with each account’s usage and monthly spend"
+      "id": "library-open",
+      "file": "library-open.png",
+      "alt": "A stored Library file with Open and Download",
+      "steps": [
+        {
+          "text": "Open a stored file in its own app on your Mac.",
+          "x": 64.2,
+          "y": 29.3
+        },
+        {
+          "text": "Download saves a copy in Downloads and shows it in Finder.",
+          "x": 72.8,
+          "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "library-guests",
+      "file": "library-guests.png",
+      "alt": "A guest’s view of a shared project’s Library",
+      "steps": [
+        {
+          "text": "Guests now see the project’s Library. It stays on the host’s Mac.",
+          "x": 37.8,
+          "y": 22.3
+        },
+        {
+          "text": "Owners and Collaborators can add to it; Viewers can look and open.",
+          "x": 43.5,
+          "y": 13.2
+        }
+      ]
+    },
+    {
+      "id": "share-copy",
+      "file": "share-copy.png",
+      "alt": "Share this Project: a role’s secret link, with its copy button",
+      "steps": [
+        {
+          "text": "Press the copy button beside a link to copy it again; a check shows it worked.",
+          "x": 74.9,
+          "y": 53.8
+        },
+        {
+          "text": "The open card shows who joined with the link. Revoke stops it working.",
+          "x": 73.8,
+          "y": 61.6
+        }
+      ]
+    },
+    {
+      "id": "account-menu",
+      "file": "account-menu.png",
+      "alt": "The account menu at the bottom of the sidebar",
+      "steps": [
+        {
+          "text": "Click your name at the bottom of the sidebar for Settings, Help and What’s new.",
+          "x": 6.8,
+          "y": 32.1
+        },
+        {
+          "text": "Check for updates from the same menu.",
+          "x": 11.1,
+          "y": 72.1
+        }
+      ]
+    },
+    {
+      "id": "autonomy-instructions",
+      "file": "autonomy-instructions.png",
+      "alt": "Settings → Autonomy, with the agent instructions for the chosen level",
+      "steps": [
+        {
+          "text": "Read and edit what agents are told at the level you picked.",
+          "x": 63.8,
+          "y": 48.4
+        },
+        {
+          "text": "Go back to Yoke’s own wording any time.",
+          "x": 39,
+          "y": 71.3
+        }
+      ]
     }
   ]
 }

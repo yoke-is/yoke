@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { SOON } from "./renderSoon";
+import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
@@ -20,8 +20,7 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "settings" }
-  | { kind: "kitchens" };
+  | { kind: "settings" };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -66,7 +65,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "memory", "deploy"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -78,20 +77,42 @@ let renderFn: () => void = () => {};
 export function onRender(fn: () => void) {
   renderFn = fn;
 }
-let soon = 0;
+let soonFrame = 0;
+let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
+let drewAt = -Infinity;
 
-/** With SOON, waits for the next frame (see renderSoon.ts); any render() before that frame
- *  does the redraw, and the frame's is dropped. */
+/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+ *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
+  // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
   if (when === SOON) {
-    soon ||= requestAnimationFrame(() => {
-      soon = 0;
-      renderFn();
-    });
+    if (soonFrame || soonTimer) return;
+    const nextFrame = () => {
+      soonFrame = requestAnimationFrame(() => {
+        soonFrame = 0;
+        draw();
+      });
+    };
+    const wait = drewAt + SOON_BATCH.ms - performance.now();
+    if (wait > 0) soonTimer = setTimeout(() => {
+      soonTimer = 0;
+      nextFrame();
+    }, wait);
+    else nextFrame();
     return;
   }
-  if (soon) cancelAnimationFrame(soon);
-  soon = 0;
+  draw();
+}
+
+/** Clears what waits and stamps the time before drawing, so a draw that throws still counts
+ *  as one and no read stays stuck waiting. */
+function draw() {
+  if (soonFrame) cancelAnimationFrame(soonFrame);
+  if (soonTimer) clearTimeout(soonTimer);
+  soonFrame = 0;
+  soonTimer = 0;
+  drewAt = performance.now();
   renderFn();
 }
 
@@ -124,9 +145,17 @@ export function setMode(mode: Mode) {
 }
 
 export function setView(view: View) {
+  // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
+  const build = [view, state.view].find((v) => v === "chat" || v === "board");
+  if (build) localStorage.setItem("yoke.build", build);
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
+}
+
+/** Where Build returns to: the last of Chat and Board shown, kept across launches. */
+export function lastBuildView(): "chat" | "board" {
+  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
@@ -251,14 +280,15 @@ export async function renameProject(id: string, name: string, subtitle: string, 
 
 export async function removeProject(p: Project) {
   // Forget only: the folder and its files are never touched.
+  let note: string | null;
   try {
-    await call("remove_project", { id: p.id });
+    note = await call<string | null>("remove_project", { id: p.id });
   } catch (e) {
     showNotice((e as UiError).message);
     return;
   }
   state.mode = { kind: "view" };
-  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.`;
+  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();
 }

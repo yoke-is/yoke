@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
+
+const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
+
+describe("library logic", () => {
+  it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
+    const a = { item: item({ id: "a" }), at: 1_000 };
+    const b = { item: item({ id: "b" }), at: 5_000 };
+    expect(undoable([a, b], 6_000)).toEqual([a, b]);
+    // The file of `a` is gone after a day: Undo skips to the ones still kept.
+    expect(undoable([a, b], a.at + KEEP_REMOVED_MS)).toEqual([b]);
+    expect(undoable([a, b], b.at + KEEP_REMOVED_MS)).toEqual([]);
+  });
+
+  it("puts a removal that failed to come back behind the others, so Undo reaches them", () => {
+    const a = { item: item({ id: "a" }), at: 1 };
+    const b = { item: item({ id: "b" }), at: 2 };
+    const c = { item: item({ id: "c" }), at: 3 };
+    expect(setAside([a, b, c], "c").map((r) => r.item.id)).toEqual(["c", "a", "b"]);
+    expect(setAside([a, b], "x")).toEqual([a, b]);
+  });
+
+  it("keeps a saved view and falls back to Normal", () => {
+    expect(readDensity("expanded")).toBe("expanded");
+    expect(readDensity("huge")).toBe("normal");
+    expect(readDensity(null)).toBe("normal");
+  });
+
+  it("searches titles, text and addresses for every word", () => {
+    const items = [item({ id: "a", title: "Launch plan" }), item({ id: "b", kind: "text", excerpt: "the launch is Tuesday" }), item({ id: "c", kind: "url", url: "https://yoke.is/plan", excerpt: "https://yoke.is/plan" })];
+    expect(matching(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(matching(items, "LAUNCH").map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "plan yoke").map((i) => i.id)).toEqual(["c"]);
+  });
+
+  it("previews each kind by what it holds", () => {
+    expect(previewOf(item({ mime: "image/png" }))).toBe("image");
+    expect(previewOf(item({ kind: "audio", mime: "audio/webm" }))).toBe("audio");
+    expect(previewOf(item({ mime: "application/pdf" }))).toBe("pdf");
+    expect(previewOf(item({ mime: "text/markdown" }))).toBe("text");
+    expect(previewOf(item({ kind: "url" }))).toBe("link");
+    expect(previewOf(item({ mime: "application/zip" }))).toBe("none");
+    // Only listed raster types are drawn; an SVG is shown as a file.
+    expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
+  });
+
+  it("reads content only when the preview needs more than the list has", () => {
+    expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "short", size: 5 }))).toBe(false);
+    expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
+    expect(loadsContent(item({ kind: "url" }))).toBe(false);
+    expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
+    // A PDF isn't drawn yet, so its bytes aren't read.
+    expect(loadsContent(item({ mime: "application/pdf" }))).toBe(false);
+  });
+
+  it("turns what someone typed into a web address, or refuses it", () => {
+    expect(webAddress("yoke.is/docs")).toBe("https://yoke.is/docs");
+    expect(webAddress(" http://localhost:1420/x ")).toBe("http://localhost:1420/x");
+    expect(webAddress("localhost:3000/app")).toBe("http://localhost:3000/app");
+    expect(webAddress("127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
+    expect(webAddress("mac-mini.local:3000")).toBe("http://mac-mini.local:3000");
+    expect(webAddress("build.team.local:8080")).toBe("http://build.team.local:8080");
+    expect(webAddress("172.20.0.5:8080")).toBe("http://172.20.0.5:8080");
+    expect(webAddress("172.40.0.5:8080")).toBe("https://172.40.0.5:8080");
+    expect(webAddress("user:1234")).toBeNull();
+    expect(webAddress("10.0.0.1:80@evil.com")).toBeNull();
+    expect(webAddress("https://me:pw@example.com")).toBeNull();
+    expect(webAddress("example.com:8080")).toBe("https://example.com:8080");
+    expect(webAddress("javascript:alert(1)")).toBeNull();
+    expect(webAddress("file:///etc/passwd")).toBeNull();
+    expect(webAddress("not a url")).toBeNull();
+    expect(webAddress("plain")).toBeNull();
+  });
+
+  it("labels kinds, sizes and lengths", () => {
+    expect(kindWord(item({ title: "notes.pdf" }))).toBe("PDF");
+    expect(kindWord(item({ title: "notes" }))).toBe("File");
+    expect(kindWord(item({ kind: "text" }))).toBe("Pasted text");
+    expect(sizeLabel(512)).toBe("512 B");
+    expect(sizeLabel(2048)).toBe("2 KB");
+    expect(sizeLabel(3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(clock(65_400)).toBe("1:05");
+  });
+});
+
+describe("libraryRights", () => {
+  it("lets the host do everything, Owners and Collaborators add, and Viewers only look", () => {
+    expect(libraryRights("host", null)).toEqual({ add: true, remove: true });
+    expect(libraryRights("guest", "owner")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "collaborator")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "viewer")).toEqual({ add: false, remove: false });
+    // A role this app doesn't know is the least: look only.
+    expect(libraryRights("guest", "admin")).toEqual({ add: false, remove: false });
+    expect(libraryRights("guest", undefined)).toEqual({ add: false, remove: false });
+  });
+});
+
+describe("focusAfterRemove", () => {
+  it("moves to the next item, or the one before for the last", () => {
+    expect(focusAfterRemove(["a", "b", "c"], "a")).toBe("b");
+    expect(focusAfterRemove(["a", "b", "c"], "b")).toBe("c");
+    expect(focusAfterRemove(["a", "b", "c"], "c")).toBe("b");
+  });
+  it("has nowhere to go when the item was the only one, or wasn't shown", () => {
+    expect(focusAfterRemove(["a"], "a")).toBeNull();
+    expect(focusAfterRemove(["a", "b"], "z")).toBeNull();
+  });
+});
