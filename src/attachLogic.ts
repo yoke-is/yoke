@@ -8,6 +8,8 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
+  /** The id of the sketch this is the picture of, which the Library keeps once it is sent. */
+  sketch?: string;
 }
 
 /** The message as sent: the person's words (if any), then each attachment's path on a line of its own. */
