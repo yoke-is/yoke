@@ -69,8 +69,9 @@ pub struct Item {
     /// these items unprompted; older entries have no recorded origin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) host_added: bool,
-    /// A person typed the title, rather than it being made from the item: a pasted text's first
-    /// words, a link's address, a default. Older entries have no record of it.
+    /// A person typed the title of this text, link or recording, rather than it being made from
+    /// the item: a pasted text's first words, a link's address, a default. Files don't use it: a
+    /// file's name is shown as it is. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) titled: bool,
 }
@@ -87,7 +88,7 @@ pub struct NewItem {
     pub data: Option<String>,
     pub text: Option<String>,
     pub url: Option<String>,
-    /// The person typed `title`. A file's name counts whatever is sent here.
+    /// The person typed `title`. A file's name is shown to agents whatever is sent here.
     #[serde(default)]
     pub titled: bool,
 }
@@ -211,7 +212,12 @@ impl Library {
                 Kind::File => format!("file ({})", clip(&one_line(&item.mime), 80)),
                 Kind::Audio => "voice recording".into(),
             };
-            let title = if item.titled {
+            // A file's name is the person's own, whatever made the file, unless it's Yoke's default.
+            let shown = match item.kind {
+                Kind::File => item.title != UNTITLED_FILE,
+                _ => item.titled,
+            };
+            let title = if shown {
                 format!(" {}", quoted(&crate::secrets::redact(&item.title)))
             } else {
                 String::new()
@@ -336,12 +342,7 @@ impl Library {
             added_at: now,
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
-            // A file's name is the person's own, whatever made the file.
-            titled: if kind == Kind::File {
-                file_titled(&new.title)
-            } else {
-                new.titled && !new.title.trim().is_empty()
-            },
+            titled: kind != Kind::File && new.titled && !new.title.trim().is_empty(),
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -601,7 +602,7 @@ impl Library {
             return text.to_string();
         };
         let mut out = format!(
-            "{text}\n\nLibrary items named above, from this project's Library on this Mac:"
+            "{text}\n\nLibrary items named above, from the Library of the project this message was sent from, on this Mac:"
         );
         let mut budget = REF_TEXT_TOTAL;
         for id in ids {
@@ -872,12 +873,8 @@ impl Library {
         if let Some(t) = title {
             next.title = t;
             // A renamed title may keep words made from the item, and Undo may bring them back:
-            // only a typed title stays typed. A file's name counts whatever made it.
-            next.titled = if next.kind == Kind::File {
-                file_titled(&next.title)
-            } else {
-                next.titled && op == "edit"
-            };
+            // only a typed title stays typed.
+            next.titled &= op == "edit";
         }
         next.host_added &= !from_room;
         index.items[at] = next.clone();
@@ -1076,11 +1073,6 @@ fn is_web_address(url: &str) -> bool {
         .or_else(|| url.strip_prefix("http://"));
     matches!(rest, Some(r) if !r.is_empty() && !r.starts_with('/'))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// Whether file item title `title` is a name someone gave the file rather than Yoke's default.
-fn file_titled(title: &str) -> bool {
-    !title.trim().is_empty() && title != UNTITLED_FILE
 }
 
 fn host_of(url: &str) -> &str {
@@ -1461,61 +1453,43 @@ mod tests {
             ..Default::default()
         };
         assert!(l.edit(&plan.id, renamed, "AD", 10).unwrap().titled);
-        // A file's name counts as typed whatever path added it, and after a rename's Undo.
-        let runbook = add_file(&l, "Runbook.md", "text/markdown", b"# Runbook");
-        let renamed = Edit {
-            title: Some("Ops.md".into()),
-            expected: EditVersion {
-                title: Some("Runbook.md".into()),
+        // A file's name is shown whatever path added it, through a rename and its Undo, unless
+        // it is Yoke's default for a file added without one.
+        for (name, renamed) in [("Runbook.md", "Ops.md"), ("", "Spec.pdf")] {
+            let file = add_file(&l, name, "text/markdown", b"# Runbook");
+            let shown = |title: &str| {
+                let brief = l.agents_brief().unwrap();
+                brief.contains(&format!(
+                    "lib-{}: file (text/markdown) \"{title}\"",
+                    file.id
+                ))
+            };
+            let named = name != "";
+            let stored = if named { name } else { UNTITLED_FILE };
+            assert_eq!(shown(stored), named, "{name:?} on upload");
+            let rename = Edit {
+                title: Some(renamed.into()),
+                expected: EditVersion {
+                    title: Some(stored.into()),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        l.edit(&runbook.id, renamed, "AD", 11).unwrap();
-        let undo = UndoEdit {
-            before: EditVersion {
-                title: Some("Runbook.md".into()),
-                ..Default::default()
-            },
-            expected: EditVersion {
-                title: Some("Ops.md".into()),
-                ..Default::default()
-            },
-        };
-        assert!(
-            l.undo_edit(&runbook.id, undo, "AD", 12, false)
-                .unwrap()
-                .titled
-        );
-        let unnamed = add_file(&l, "", "application/pdf", b"%PDF");
-        assert_eq!(
-            (unnamed.title.as_str(), unnamed.titled),
-            (UNTITLED_FILE, false)
-        );
-        let named = Edit {
-            title: Some("Spec.pdf".into()),
-            expected: EditVersion {
-                title: Some(UNTITLED_FILE.into()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert!(l.edit(&unnamed.id, named, "AD", 13).unwrap().titled);
-        let undo = UndoEdit {
-            before: EditVersion {
-                title: Some(UNTITLED_FILE.into()),
-                ..Default::default()
-            },
-            expected: EditVersion {
-                title: Some("Spec.pdf".into()),
-                ..Default::default()
-            },
-        };
-        assert!(
-            !l.undo_edit(&unnamed.id, undo, "AD", 14, false)
-                .unwrap()
-                .titled
-        );
+            };
+            l.edit(&file.id, rename, "AD", 11).unwrap();
+            assert!(shown(renamed), "{name:?} renamed");
+            let undo = UndoEdit {
+                before: EditVersion {
+                    title: Some(stored.into()),
+                    ..Default::default()
+                },
+                expected: EditVersion {
+                    title: Some(renamed.into()),
+                    ..Default::default()
+                },
+            };
+            l.undo_edit(&file.id, undo, "AD", 12, false).unwrap();
+            assert_eq!(shown(stored), named, "{name:?} after Undo");
+        }
         let brief = l.agents_brief().unwrap();
         assert!(!brief.contains(&token), "{brief}");
         assert!(!brief.contains("SITEPASSMARK"), "{brief}");
@@ -1524,13 +1498,6 @@ mod tests {
                 "lib-{}: pasted text \"Plan {}\"",
                 plan.id,
                 crate::secrets::MARKER
-            )),
-            "{brief}"
-        );
-        assert!(
-            brief.contains(&format!(
-                "lib-{}: file (text/markdown) \"Runbook.md\"",
-                runbook.id
             )),
             "{brief}"
         );
