@@ -1,4 +1,4 @@
-import { photoOf, verifyToken } from "./clerk";
+import { photoOf, secretFor, verifyToken, type Verified } from "./clerk";
 import type { Env } from "./index";
 
 /** The longest name the app shows (`NAME_MAX` in src-tauri/src/chat.rs). */
@@ -61,37 +61,39 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
     if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
     // Clerk has two fields where the app has one; `ask` joins them back with the space.
     const [first_name, ...rest] = words;
-    kept = await ask(env, person.user, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
+    kept = await ask(env, person, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
   } else if (method === "PUT") {
     const bytes = await bodyWithin(PHOTO_MAX_BYTES, request);
     if (!bytes) return refuse("photo_too_large", 413);
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return refuse("bad_photo", 415);
     const form = new FormData();
     form.append("file", new Blob([bytes], { type: "image/jpeg" }), "photo.jpg");
-    kept = await ask(env, person.user, "/profile_image", { method: "POST", body: form }, "photo_refused");
+    kept = await ask(env, person, "/profile_image", { method: "POST", body: form }, "photo_refused");
   } else {
-    kept = await ask(env, person.user, photo ? "/profile_image" : "", { method });
+    kept = await ask(env, person, photo ? "/profile_image" : "", { method });
   }
   return kept instanceof Response ? kept : answer(kept);
 }
 
-/** Has Clerk read or change `user`, and gives the name and photo it then holds. `refused` is the
+/** Has Clerk read or change `person`, and gives the name and photo it then holds. `refused` is the
  *  answer when Clerk turns down the value itself, which asking again won't change. */
-async function ask(env: Env, user: string, path: string, init: RequestInit, refused?: string): Promise<Profile | Response> {
+async function ask(env: Env, person: Verified, path: string, init: RequestInit, refused?: string): Promise<Profile | Response> {
   const unavailable = refuse("identity_unavailable", 503);
   let url: URL;
   try {
-    url = new URL(`/v1/users/${encodeURIComponent(user)}${path}`, env.CLERK_API_URL ?? "https://api.clerk.com");
+    url = new URL(`/v1/users/${encodeURIComponent(person.user)}${path}`, env.CLERK_API_URL ?? "https://api.clerk.com");
   } catch {
     return unavailable;
   }
-  if (!env.CLERK_SECRET_KEY || url.protocol !== "https:" || url.username || url.password) return unavailable;
-  const headers = { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, ...(typeof init.body === "string" && { "content-type": "application/json" }) };
+  // The person's own instance: during a move between two, the one their token came from.
+  const key = secretFor(env, person.issuer);
+  if (!key || url.protocol !== "https:" || url.username || url.password) return unavailable;
+  const headers = { authorization: `Bearer ${key}`, ...(typeof init.body === "string" && { "content-type": "application/json" }) };
   // Neither an upstream body nor an exception may reach the app: either could carry a secret. A
   // redirect isn't followed, so the key goes nowhere else.
   const res = await fetch(url, { ...init, headers, redirect: "manual", signal: AbortSignal.timeout(15_000) }).catch(() => null);
   if (res && refused && [400, 413, 422].includes(res.status)) return refuse(refused, 422);
   const held = res?.ok ? await res.json<Record<string, unknown> | null>().catch(() => null) : null;
-  if (held?.id !== user) return unavailable;
+  if (held?.id !== person.user) return unavailable;
   return { name: [held.first_name, held.last_name].filter(Boolean).join(" "), photo: photoOf(held) };
 }
