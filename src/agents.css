@@ -115,7 +115,11 @@
 .live-view .live-press[hidden] { display: none; }
 
 /* Remote: other Macs' agents, in every project's panel. */
-.remote-group h2 { margin-top: 22px; }
+.remote-group h2, .session-group h2 { margin-top: 22px; }
+/* A session's name does nothing when pressed, so it has no hover. */
+.session-group .name:hover { background: none; }
+/* A long name is cut short, not its mark. */
+.session-group .kind { flex: none; }
 .agent .badge { font-size: 10.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em; color: var(--muted); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .agents.remote .agent .name { font-style: normal; }
 .remote-cooks { list-style: none; margin: 0 0 8px 16px; }

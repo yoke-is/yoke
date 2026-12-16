@@ -18,6 +18,7 @@ import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { sessionGroup } from "./sessionMembers";
 import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
@@ -74,7 +75,7 @@ export function agentsPanel(p: Project): HTMLElement {
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, remoteAgentRow));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p), remoteGroup(p, remoteAgentRow));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
