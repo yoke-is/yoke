@@ -1167,6 +1167,7 @@ mod tests {
 
     fn sent(id: &str, at: u64, text: &str, author: Author, cook: Option<&str>) -> Event {
         Event::Sent {
+            ticket: None,
             id: id.into(),
             at,
             text: text.into(),

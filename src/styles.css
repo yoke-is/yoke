@@ -317,6 +317,7 @@ input, select { font: inherit; color: inherit; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 .msg.agent-chat { margin-bottom: 7px; padding-left: 10px; color: var(--muted); }
+.agent-chat-summary { margin-bottom: 7px; padding-left: 10px; color: var(--muted); font-size: 12px; }
 .agent-chat > summary { display: flex; align-items: center; gap: 7px; height: 27px; min-width: 0; list-style: none; cursor: pointer; font-size: 12px; }
 .agent-chat > summary::-webkit-details-marker { display: none; }
 .agent-chat > summary::before { content: "›"; flex: none; font-size: 17px; }
@@ -409,6 +410,10 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
+/* Interrupt's question takes a line of its own under the waiting line. */
+.working:has(.interrupt) { flex-wrap: wrap; row-gap: 4px; }
+.working .interrupt.confirm { flex-basis: 100%; }
+.working.interrupted { display: block; }
 .bead-pill .dot { width: 7px; height: 7px; border-radius: 2px; background: #cfccc4; }
 .mem-pill { display: inline-flex; align-items: center; gap: 4px; }
 /* The memory icon is green, the one mark of a saved memory; its key stays ink. */
@@ -427,22 +432,10 @@ input, select { font: inherit; color: inherit; }
 button.link { text-decoration: underline; font-weight: 500; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }
 .banner .spacer { flex: 1; }
-.kitchens { width: min(980px, 100% - 64px); margin-inline: auto; }
-.k-cards { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
-.k-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: 100%; box-sizing: border-box; padding: 12px 14px; text-align: left; border-radius: 8px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; }
-button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--side); }
-.k-card > span { display: block; }
-.k-card > .k-head { display: flex; }
-.k-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
-.k-tag { margin-left: auto; font-size: 11px; color: var(--muted); padding: 0 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
-.k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
-.k-dot.ok { background: var(--ok); }
-.k-dot.problem { background: var(--warn); }
-.k-dot.blocked { background: var(--bad); }
-.k-place { color: var(--muted); overflow-wrap: anywhere; }
-.k-state { font-weight: 600; }
-.k-unread { font-weight: 600; }
-.k-problem { color: var(--muted); overflow-wrap: anywhere; }
+.macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.macs .error { margin: 2px 0 0; overflow-wrap: anywhere; }
+.macs .muted { color: var(--muted); }
+#mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }
 .team-line .muted { color: var(--muted); }

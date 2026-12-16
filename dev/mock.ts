@@ -2,6 +2,7 @@
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
 import { availabilityMock } from "./mockAvailability";
+import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
@@ -55,6 +56,22 @@ let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
+const AUTONOMY_TEXT_KEY = "yoke-mock-autonomy-instructions";
+/** Each level's agent instructions the way the Rust core words them (risk.rs default_instructions),
+ *  from that level's own thresholds, plus any wording saved in the mock. */
+function autonomyInstructions() {
+  const own = JSON.parse(localStorage.getItem(AUTONOMY_TEXT_KEY) ?? "{}") as Record<string, string>;
+  const names = { low: "Low", medium: "Medium", high: "High", "very-high": "Very high" } as const;
+  const order = ["low", "medium", "high", "very-high"] as const;
+  return AUTONOMY_LEVELS.map((p) => {
+    const at = order[Math.min(order.indexOf(p.merge), order.indexOf(p.act))];
+    const deploys = p.deploy ? "" : " a deployment (automatic deploys are off),";
+    const fallback = at === "low"
+      ? `- Autonomy is ${p.name}. Ask the host before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n`
+      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the host: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the host with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with "Approve?" or "Shall I…?".\n`;
+    return { level: p.code, text: own[p.code] ?? fallback, default: fallback, custom: p.code in own };
+  });
+}
 const REPLACEMENTS_KEY = "yoke-mock-replacements";
 const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
@@ -807,7 +824,10 @@ mockIPC(async (cmd, args) => {
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
-  if (cmd.startsWith("library_")) return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320) });
+  if (cmd.startsWith("library_")) {
+    const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
+    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+  }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
@@ -1063,6 +1083,20 @@ mockIPC(async (cmd, args) => {
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
       record(a.id, e);
+      return e;
+    }
+    // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
+    case "chat_interrupt": {
+      const { id, to, cook } = args as { id: string; to: string; cook: string };
+      if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
+      if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
+      if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
+      if (agent.state !== "busy") throw { kind: "invalid", message: `${cook} isn't in the middle of a turn, so there's nothing to interrupt.` };
+      const e: ChatEvent = { type: "interrupted", id: `01MSG${Date.now()}`, at: Date.now(), to, label: cook, cook };
+      record(id, e);
+      // Escape ended its turn: it waits at its prompt until told to go on.
+      agent.state = "idle";
       return e;
     }
     case "chat_cancel":
@@ -1586,6 +1620,14 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
     }
+    case "set_autonomy_instructions": {
+      const own = JSON.parse(localStorage.getItem(AUTONOMY_TEXT_KEY) ?? "{}") as Record<string, string>;
+      // A way to see a refused save: the core refuses text over 8000 characters.
+      if (a.text.includes("MOCK-REFUSE")) throw { kind: "invalid", message: "Keep a level's instructions under 8000 characters." };
+      if (a.text.trim()) own[a.level] = a.text.trim(); else delete own[a.level];
+      localStorage.setItem(AUTONOMY_TEXT_KEY, JSON.stringify(own));
+      return null;
+    }
     case "capacity_estimate":
       if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
@@ -1598,7 +1640,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));

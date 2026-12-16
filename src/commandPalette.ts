@@ -36,7 +36,7 @@ function destinations(): PaletteEntry[] {
   const p = selectedProject();
   if (p) {
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
-    if (state.role === "host") action("library", "Open Library", p.name, "files links recordings");
+    action("library", "Open Library", p.name, "files links recordings");
     if (state.role === "host") action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (state.role === "host") {
@@ -46,7 +46,7 @@ function destinations(): PaletteEntry[] {
   }
   if (state.role === "host") {
     for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
-    action("settings", "Open Settings"); action("swarms", "Open Swarms"); action("add-project", "Add project…");
+    action("settings", "Open Settings"); action("add-project", "Add project…");
   }
   action("report", "Report a problem…", "Action", "help support");
   return entries;
@@ -156,7 +156,6 @@ function activate(entry: PaletteEntry) {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
     else if (t.action === "settings") setMode({ kind: "settings" });
-    else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }

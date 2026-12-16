@@ -27,11 +27,12 @@ vi.mock("./versionLabel", () => ({
 }));
 
 const { accountMenu, escapeAccountMenu, resetAccountMenu } = await import("./accountMenu");
+const { keepingFocus } = await import("../dom");
 
-/** Draw the sidebar's account block into the page, as each render does. */
+/** Draw the sidebar's account block into the page, as each render does: inside keepingFocus. */
 const draw = () => {
-  const el = accountMenu();
-  document.body.replaceChildren(el);
+  let el!: HTMLElement;
+  keepingFocus(() => { el = accountMenu(); document.body.replaceChildren(el); });
   return el;
 };
 const labels = (el: ParentNode) => [...el.querySelectorAll(".account-menu > button, .account-menu > div > button")].map((b) => b.textContent);
@@ -137,6 +138,41 @@ describe("account menu", () => {
       expect(document.activeElement?.classList.contains("menu-head")).toBe(true);
       document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
       expect(document.activeElement?.textContent).toBe("Remove this Mac");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("keeps focus on Help when sign-in finishes while the menu is open and adds the name row above it", async () => {
+    signin.person = null;
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      const help = [...document.querySelectorAll<HTMLElement>(".account-menu .item")].find((b) => b.textContent === "Help")!;
+      help.focus();
+      let finish!: () => void;
+      const signedIn = new Promise<void>((r) => (finish = r)).then(() => {
+        signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+        app.render();
+      });
+      finish();
+      await signedIn;
+      await Promise.resolve();
+      expect(document.querySelector(".account-menu .menu-head")).not.toBeNull();
+      expect(document.activeElement).not.toBe(help);
+      expect(document.activeElement?.textContent).toBe("Help");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("moves focus to Help when the item that had it is gone after a redraw", async () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      [...document.querySelectorAll<HTMLElement>(".account-menu .item")].find((b) => b.textContent === "Sign out")!.focus();
+      signin.person = null;
+      app.render();
+      await Promise.resolve();
+      expect(labels(document)).not.toContain("Sign out");
+      expect(document.activeElement?.textContent).toBe("Help");
     } finally { app.render.mockReset(); }
   });
 

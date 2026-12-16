@@ -90,6 +90,12 @@ routes = [
   # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
   # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
   { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
+  # Room sign-in's pages: the app opens /sign-in?resume=..., and Clerk returns with its own query.
+  # The trailing `*` reserves each prefix for the relay too.
+  { pattern = "yoke.is/sign-in*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/sign-up*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/signed-in*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },
