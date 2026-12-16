@@ -4387,6 +4387,45 @@ pub fn run() {
             *last = error;
         })
     };
+    // Agents read Here/Away from `~/.yoke/presence.json` on their own Mac; its own loop, so an
+    // asleep Mac's SSH timeout never delays an Away copy.
+    let presence_for_agents = {
+        let (b, p) = (Arc::clone(&bridge), Arc::clone(&presence));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let copies = presence::AgentCopies::default();
+        let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+        presence::PresenceLoop::new(presence::TICK_EVERY, move || {
+            if g.mode() != guest::Mode::Host || s.is_stopped() {
+                return;
+            }
+            let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
+            {
+                (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
+                _ => return,
+            };
+            let json = presence::for_agents(&snap);
+            let hosts = projects.iter().map(|p| p.kitchen.host.as_str());
+            let now = std::time::Instant::now();
+            let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let outcomes = copies.publish(&json, hosts, now, go, |h, j| b.publish_presence(h, j));
+            // Logged once until that Mac's error changes or it is written again, not every retry.
+            let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+            for (host, outcome) in outcomes {
+                match outcome {
+                    Ok(()) => {
+                        logged.remove(&host);
+                    }
+                    Err(e) => {
+                        let e = e.to_string();
+                        if logged.get(&host) != Some(&e) {
+                            applog::write(&format!("Here/Away for agents on {host}: {e}"));
+                            logged.insert(host, e);
+                        }
+                    }
+                }
+            }
+        })
+    };
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
@@ -4468,6 +4507,8 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
+            presence_for_agents.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(

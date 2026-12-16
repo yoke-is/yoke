@@ -1558,6 +1558,20 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+        self.no_guest()?;
+        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let out = self.run_script(host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing presence: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
@@ -2051,6 +2065,12 @@ for f in "$c"/*.md; do
   cat "$f"
   printf '\n\036YOKE-END\n'
 done
+"#;
+
+/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
+t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
+printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
 "#;
 
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
@@ -2694,6 +2714,33 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |json: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let d = home.path().join(".yoke");
+        write(r#"{"mode":"away","automatic":true}"#);
+        write(r#"{"mode":"here","automatic":false}"#);
+        assert_eq!(
+            fs::read_to_string(d.join("presence.json")).unwrap(),
+            "{\"mode\":\"here\",\"automatic\":false}\n"
+        );
+        let names: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["presence.json"]);
     }
 
     #[test]
