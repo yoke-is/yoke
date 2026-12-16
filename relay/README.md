@@ -28,7 +28,7 @@ npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
-                                       # /signed-in* and /auth-logo.svg (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
 ```
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
@@ -289,6 +289,14 @@ starts playing, the app asks the relay to charge for it:
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
 
 ### Static site deploys (staging only, allowlisted)
+
+Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
+
+The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+
+Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
+
+`DEPLOY_ACCESS_SERVICE` and `DEPLOY_LOGIN_ORIGIN` are staging/production config, not credentials. No deployment or secret creation is needed to test locally: `node scripts/preview-access-local.mjs` runs the exact generated Worker in `wrangler dev` with local assets and a fake membership service, then cleans it up. Relay unit tests cover signed grants, expiry, project isolation, guest removal, block/takedown, and refusing legacy rollback versions.
 
 A person deploys a project's static site to a preview URL on the account's `workers.dev`
 subdomain. Only staging serves this route; production has no `/api/deploys` route.
