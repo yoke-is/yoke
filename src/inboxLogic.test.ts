@@ -126,6 +126,15 @@ describe("unreadIn", () => {
     expect(unreadIn(thread, start, HOST, "agents")).toBe(2);
   });
 
+  it("your own steered lines are yours; another person's bot message counts like their message", () => {
+    const steered: ChatEvent = { type: "steered", id: "st", at: 9, text: "also this", to: "p", label: "fern", cook: "fern", entered: true };
+    const botByAna: ChatEvent = { type: "bot", id: "bm", at: 10, alias: "x", role: "me", from: "Ana", text: "@x look", author: ana };
+    const note: ChatEvent = { type: "bot", id: "bn", at: 11, alias: "x", role: "note", from: "x", text: "status" };
+    expect(unreadIn([...thread, steered], seenAll(thread), HOST, "chat")).toBe(0);
+    expect(unreadIn([...thread, botByAna], seenAll(thread), HOST, "chat")).toBe(1);
+    expect(unreadIn([...thread, note], seenAll(thread), HOST, "chat")).toBe(0);
+  });
+
   it("nothing counts without a cursor, or once all is seen", () => {
     expect(unreadIn(thread, undefined, HOST, "chat")).toBe(0);
     expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);

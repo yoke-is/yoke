@@ -83,7 +83,7 @@ export function isAhead(events: readonly ChatEvent[], saved: Cursor | undefined,
 
 /** The viewer wrote this event themselves. */
 function writtenBy(e: ChatEvent, viewer: Author): boolean {
-  if (e.type !== "sent" && !(e.type === "bot" && e.role === "me")) return false;
+  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me")) return false;
   const by = e.author ?? { name: "", role: "host" as const };
   return by.role === viewer.role && (by.role === "host" || (!!by.id && by.id === viewer.id));
 }
@@ -189,9 +189,11 @@ export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefine
       if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
       continue;
     }
+    // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
+    // the agents' own conversation.
     if (e.type === "agent_chat" || writtenBy(e, viewer)) continue;
     if (e.type === "reply" && !e.is_final) continue;
-    if (e.type === "bot" && e.role !== "bot") continue;
+    if (e.type === "bot" && e.role === "note") continue;
     n++;
   }
   return n;

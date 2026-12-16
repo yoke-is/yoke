@@ -119,12 +119,27 @@ export function unreadCount(project: string, kind: UnreadKind): number {
     saveCursors(chat.viewer, { [key]: seenAll(events) });
     return 0;
   }
-  return unreadIn(events, cursor, chat.viewer, kind);
+  // A saved copy is replaced, never changed, so it and the cursor say whether the count changed.
+  const memo = counted.get(events) ?? new Map<string, number>();
+  counted.set(events, memo);
+  const at = `${kind}|${cursor.k}|${cursor.n}|${chat.viewer.role}|${chat.viewer.id ?? ""}`;
+  let n = memo.get(at);
+  if (n === undefined) memo.set(at, (n = unreadIn(events, cursor, chat.viewer, kind)));
+  return n;
 }
 
-/** Whether a project's agents have talked to each other at all: its row under Agent conversations. */
+const counted = new WeakMap<readonly ChatEvent[], Map<string, number>>();
+const talked = new WeakMap<readonly ChatEvent[], boolean>();
+
+/** Whether a project's agents have talked to each other (not only been hired or retired): its row
+ *  under Agent conversations. */
 export function hasAgentTalk(project: string): boolean {
-  return state.role !== "guest" && !!savedThread(project)?.some((e) => e.type === "agent_chat");
+  if (state.role === "guest") return false;
+  const events = savedThread(project);
+  if (!events) return false;
+  let has = talked.get(events);
+  if (has === undefined) talked.set(events, (has = events.some((e) => e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out")));
+  return has;
 }
 
 function open(item: InboxItem) {
