@@ -4,6 +4,7 @@ import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
+import { ownProfile } from "./profile";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
@@ -13,6 +14,7 @@ import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
+import { jsonWithin } from "./body";
 
 export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
 
@@ -42,7 +44,9 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
+  const readBody = await jsonWithin<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>(request);
+  if (readBody instanceof Response) return readBody;
+  const body = readBody.body;
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
@@ -159,7 +163,8 @@ const handler = {
 
     if (pathname === "/api/credits") return credits(request, env);
 
-    if (pathname === "/api/account") return deleteAccount(request, env);
+    if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 

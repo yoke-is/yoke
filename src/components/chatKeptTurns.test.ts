@@ -37,6 +37,41 @@ it("keeps an answered turn's elements across redraws that change nothing it show
   expect(msg("a")).toBe(msg("a"));
 });
 
+it("puts the host's photo on their messages to a guest, also on ones drawn before it loaded", async () => {
+  const { chat, msg } = await setup([
+    { ...asked("a", 1, "Ship it"), author: { name: "DROdio", role: "host" } }, answer("a", 2, "Shipped"),
+    { ...asked("b", 3, "Thanks"), author: { id: "m2", name: "Kim", role: "guest" } }, answer("b", 4, "Any time"),
+  ]);
+  const face = (key: string) => msg(key)!.querySelector(".who .member-avatar");
+  const photo = "data:image/png;base64,ZGFu";
+  let arrive = (_: string) => {};
+  app.call.mockImplementation(((cmd: string) => (cmd === "person_photo" ? new Promise<string>((r) => (arrive = r)) : Promise.resolve(null))) as never);
+  const { viewer } = chat;
+  const joined = app.state.joined;
+  try {
+    // The host sees no avatar on their own messages, nor on a guest's.
+    expect([face("a"), face("b")]).toEqual([null, null]);
+    chat.viewer = { id: "m1", name: "Sam", role: "guest" };
+    Object.assign(app.state, { role: "guest", joined: { ...joined, host: { name: "DROdio", photo: "https://img.clerk.com/dan" } } });
+    expect(face("a")!.textContent).toBe("D");
+    expect(face("b")).toBeNull();
+    arrive(photo);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(face("a")!.querySelector("img")?.getAttribute("src")).toBe(photo);
+    // The name beside it says who it is; the picture says nothing more to a screen reader.
+    expect(face("a")!.getAttribute("aria-hidden")).toBe("true");
+    // A host whose Yoke doesn't share who they are, until it is updated. This one has no photo.
+    Object.assign(app.state, { joined: { ...joined, host: null } });
+    expect(face("a")).toBeNull();
+    Object.assign(app.state, { joined: { ...joined, host: { name: "DROdio", photo: null } } });
+    expect(face("a")?.textContent).toBe("D");
+  } finally {
+    chat.viewer = viewer;
+    Object.assign(app.state, { role: "host", joined });
+    app.call.mockImplementation(async () => null);
+  }
+});
+
 it("repaints a kept turn's agent pill when the agent's state changes", async () => {
   const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "cx-g is on it")]);
   const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;

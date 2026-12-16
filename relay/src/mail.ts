@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
+import { jsonWithin } from "./body";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -391,7 +392,9 @@ export async function mail(request: Request, env: MailEnv, path: string): Promis
   const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
 
   if (path === "/macs" && method === "POST") {
-    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    const readB = await jsonWithin<Record<string, unknown>>(request);
+    if (readB instanceof Response) return readB;
+    const b = readB.body;
     if (!isKey(b?.sign_pub) || !isKey(b.box_pub)) return error("bad_key", 400);
     const name = typeof b.name === "string" ? cleanName(b.name) : "";
     if (!name) return error("bad_name", 400);
@@ -413,7 +416,9 @@ export async function mail(request: Request, env: MailEnv, path: string): Promis
 
   if (path === "/grants" && method === "GET") return json({ grants: await dir.grants() });
   if (path === "/grants" && method === "POST") {
-    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    const readB = await jsonWithin<Record<string, unknown>>(request);
+    if (readB instanceof Response) return readB;
+    const b = readB.body;
     const days = b?.days ?? 30;
     if (typeof b?.grantee !== "string" || !/^user_\w+$/.test(b.grantee) || b.grantee === user) return error("bad_grantee", 400);
     if (!Number.isSafeInteger(days) || (days as number) < 1 || (days as number) > GRANT_DAYS_MAX) return error("bad_days", 400);

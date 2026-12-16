@@ -61,7 +61,7 @@ let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {
   fields ??= {
-    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" }),
+    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
   };
   return fields.link;
 }
@@ -252,13 +252,15 @@ export function guestFacts(p?: Project): HTMLElement {
         controlContext("Leave this project"),
       );
   const owner = v.access === "owner" && v.admitted && !v.removed;
+  // The name they joined under, until they change it in their profile.
+  const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
   const at = { room: v.room, name: p?.name ?? "" };
   return h(
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     h("dt", {}, "Project"),
     h("dd", {}, leave),

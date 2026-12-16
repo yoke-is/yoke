@@ -34,10 +34,12 @@ const previewAccess = new Map<string, string>();
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
 // (as a Viewer with `&waiting=viewer`).
+// `?photos`: every other person has a photo.
+const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false, ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -311,8 +313,11 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
+// `?noname`: the person never set a name, so their email's first part stands in for it.
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "drodio@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
+/** The signed-in person's photo: `?ownphoto` starts with one. */
+let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
 const seed: Project[] = [
@@ -392,12 +397,15 @@ let ownerLinks: { id: string; role: string; url: string; created: number; joined
 ];
 let ownerGuests = [
   { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
-  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
+  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer", ...photoOf(2) },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
 /** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
 let joined = false;
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+/** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
+const asRead = (events: ChatEvent[]): ChatEvent[] =>
+  params.get("mode") !== "guest" ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -950,6 +958,18 @@ mockIPC(async (cmd, args) => {
       return (person = null);
     case "auth_cancel_sign_in":
       return null;
+    case "auth_photo":
+      return ownPhoto;
+    case "auth_set_name":
+    case "auth_set_photo":
+    case "auth_remove_photo":
+      await new Promise((r) => setTimeout(r, 400));
+      if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
+      if (cmd === "auth_set_name") person = { ...person!, name: String(a.name) };
+      else ownPhoto = cmd === "auth_set_photo" ? `data:image/jpeg;base64,${a.jpeg}` : null;
+      return person;
+    case "person_photo":
+      return mockFace(Number(String(a.photo).match(/mock-(\d+)$/)?.[1] ?? 0));
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
       return mockStop;
@@ -1178,7 +1198,7 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return wire("chat_history", referImages(a.id, thread(a.id)));
+      return wire("chat_history", referImages(a.id, asRead(thread(a.id))));
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
@@ -1227,9 +1247,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, due(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_poll", a.id, asRead(due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return agentSnapshot("chat_outbox", a.id, thread(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_outbox", a.id, asRead(thread(a.id)), (args as { since?: unknown }).since);
     case "chat_agent_action": {
       if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
@@ -1496,7 +1516,7 @@ mockIPC(async (cmd, args) => {
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
-      return `https://yoke.is/join/mock#k=mock&i=invite-${a.role}&n=${encodeURIComponent(a.name)}`;
+      return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
@@ -2188,6 +2208,33 @@ function mockThumb(size = 160): string {
   g.fillRect(26, 46, 60, 10);
   g.fillStyle = "#c9c6bd";
   for (let y = 66; y < 136; y += 14) g.fillRect(26, y, 108 - (y % 3) * 12, 6);
+  return c.toDataURL("image/png");
+}
+
+/** A stand-in for the photo at someone's address: a drawn face, a different one for each `n`. */
+function mockFace(n: number): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 192;
+  const g = c.getContext("2d")!;
+  const pick = (from: string[]) => from[n % from.length];
+  const circle = (x: number, y: number, r: number, fill: string) => {
+    g.fillStyle = fill;
+    g.beginPath();
+    g.arc(x, y, r, 0, 2 * Math.PI);
+    g.fill();
+  };
+  g.fillStyle = pick(["#9cc3d5", "#e8c39e", "#b7cfa4", "#d7b3c9", "#f0d58c"]);
+  g.fillRect(0, 0, 192, 192);
+  circle(96, 206, 74, pick(["#3f5f7d", "#7d3f4a", "#39634c", "#4d4470"]));
+  circle(96, 78, 50, pick(["#3b2a20", "#1d1a18", "#8a5a2b"]));
+  circle(96, 90, 42, pick(["#f0c9a6", "#c98f63", "#8d5a3b", "#e6b58f"]));
+  circle(81, 88, 4, "#2a221c");
+  circle(111, 88, 4, "#2a221c");
+  g.strokeStyle = "#2a221c";
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(96, 98, 16, 0.2 * Math.PI, 0.8 * Math.PI);
+  g.stroke();
   return c.toDataURL("image/png");
 }
 

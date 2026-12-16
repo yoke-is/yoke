@@ -27,6 +27,8 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[])
   const room = /^join\/([a-fA-F0-9]{32})\/*$/.exec(path)?.[1].toLowerCase();
   if (!room) throw bad();
   const key = field('k'), secret = field('i');
+  // A single-use invite carries no room key, and only the Mac app can ask the host for it.
+  if (!key && parseKey(field('w'))) throw new Error('This invite opens only in Yoke for Mac. Paste the link there.');
   if (!parseKey(key) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
   return { room, relay, key, secret };
 }
@@ -108,6 +110,8 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host || (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0))) return;
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
+    // The room key wrapped for someone whose link had none. A link that opens here carries it.
+    if (String(f.body).startsWith('keywrap.')) return;
     const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
     const body = JSON.parse(new TextDecoder().decode(opened.plain));
     if (f.type === 'presence') { this.hostSeen = this.env.now(); this.env.changed(); return; }
@@ -144,5 +148,7 @@ export class GuestRoom {
     }
   }
   stop() { this.stopped = true; clearTimeout(this.timer); clearInterval(this.heartbeat); this.socket?.close(); this.socket = null; this.connected = false; }
-  view() { return { ...this.record, connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
+  /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
+  sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
+  view() { return { ...this.record, host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
 }

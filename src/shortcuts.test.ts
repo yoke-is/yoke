@@ -16,7 +16,7 @@ const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
 const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
-const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, account: false, closed: [] as string[] }));
+const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, profile: false, account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -27,7 +27,7 @@ vi.mock("./commandPalette", () => palette);
 const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
 vi.mock("./nav", () => nav);
 // Each overlay closes itself (and leaves the page) when asked, as the real ones do.
-const shut = (name: "report" | "whatsNew" | "account") => {
+const shut = (name: "report" | "whatsNew" | "profile" | "account") => {
   if (!overlays[name]) return false;
   overlays[name] = false;
   overlays.closed.push(name);
@@ -36,6 +36,7 @@ const shut = (name: "report" | "whatsNew" | "account") => {
 vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
 vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 vi.mock("./components/accountMenu", () => ({ escapeAccountMenu: () => shut("account") }));
+vi.mock("./profile", () => ({ escapeProfile: () => shut("profile") }));
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -260,6 +261,17 @@ it("Escape closes only the topmost overlay: the report, then What's new, then th
   expect(app.setMode).not.toHaveBeenCalled();
   press("Escape");
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
+it("Escape closes Edit profile from its own name field, and leaves the panel behind it open", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  Object.assign(overlays, { report: false, whatsNew: false, profile: true, account: false, closed: [] });
+  const field = document.createElement("input");
+  document.body.append(field);
+  expect(press("Escape", {}, field).defaultPrevented).toBe(true);
+  expect(overlays.closed).toEqual(["profile"]);
+  expect(app.setMode).not.toHaveBeenCalled();
 });
 
 it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to cancel itself", () => {
