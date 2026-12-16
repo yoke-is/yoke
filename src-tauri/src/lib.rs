@@ -690,6 +690,13 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
     }
 }
 
+/// Whether the host-only work this Mac runs on its own (staffing, limit moves, reviews,
+/// Here/Away) waits: while everything is stopped, or while this Mac hosts nothing. A room it
+/// joined doesn't pause it: the work is for this Mac's own projects.
+fn host_work_paused(stop: &stop::Stop, g: &guest::Guest) -> bool {
+    stop.is_stopped() || g.mode() != guest::Mode::Host
+}
+
 /// While stopped, nothing new starts; reading, settings and Resume still work.
 fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     let what = stop::refused(cmd).filter(|_| stopped)?;
@@ -2914,7 +2921,7 @@ async fn autoscale_undo(
         Arc::clone(g.inner()),
     );
     blocking(&b, move |b| {
-        let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+        let paused = || host_work_paused(&s, &g);
         r.undo(
             &autoscale::Live { b, paused: &paused },
             limit_move::now_secs(),
@@ -5362,7 +5369,7 @@ pub fn run() {
             Arc::clone(&autoscaler),
         );
         presence::PresenceLoop::new(autoscale::EVERY, move || {
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             if let Err(e) = r.tick(
                 &autoscale::Live {
                     b: &b,
@@ -5395,7 +5402,7 @@ pub fn run() {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             runner.tick(&knightwatch_runner::Live {
                 bridge: &b,
                 paused: &paused,
@@ -5414,7 +5421,7 @@ pub fn run() {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let host = || !host_work_paused(&s, &g);
             let error = match p.tick(&b, &t, chat::now_ms(), &host) {
                 Ok(_) => String::new(),
                 Err(e) => e.to_string(),
@@ -5434,7 +5441,7 @@ pub fn run() {
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
-            if g.mode() != guest::Mode::Host || s.is_stopped() {
+            if host_work_paused(&s, &g) {
                 return;
             }
             let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
@@ -5444,7 +5451,7 @@ pub fn run() {
             };
             let json = presence::for_agents(&snap);
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
-            let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(
                 &json,
                 hosts.iter().copied(),
@@ -6660,6 +6667,163 @@ mod tests {
         // A Mac that only joins has one room, whatever a message names.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
         assert_eq!(super::send_mode(&fresh, "x", "y"), Ok(Mode::Fresh));
+    }
+
+    #[test]
+    fn background_host_work_waits_while_stopped_and_while_this_mac_hosts_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&d.path().join("stop")));
+        let g = crate::guest::Guest::new(d.path().join("fresh"));
+        assert!(
+            super::host_work_paused(&stop, &g),
+            "a Mac that hosts nothing"
+        );
+        g.choose_host().unwrap();
+        assert!(
+            !super::host_work_paused(&stop, &g),
+            "hosting starts it without a restart"
+        );
+        let (joined, _) = crate::guest::tests::host_that_joined(&d.path().join("both"));
+        assert!(
+            !super::host_work_paused(&stop, &joined),
+            "a room it joined doesn't pause its own projects' work"
+        );
+        stop.stop("key");
+        assert!(
+            super::host_work_paused(&stop, &g),
+            "the global stop pauses it"
+        );
+    }
+
+    /// The lines of `src` outside its test modules.
+    fn app_code(src: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut lines = src.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l == "#[cfg(test)]"
+                && lines.peek().is_some_and(|n| {
+                    n.trim_start_matches("pub(crate) ").starts_with("mod ") && n.ends_with('{')
+                })
+            {
+                for l in lines.by_ref() {
+                    if l == "}" {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(l);
+        }
+        out
+    }
+
+    /// Every place outside guest.rs that asks what this whole Mac is, with its question.
+    const SITES: &[&str] = &[
+        "lib.rs host_only_refusal reads",
+        "lib.rs list_projects != Host",
+        "lib.rs capture_anywhere_key == Guest",
+        "lib.rs host_work_paused != Host",
+        "lib.rs app_mode reads",
+        "lib.rs presence_state reads",
+        "lib.rs presence_state reads",
+        "lib.rs presence_set reads",
+        "lib.rs presence_set reads",
+        "lib.rs presence_destinations reads",
+        "lib.rs presence_destinations reads",
+        "lib.rs presence_configure reads",
+        "lib.rs presence_configure reads",
+        "lib.rs presence_retry reads",
+        "lib.rs presence_retry reads",
+        "lib.rs autoscale_undo host_work_paused",
+        "lib.rs run == Host",
+        "lib.rs run/autoscale_watch host_work_paused",
+        "lib.rs run/limit_watch != Host",
+        "lib.rs run/knightwatch_loop != Host",
+        "lib.rs run/knightwatch_loop host_work_paused",
+        "lib.rs run/presence_loop != Host",
+        "lib.rs run/presence_loop !host_work_paused",
+        "lib.rs run/presence_for_agents host_work_paused",
+        "lib.rs run/presence_for_agents !host_work_paused",
+        "lib.rs hands_refresh == Host",
+        "unblocker.rs active == Host",
+        "unblocker.rs new == Host",
+    ];
+
+    #[test]
+    fn each_place_that_asks_what_this_mac_is_is_listed_with_its_question() {
+        // By file and function (in `run`, the loop). A new place, or a question turned around
+        // (`==` for `!=`, a `!` added or dropped), changes this list on purpose. A command that
+        // takes a project asks about that project instead; the test above holds that.
+        fn sites(file: &str, src: &str) -> Vec<String> {
+            let (mut f, mut part, mut out) = (String::new(), String::new(), Vec::new());
+            for l in app_code(src) {
+                let t = l.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if let Some(i) = l.find("fn ") {
+                    let name: String = l[i + 3..]
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        (f, part) = (name, String::new());
+                    }
+                }
+                if f == "run" && t.starts_with("let ") && t.ends_with(" = {") {
+                    part = format!("/{}", &t[4..t.len() - 4]);
+                }
+                for (i, _) in l.match_indices(".mode()") {
+                    // A receiver on the same line: `.mode()` alone on a line is a file's permissions.
+                    if l[..i].trim().is_empty() || l[..i].ends_with("permissions()") {
+                        continue;
+                    }
+                    let after = l[i + 7..].trim_start();
+                    let question = ["Host", "Guest", "Fresh"]
+                        .iter()
+                        .find_map(|m| {
+                            ["==", "!="].iter().find_map(|op| {
+                                after
+                                    .strip_prefix(op)?
+                                    .trim_start()
+                                    .trim_start_matches("guest::")
+                                    .starts_with(&format!("Mode::{m}"))
+                                    .then(|| format!("{op} {m}"))
+                            })
+                        })
+                        .unwrap_or_else(|| "reads".into());
+                    out.push(format!("{file} {f}{part} {question}"));
+                }
+                for (i, _) in l.match_indices("host_work_paused(&") {
+                    let not = if l[..i].ends_with('!') { "!" } else { "" };
+                    out.push(format!("{file} {f}{part} {not}host_work_paused"));
+                }
+            }
+            out
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut todo = vec![dir.clone()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("guest.rs")
+                {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let got: Vec<String> = files
+            .iter()
+            .flat_map(|p| {
+                let name = p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+                sites(&name, &std::fs::read_to_string(p).unwrap())
+            })
+            .collect();
+        assert_eq!(got, SITES);
     }
 
     #[test]
