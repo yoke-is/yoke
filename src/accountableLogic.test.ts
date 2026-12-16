@@ -73,6 +73,10 @@ describe("accountableFor", () => {
       expect(accountableFor(filed("01HOST", { created_by: "Ben" }), byId, {}, people, "DROdio", by)).toEqual({ name: "Ben", from: "creator" });
     });
 
+    it("takes the first cited message a person who can be Accountable wrote", () => {
+      expect(accountableFor({ id: "g", description: "See msg-01GONE and msg-01CY, then msg-01ANA." }, byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+    });
+
     it("is used under an epic that only falls back to the host", () => {
       const e3 = { id: "e3", created_by: "ops" };
       const t3 = filed("01ANA", { id: "t3", parent: "e3" });

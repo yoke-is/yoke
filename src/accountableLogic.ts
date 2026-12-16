@@ -34,9 +34,9 @@ interface Task {
 /** Who sent a chat message, by its id: a person's name, or the host. Null when it isn't a person's. */
 export type MessageAuthor = (id: string) => { name: string; host: boolean } | null;
 
-/** The chat message a task was filed from: the first msg-<id> in its description. */
-function sourceMessage(t: Task): string | null {
-  return /\bmsg-([0-9A-Za-z]+)/.exec(t.description ?? "")?.[1] ?? null;
+/** The chat messages a task cites (msg-<id> in its description), in order. */
+function sourceMessages(t: Task): string[] {
+  return [...(t.description ?? "").matchAll(/\bmsg-([0-9A-Za-z]+)/g)].map((m) => m[1]);
 }
 
 /** Who is Accountable for `b` and why. `chosen` holds the host's picks by bead id. */
@@ -62,10 +62,13 @@ export function accountableFor(
     }
     const creator = person(t.created_by);
     if (creator) return { name: creator, from: "creator" };
-    const msg = sourceMessage(t);
-    const by = msg ? messageAuthor(msg) : null;
-    const author = by ? (by.host ? host : person(by.name)) : undefined;
-    return author ? { name: author, from: "message" } : { name: host, from: "host" };
+    // The first cited message whose author can be Accountable.
+    for (const msg of sourceMessages(t)) {
+      const by = messageAuthor(msg);
+      const author = by ? (by.host ? host : person(by.name)) : undefined;
+      if (author) return { name: author, from: "message" };
+    }
+    return { name: host, from: "host" };
   };
   return of(b);
 }
