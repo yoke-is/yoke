@@ -2630,8 +2630,9 @@ impl HostRoom {
                 let chosen: BTreeMap<_, _> = all.iter().filter(|(b, _)| ids.contains(*b)).collect();
                 let mut a = serde_json::json!({ "host": host, "people": people, "chosen": chosen });
                 let defaults = events.map_or_else(BTreeMap::new, |events| {
-                    let beads: Vec<crate::beads::Bead> =
-                        Vec::deserialize(value).unwrap_or_default();
+                    let beads: Vec<crate::beads::Bead> = Vec::deserialize(value)
+                        .map_err(|e| eprintln!("yoke: the room's Accountable defaults: {e}"))
+                        .unwrap_or_default();
                     let by_id = beads.iter().map(|b| (b.id.as_str(), b)).collect();
                     (beads.iter())
                         .filter_map(|b| {
