@@ -1261,6 +1261,7 @@ describe("sockets", () => {
         instance.sql = storage.sql;
       }
 
+      expect(queries.some((query) => query.rowsWritten > 0)).toBe(true);
       expect(queries.reduce((sum, query) => sum + query.rowsRead, 0)).toBeLessThan(20);
       expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 0").one())
         .toEqual({ oldest: 2, n: BACKLOG_MAX });
@@ -1273,6 +1274,28 @@ describe("sockets", () => {
       fresh.forward({ v: 1, from: "u", type: "yjs", body: "after restart" });
       expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 1").one())
         .toEqual({ oldest: BACKLOG_MAX + 3, n: YJS_BACKLOG_MAX - 1 });
+    });
+  });
+
+  it("backfills counts and trims an oversized backlog from an older room", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TRIGGER frames_count_insert; DROP TRIGGER frames_count_delete; DROP TABLE frame_counts; DROP INDEX frames_by_time");
+      const ordinary = BACKLOG_MAX + 2;
+      const last = ordinary + 2;
+      sql.exec(`WITH RECURSIVE numbers(seq) AS (VALUES (1) UNION ALL SELECT seq + 1 FROM numbers WHERE seq < ?1)
+        INSERT INTO frames (seq, ts, frame, yjs) SELECT seq, ?2, '{}', seq > ?3 FROM numbers`, last, Date.now(), ordinary);
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(last));
+
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }]);
+      fresh.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      expect(sql.exec("SELECT yjs, min(seq) oldest, count(*) n FROM frames GROUP BY yjs ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, oldest: 4, n: BACKLOG_MAX }, { yjs: 1, oldest: ordinary + 1, n: 2 }]);
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }]);
     });
   });
 
