@@ -278,8 +278,18 @@ describe("the attachment viewer", () => {
     await flush();
     expect(blogCall).toHaveBeenCalledWith("blog_undo", { id: "b1", content: "c1" });
     expect(viewer.querySelector(".blog-result")!.textContent).toBe("Draft on Team blog deleted.");
-    // Deleted there, the same post can be saved again.
+    // Deleted there, the same post can be saved again, and its line replaces the deleted one.
     expect(save.disabled).toBe(false);
+    save.click();
+    await flush();
+    expect([...viewer.querySelectorAll(".blog-result p")].map((p) => p.textContent)).toEqual(["Draft on Team blog. Open draft Undo"]);
+    // A changed post saved again keeps the first draft's line, and its Undo, beside the new one.
+    title.value = "Another";
+    title.dispatchEvent(new Event("input"));
+    save.click();
+    await flush();
+    expect(viewer.querySelectorAll(".blog-result p")).toHaveLength(2);
+    expect([...viewer.querySelectorAll(".blog-result button")].filter((b) => b.textContent === "Undo")).toHaveLength(2);
   });
 
   it("saves a post once on each blog: ticking another blog saves it only there", async () => {
