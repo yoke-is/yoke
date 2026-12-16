@@ -1,4 +1,5 @@
 import { h } from "../dom";
+import { stripMarkers } from "../thread";
 import type { ReplyReference } from "../replyLogic";
 import { messagePill } from "./messageReference";
 import { messageImage } from "./messageImage";
@@ -18,7 +19,7 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
-  const text = h("div", { class: "reply-quote-text" }, ref.text);
+  const text = h("div", { class: "reply-quote-text" }, stripMarkers(ref.text));
   if (!image) return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, text);
   const media: HTMLElement = h("div", { class: "reply-quote-media" }, messageImage(image.src, image.alt, undefined, ref.image, () => media.replaceWith(text)));
   return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, media);
