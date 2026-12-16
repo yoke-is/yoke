@@ -1676,6 +1676,17 @@ describe("answers marked as room conversation", () => {
 });
 
 describe("read-aloud capture pause", () => {
+  it("restarts a spoken countdown after playback ends", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "Please keep this complete spoken request." });
+    fb.emit({ type: "speech-end" });
+    c.setPlayback(true); await flush();
+    advance(20_000); expect(sent).toEqual([]);
+    fb.emit({ type: "final", text: "" }); c.setPlayback(false); await flush();
+    expect(c.view().countdown).not.toBeNull();
+    advance(20_000); expect(sent).toEqual(["Please keep this complete spoken request."]);
+    c.destroy();
+  });
   it("keeps the draft and rejects playback transcripts until a fresh mic session", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     const playback = (on: boolean) => (c as unknown as { setPlayback?: (active: boolean) => void }).setPlayback?.(on);

@@ -262,6 +262,9 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
     ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
     expect(vc.controller.view().pttHeld).toBe(true);
     expect(mic(vc).ptt).toBe("live");
+    vc.controller.setPlayback(true);
+    expect(mic(vc).ptt).toBe("");
+    vc.controller.setPlayback(false);
     const up = vi.spyOn(vc.controller, "pttUp");
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 1_000);

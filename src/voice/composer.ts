@@ -267,7 +267,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       btn.disabled = disabled || !!why;
       // The selected voice mode carries the mic's state: amber live, red failed.
       const paused = m === "speak" && (v.background || v.outputPlaying);
-      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld);
+      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
       btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");

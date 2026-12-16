@@ -433,17 +433,22 @@ export class VoiceController {
 
   private suppressPlayback = false;
   private stopForPlayback = false;
+  private resumeAfterPlayback = false;
   setPlayback(active: boolean): void {
     if (active === this.s.outputPlaying) return;
     this.s.outputPlaying = active;
     if (active) {
       this.suppressPlayback = true;
       this.stopForPlayback ||= this.s.listening || this.s.starting;
+      this.resumeAfterPlayback = this.timer.phase === "counting";
       this.timer = noteSpeechResumed(this.timer);
       this.command = null;
       this.s.interim = "";
       this.s.speaking = false;
       this.s.levels = [];
+    } else if (this.resumeAfterPlayback) {
+      this.resumeAfterPlayback = false;
+      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
     }
     void this.syncMic();
     this.updateCountdown();
