@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 
-vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host" } }));
+vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host", joined: { room: "joined" } } }));
 
 it("opens only the selected item when its host publisher is available", async () => {
   const { render, state } = await import("../app");
@@ -20,6 +20,13 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(control.getAttribute("aria-label")).toBe("Secret link");
   expect(read).not.toHaveBeenCalled();
 
+  expect(state.joined).not.toBeNull();
+  state.joined!.room = "project";
+  expect(secretLinkButton("project", read)).toBeNull();
+  control.click();
+  expect(read).not.toHaveBeenCalled();
+
+  state.joined!.room = "joined";
   state.role = "guest";
   expect(secretLinkButton("project", read)).toBeNull();
   control.click();

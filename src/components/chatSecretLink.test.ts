@@ -55,12 +55,12 @@ it("shares the selected chat row in toolbar order without including neighboring 
   const view = chatView(project);
   expect(open).not.toHaveBeenCalled();
   for (const [id, title, text] of [
-    ["ask", "Message from Host", "Selected question\n\n[Attachment: shot.png]"],
+    ["ask", "Message from Owner", "Selected question\n\n[Attachment: shot.png]"],
     ["ask#0", "Message from Concierge", "Selected progress"],
     ["ask#1", "Message from Concierge", "Selected answer\n\n[Image: Sketch]"],
     ["other", "Message from Sam", "Invited person's message"],
     ["post#0", "Message from Concierge", "Selected announcement"],
-    ["file", "Message from Host", "[Attachment: notes.pdf]"],
+    ["file", "Message from Owner", "[Attachment: notes.pdf]"],
   ]) {
     const share = view.querySelector<HTMLButtonElement>(`[data-msg="${id}"] ${shareSelector}`)!;
     const reply = share.previousElementSibling!;
@@ -73,6 +73,14 @@ it("shares the selected chat row in toolbar order without including neighboring 
   expect(open).toHaveBeenCalledTimes(6);
 
   const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
+  app.state.joined.room = project.id;
+  keptShare.click();
+  expect(open).toHaveBeenCalledTimes(6);
+  const joinedView = chatView(project);
+  expect(joinedView.querySelector('[data-msg="ask#1"] button[aria-label="Copy message"]')).not.toBeNull();
+  expect(joinedView.querySelector(shareSelector)).toBeNull();
+
+  app.state.joined.room = "room";
   app.state.role = "guest";
   keptShare.click();
   expect(open).toHaveBeenCalledTimes(6);
