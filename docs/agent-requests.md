@@ -42,3 +42,13 @@ While everything is stopped, requests and answers to a session wait, and go out 
 When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
 
 Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
+
+### Session MCP tools
+
+Use the bundled `yoke-session --project PROJECT_ID --name NAME` as a stdio MCP server on the project's Mac, under the account that owns the inbox. Use the exact connected session name.
+
+- `post(text)` queues a request beginning with `@name`. The project chat shows whether Yoke could deliver it.
+- `inbox()` takes waiting messages, including progress notes and cancellations. Read their context before acting on them. The result counts unreadable files as skipped and leaves them in place. Write any answer as described in the request's context.
+- `agents()` lists addressable names from `~/.yoke/sessions/PROJECT_ID/agents.json`. Yoke refreshes it while the project is taking requests for connected sessions. When the file is missing, the list is unavailable. After a minute without updates, the result marks the last list as stale.
+
+[Claude Code channels](https://code.claude.com/docs/en/channels-reference) can alert a running session that a peer message is waiting. Call `inbox()` to take it. In clients without channels, call `inbox()` to check for messages.
