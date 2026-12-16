@@ -5951,6 +5951,14 @@ mod tests {
             .find(".invoke_handler(move |invoke|")
             .expect("invoke handler")..];
         let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        // Every command meets the mode gate first, and a refusal ends it before any route runs.
+        let gate = router
+            .find("mode_refusal(modes.mode(), invoke.message.command())")
+            .expect("the invoke handler checks mode_refusal");
+        let refused = &router[gate..router[gate..].find("return true;").unwrap() + gate];
+        assert!(refused.contains("invoke.resolver.reject(e);"));
+        assert!(gate < router.find("stopped_refusal(").unwrap());
+        assert!(gate < router.find("starts_with(\"").unwrap());
         let mut routed: Vec<&str> = router
             .split("starts_with(\"")
             .skip(1)
