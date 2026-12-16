@@ -1562,7 +1562,11 @@ impl KitchenBridge {
     pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
         self.no_guest()?;
         let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
-        let out = self.run_script(host, &script)?;
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "writing presence: {}",
@@ -2066,6 +2070,9 @@ for f in "$c"/*.md; do
   printf '\n\036YOKE-END\n'
 done
 "#;
+
+/// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Replaced whole (temporary file, then rename), so an agent never reads half of it.
 const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
