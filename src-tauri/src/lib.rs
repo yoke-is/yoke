@@ -3614,6 +3614,7 @@ async fn library_preview(
     stop: State<'_, Arc<stop::Stop>>,
     id: String,
     item: String,
+    requested: bool,
 ) -> R<Option<String>> {
     let g = Arc::clone(g.inner());
     let stop = Arc::clone(stop.inner());
@@ -3625,7 +3626,7 @@ async fn library_preview(
         };
         let preview = project_library(b, &id)
             .ok()
-            .and_then(|library| library.preview(&item, &give_up));
+            .and_then(|library| library.preview(&item, requested, &give_up));
         if let Some(error) = stopped_refusal(stopped.get() || stop.is_stopped(), "library_preview")
         {
             return Err(error);

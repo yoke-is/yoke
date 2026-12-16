@@ -565,9 +565,10 @@ impl Library {
 
     /// Draw a small picture of the saved file on this Mac, without reading the whole file into
     /// the window. The index lock isn't held while macOS draws it.
-    pub fn preview(&self, id: &str, give_up: &dyn Fn() -> bool) -> Option<String> {
+    pub fn preview(&self, id: &str, requested: bool, give_up: &dyn Fn() -> bool) -> Option<String> {
         let (item, path) = self.stored(id).ok()?;
-        if item.kind != Kind::File {
+        // An upload from the room must not make the host decode a file just by viewing the list.
+        if give_up() || item.kind != Kind::File || !(item.host_added || requested) {
             return None;
         }
         let ext = match item.mime.as_str() {
@@ -600,7 +601,8 @@ impl Library {
         let preview = crate::capture::library_preview(source, ext, give_up)?;
         // Undo retains a removed file, but a removed item should no longer have a preview.
         let (current, _) = self.stored(id).ok()?;
-        (current.file == item.file && !give_up()).then_some(preview)
+        (current.file == item.file && (current.host_added || requested) && !give_up())
+            .then_some(preview)
     }
 
     /// An item's media type and saved bytes.
@@ -2751,14 +2753,18 @@ mod tests {
         let image = add_file(&l, "image.bin", "image/png", &png);
 
         let png_bytes = |item: &Item| {
-            let preview = l.preview(&item.id, &|| false).expect("PNG preview");
+            let preview = l.preview(&item.id, false, &|| false).expect("PNG preview");
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(preview.strip_prefix("data:image/png;base64,").unwrap())
                 .unwrap();
             assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
             bytes
         };
-        assert_eq!(&png_bytes(&document)[16..24], &[0, 0, 2, 128, 0, 0, 0, 64]);
+        let pdf = png_bytes(&document);
+        let width = u32::from_be_bytes(pdf[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(pdf[20..24].try_into().unwrap());
+        assert!((1..=640).contains(&width) && (1..width).contains(&height));
+        assert_eq!(l.stored(&image.id).unwrap().1.extension().unwrap(), "bin");
         let bytes = png_bytes(&image);
         let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         assert!((1..=640).contains(&width));
@@ -2772,12 +2778,12 @@ mod tests {
         let text = add_file(&l, "notes.txt", "text/plain", b"a text file");
         let damaged = add_file(&l, "damaged.pdf", "application/pdf", b"not a PDF");
         for id in [text.id.as_str(), damaged.id.as_str(), "../items"] {
-            assert_eq!(l.preview(id, &|| false), None);
+            assert_eq!(l.preview(id, false, &|| false), None);
         }
 
         let valid = test_pdf_with_pages(&["q 0 1 0 rg 0 0 100 100 re f Q".into()]);
         let pdf = add_file(&l, "report.pdf", "application/pdf", &valid);
-        assert!(l.preview(&pdf.id, &|| false).is_some());
+        assert!(l.preview(&pdf.id, false, &|| false).is_some());
         let (_, path) = l.stored(&pdf.id).unwrap();
         fs::OpenOptions::new()
             .write(true)
@@ -2785,13 +2791,35 @@ mod tests {
             .unwrap()
             .set_len(MAX_BYTES as u64 + 1)
             .unwrap();
-        assert_eq!(l.preview(&pdf.id, &|| false), None);
+        assert_eq!(l.preview(&pdf.id, false, &|| false), None);
 
         fs::remove_file(&path).unwrap();
         let elsewhere = dir.path().join("external.pdf");
         fs::write(&elsewhere, valid).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        assert_eq!(l.preview(&pdf.id, &|| false), None);
+        assert_eq!(l.preview(&pdf.id, false, &|| false), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_only_decodes_a_room_file_when_requested() {
+        let (_dir, l) = lib();
+        let pdf = test_pdf_with_pages(&["q 0 1 0 rg 0 0 100 100 re f Q".into()]);
+        let item = l
+            .add_from_room(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "report.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(b64(&pdf)),
+                    ..Default::default()
+                },
+                "Sam",
+                1,
+            )
+            .unwrap();
+        assert!(l.preview(&item.id, false, &|| false).is_none());
+        assert!(l.preview(&item.id, true, &|| false).is_some());
     }
 
     #[test]

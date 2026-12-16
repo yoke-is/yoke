@@ -41,6 +41,7 @@ const titles = {
   corrupt: 'Corrupt image.png',
   oversized: 'Oversized image.png',
   offscreen: 'Offscreen image.png',
+  shared: 'Shared image.png',
 };
 
 try {
@@ -60,6 +61,7 @@ try {
     const image = (await real('library_list', { id })).find((entry) => entry.title === titles.image);
     const { data } = await real('library_content', { id, item: image.id });
     const offscreen = await add(titles.offscreen, 'image/png', data);
+    const shared = await add(titles.shared, 'image/png', data);
     for (let n = 1; n <= 36; n++) await add(`Archive item ${n}.bin`, 'application/octet-stream', btoa('fixture'));
 
     const order = [titles.pdf, titles.image, titles.spreadsheet, titles.corrupt, titles.oversized, 'Launch checklist', 'yoke.is', 'Standup voice note'];
@@ -70,7 +72,7 @@ try {
         const records = await real(command, args, options);
         const front = order.map((title) => records.find((entry) => entry.title === title))
           .map((entry) => entry.id === oversized.id ? { ...entry, size: MAX_BYTES + 1 } : entry);
-        return [...front, ...records.filter((entry) => !order.includes(entry.title) && entry.id !== offscreen.id), offscreen];
+        return [...front, ...records.filter((entry) => !order.includes(entry.title) && entry.id !== offscreen.id && entry.id !== shared.id), offscreen, { ...shared, host_added: false }];
       }
       if (command !== 'library_preview') return real(command, args, options);
       calls.push(args.item);
@@ -79,7 +81,7 @@ try {
       return result;
     };
     window.libraryPreviewChecks = { calls, replies };
-    return { pdf: pdf.id, image: image.id, corrupt: corrupt.id, oversized: oversized.id, offscreen: offscreen.id };
+    return { pdf: pdf.id, image: image.id, corrupt: corrupt.id, oversized: oversized.id, offscreen: offscreen.id, shared: shared.id };
   }, titles);
   const calls = () => page.evaluate(() => window.libraryPreviewChecks.calls);
   await open(page);
@@ -116,6 +118,12 @@ try {
     await item(page, titles.offscreen).scrollIntoViewIfNeeded();
     assert.ok((await decoded(item(page, titles.offscreen))).fits);
     assert.equal((await calls()).filter((id) => id === ids.offscreen).length, 1, 'Scrolling a card into view loads it once');
+    const shared = item(page, titles.shared);
+    await shared.scrollIntoViewIfNeeded();
+    await frames(page);
+    assert.ok(!(await calls()).includes(ids.shared), 'Scrolling a room item into view does not decode it');
+    await shared.getByRole('button', { name: `Preview ${titles.shared}` }).click();
+    assert.ok((await decoded(shared)).fits, 'The host can preview a room item');
     await show(page, 'Compact');
     await show(page, 'Normal');
     await item(page, titles.pdf).scrollIntoViewIfNeeded();

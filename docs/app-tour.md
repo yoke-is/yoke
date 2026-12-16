@@ -14,6 +14,10 @@ Follow tasks, owners and progress together.
 
 ![Yoke Board with tasks and their owners](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/board.png)
 
+## Library
+
+Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. For a file added through a shared room or with no recorded origin, choose **Preview** on that Mac to show it.
+
 ## Memory
 
 With Memory enabled for the project and AI Enabled on, the host can choose **Find memories** on a Library note or supported file. Yoke can read pasted text, UTF-8 `.txt` and `.md` files, and selectable text in PDFs. It reads PDFs on the Mac and sends the extracted text to Sparkle after replacing secret-looking strings. Each read accepts up to 8,000 characters. Sparkle keeps the text it receives. Finding memories costs 3 Yoke credits per minute of measured text use. A memory's source pill opens the original item in the Library.

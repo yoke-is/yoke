@@ -1,21 +1,38 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const project = { id: "preview-project", name: "Yoke", folder: "/", kitchen: { host: "local", name: "yoke" } };
-const pdf = { id: "pdf", kind: "file", title: "Notes.pdf", mime: "application/pdf", size: 4096, excerpt: "", file: "pdf.pdf", added_by: "AD", added_at: 1 };
+const pdf = { id: "pdf", kind: "file", title: "Notes.pdf", mime: "application/pdf", size: 4096, excerpt: "", file: "pdf.pdf", added_by: "AD", added_at: 1, host_added: true };
+const roomFile = { ...pdf, id: "room-pdf", file: "room.pdf", title: "Room.pdf", added_by: "Sam", host_added: false };
 const attempts = vi.fn().mockRejectedValueOnce({ kind: "stopped", message: "Stopped" }).mockResolvedValue(null);
+const roomAttempts = vi.fn().mockResolvedValue(null);
 vi.mock("../app", () => ({
   state: { role: "host" },
   render: vi.fn(),
-  call: async (command: string) => {
-    if (command === "library_list") return [pdf];
-    return command === "library_preview" ? attempts() : null;
+  call: async (command: string, args: { item?: string; requested?: boolean }) => {
+    if (command === "library_list") return [pdf, roomFile];
+    if (command !== "library_preview") return null;
+    return args.item === roomFile.id ? roomAttempts(args) : attempts();
   },
 }));
+
+beforeEach(() => vi.resetModules());
 
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+});
+
+it("requires the host to choose Preview for a file from the room", async () => {
+  const { libraryView } = await import("./libraryView");
+  document.body.replaceChildren(libraryView(project));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  document.body.replaceChildren(libraryView(project));
+  expect(roomAttempts).not.toHaveBeenCalled();
+  const preview = document.querySelector<HTMLButtonElement>('[data-item="room-pdf"] .lib-preview button');
+  expect(preview?.textContent).toBe("Preview");
+  preview!.click();
+  await vi.waitFor(() => expect(roomAttempts).toHaveBeenCalledExactlyOnceWith({ id: project.id, item: roomFile.id, requested: true }));
 });
 
 it("retries an interrupted visible thumbnail but remembers an unavailable thumbnail", async () => {
