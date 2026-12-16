@@ -16,6 +16,7 @@ interface PeoplePicker {
   busy?: boolean;
   readOnly?: boolean;
   title?: string;
+  chipTitle?: string;
 }
 
 const restore = new WeakMap<HTMLElement, (activeId: string | null) => void>();
@@ -25,7 +26,7 @@ export function restorePeopleSuggestions(input: HTMLElement, activeId: string | 
   restore.get(input)?.(activeId);
 }
 
-export function taskPeoplePicker({ key, label, inputClass, names, choices, remove, busy, readOnly, title }: PeoplePicker): HTMLElement {
+export function taskPeoplePicker({ key, label, inputClass, names, choices, remove, busy, readOnly, title, chipTitle }: PeoplePicker): HTMLElement {
   const root = h("div", { class: "task-people-picker", ...(title ? { title } : {}) });
   const input = focusKeyed(h("input", {
     type: "text", id: key, class: `task-person-input ${inputClass}`, name: encodeURIComponent(key), role: "combobox",
@@ -34,7 +35,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
   }), key);
   input.readOnly = !!busy;
   for (const name of names) {
-    const chip = h("span", { class: `arci-chip${remove ? "" : " arci-default"}`, title: name }, h("span", { class: "arci-person" }, name));
+    const chip = h("span", { class: `arci-chip${remove ? "" : " arci-default"}`, title: chipTitle ?? name }, h("span", { class: "arci-person" }, name));
     if (remove && !readOnly) {
       const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${name} from ${label}` }, "×");
       x.disabled = !!busy;
