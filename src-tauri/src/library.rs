@@ -848,8 +848,12 @@ impl Library {
         if let Some(t) = title {
             next.title = t;
             // A renamed title may keep words made from the item, and Undo may bring them back:
-            // only a typed title stays typed.
-            next.titled &= op == "edit";
+            // only a typed title stays typed. A file's name counts whatever made it.
+            next.titled = if next.kind == Kind::File {
+                !next.title.trim().is_empty()
+            } else {
+                next.titled && op == "edit"
+            };
         }
         next.host_added &= !from_room;
         index.items[at] = next.clone();
@@ -1382,8 +1386,32 @@ mod tests {
             ..Default::default()
         };
         assert!(l.edit(&plan.id, renamed, "AD", 10).unwrap().titled);
-        // A file's name counts as typed whatever path added it.
+        // A file's name counts as typed whatever path added it, and after a rename's Undo.
         let runbook = add_file(&l, "Runbook.md", "text/markdown", b"# Runbook");
+        let renamed = Edit {
+            title: Some("Ops.md".into()),
+            expected: EditVersion {
+                title: Some("Runbook.md".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        l.edit(&runbook.id, renamed, "AD", 11).unwrap();
+        let undo = UndoEdit {
+            before: EditVersion {
+                title: Some("Runbook.md".into()),
+                ..Default::default()
+            },
+            expected: EditVersion {
+                title: Some("Ops.md".into()),
+                ..Default::default()
+            },
+        };
+        assert!(
+            l.undo_edit(&runbook.id, undo, "AD", 12, false)
+                .unwrap()
+                .titled
+        );
         let brief = l.agents_brief().unwrap();
         assert!(!brief.contains(&token), "{brief}");
         assert!(!brief.contains("SITEPASSMARK"), "{brief}");
