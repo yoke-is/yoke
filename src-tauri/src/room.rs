@@ -980,8 +980,12 @@ impl HostRoom {
                 }
                 (Some(id), Some(name)) => {
                     let returning = f.returning == Some(true);
-                    if returning {
-                        self.came_back(id);
+                    if returning && self.room.revoked.iter().any(|r| r == id) {
+                        // The frame may have been on its way since before a removal the host just
+                        // made: the relay's member list, read now, decides (see `merge`).
+                        if let Err(e) = self.refresh(members) {
+                            eprintln!("yoke: checking whether a removed member is back: {e}");
+                        }
                     }
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
@@ -4742,13 +4746,23 @@ pub(crate) mod tests {
     /// The relay's word that someone the host removed redeemed an invite since.
     const SAM_BACK: &str = r#"{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","returning":true}"#;
 
+    /// A relay whose member list has Sam back after a removal, waiting for Admit.
+    fn sam_back() -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            returning: true,
+            ..Default::default()
+        }])
+    }
+
     #[test]
     fn someone_removed_and_invited_again_waits_for_admit_and_can_be_let_in() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         h.revoke("m1", &sam()).unwrap();
-        h.on_frame(relay_frame(SAM_BACK), &sous, &sam());
+        h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         assert!(h.room.revoked.is_empty());
         assert!(HostRoom::load(d.path(), "P")
@@ -4766,14 +4780,14 @@ pub(crate) mod tests {
                 serde_json::json!({"text": "back again"}),
             ),
             &sous,
-            &sam(),
+            &sam_back(),
         );
         assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
         assert!(
             sous.sent.borrow().is_empty(),
             "nothing reaches agents before Admit"
         );
-        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.admit("m1", &sous, &sam_back()).1.unwrap();
         assert!(h.room.members[0].admitted);
     }
 
@@ -4811,10 +4825,41 @@ pub(crate) mod tests {
                 r#""returning":true,"admitted":true,"role":"collaborator""#,
             )),
             &sous,
-            &sam(),
+            &sam_back(),
         );
         assert!(out.is_empty(), "no room key on the relay's word");
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    #[test]
+    fn a_returning_frame_on_its_way_before_a_new_removal_doesnt_undo_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.revoke("m1", &sam()).unwrap();
+        h.on_frame(relay_frame(SAM_BACK), &sous, &sam_back());
+        assert!(h.room.revoked.is_empty());
+        // Removed again while waiting; a frame from before that comes in after it.
+        h.revoke("m1", &sam_back()).unwrap();
+        let gone = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            ..Default::default()
+        }]);
+        h.on_frame(
+            relay_frame(&SAM_BACK.replace(r#""seq":9"#, r#""seq":10"#)),
+            &sous,
+            &gone,
+        );
+        assert!(h.room.members.iter().all(|m| m.id != "m1"));
+        assert_eq!(h.room.revoked, vec!["m1"]);
+        // And when the relay can't be asked, they stay out too.
+        h.on_frame(
+            relay_frame(&SAM_BACK.replace(r#""seq":9"#, r#""seq":11"#)),
+            &sous,
+            &FakeMembers(vec![]),
+        );
+        assert_eq!(h.room.revoked, vec!["m1"]);
     }
 
     #[test]
