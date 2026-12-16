@@ -377,8 +377,9 @@ impl Threads {
         Ok(())
     }
 
-    /// Where an attempt's outcome is kept: true once delivery was confirmed, false when the
-    /// attempt ended unconfirmed. Missing while the attempt is under way.
+    /// Where an attempt's outcome is kept: `{"ticket": id}` (or `true` when kitchen gave no id)
+    /// once delivery was confirmed, false when the attempt ended unconfirmed. Missing while the
+    /// attempt is under way.
     pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
@@ -597,6 +598,21 @@ mod tests {
             threads.receipt(id),
             Some(serde_json::json!({ "ticket": "t9" }))
         );
+    }
+
+    #[test]
+    fn a_receipt_reads_as_confirmed_with_or_without_a_ticket_id() {
+        let rig = crate::bridge::tests::Rig::new();
+        let t = Threads::new(rig.bridge.store().dir());
+        let receipt = |id: &str, v: serde_json::Value| {
+            crate::store::write_json(&t.dispatch_path(id), &v).unwrap();
+            t.dispatch_confirmed(id)
+        };
+        assert!(receipt("a", serde_json::json!(true)));
+        assert!(receipt("b", serde_json::json!({ "ticket": "t1" })));
+        assert!(!receipt("c", serde_json::json!(false)));
+        assert!(!receipt("d", serde_json::json!({})));
+        assert!(!t.dispatch_confirmed("missing"));
     }
 
     #[test]
