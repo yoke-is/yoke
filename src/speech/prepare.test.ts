@@ -143,6 +143,13 @@ describe("prepareSpeech", () => {
   it("reads a hosting address with a path as its host", () => {
     const [p] = prepareSpeech(reply("<p>Reset at myapp.vercel.app/reset?token=abc, MyApp.Fly.Dev:8080/x, notion.so/page?pvs=4 or x.vercel.app#access_token=abc.</p>"));
     expect(p.text).toBe("Reset at link to myapp.vercel.app, link to myapp.fly.dev, link to notion.so or link to x.vercel.app.");
+    const [q] = prepareSpeech(reply("<p>Also x.vercel.app#/reset?token=abc, x.pages.dev/_next/a?key=1, x.pages.dev/@me, notion.so#key=1 and x.vercel.app?a[]=1.</p>"));
+    expect(q.text).toBe("Also link to x.vercel.app, link to x.pages.dev, link to x.pages.dev, link to notion.so and link to x.vercel.app.");
+  });
+
+  it("keeps Yoke's data folder inside a path as words", () => {
+    const text = "It lives in ~/Library/Application Support/is.yoke.app/memory/demo.json.";
+    expect(prepareSpeech(reply(`<p>${text}</p>`))[0].text).toBe(text);
   });
 
   it("keeps file names with a dot or two before a question mark, suffix or anchor", () => {
