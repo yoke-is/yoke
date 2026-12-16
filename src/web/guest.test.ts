@@ -148,9 +148,14 @@ it('asks for the key again only every two hours, however often the socket comes 
   let now = 1000;
   const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
   const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => now });
+  await store.write('A', g.record);
   await g.connect();
   const hello = () => g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: false, access: 'viewer' });
   for (let i = 0; i < 3; i++) { await hello(); now += 60_000; }
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
+  // A reload doesn't ask sooner: when it last asked is kept with the room.
+  const reloaded = new GuestRoom(store, 'A', (await store.rooms('A'))[0], { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => now });
+  await reloaded.connect(); await reloaded.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: false, access: 'viewer' }); reloaded.stop();
   expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
   // One lost on the way, or let go by the relay after a day, is made good later.
   now = 1000 + 2 * 60 * 60 * 1000; await hello();
@@ -158,6 +163,36 @@ it('asks for the key again only every two hours, however often the socket comes 
   // The host still shows as there while the guest waits.
   await g.onFrame({ type: 'presence', from: 'h', body: 'p1.v2.unreadable', seq: 9 });
   expect(g.view().host_online).toBe(true); expect(g.record.last_seq).toBeUndefined();
+  g.stop();
+});
+it('asks again from the heartbeat when a guest the relay let in hears the host but no key', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const wire: any[] = []; let now = 1000;
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => now });
+  try {
+    await store.write('A', g.record); await g.connect();
+    socket.onmessage!({ data: JSON.stringify({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' }) } as MessageEvent);
+    await vi.waitFor(() => expect(wire.filter(f => f.type === 'send')).toHaveLength(1));
+    now += 2 * 60 * 60 * 1000;
+    socket.onmessage!({ data: JSON.stringify({ type: 'presence', from: 'h', body: 'p1.v2.x', seq: 9 }) } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(20000);
+    await vi.waitFor(() => expect(wire.filter(f => f.type === 'send')).toHaveLength(2));
+  } finally { g.stop(); vi.useRealTimers(); }
+});
+it('keeps the usual close handling when the socket went before the key was saved', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const sockets: WebSocket[] = [];
+  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => {
+    const socket = { send: () => {}, close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket; sockets.push(socket); return socket;
+  }, persist: async () => { sockets.at(-1)!.onclose!({ code: 1006, reason: '' } as CloseEvent); }, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await store.write('A', g.record); await g.connect();
+  await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
+  await g.onFrame({ type: 'ack', from: 'h', body: wrapped.body, seq: 5 });
+  expect(g.record.key).toBe(wrapped.key);
+  await g.closed(4004);
+  expect(g.left_org).toBe(true); expect(g.removed).toBe(true);
   g.stop();
 });
 it('keeps the one-time secret and token through a sign-out', async () => {
