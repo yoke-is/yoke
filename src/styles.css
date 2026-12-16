@@ -324,6 +324,7 @@ input, select { font: inherit; color: inherit; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .msg .who b { font-weight: 600; }
+.review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
@@ -899,5 +900,3 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 @media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: 1fr auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } }
 .inbox > * { width: min(860px, 100% - 64px); margin-inline: auto; }
-
-.msg .who .review-badge { border: 1px solid var(--line, #ddd); border-radius: 4px; padding: 1px 5px; font-size: 10.5px; }
