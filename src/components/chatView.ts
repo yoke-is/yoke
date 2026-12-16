@@ -20,7 +20,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -419,7 +419,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const elsewhere = !t.posted && t.to !== p.id && t.bot !== "help";
   const mine = isMine(t, chat.viewer);
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
-  const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
+  const author = mine ? "me" : `${authorName(t.author)} (${authorPlace(t.author)})`;
   // What the message carries shows as thumbnails under its words, not as its list of paths.
   const files = sentAttachments(t.text);
   // The host's own window, for a file the host attached: a guest can name any path.
@@ -429,7 +429,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
     t.context ? quotedContext(t.context, replies) : null,
     h(
       "div",

@@ -22,17 +22,16 @@ try {
   console.log(`${tag} You: ${you}`);
   if (tag === 'after') assert.doesNotMatch(you, /guest/i);
 
-  await page.goto(process.env.YOKE_MOCK_URL);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin`);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.locator('.bar-act', { hasText: 'Invite people' }).click().catch(() => {});
+  await page.locator('.bar-act', { hasText: 'Invite people' }).click();
   const dialog = page.getByRole('dialog').first();
-  if (await dialog.count()) {
-    await page.waitForTimeout(400);
-    await dialog.screenshot({ path: `${out}/${tag}-share.png` });
-    const text = await dialog.textContent();
-    console.log(`${tag} Share mentions guest: ${/guest/i.test(text)}`);
-    if (tag === 'after') assert.doesNotMatch(text, /guest/i);
-  }
+  await dialog.waitFor();
+  await page.waitForTimeout(400);
+  await dialog.screenshot({ path: `${out}/${tag}-share.png` });
+  const text = (await dialog.textContent()) ?? '';
+  console.log(`${tag} Share mentions guest: ${/guest/i.test(text)}`);
+  if (tag === 'after') assert.doesNotMatch(text, /guest/i);
   assert.deepEqual(errors, []);
   console.log(`role words check (${tag}): ok`);
 } finally {
