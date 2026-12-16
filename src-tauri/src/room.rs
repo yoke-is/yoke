@@ -3121,6 +3121,7 @@ pub(crate) mod tests {
             name: "Rae".into(),
             admitted: true,
             role: RoomRole::Owner,
+            ..Default::default()
         }]);
         assert_eq!(
             h.confirm_role("m1", &current, is_owner, "Only Owners"),
