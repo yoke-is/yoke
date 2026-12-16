@@ -197,12 +197,20 @@ async function loadHistory(id: string) {
     if ((linkEdits.get(id) ?? 0) === at) history.set(id, Array.isArray(got) ? got : []);
     historyErrors.delete(id);
   } catch (e) {
-    if ((linkEdits.get(id) ?? 0) === at) historyErrors.set(id, (e as UiError).message);
+    // Rows read before may be out of date now: none show until a read succeeds.
+    if ((linkEdits.get(id) ?? 0) === at) (history.delete(id), historyErrors.set(id, (e as UiError).message));
   } finally {
     loadingHistory.delete(id);
   }
   if (staleHistory.delete(id)) return loadHistory(id);
   render();
+}
+
+/** Try again on a failed history read; "Trying…" until it answers. */
+function retryHistory(id: string): HTMLElement {
+  const b = button(loadingHistory.has(id) ? "Trying…" : "Try again", () => (void loadHistory(id), render()), "link");
+  b.disabled = loadingHistory.has(id);
+  return b;
 }
 
 /** Every invite the project has made: who made it, its role, whether it is open, used, expired
@@ -230,9 +238,8 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), error ? "Invite history: couldn't load" : `Invite history (${all?.length ?? 0})`),
-    error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => void loadHistory(p.id), "link")) : null,
-    // After a failed read the rows may be out of date: show only the error and Try again.
-    all?.length && !error ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
+    error ? h("div", { class: "room-note", role: "alert" }, error, " ", retryHistory(p.id)) : null,
+    all?.length ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
