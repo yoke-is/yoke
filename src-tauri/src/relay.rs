@@ -27,7 +27,7 @@ const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const READ_EVERY: Duration = Duration::from_millis(250);
+pub(crate) const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
@@ -675,7 +675,7 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
 }
 
 /// How long a read on `ws` waits for something to arrive.
-fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
+pub(crate) fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
     match ws.get_ref() {
         MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(wait)),
         MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(Some(wait)),
