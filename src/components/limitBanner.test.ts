@@ -219,6 +219,50 @@ describe("limitBar", () => {
     }
   });
 
+  it("links to Usage limits to the left of Move back and offers dismissal on its right", () => {
+    state.role = "host";
+    setLimitAccounts([reading(50)]);
+    setLastMove({ at: NOW, project: "p2", cook: "robin", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    try {
+      const row = limitBar(NOW * 1000)!.querySelector(".limit-moved")!;
+      const [link, back, dismiss] = row.querySelectorAll("a, button");
+      expect(link).toMatchObject({ tagName: "A", textContent: "Details" });
+      expect(back.textContent).toBe("Move back");
+      expect(dismiss.getAttribute("aria-label")).toBe("Dismiss move notice");
+      (link as HTMLElement).click();
+      expect(setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+      expect(focusSettingsSection).toHaveBeenLastCalledWith("Usage limits");
+    } finally {
+      setLastMove(null);
+    }
+  });
+
+  it("keeps a move dismissed on refresh while leaving usage warnings and later moves visible", async () => {
+    state.role = "host";
+    const move = { at: NOW, project: "p2", cook: "robin", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+    setLimitAccounts([main]);
+    setLastMove(move);
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      const dismiss = bar.querySelector<HTMLButtonElement>('[aria-label="Dismiss move notice"]')!;
+      expect(dismiss).not.toBeNull();
+      dismiss.click();
+
+      call.mockImplementation(async (command: string) => command === "accounts_list" ? [main] : { last: move, held: [] });
+      await refreshLimits();
+      const refreshed = limitBar(NOW * 1000)!;
+      expect(chip(refreshed)).not.toBeNull();
+      expect(refreshed.querySelector(".limit-moved")).toBeNull();
+      expect(live().textContent).not.toContain("Yoke moved");
+
+      setLastMove({ ...move, cook: "finch" });
+      expect(limitBar(NOW * 1000)!.querySelector(".limit-moved")!.textContent).toContain("Yoke moved finch");
+    } finally {
+      localStorage.removeItem("yoke.dismissed-limit-move");
+      setLastMove(null);
+    }
+  });
+
   it("offers Move back for the latest move, on its own bar or under another banner, once per press", () => {
     state.role = "host";
     call.mockReset();

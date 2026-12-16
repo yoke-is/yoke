@@ -100,7 +100,7 @@ describe("the task page's audit log", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const call = await openTask([c("finch", "Log: Tests pass.")], async () => [made("Ana")], undefined, true);
     await vi.advanceTimersByTimeAsync(POLL_MS + 1);
-    expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the host's Mac.");
+    expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the project owner's Mac.");
     expect(audit()).toBeNull();
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
   });

@@ -75,7 +75,7 @@ it("a default that would come from the chat message a task was filed from is lef
   task.description = "Filed from msg-01ABC.";
   const { acc } = await setup("collaborator", () => fromHost({}));
   await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
-  expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
+  expect(acc()!.options[0].textContent).toBe("Default (the project owner's Mac works it out)");
 });
 
 it("so is one that an epic filed from a chat message could decide, over the task's own creator", async () => {
@@ -84,7 +84,7 @@ it("so is one that an epic filed from a chat message could decide, over the task
   task.created_by = "Sam";
   const { acc } = await setup("collaborator", () => fromHost({}));
   await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
-  expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
+  expect(acc()!.options[0].textContent).toBe("Default (the project owner's Mac works it out)");
 });
 
 it("a host's pick shows as it is, and a task citing no message keeps the default's name", async () => {
