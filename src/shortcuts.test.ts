@@ -311,6 +311,31 @@ it("Escape closes a side panel, but not under a dialog or the shortcut sheet", a
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("leaves Escape to the Canvas editor while its controls can dismiss the panel", async () => {
+  dispose = installShortcuts();
+  const { closesOnEscape } = await import("./components/sidePanel");
+  const panel = document.createElement("aside");
+  panel.className = "canvas-panel";
+  const header = document.createElement("button");
+  const editor = document.createElement("div");
+  editor.className = "canvas-host";
+  const tool = document.createElement("button");
+  editor.append(tool);
+  panel.append(header, editor);
+  document.body.append(panel);
+  const close = vi.fn();
+  closesOnEscape(panel, close);
+  expect(press("Escape", {}, tool).defaultPrevented).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+  expect(press("Escape", {}, header).defaultPrevented).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+  const inlineSketch = document.createElement("div");
+  inlineSketch.className = "canvas-host inline-sketch-editor";
+  document.body.append(inlineSketch);
+  expect(press("Escape", {}, inlineSketch).defaultPrevented).toBe(true);
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
 it("Escape closes a side panel while closed message menus and hidden menus are on the page, but not while a menu is open", async () => {
   const { sidePanel } = await import("./components/sidePanel");
   const { msgMenu } = await import("./components/msgMenu");

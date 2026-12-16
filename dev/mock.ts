@@ -16,6 +16,7 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { itemShareMock } from "./mockItemShare";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
@@ -25,6 +26,8 @@ import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
+/** The project's deployment note once one is saved in the Deploy tab. */
+let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
@@ -889,6 +892,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
@@ -1071,6 +1075,12 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
+      if (params.has("pause-app-mode")) {
+        await new Promise<void>((resume) => {
+          window.addEventListener("release-mock-app-mode", () => resume(), { once: true });
+          document.documentElement.dataset.appModePaused = "";
+        });
+      }
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
@@ -1286,7 +1296,7 @@ mockIPC(async (cmd, args) => {
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1306,7 +1316,7 @@ mockIPC(async (cmd, args) => {
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
       const { id, to, cook } = args as { id: string; to: string; cook: string };
-      if (guestIn(id)) throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      if (guestIn(id)) throw { kind: "invalid", message: "Only the project owner can interrupt an agent." };
       const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
       if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
       if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
@@ -2111,6 +2121,8 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
+    case "selection_capture":
+      return mockThumb();
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2265,6 +2277,10 @@ mockIPC(async (cmd, args) => {
     case "install_knightwatch":
       mockKwInstalled = true;
       return { ready: true, installed: true, missing: [] };
+    // The note the person typed in the Deploy tab, as .yoke/deploy.md would hold it.
+    case "deploy_note_save":
+      mockDeployNote = String(a.text).trim();
+      return null;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
@@ -2273,7 +2289,7 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
-        instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        instructions: mockDeployNote, warnings: [], needs_instructions: params.get("shipping") === "unknown" && !mockDeployNote,
         // `?checks=failing|pending|none|unknown`: the head's GitHub checks (passing by default).
         head_checks: params.get("shipping") === "unknown" ? null : {
           sha: "c92d8104e1b7a3f5d60c4e9a8b21f37d5e0a6c11",

@@ -43,7 +43,7 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect, origin:
   let observer: MutationObserver | null = null;
   let restoreHighlight = () => {};
   const editable = (target: EventTarget | null) => target instanceof Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
-  const fields = "input, textarea, select, [contenteditable], .vc, .yk-pop, .canvas-host, button, a, [role='button']";
+  const fields = "input, textarea, select, [contenteditable], .vc, .yk-pop, .image-scrim, .canvas-host, button, a, [role='button']";
 
   const dismiss = () => {
     observer?.disconnect();

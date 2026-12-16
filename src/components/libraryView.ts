@@ -58,6 +58,7 @@ const memoryAllowed = (p: Project) => roleIn(p.id) === "host" && memoryAvailabil
 const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives.";
 const PDF_MEMORY_DISCLOSURE = "Yoke reads selectable PDF text on this Mac.";
 const FILE_MEMORY_DISCLOSURE = "Yoke sends only the text from the selected file to Sparkle, which keeps it.";
+const SAVED_FILE_NAME_DISCLOSURE = "Its name joins the list the project's agents on this Mac see, and their model providers get what they read.";
 
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
 
@@ -408,7 +409,7 @@ async function addPaste(p: Project, find = false) {
     render();
     return;
   }
-  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, text });
+  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, titled: true, text });
   if (added) {
     f.paste.value = "";
     f.pasteTitle.value = "";
@@ -589,7 +590,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     const choose = button("Choose a file", () => f.memoryFile.click(), "lib-btn primary");
     requireMemoryConnection(choose, "library-memory-file");
     return h("div", { class: "lib-panel" },
-      memoryDisclosure("library-memory-file", `Yoke saves the selected .txt, .md or PDF file to the Library even if it finds no memories. ${PDF_MEMORY_DISCLOSURE} ${FILE_MEMORY_DISCLOSURE}`),
+      memoryDisclosure("library-memory-file", `Yoke saves the selected .txt, .md or PDF file to the Library even if it finds no memories. ${SAVED_FILE_NAME_DISCLOSURE} ${PDF_MEMORY_DISCLOSURE} ${FILE_MEMORY_DISCLOSURE}`),
       h("div", { class: "lib-row" }, choose, close), f.memoryFile);
   }
   if (s.adder === "url") {
@@ -868,7 +869,7 @@ export function libraryView(p: Project): HTMLElement {
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,

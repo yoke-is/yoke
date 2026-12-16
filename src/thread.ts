@@ -421,9 +421,9 @@ function leadingMarkers(text: string): { markers: string[]; rest: string } {
   }
 }
 
-/** The two notices emitted by reply_review are metadata, including in saved quotes. */
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
-const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_(?:\r?\n|$)\s*/;
+/** Reply review notices are metadata, including in saved quotes. */
+const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|$)\s*/;
 export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
 /** Internal markers can follow a review notice or sit between paragraphs. */
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()

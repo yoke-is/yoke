@@ -264,13 +264,18 @@ async function showJoined() {
 let watching = false;
 
 /** Keep the room's view, thread and snapshots current as frames arrive. */
-export function watchGuest() {
+export function watchGuest(onRefresh?: (room: GuestView) => void) {
   // A hosting Mac can leave one room and join another without a new window.
   if (watching) return;
   watching = true;
-  void listen("guest-changed", () => void refreshGuest());
+  const refresh = async () => {
+    const room = await refreshGuest();
+    if (room) onRefresh?.(room);
+  };
+  const listening = listen("guest-changed", () => void refresh());
+  if (onRefresh) void listening.then(refresh);
   // A browser tells nothing while the guest is at another tab, so look again when they're back.
-  window.addEventListener("focus", () => void refreshGuest());
+  window.addEventListener("focus", () => void refresh());
   // Canvas parts come on their own event: the canvas code takes them in, not the whole view.
   // A take that fails leaves the parts in Rust for the next one.
   void listen("guest-canvas", () => {
@@ -313,12 +318,16 @@ async function refreshGuest() {
   // busy room is never quiet, though, so this waits 10 s at most.
   clearTimeout(telling);
   // Their copy still has what changed before the host removed them.
-  if (v.removed) return void (tellBy = 0);
+  if (v.removed) {
+    tellBy = 0;
+    return v;
+  }
   tellBy ||= Date.now() + 10_000;
   telling = setTimeout(() => {
     tellBy = 0;
     if (state.joined?.room === v.room) void tellGuest(v.room, v.member);
   }, Math.min(2_000, tellBy - Date.now()));
+  return v;
 }
 
 /** The line above a joined project's thread when something stands between this guest and the host. */

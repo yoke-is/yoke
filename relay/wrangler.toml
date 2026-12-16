@@ -41,7 +41,7 @@ keep_names = false
 [vars]
 DEPLOY_ACCESS_SERVICE = "yoke-relay-staging"
 DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is"
-# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
+WEB_JOIN_RELAY = "https://relay-staging.yoke.is"
 # Bound staging provider use while testing the proposed price.
 SPEECH_ENABLED = "true"
 SPEECH_MONTHLY_CHARS = "100000"

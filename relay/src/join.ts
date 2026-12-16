@@ -6,10 +6,16 @@
 
 const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
 
-interface JoinWindow {
+interface JoinWindow extends Pick<EventTarget, "addEventListener" | "removeEventListener"> {
   location: { hash: string; pathname: string; origin: string };
   history: { replaceState(data: unknown, unused: string, url: string): void };
-  document: { getElementById(id: string): { hidden: boolean; href: string; className: string; textContent: string | null } | null };
+  document: Pick<EventTarget, "addEventListener"> & {
+    hidden: boolean;
+    hasFocus(): boolean;
+    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null } | null;
+  };
+  setTimeout(fn: () => void, delay: number): number;
+  clearTimeout(id: number): void;
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
@@ -40,6 +46,33 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   download.hidden = !!app;
   if (app) open.href = app + "/join/" + room + "#" + frag;
   else mac.className = "button";
+  var status = d.getElementById("mac-status")!;
+  var launchCheck = 0;
+  function setFallback(show: boolean) {
+    var help = app ? "Join in your browser." : "Download it, then open this invite again.";
+    status.textContent = show ? "Yoke for Mac didn’t open? " + help : "";
+    if (!app) {
+      mac.className = show ? "mac" : "button";
+      download.className = show ? "button" : "mac";
+    }
+  }
+  function offerFallback() {
+    if (d.hidden) return;
+    // The browser's launch prompt can take focus. Offer help when the page is active again.
+    if (!d.hasFocus()) w.addEventListener("focus", offerFallback, { once: true });
+    else setFallback(true);
+  }
+  function cancelLaunchCheck() {
+    w.clearTimeout(launchCheck);
+    w.removeEventListener("focus", offerFallback);
+  }
+  mac.addEventListener("click", function () {
+    cancelLaunchCheck();
+    setFallback(false);
+    launchCheck = w.setTimeout(offerFallback, 2000);
+  });
+  d.addEventListener("visibilitychange", function () { if (d.hidden) cancelLaunchCheck(); });
+  w.addEventListener("pagehide", cancelLaunchCheck);
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
   // characters the app drops from display names are dropped here too, so a name
@@ -94,6 +127,8 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
   a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
   a.button[hidden], a.mac[hidden] { display: none; }
+  #mac-status { margin: .75rem 0 0; }
+  #mac-status:empty { margin: 0; }
   .lede { font-size: 1.1rem; margin: 0 0 .6rem; color: #6b6b66; }
   .project { display: flex; align-items: center; gap: .75rem; font-size: 1.8rem; font-weight: 600; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
   .mark { flex: none; display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .6rem; background: #1d1d1b; color: #faf9f6; font-size: 1.3rem; }
@@ -107,6 +142,7 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
     <a class="button" id="open" href="#">Open in browser</a>
     <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
+    <p id="mac-status" role="status"></p>
   </section>
   <section id="missing" hidden>
     <h1>This invite link is incomplete</h1>

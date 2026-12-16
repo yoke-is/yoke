@@ -159,6 +159,8 @@ function closePanel(e: KeyboardEvent): boolean {
   }
   if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  // Escape in the drawing surface cancels the current tool or selection.
+  if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
   if (closeSidePanel()) return true;
   if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });

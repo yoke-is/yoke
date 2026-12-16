@@ -39,6 +39,7 @@ import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
+import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -50,6 +51,7 @@ import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
+import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
 import { openDialog } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
@@ -311,6 +313,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
+    canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     state.joined?.host,
     !!photoAt(state.joined?.host?.photo),
@@ -478,6 +481,16 @@ function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
   return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
+function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
+  const share = secretLinkButton(p.id, () => ({
+    kind: "message",
+    id,
+    title: `Message from ${author}`,
+    text: stripMarkers(read()),
+  }), "secret-link-button message-secret-link");
+  return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
+}
+
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
@@ -524,19 +537,29 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const keepable = hostFiles && p.kitchen.host === "local";
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
+    const copySent = () => withImages(p.id, t.text);
+    const shareSent = messageSecretLink(p, t.id, authorName(t.author), () => {
+      if (!files) return body;
+      const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
+      return [body, ...names].filter(Boolean).join("\n\n");
+    });
+    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, shareSent)];
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
         { class: "bubble" },
         ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
-        files ? sentAttachmentStrip(files.files, p.id, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
-        mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
-        ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
+        files ? sentAttachmentStrip(
+          files.files, p.id, hostFiles, t.id,
+          keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
+          (image, opener) => openChatScreenshot(p, t.id, image, opener),
+        ) : null,
+        ...(mine ? sentTools : []),
       ),
     );
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
@@ -558,16 +581,26 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       continue;
     }
     const who = r.from || name;
+    const replyKey = `${t.id}#${n}`;
+    const display = withoutTicket(stripMarkers(r.text));
+    const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), reviewBadge(r.text), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
-      h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
-      roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey },
+      h("div", { class: "who" },
+        who === HELP ? helpName() : h("b", {}, who),
+        h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
+        reviewBadge(r.text),
+        r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+        copyButton(copyReply, "Copy message"),
+        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display)),
+        keepReplyButton(p.id, replyKey, () => copyableReply(r.text))),
+      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
-    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
+    f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
   const ticket = pendingTicket(t);
