@@ -1,0 +1,222 @@
+// Sign-in for the web app: Clerk OAuth (authorization code + PKCE S256) by full-page redirect,
+// the browser half of src-tauri/src/auth.rs. The access token lives only in memory. The refresh
+// token lives only in this tab's sessionStorage, so it survives a reload and goes with the tab.
+// Tabs share no token: a sign-out reaches the others as one BroadcastChannel message.
+
+import type { Person } from "../signin";
+import type { UiError } from "../logic";
+
+/** Must match SCOPES in src-tauri/src/auth.rs. */
+export const SCOPES = "openid profile email offline_access user:org:read";
+const SIGNED_OUT = "signed out; sign in again";
+const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
+/** sessionStorage keys: the sign-in in flight, and the refresh token. */
+const PENDING = "yoke.pkce";
+const REFRESH = "yoke.refresh";
+const SUB = "yoke.sub";
+
+export interface WebAuthConfig {
+  issuer: string;
+  clientId: string;
+  /** Its hosted page is the sign-in UI, and its /api/account deletes the account. */
+  relay: string;
+  /** This app's own callback, registered with Clerk. */
+  redirect: string;
+}
+
+type Channel = Pick<BroadcastChannel, "postMessage"> & { onmessage: ((e: { data: unknown }) => void) | null };
+
+export interface WebAuthEnv {
+  fetch: typeof fetch;
+  session: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  navigate: (url: string) => void;
+  now: () => number;
+  channel: Channel | null;
+}
+
+/** The real browser: `fetch` wrapped, since calling `window.fetch` as another object's method throws. */
+export function browserEnv(): WebAuthEnv {
+  return {
+    fetch: (input, init) => fetch(input, init),
+    session: sessionStorage,
+    navigate: (url) => location.assign(url),
+    now: () => Date.now(),
+    channel: typeof BroadcastChannel === "function" ? (new BroadcastChannel("yoke-auth") as unknown as Channel) : null,
+  };
+}
+
+const fail = (kind: string, message: string): UiError => ({ kind, message });
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const random = (n: number) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+
+export async function challenge(verifier: string): Promise<string> {
+  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+}
+
+/** A JWT's claims, or null for an opaque or unreadable token. */
+function claims(jwt: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  } catch {
+    return null;
+  }
+}
+
+/** The org picked at consent, and its name when the token lists the granted orgs. */
+function org(token: string): { org: string | null; org_name: string | null } {
+  const c = claims(token);
+  const id = typeof c?.org_id === "string" ? c.org_id : null;
+  const granted = Array.isArray(c?.granted_orgs) ? (c.granted_orgs as { id?: unknown; name?: unknown }[]) : [];
+  const name = granted.find((o) => o.id === id)?.name;
+  return { org: id, org_name: typeof name === "string" && name.trim() ? name.trim().slice(0, 100) : null };
+}
+
+export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
+  let access: { token: string; renewAt: number } | null = null;
+  let person: Person | null = null;
+  let refreshing: Promise<string> | null = null;
+  const listeners: ((sub: string, here: boolean) => void)[] = [];
+
+  /** An OAuth endpoint's answer, or its `error` code alone: the body may echo a token. */
+  async function oauth(path: string, form: Record<string, string>) {
+    let r: Response;
+    try {
+      r = await env.fetch(`${cfg.issuer}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(form).toString() });
+    } catch {
+      throw fail("unreachable", "can't reach the sign-in service");
+    }
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw fail("auth", String(body?.error ?? `HTTP ${r.status}`).replace(/[^A-Za-z0-9_]/g, "").slice(0, 40));
+    return body as { access_token: string; expires_in?: number; refresh_token?: string };
+  }
+
+  function adopt(t: { access_token: string; expires_in?: number; refresh_token?: string }) {
+    if (t.refresh_token) env.session.setItem(REFRESH, t.refresh_token);
+    const sub = claims(t.access_token)?.sub;
+    if (typeof sub === "string") env.session.setItem(SUB, sub);
+    const life = t.expires_in ?? 3600;
+    access = { token: t.access_token, renewAt: env.now() + (life - Math.min(300, life / 2)) * 1000 };
+    return t.access_token;
+  }
+
+  function forget() {
+    access = null;
+    person = null;
+    env.session.removeItem(REFRESH);
+    env.session.removeItem(SUB);
+  }
+
+  /** Best effort: a revoke that fails or finds the token already revoked still counts as done. */
+  async function revoke(token: string | null) {
+    if (token) await oauth("/oauth/token/revoke", { token, token_type_hint: "refresh_token", client_id: cfg.clientId }).catch(() => {});
+  }
+
+  /** A current access token, refreshed within 5 minutes of expiry, one refresh at a time. */
+  async function getAccessToken(): Promise<string> {
+    if (access && env.now() < access.renewAt) return access.token;
+    return (refreshing ??= (async () => {
+      const rt = env.session.getItem(REFRESH);
+      if (!rt) throw fail("auth", SIGNED_OUT);
+      try {
+        return adopt(await oauth("/oauth/token", { grant_type: "refresh_token", refresh_token: rt, client_id: cfg.clientId }));
+      } catch (e) {
+        if ((e as UiError).message === "invalid_grant") {
+          forget();
+          throw fail("auth", SIGNED_OUT);
+        }
+        throw e;
+      }
+    })().finally(() => (refreshing = null)));
+  }
+
+  /** Who is signed in, read once from /oauth/userinfo; null when signed out. */
+  async function whoIs(): Promise<Person | null> {
+    if (person) return person;
+    let token: string;
+    try {
+      token = await getAccessToken();
+    } catch (e) {
+      if ((e as UiError).message === SIGNED_OUT) return null;
+      throw e;
+    }
+    const r = await env.fetch(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
+    if (!r.ok) throw fail("auth", "unreadable profile");
+    const i = (await r.json()) as { sub: string; name?: string; given_name?: string; family_name?: string; email?: string };
+    const name = i.name?.trim() ? i.name : [i.given_name, i.family_name].filter(Boolean).join(" ");
+    return (person = { user_id: i.sub, name, email: i.email ?? "", ...org(token) });
+  }
+
+  /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback. */
+  async function beginSignIn(): Promise<void> {
+    const verifier = random(32), state = random(16);
+    env.session.setItem(PENDING, JSON.stringify({ verifier, state }));
+    const q = new URLSearchParams({ response_type: "code", client_id: cfg.clientId, redirect_uri: cfg.redirect, scope: SCOPES, code_challenge: await challenge(verifier), code_challenge_method: "S256", state });
+    const authorize = `${cfg.issuer}/oauth/authorize?${q}`;
+    env.navigate(`${cfg.relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`);
+  }
+
+  /** The callback: the `state` must be the one this tab sent, then the code is exchanged. */
+  async function finishSignIn(url: URL): Promise<Person> {
+    const saved = env.session.getItem(PENDING);
+    env.session.removeItem(PENDING);
+    const pending = saved ? (JSON.parse(saved) as { verifier: string; state: string }) : null;
+    const p = url.searchParams;
+    if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Sign in again.");
+    const code = p.get("code");
+    if (!code) throw fail("auth", "Sign-in didn't finish. Sign in again.");
+    forget();
+    adopt(await oauth("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: cfg.redirect, client_id: cfg.clientId, code_verifier: pending.verifier }));
+    const who = await whoIs();
+    if (!who) throw fail("auth", SIGNED_OUT);
+    return who;
+  }
+
+  /** Sign out here: the token leaves storage first, the purge and the broadcast never wait on the
+   *  network, and the revoke comes last. */
+  async function signOut() {
+    const rt = env.session.getItem(REFRESH);
+    const sub = env.session.getItem(SUB);
+    forget();
+    if (sub) {
+      for (const l of listeners) l(sub, true);
+      env.channel?.postMessage({ type: "signed-out", sub });
+    }
+    await revoke(rt);
+  }
+
+  if (env.channel) {
+    env.channel.onmessage = (e) => {
+      const m = e.data as { type?: unknown; sub?: unknown };
+      if (m?.type !== "signed-out" || typeof m.sub !== "string" || m.sub !== env.session.getItem(SUB)) return;
+      const rt = env.session.getItem(REFRESH);
+      forget();
+      for (const l of listeners) l(m.sub, false);
+      void revoke(rt);
+    };
+  }
+
+  async function deleteAccount(expected: string) {
+    const who = await whoIs();
+    if (!who) throw fail("auth", SIGNED_OUT);
+    if (who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
+    const r = await env.fetch(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+    if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
+    forget();
+  }
+
+  /** The `auth_*` commands, as the desktop app answers them. */
+  async function answer(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    switch (cmd) {
+      case "auth_available": return true;
+      case "auth_person": return whoIs();
+      // The tab navigates away, so this never answers; the callback finishes the sign-in.
+      case "auth_sign_in": await beginSignIn(); return new Promise(() => {});
+      case "auth_cancel_sign_in": return;
+      case "auth_sign_out": return signOut();
+      case "auth_delete_account": return deleteAccount(String(args.expectedUser));
+      default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
+    }
+  }
+
+  return { answer, beginSignIn, finishSignIn, getAccessToken, onSignedOut: (l: (sub: string, here: boolean) => void) => void listeners.push(l) };
+}
