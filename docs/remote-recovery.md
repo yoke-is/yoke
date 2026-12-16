@@ -2,7 +2,7 @@
 
 When a message is sent to an agent in an existing remote project, Yoke reads that agent's screen through its configured SSH bridge. A recognized permission request is declined with a guarded Escape. Yoke rereads the screen and delivers the message only after the prompt clears. It never sends an approval key, chooses a numbered option, or remembers permission.
 
-The supported request asks “Do you want to proceed?” or “Would you like to run the following command?” and has an explicit Claude/Codex refusal option naming Escape. Unknown choices, changed prompts, unreadable screens and prompts that remain after Escape prevent delivery. These cases require review in Yoke. Local agents and messages from room guests do not trigger automatic recovery.
+The supported request asks “Do you want to proceed?” or “Would you like to run the following command?” and has an explicit Claude/Codex refusal option naming Escape. Unknown choices, changed prompts, unreadable screens and prompts that remain after Escape prevent delivery. These cases require review in Yoke. Local agents and messages from people invited to a shared project do not trigger automatic recovery.
 
 The initiating project's agent stream records detection, the Escape keypress, the cleared prompt and successful ticket delivery. The log describes only what Yoke did; another person may act on the remote concurrently. Screen contents and the command asking permission are not copied into recovery activity. Activity persists in the existing plain JSONL thread and survives a restart. Routine lines go to the Agent-to-agent chat log; unresolved choices carry the existing needs-answer marker. Successful ticket delivery means queued for that agent, not that the agent completed the request.
 
