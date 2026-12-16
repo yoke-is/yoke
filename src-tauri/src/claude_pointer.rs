@@ -126,12 +126,18 @@ pub fn undo(a: &ProjectAction) -> Result<()> {
     let Some(claude) = a.file.as_deref().map(Path::new) else {
         return Err(BridgeError::Invalid("there's nothing to undo".into()));
     };
-    match fs::read_to_string(claude) {
-        Err(e) if e.kind() == ErrorKind::NotFound && absent(claude) => return Ok(()),
-        // Not text, or not a file: something else is there now.
-        Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::IsADirectory) => {
-            return Err(changed())
+    // What is there is checked before reading it: a link, folder or pipe now means it changed.
+    match fs::symlink_metadata(claude) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            eprintln!("yoke: reading {}: {e}", claude.display());
+            return Err(couldnt("read"));
         }
+        Ok(m) if !m.file_type().is_file() => return Err(changed()),
+        Ok(_) => {}
+    }
+    match fs::read_to_string(claude) {
+        Err(e) if e.kind() == ErrorKind::InvalidData => return Err(changed()),
         Err(e) => {
             eprintln!("yoke: reading {}: {e}", claude.display());
             return Err(couldnt("read"));
@@ -331,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_calls_a_file_that_is_no_longer_text_or_a_file_changed() {
+    fn undo_calls_a_file_that_is_no_longer_text_or_a_file_or_a_link_changed() {
         let (rig, folder) = rig();
         let a = point(&rig.bridge, "yoke").unwrap();
         fs::write(claude(&folder), [0xff, 0xfe, 0x00]).unwrap();
@@ -345,5 +351,15 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("changed since"), "{e}");
+        fs::remove_dir(claude(&folder)).unwrap();
+        std::os::unix::fs::symlink("nowhere", claude(&folder)).unwrap();
+        let e = crate::team::undo(&rig.bridge, &a.id)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("changed since"), "a broken link: {e}");
+        assert!(
+            fs::symlink_metadata(claude(&folder)).is_ok(),
+            "left in place"
+        );
     }
 }
