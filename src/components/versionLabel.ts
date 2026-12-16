@@ -4,15 +4,13 @@
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
-import { button, focusKeyed, h } from "../dom";
-
-/** Keyed like the account menu's own items (accountMenu.ts menuFocusKey). */
-const menuFocusKey = <T extends HTMLElement>(el: T, name: string): T => focusKeyed(el, `account-menu:${name}`, "account-menu:Help");
+import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
+import { menuFocusKey } from "./menuFocus";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 type WhatsNew = { version: string; notes: string };

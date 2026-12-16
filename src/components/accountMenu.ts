@@ -2,15 +2,12 @@
 // Settings, Help, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight } from "lucide";
 import { render, setMode, state } from "../app";
-import { button, focusKeyed, h } from "../dom";
+import { button, h } from "../dom";
 import { clearWelcome, openAccount, shownName, signedInPerson, signOut, startSignIn, welcomeLine, type Person } from "../signin";
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
-
-/** A redraw rebuilds the open menu; the key hands focus to the same item in the new one, so the
- *  arrow keys keep working, and to Help (always there) when that item is gone. */
-export const menuFocusKey = <T extends HTMLElement>(el: T, name: string): T => focusKeyed(el, `account-menu:${name}`, "account-menu:Help");
+import { menuFocusKey } from "./menuFocus";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */

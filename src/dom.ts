@@ -52,6 +52,7 @@ export function keepingFocus(f: () => void) {
 export function focusKeyed<T extends HTMLElement>(el: T, key: string, fallback?: string): T {
   el.dataset.focusKey = key;
   if (fallback) el.dataset.focusFallback = fallback;
+  else delete el.dataset.focusFallback;
   return el;
 }
 
