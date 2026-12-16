@@ -317,6 +317,7 @@ input, select { font: inherit; color: inherit; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 .msg.agent-chat { margin-bottom: 7px; padding-left: 10px; color: var(--muted); }
+.agent-chat-summary { margin-bottom: 7px; padding-left: 10px; color: var(--muted); font-size: 12px; }
 .agent-chat > summary { display: flex; align-items: center; gap: 7px; height: 27px; min-width: 0; list-style: none; cursor: pointer; font-size: 12px; }
 .agent-chat > summary::-webkit-details-marker { display: none; }
 .agent-chat > summary::before { content: "›"; flex: none; font-size: 17px; }
