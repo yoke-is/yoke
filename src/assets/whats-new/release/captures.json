@@ -1,361 +1,77 @@
 {
-  "version": "0.1.22",
-  "source": "1a661f658bc398853e59ca33bd2bbcbc3b060437",
+  "version": "0.1.23",
+  "source": "ebaf977c156a1526049efa78919083c201b20bee",
   "images": [
     {
-      "id": "inbox",
-      "file": "inbox.png",
-      "alt": "The Inbox: two questions waiting for an answer, and a new reply",
+      "id": "invite-people",
+      "file": "invite-people.png",
+      "alt": "Share the project, with an email invite and someone waiting to be admitted",
       "steps": [
         {
-          "text": "Inbox counts what waits for you in every project. Click it to see the list.",
-          "x": 21,
-          "y": 62
+          "text": "Choose a role and enter the person’s email address.",
+          "x": 41.3,
+          "y": 62.3
         },
         {
-          "text": "Click an item to open that message in its chat.",
-          "x": 67.7,
-          "y": 37.6
-        }
-      ]
-    },
-    {
-      "id": "sidebar-unread",
-      "file": "sidebar-unread.png",
-      "alt": "The sidebar, counting what’s new in a project’s chat and between its agents",
-      "steps": [
-        {
-          "text": "The count beside a project is what’s new in its chat.",
-          "x": 13.3,
-          "y": 16.8
-        },
-        {
-          "text": "Agent conversations opens what a project’s agents said to each other.",
-          "x": 9.3,
-          "y": 53.5
-        }
-      ]
-    },
-    {
-      "id": "message-actions",
-      "file": "message-actions.png",
-      "alt": "A chat message with Reply beside Copy, and its ⋯ menu open",
-      "steps": [
-        {
-          "text": "Reply is its own button now, right after Copy.",
-          "x": 26.8,
-          "y": 46.4
-        },
-        {
-          "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 35.2,
-          "y": 63.8
-        }
-      ]
-    },
-    {
-      "id": "keep-in-library",
-      "file": "keep-in-library.png",
-      "alt": "A file sent in the chat, with the Library icon that keeps it",
-      "steps": [
-        {
-          "text": "Point at a file you sent and press its Library icon.",
-          "x": 60.3,
-          "y": 63.7
-        },
-        {
-          "text": "A copy stays in the project’s Library. Agents’ replies have the same icon.",
-          "x": 63.7,
-          "y": 55
-        }
-      ]
-    },
-    {
-      "id": "library-edit",
-      "file": "library-edit.png",
-      "alt": "A Library item open for editing",
-      "steps": [
-        {
-          "text": "Press an item’s pencil to rename it, or to change a text item’s words.",
-          "x": 49.9,
-          "y": 31
-        },
-        {
-          "text": "Save it. Undo puts back what was there before.",
-          "x": 44.9,
-          "y": 62.4
-        }
-      ]
-    },
-    {
-      "id": "people",
-      "file": "people.png",
-      "alt": "The People page: everyone in your projects, what they can do, and their agents",
-      "steps": [
-        {
-          "text": "Each person is listed with what they can do in each project.",
-          "x": 40,
-          "y": 19.2
-        },
-        {
-          "text": "Their agents are under them. Click one to open it in its project.",
-          "x": 32.9,
-          "y": 26.7
-        }
-      ]
-    },
-    {
-      "id": "waiting-to-join",
-      "file": "waiting-to-join.png",
-      "alt": "A card in the project’s chat for someone waiting to join, with Admit and Remove",
-      "steps": [
-        {
-          "text": "The project’s square turns red while someone waits for you to let them in.",
-          "x": 3.1,
-          "y": 25.9
-        },
-        {
-          "text": "A card in its chat says who, and as what. Press Admit to let them in, or Remove.",
-          "x": 35.3,
-          "y": 53.3
-        }
-      ]
-    },
-    {
-      "id": "task-people",
-      "file": "task-people.png",
-      "alt": "A task’s page, with who is Accountable, Responsible, Consulted and Informed",
-      "steps": [
-        {
-          "text": "Accountable is always a person. Responsible is whoever is doing it.",
-          "x": 42.1,
-          "y": 18.2
-        },
-        {
-          "text": "Add people or agents to Consulted and Informed.",
-          "x": 39.9,
-          "y": 52.5
-        }
-      ]
-    },
-    {
-      "id": "task-page",
-      "file": "task-page.png",
-      "alt": "A task’s page with Details and Comments open, and a High risk chip",
-      "steps": [
-        {
-          "text": "The chip says it’s the risk. Point at it to see what that level means.",
-          "x": 41.6,
-          "y": 40
-        },
-        {
-          "text": "Details and Comments are always open.",
-          "x": 31.2,
-          "y": 88.5
-        }
-      ]
-    },
-    {
-      "id": "audit-log",
-      "file": "audit-log.png",
-      "alt": "A task’s page with its audit log open under Comments",
-      "steps": [
-        {
-          "text": "Open Audit log, under Comments, to see what was done and when.",
-          "x": 33.9,
-          "y": 68.5
-        },
-        {
-          "text": "It keeps agents’ progress notes and each change of who’s Accountable.",
-          "x": 43.5,
-          "y": 80
-        }
-      ]
-    },
-    {
-      "id": "responsible-first",
-      "file": "responsible-first.png",
-      "alt": "A task nobody is Responsible for, with Start now",
-      "steps": [
-        {
-          "text": "Pick who is Responsible, and the task can go In progress.",
-          "x": 72.4,
-          "y": 43.3
-        },
-        {
-          "text": "Or press Start now to ask the Concierge to assign an agent.",
-          "x": 85.2,
-          "y": 43.2
-        }
-      ]
-    },
-    {
-      "id": "arci-letters",
-      "file": "arci-letters.png",
-      "alt": "An agent’s reply with a coloured letter beside each person it names",
-      "steps": [
-        {
-          "text": "Each letter says why that person is named: here, A for Accountable.",
-          "x": 9.7,
-          "y": 55.1
-        },
-        {
-          "text": "Point at a letter to read what it stands for.",
-          "x": 37.5,
-          "y": 60.5
-        }
-      ]
-    },
-    {
-      "id": "not-picked-up",
-      "file": "not-picked-up.png",
-      "alt": "A note in the chat that an agent hasn’t picked up a message",
-      "steps": [
-        {
-          "text": "After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.",
-          "x": 47.7,
-          "y": 55.3
-        },
-        {
-          "text": "It’s marked Needs you, so you can look at that agent or ask another one.",
-          "x": 14.8,
-          "y": 39.8
-        }
-      ]
-    },
-    {
-      "id": "ask-progress",
-      "file": "ask-progress.png",
-      "alt": "A line under your message that says how far its tasks have got",
-      "steps": [
-        {
-          "text": "Once your message is filed as tasks, this line says how far they’ve got.",
-          "x": 20.3,
-          "y": 66.6
-        },
-        {
-          "text": "Click a task’s pill to open the task.",
-          "x": 26.6,
-          "y": 57.9
-        }
-      ]
-    },
-    {
-      "id": "send-now",
-      "file": "send-now.png",
-      "alt": "The voice countdown, with Return to send now",
-      "steps": [
-        {
-          "text": "Stop talking, and Yoke counts down before it sends.",
-          "x": 72.1,
-          "y": 65.5
-        },
-        {
-          "text": "Press Return to send it at once.",
-          "x": 81,
-          "y": 65.5
-        }
-      ]
-    },
-    {
-      "id": "automatic-staffing",
-      "file": "automatic-staffing.png",
-      "alt": "Settings → Automatic staffing, turned on",
-      "steps": [
-        {
-          "text": "Turn it on, and Yoke adds agents when tasks are ready and a Mac has room.",
-          "x": 4.6,
-          "y": 43.8
-        },
-        {
-          "text": "This line says what it did last, or why it’s paused.",
-          "x": 30.1,
-          "y": 56.4
-        }
-      ]
-    },
-    {
-      "id": "backlog-sweep",
-      "file": "backlog-sweep.png",
-      "alt": "Settings → Idle agents, with the review of blocked tasks turned on",
-      "steps": [
-        {
-          "text": "Tick this, and the Concierge goes over blocked tasks and gives ready tasks to idle agents.",
-          "x": 4.6,
-          "y": 57.7
-        },
-        {
-          "text": "It covers projects with Keep improving on, and follows your Autonomy settings.",
-          "x": 46.4,
-          "y": 64.3
-        }
-      ]
-    },
-    {
-      "id": "agent-pill",
-      "file": "agent-pill.png",
-      "alt": "The Agents panel, with one agent’s row open",
-      "steps": [
-        {
-          "text": "Click an agent’s icon or name to open its row.",
-          "x": 46.3,
-          "y": 14
-        },
-        {
-          "text": "In an open row, click the name to rename the agent.",
-          "x": 52.9,
-          "y": 27.8
-        }
-      ]
-    },
-    {
-      "id": "remote-agents",
-      "file": "remote-agents.png",
-      "alt": "Another Mac’s agents in the Agents panel, one of them open",
-      "steps": [
-        {
-          "text": "Your other Macs’ agents are listed under Remote. Click one to open it.",
-          "x": 68.5,
+          "text": "Select Email invite to prepare the single-use invitation.",
+          "x": 59.1,
           "y": 62.2
         },
         {
-          "text": "Open, it shows the agent’s task, and you can rename it.",
-          "x": 69.5,
-          "y": 30.2
+          "text": "When the person joins, admitting them sends the project key.",
+          "x": 74.8,
+          "y": 81.7
         }
       ]
     },
     {
-      "id": "retire-now",
-      "file": "retire-now.png",
-      "alt": "An idle agent’s row, saying when it retires, with Retire now",
+      "id": "edit-profile",
+      "file": "edit-profile.png",
+      "alt": "Edit profile, with a name, photo, and Save button",
       "steps": [
         {
-          "text": "Point at an idle agent to see how long until it retires.",
-          "x": 59,
-          "y": 56.8
+          "text": "Enter the name you want people in projects to see.",
+          "x": 50,
+          "y": 60.9
         },
         {
-          "text": "Press Retire now to let it go at once.",
-          "x": 73,
-          "y": 56.6
+          "text": "Save your name and photo.",
+          "x": 84.3,
+          "y": 84.6
         }
       ]
     },
     {
-      "id": "claude-pointer",
-      "file": "claude-pointer.png",
-      "alt": "Add agent, offering to write a CLAUDE.md that points at AGENTS.md",
+      "id": "connected-session",
+      "file": "connected-session.png",
+      "alt": "A connected session with its client and setup command",
       "steps": [
         {
-          "text": "Yoke says when a project’s folder has only AGENTS.md, which Claude agents don’t read.",
-          "x": 48.3,
-          "y": 45.7
+          "text": "Choose the client you use for the session.",
+          "x": 35.9,
+          "y": 21.2
         },
         {
-          "text": "Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.",
-          "x": 64.6,
-          "y": 58.4
+          "text": "Copy the setup command and run it in the session’s working folder.",
+          "x": 92.3,
+          "y": 52.3
+        }
+      ]
+    },
+    {
+      "id": "named-products",
+      "file": "named-products.png",
+      "alt": "The Add a product form on Deploy",
+      "steps": [
+        {
+          "text": "Give the product a name.",
+          "x": 26.8,
+          "y": 39.9
+        },
+        {
+          "text": "Choose the folder containing its built site.",
+          "x": 17.8,
+          "y": 49.6
         }
       ]
     }
