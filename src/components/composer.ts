@@ -10,7 +10,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, mentionables, mentionAt, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -47,16 +47,16 @@ function choicesFor(query: string, leading: boolean): Choice[] {
       return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
-  // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
-  if (state.role === "guest") return tasks;
-  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
-  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
-  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
-  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   // This project's cooks, as its agents panel lists them.
   const cooks = current && leading
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
+  // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
+  if (state.role === "guest") return [...cooks, ...tasks];
+  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
+  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
+  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
+  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
@@ -214,7 +214,7 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const hint = state.role === "guest"
-    ? (state.joined?.access === "owner" ? " — @name and ⌥↩ to steer an agent mid-task" : "")
+    ? (state.joined?.access === "owner" ? " — @ to ask an agent, ⌥↩ to steer an agent mid-task" : " — @ to ask an agent")
     : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
@@ -395,7 +395,11 @@ function build(): Built {
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
       // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      const outgoing = messageFor(p.id, withPastes(references.reduceRight((words, id) => withRef(id, words), text), pasted.map((x) => x.text)));
+      // A leading agent's name still says who it's for, so the references go after it.
+      const lead = references.length ? leadingMention(text) : null;
+      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };

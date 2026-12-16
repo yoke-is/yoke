@@ -1663,7 +1663,8 @@ async fn chat_image(
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
-/// ahead of it if given. A guest's message always goes to the room's sous.
+/// ahead of it if given. A guest's message goes to the room's project: to `cook`
+/// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1692,7 +1693,10 @@ async fn chat_send(
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
-            (false, _) => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
+            (false, cook) => {
+                let cook = cook.filter(|c| *c != "sous");
+                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+            }
         })
         .await;
     }
