@@ -3817,8 +3817,8 @@ pub(crate) mod tests {
             &["ticket", "--kitchen", "chef", "--", "sous"]
         );
         assert!(
-            calls[0][5].contains("from the guest \"Sam\"")
-                && calls[0][5].contains("They are a guest in this room"),
+            calls[0][5].contains("from the invited person \"Sam\"")
+                && calls[0][5].contains("They were invited to this project"),
             "{}",
             calls[0][5]
         );
@@ -3854,8 +3854,8 @@ pub(crate) mod tests {
         let argv = calls.iter().find(|c| c[0] == "ticket").unwrap();
         assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "app"]);
         assert!(
-            argv[5].contains("from the guest \"Sam\"")
-                && argv[5].contains("They are a guest in this room"),
+            argv[5].contains("from the invited person \"Sam\"")
+                && argv[5].contains("They were invited to this project"),
             "{}",
             argv[5]
         );
