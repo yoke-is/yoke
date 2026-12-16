@@ -19,3 +19,11 @@ it("the first load is the saved copy; a line only shown on screen isn't in it", 
   expect(chat.threads.get("p")).toHaveLength(2);
   expect(savedThread("p")).toEqual(history);
 });
+
+it("a line the backend confirms it saved joins the saved copy at once, before the next poll", async () => {
+  app.call.mockImplementation((async (cmd: string) => (cmd === "chat_history" ? [] : cmd === "chat_record" ? null : null)) as never);
+  await loadThreads([{ id: "q" } as never]);
+  const line = { type: "bot" as const, id: "b2", at: 3, alias: "x", role: "bot" as const, from: "x", text: "saved now" };
+  await record({ id: "q" } as never, line);
+  expect(savedThread("q")).toEqual([line]);
+});
