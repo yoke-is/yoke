@@ -98,7 +98,7 @@ export function chatView(p: Project): HTMLElement {
   const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
-  if (s.el.scrollTop !== s.top) rememberScroll(s);
+  rememberScroll(s, true);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
@@ -339,11 +339,15 @@ function earlier(s: Scroller) {
   render();
 }
 
-function rememberScroll(s: Scroller) {
+function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
-  if (!el.isConnected || el.scrollTop === s.pinned) return;
-  s.top = el.scrollTop;
-  const atEnd = el.scrollHeight - s.top - el.clientHeight <= AT_END_PX;
+  if (!el.isConnected) return;
+  const top = el.scrollTop;
+  if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
+  const height = el.clientHeight;
+  if (beforeLayoutChange && height === 0) return;
+  s.top = top;
+  const atEnd = el.scrollHeight - top - height <= AT_END_PX;
   // The end of a window that stops short of the thread's end isn't the newest message.
   s.win.atBottom = atEnd && !s.win.last;
   s.pinned = atEnd ? s.top : null;
@@ -363,8 +367,9 @@ function scroller(id: string): Scroller {
       made.top = el.scrollTop;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (made.pinned !== null) rememberScroll(made);
-      if (el.isConnected && made.pinned !== null) pin(made);
+      if (!el.isConnected || made.pinned === null || !el.clientHeight) return;
+      rememberScroll(made, true);
+      if (made.pinned !== null) pin(made);
     });
     scrollers.set(id, (s = made));
   }
