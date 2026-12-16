@@ -52,13 +52,17 @@ describe("limitBanner", () => {
   });
 
   it("counts accounts near their limits and asks for another Claude account when none can take the work", () => {
-    const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]]), acct("b", "Work", [["7d", 86]])], NOW);
+    const b = limitBanner([
+      acct("claude-default", "This Mac’s Claude login", [["7d", 95]]),
+      acct("b", "Work", [["7d", 86]]),
+      acct("c", "Spare", [["7d", 91]]),
+    ], NOW);
     expect(b).toMatchObject({
       level: "danger",
-      count: "2 of 2 accounts near limit",
-      text: "Claude account “Main” is at 96% of its weekly limit.",
+      count: "3 of 3 accounts near limit",
+      text: "This Mac’s Claude login is at 95% of its weekly limit.",
       reset: "Resets in 2h",
-      room: "No other Claude account has room",
+      room: "All 3 Claude accounts are near their limits",
       plan: "Keep agents on their current accounts.",
       action: "Add another Claude account.",
     });
@@ -73,7 +77,7 @@ describe("limitBanner", () => {
     ];
     const b = limitBanner(accounts, NOW)!;
     expect(b).toMatchObject({ level: "info", count: "2 of 5 accounts near limit", room: "2 accounts have room",
-      plan: "At 90%, move eligible agents to “Spare” one at a time." });
+      plan: "At 90%, move eligible agents to Spare one at a time." });
     expect(b.action).toBeUndefined();
     expect(announcement(b)).toContain(`What Yoke will do. ${b.plan}`);
     expect(announcement(b)).toBe(announcement(limitBanner(accounts, NOW + 120)));
@@ -91,10 +95,13 @@ describe("limitBanner", () => {
 
   it("honors a custom or disabled switch threshold and the global stop", () => {
     const accounts = [acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 75]])];
-    expect(limitBanner(accounts, NOW, 70)!.action).toBe("Add another Claude account.");
-    expect(limitBanner(accounts, NOW, 85)!.plan).toBe("Move eligible agents to “Work” one at a time.");
-    expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to “Work” one at a time.");
-    expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to “Work” if they pause on a limit.");
+    expect(limitBanner(accounts, NOW, 70)).toMatchObject({
+      room: "No other Claude account has room",
+      action: "Add another Claude account.",
+    });
+    expect(limitBanner(accounts, NOW, 85)!.plan).toBe("Move eligible agents to Work one at a time.");
+    expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to Work one at a time.");
+    expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to Work if they pause on a limit.");
     const unknown = limitBanner(accounts, NOW, null)!;
     expect(unknown.plan).toBeUndefined();
     expect(unknown.action).toBeUndefined();
@@ -118,7 +125,7 @@ describe("limitBanner", () => {
     expect(b.reset).toBeUndefined();
     const spare = acct("w", "Work", [["5h", 26]]);
     expect(limitBanner([codex, claude, spare], NOW)).toMatchObject({ level: "danger", count: "2 of 3 accounts near limit",
-      room: "1 Claude account has room", plan: "Move eligible Claude agents to “Work” one at a time." });
+      room: "1 Claude account has room", plan: "Move eligible Claude agents to Work one at a time." });
   });
 
   it("picks the account closest to its limit and ignores windows that have reset", () => {
