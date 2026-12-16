@@ -94,6 +94,7 @@ export function knownMentions(p: Project, by: "host" | "guest" = state.role === 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
+  const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
@@ -116,7 +117,7 @@ export function chatView(p: Project): HTMLElement {
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -159,7 +160,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, reviewNotice, composer(p), terminalDrawer(p));
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
