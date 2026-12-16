@@ -395,6 +395,8 @@ pub struct GuestRoom {
     library_sent: HashMap<String, Instant>,
     /// The live connection, for Stop to shut down even mid-write.
     tcp: Option<std::net::TcpStream>,
+    /// Whether the host's latest heartbeat advertised recipient-bound Library replies.
+    library_recipient_supported: Option<bool>,
     /// The host's Library answers coming in, and each whole answer by request until taken.
     library_in: crate::library_room::Assembler,
     library_waiting: HashSet<String>,
@@ -456,7 +458,6 @@ const LIBRARY_QUIET: Duration = Duration::from_secs(30);
 const LIBRARY_NO_ANSWER: &str =
     "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
 
-/// Why a guest's Library can't be shown or added to.
 /// Where a guest's Library ask stands in its room.
 #[derive(Debug, PartialEq)]
 pub enum LibraryAsk {
@@ -474,8 +475,11 @@ const LIBRARY_STOPPED: &str =
     "Everything is stopped. After you resume, check the Library before repeating any changes.";
 /// Marks the id of a Library request's last part in what the socket sends.
 const LIBRARY_LAST: &str = "library-last:";
+
+/// Why a guest's Library can't be shown or added to.
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
+const LIBRARY_HOST_UPDATE: &str = "Ask the host to update Yoke to use their Library.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -623,6 +627,7 @@ impl GuestRoom {
             library_out: Default::default(),
             library_sent: HashMap::new(),
             tcp: None,
+            library_recipient_supported: None,
             library_in: crate::library_room::Assembler::default(),
             library_waiting: HashSet::new(),
             library_done: HashMap::new(),
@@ -926,6 +931,7 @@ impl GuestRoom {
         self.tcp = None;
         self.library_out.clear();
         self.library_sent.clear();
+        self.library_recipient_supported = None;
         for req in std::mem::take(&mut self.library_waiting) {
             self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
         }
@@ -1032,6 +1038,9 @@ impl GuestRoom {
                     self.host_seen = Some(now);
                     if id == crate::canvas_room::CURSOR_ID {
                         self.on_cursor(v);
+                    } else if id == HOST {
+                        self.library_recipient_supported =
+                            Some(v["libraryRecipient"].as_bool() == Some(true));
                     }
                 }
                 return;
@@ -1245,9 +1254,18 @@ impl GuestRoom {
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
+        if self.library_recipient_supported == Some(false) {
+            return Err(LIBRARY_HOST_UPDATE.into());
+        }
         let req = crate::library_room::new_req();
-        let frames =
-            crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
+        let frames = crate::library_room::seal_ask(
+            &self.key,
+            &self.j.room,
+            &req,
+            &self.j.member,
+            ask,
+            payload,
+        )?;
         self.library_out
             .extend(frames.into_iter().map(|f| (req.clone(), f)));
         self.library_waiting.insert(req.clone());
@@ -1310,6 +1328,14 @@ impl GuestRoom {
 
     /// A part of the host's Library answer: kept only for a request this window is waiting on.
     fn on_library(&mut self, body: &str, now: Instant) {
+        let req = body.split_once('.').and_then(|(id, _)| {
+            id.strip_prefix(crate::library_room::PREFIX)?
+                .rsplit_once('-')
+                .map(|(req, _)| req)
+        });
+        if !req.is_some_and(|req| self.library_waiting.contains(req)) {
+            return;
+        }
         let p = match crate::library_room::open(&self.key, Sender::Host, &self.j.room, body) {
             Ok(p) => p,
             Err(e) => {
@@ -1317,7 +1343,10 @@ impl GuestRoom {
                 return;
             }
         };
-        if !self.library_waiting.contains(&p.req) {
+        // The request ID is visible on the wire. Only our own parts may extend the wait.
+        if p.recipient.as_deref() != Some(self.j.member.as_str())
+            || !self.library_waiting.contains(&p.req)
+        {
             return;
         }
         let req = p.req.clone();
@@ -3138,6 +3167,137 @@ mod tests {
             assert!(h.on_frame(f, &sous, &collab).is_empty());
         }
         assert!(g.library_answer(&req).is_none());
+    }
+
+    #[test]
+    fn library_answers_for_other_requests_are_not_opened() {
+        const CHILD: &str = "YOKE_TEST_LIBRARY_REQUEST_FILTER";
+        if std::env::var_os(CHILD).is_some() {
+            let d = tempfile::tempdir().unwrap();
+            let (_h, mut g) = pair(d.path());
+            g.library_waiting.insert("mine-one".into());
+            let other_key = crate::seal::RoomKey::random();
+            for id in ["lib-other-0", "lib-mine-one-extra-0", "lib-mine-one-0"] {
+                let body = other_key.seal(Sender::Host, "presence", &g.j.room, id, b"{}");
+                g.on_library(&body, Instant::now());
+            }
+            return;
+        }
+        // Only our request reaches authentication; unrelated ciphertext stays unopened.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "guest::tests::library_answers_for_other_requests_are_not_opened",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            errors
+                .matches("a Library part from the host was refused")
+                .count(),
+            1,
+            "only the pending request should be opened: {errors}"
+        );
+    }
+
+    #[test]
+    fn a_library_reply_names_the_asking_member() {
+        use crate::library_room::{seal, Ask, Reply, KIND};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let viewer = role(RoomRole::Viewer);
+        let sous = FakeSous::default();
+        h.refresh(&viewer).unwrap();
+        h.admit("m1", &sous, &viewer).1.unwrap();
+        g.hello(true, None, Some(RoomRole::Viewer));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        let (_, ask) = g.outgoing(&HashSet::new()).pop().unwrap();
+        let ask = relayed(vec![ask], "m1", &mut 0).pop().unwrap();
+        let (_, plaintext) = g
+            .key
+            .open(Sender::Guest, KIND, &g.j.room, ask.body.as_deref().unwrap())
+            .unwrap();
+        let part: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(part["recipient"].as_str(), Some(g.j.member.as_str()));
+        let answers = h.on_frame(ask, &sous, &viewer);
+        assert_eq!(answers.len(), 1);
+        let (_, plaintext) = g
+            .key
+            .open(
+                Sender::Host,
+                KIND,
+                &g.j.room,
+                answers[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        let part: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(part["recipient"].as_str(), Some(g.j.member.as_str()));
+
+        g.j.member = "m2".into();
+        for f in relayed(answers.clone(), HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        assert!(g.library_seen.is_none());
+
+        g.j.member = "m1".into();
+        let legacy = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            &req,
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(legacy, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        assert!(g.library_seen.is_none());
+
+        for f in relayed(answers, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(matches!(g.library_answer(&req), Some(Ok(_))));
+    }
+
+    #[test]
+    fn a_guest_waits_for_an_updated_host_before_asking_for_the_library() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        let mut old_heartbeat = h.presence();
+        old_heartbeat.body = Some(g.key.seal(
+            Sender::Host,
+            "presence",
+            &g.j.room,
+            HOST,
+            br#"{"host":"online"}"#,
+        ));
+        for f in relayed(vec![old_heartbeat], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.host_online(Instant::now()));
+        assert_eq!(
+            g.queue_library(&Ask::List {}, &[]).unwrap_err(),
+            "Ask the host to update Yoke to use their Library."
+        );
+        assert!(!g.library_pending());
+
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.queue_library(&Ask::List {}, &[]).is_ok());
     }
 
     #[test]
