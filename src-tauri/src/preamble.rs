@@ -280,11 +280,11 @@ const PULL_SKIPS: &str = "retro,needs-you,risk:very-high";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
-/// (ROOM_OK), never a needs-you or very-high task, and skips a task another agent claimed first
-/// (bd's claim is atomic; a refused claim counts as lost only when the task now names another
-/// assignee, so no wording of bd's error is relied on). A pull only queues work to the agent
-/// that just finished, so it never adds a busy agent. A task it claimed but couldn't queue is released again. Any other
-/// failure exits 2, so a broken bd or kitchen isn't read as an empty work order.
+/// (ROOM_OK), never a needs-you or very-high task, and skips a task another agent claimed first.
+/// bd's claim is atomic; a refused claim counts as lost only when the task now names another
+/// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
+/// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
+/// work order. It needs jq, as the work order itself does.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro",
@@ -297,7 +297,8 @@ pub fn pull_next() -> String {
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
-who=$(bd show \"$id\" --json | jq -r '.[0].assignee // empty') || exit 2; \
+j=$(bd show \"$id\" --json) || {{ printf '%s\\n' \"$out\" \"Couldn't read who has $id.\" >&2; exit 2; }}; \
+who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty') || exit 2; \
 [ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
@@ -1238,7 +1239,7 @@ mod tests {
             "sysctl() {{ echo 80; }}; \
 top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
 bd() {{ case \"$1 $2\" in 'list --type') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}'; return;; \
-show\\ *) case \" {taken} \" in *\" $2 \"*) echo '[{{\"assignee\":\"wren\"}}]';; *) echo '[{{}}]';; esac; return;; esac; \
+show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
@@ -1329,6 +1330,9 @@ kitchen() {{ {ticket}; }}",
             ),
             "{out}"
         );
+        let (code, out) = pull(READY, "x-1", "show", false, false);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("refused\nCouldn't read who has x-1."), "{out}");
         // A bd that fails for another reason stops the pull instead of reading as taken.
         let (code, out) = pull(READY, "", "x-1", false, false);
         assert_eq!(code, 2, "{out}");
