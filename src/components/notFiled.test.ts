@@ -26,7 +26,7 @@ describe("not filed yet", () => {
     const { chat, noteBeads } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
-    const bead = (id: string, description: string) => ({ id, title: id, description, status: "in_progress", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    const bead = (id: string, description: string) => ({ id, title: id, description, status: "in_progress", issue_type: "task", priority: 1, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [bead("yoke-7k2", "DROdio (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46): faster board"), bead("yoke-8aa", "Split from yoke-7k2 (Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46)")]);
     chat.threads.set("p", [
       { type: "sent", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: 1, text: "Make the board load faster please", to: "p", label: "Concierge" },
@@ -81,7 +81,7 @@ describe("not filed yet", () => {
     const { chat, noteBeads } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
-    const bead = (id: string, status: string, priority: number | null, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    const bead = (id: string, status: string, priority: number | null, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority, assignee: status === "in_progress" ? "eng1" : null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [bead("yoke-a1", "in_progress", 0), bead("yoke-b2", "open", 2, ["needs-you"]), bead("yoke-c3", "open", null)]);
     chat.threads.set("p", [
       { type: "sent", id: "m9", at: 1, text: "What did you file for the board?", to: "p", label: "Concierge" },
@@ -107,7 +107,7 @@ describe("not filed yet", () => {
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
     const bead = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 1, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
-    noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", labels: ["needs-you"] }), bead("yoke-t", { status: "in_progress" })]);
+    noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", labels: ["needs-you"] }), bead("yoke-t", { status: "in_progress", assignee: "eng1" })]);
     chat.threads.set("p", [
       { type: "sent", id: "m7", at: 1, text: "What is under way for voice?", to: "p", label: "Concierge" },
       { type: "reply", id: "m7", at: 2, file: "m7.md", seq: null, is_final: true, text: "Epic yoke-ep, starting with yoke-t." },
@@ -120,9 +120,9 @@ describe("not filed yet", () => {
       expect(task.querySelector("svg.epic-mark")).toBeNull();
       expect(task.querySelector<HTMLElement>(".dot")!.style.background).toBe("var(--ok, #2f9e5b)");
       // An epic's colour follows its tasks: a task no longer needing you is news, and redraws it.
-      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress" })])).toBe(true);
+      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress", assignee: "eng1" })])).toBe(true);
       // A task moving under the epic changes only its parent: the epic's colour still updates.
-      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress", parent: "yoke-ep" })])).toBe(true);
+      expect(noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep" }), bead("yoke-t", { status: "in_progress", assignee: "eng1", parent: "yoke-ep" })])).toBe(true);
       expect(chat.beadMarks.get("p")!.get("yoke-ep")!.words).toBe("Epic, on track");
     } finally {
       chat.threads.delete("p");
