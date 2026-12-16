@@ -32,11 +32,12 @@ const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
-// `?members=N`: the first project's room is open with N admitted people and one still waiting.
+// `?members=N`: the first project's room is open with N admitted people and one still waiting
+// (as a Viewer with `&waiting=viewer`).
 if (params.has("members")) {
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false, ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
@@ -1485,9 +1486,14 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
-    case "room_act":
+    case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
+      // Admit lets a waiting member in; Remove takes them out.
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       return rooms.get(a.id) ?? null;
+    }
     case "voices_get":
       return mockVoices();
     case "voices_set": {
