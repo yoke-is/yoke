@@ -691,10 +691,13 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
-    /// How many removals, Admits and returnees' leaves this app has seen since it opened the
-    /// room: a member list read without the room held counts someone as back only if none came
-    /// in between.
-    removals: u64,
+    /// How many removals, Admits, returnees' leaves and new members this app has seen since it
+    /// opened the room: a member list read without the room held counts someone as back only if
+    /// none came in between.
+    changes: u64,
+    /// The count of `changes` each member was added at, since the room opened: a list read
+    /// before that can't have listed them.
+    added: std::collections::HashMap<String, u64>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -753,7 +756,8 @@ impl HostRoom {
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
-            removals: 0,
+            changes: 0,
+            added: std::collections::HashMap::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -1925,22 +1929,23 @@ impl HostRoom {
 
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
-        self.merge_read(list, self.removals);
+        self.merge_read(list, self.changes);
     }
 
-    /// How many removals this app has made, for `merge_read`.
-    pub fn removals(&self) -> u64 {
-        self.removals
+    /// How many changes to the members this app has seen, for `merge_read`.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
-    /// Take in a member list read without the room held, after `removals()` gave `before`. A
-    /// removal since then may postdate the read, so the list's word that someone is back waits
-    /// for the next one. Someone waiting whom it no longer lists left while the host was away
-    /// longer than the frame saying so was kept.
+    /// Take in a member list read without the room held, after `changes()` gave `before`. A
+    /// change since then may postdate the read, so the list's word that someone is back waits
+    /// for the next one. Someone waiting whom it no longer lists, and who was here before the
+    /// read, left while the host was away longer than the frame saying so was kept.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
-        let fresh = self.removals == before;
+        let fresh = self.changes == before;
         let gone: Vec<String> = (self.room.members.iter())
             .filter(|m| !m.admitted && !list.iter().any(|l| l.id == m.id))
+            .filter(|m| self.added.get(&m.id).is_none_or(|&at| at <= before))
             .map(|m| m.id.clone())
             .collect();
         for id in gone {
@@ -2208,14 +2213,18 @@ impl HostRoom {
                 }
                 x.role = role;
             }
-            None => self.room.members.push(Member {
-                id: id.into(),
-                name: name.clone(),
-                photo,
-                admitted: false,
-                role,
-                returning: false,
-            }),
+            None => {
+                self.changes += 1;
+                self.added.insert(id.into(), self.changes);
+                self.room.members.push(Member {
+                    id: id.into(),
+                    name: name.clone(),
+                    photo,
+                    admitted: false,
+                    role,
+                    returning: false,
+                })
+            }
         }
         if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
             self.keep_accountable(id, &old, &name);
@@ -2300,7 +2309,7 @@ impl HostRoom {
         // The host's own Admit ends a removal, here as on the relay; a list read before it can't
         // make them a returnee again.
         self.room.returned.retain(|r| r != member);
-        self.removals += 1;
+        self.changes += 1;
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
                 return (Vec::new(), Err(e));
@@ -2422,7 +2431,7 @@ impl HostRoom {
         if self.room.returned.iter().any(|r| r == id) {
             self.room.returned.retain(|r| r != id);
             self.room.revoked.push(id.into());
-            self.removals += 1;
+            self.changes += 1;
         }
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
@@ -2438,7 +2447,7 @@ impl HostRoom {
     /// Remove a member: the relay closes their sockets; their held messages go.
     pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
         members.revoke(member)?;
-        self.removals += 1;
+        self.changes += 1;
         self.room.revoked.push(member.into());
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
@@ -5204,7 +5213,7 @@ pub(crate) mod tests {
         let mut h = admitted(d.path(), &sous);
         h.revoke("m1", &sam()).unwrap();
         h.refresh(&sam_back()).unwrap();
-        let before = h.removals();
+        let before = h.changes();
         h.admit("m1", &sous, &sam_back()).1.unwrap();
         h.merge_read(sam_back().0, before);
         assert!(h.room.members[0].admitted && h.room.returned.is_empty());
@@ -5225,7 +5234,7 @@ pub(crate) mod tests {
         assert!(h.room.members.is_empty() && h.room.returned.is_empty());
         assert_eq!(h.room.revoked, vec!["m1"]);
         // A list read from before they left can't bring them back.
-        let before = h.removals() - 1;
+        let before = h.changes() - 1;
         h.merge_read(sam_back().0, before);
         assert!(h.room.members.is_empty() && h.room.revoked == vec!["m1"]);
     }
@@ -5260,15 +5269,79 @@ pub(crate) mod tests {
         )
         .unwrap();
         // Read without the room held; the host removes them before it is taken in.
-        let before = h.removals();
+        let before = h.changes();
         h.revoke("m1", &sam()).unwrap();
         h.merge_read(vec![back.clone()], before);
         assert!(h.room.members.is_empty());
         assert_eq!(h.room.revoked, vec!["m1"]);
         // A read after the removal counts.
-        let before = h.removals();
+        let before = h.changes();
         h.merge_read(vec![back], before);
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    #[test]
+    fn a_list_read_before_someone_joined_doesnt_drop_them() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let ada = Member {
+            id: "m9".into(),
+            name: "Ada".into(),
+            ..Default::default()
+        };
+        // Read without the room held; meanwhile a Refresh takes in a newer list that has Ada,
+        // and she sends something while she waits.
+        let before = h.changes();
+        h.merge(vec![sam().0[0].clone(), ada.clone()]);
+        h.on_frame(
+            send(&h, 1, "m9", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![sam().0[0].clone(), ada.clone()]),
+        );
+        h.merge_read(sam().0, before);
+        let ids: Vec<_> = h.room.members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "m9"]);
+        assert_eq!(h.room.held.len(), 1);
+        // A list read after she joined that no longer has her: she stopped waiting.
+        let before = h.changes();
+        h.merge_read(sam().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1"));
+        assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn a_returnee_the_list_no_longer_has_is_removed_again_and_others_still_come_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let rae = Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            ..Default::default()
+        };
+        h.merge(vec![sam().0[0].clone(), rae.clone()]);
+        h.admit("m2", &sous, &FakeMembers(vec![rae.clone()]))
+            .1
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        h.revoke("m2", &sam()).unwrap();
+        h.refresh(&sam_back()).unwrap();
+        assert_eq!(h.room.returned, vec!["m1"]);
+        // Sam's invite lapsed while the host was away; Rae came back through hers.
+        let before = h.changes();
+        h.merge_read(
+            vec![Member {
+                returning: true,
+                ..rae
+            }],
+            before,
+        );
+        let ids: Vec<_> = h.room.members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m2"]);
+        assert!(!h.room.members[0].admitted);
+        assert_eq!(h.room.returned, vec!["m2"]);
+        assert_eq!(h.room.revoked, vec!["m1"]);
     }
 
     #[test]
