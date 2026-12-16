@@ -1596,6 +1596,16 @@ kitchen() {{ {ticket}; }}",
     }
 
     #[test]
+    fn agents_are_told_where_to_read_here_or_away() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        assert!(
+            t.contains("read ~/.yoke/presence.json on your machine"),
+            "{t}"
+        );
+        assert!(t.contains("\"here\" when only Yoke reaches them"), "{t}");
+    }
+
+    #[test]
     fn agent_handoffs_use_yoke_outbox_and_never_offer_plow_commands() {
         let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
         assert!(t.contains("~/.yoke/outbox/P/"));
