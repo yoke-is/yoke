@@ -89,6 +89,7 @@ pub mod spend;
 pub mod starter_ci;
 pub mod stop;
 pub mod store;
+pub mod task_changes;
 pub mod team;
 pub mod terminal;
 pub mod unblocker;
@@ -331,6 +332,7 @@ const GUEST_SAFE: &[&str] = &[
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
+    "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
     "stop_all",
@@ -2264,6 +2266,16 @@ async fn accountable_list(
     id: String,
 ) -> R<std::collections::BTreeMap<String, String>> {
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+}
+
+/// The latest tasks that became blocked or done in a guest's room, each with the members it
+/// concerns, as the host sent them with the beads. The window tells this guest of theirs once.
+#[tauri::command]
+async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+    if g.mode() == guest::Mode::Host {
+        return Ok(serde_json::json!([]));
+    }
+    from_room(g.with(&id, |r| r.task_changes()))
 }
 
 /// Who is Accountable in a guest's room, as the host sent it with the beads: `{host, people,
@@ -5271,6 +5283,7 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            room_task_changes,
             room_accountable,
             arci_lists,
             arci_list_set,
@@ -6019,6 +6032,7 @@ mod tests {
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
+        assert!(guest_may("room_task_changes"));
         // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
         assert!(guest_may("room_accountable"));
         assert!(guest_may("accountable_set"));
