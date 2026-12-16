@@ -3,15 +3,17 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import type { RiskSettings } from "./autonomyLogic";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
-import { riskOf } from "./riskLogic";
+import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
+import { informedNote, type ArciLists } from "./arciNotice";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -177,6 +179,12 @@ class Board {
   private accountable: Record<string, string> = {};
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
+  /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
+  private lists: Record<string, ArciLists> = {};
+  /** Tasks whose Consulted or Informed list is being saved: their controls wait. */
+  private readonly listing = new Set<string>();
+  /** Like `accountableGen`, for the lists. */
+  private listGen = 0;
   /** Bumped when a pick starts and when its save settles: a list read that overlapped either is dropped. */
   private accountableGen = 0;
   private timer: number | undefined;
@@ -196,7 +204,9 @@ class Board {
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
   private expandedMentions = new Set<string>();
-  private expandedDetails = new Set<string>();
+  /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
+  private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
+  private riskMeaningsAsked = false;
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
   private drawnMedia: TaskMedia[] = [];
@@ -343,7 +353,6 @@ class Board {
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
       this.expandedMentions.clear();
-      this.expandedDetails.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -407,15 +416,18 @@ class Board {
   /** Read again at each card: someone may have joined the room since. */
   private async loadPeople() {
     const gen = this.accountableGen;
-    const [host, room, relayUp, chosen] = await Promise.all([
+    const lgen = this.listGen;
+    const [host, room, relayUp, chosen, lists] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
       this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
+      this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
+    if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
   }
 
@@ -515,7 +527,7 @@ class Board {
       await this.call<string>("accountable_set", { id: this.project.id, bead: b.id, name: to });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is Accountable for ${b.id}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
     }
     this.accounting.delete(b.id);
     this.accountableGen++;
@@ -557,7 +569,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${bead}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${asUiError(e).message}`);
       return null;
     }
   }
@@ -570,12 +582,12 @@ class Board {
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
     // Nobody Responsible is checked below, so it's ignored here (a stand-in owner).
     if (columnOf({ ...b, assignee: b.assignee?.trim() || "someone", status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
-      this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
+      this.toast(`Can't move ${this.label(b)} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
     const refusal = to === "in_progress" ? startRefusal(b) : null;
     if (refusal) {
-      this.toast(`Can't move ${b.id} to In progress: ${refusal}`);
+      this.toast(`Can't move ${this.label(b)} to In progress: ${refusal}`);
       return false;
     }
     const before = b.status;
@@ -584,7 +596,7 @@ class Board {
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
-    this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
     await this.reread();
     return true;
   }
@@ -594,6 +606,14 @@ class Board {
     this.generation += 1;
     this.inflight = null;
     return this.refresh();
+  }
+
+  /** How a person reads a bead's id: task-… or epic-…, never the raw bd id (AGENTS.md). */
+  private label(of: Bead | string): string {
+    if (typeof of !== "string") return beadLabel(of.id, isEpic(of));
+    // Only an id: a bead not in the loaded list (mid-refresh, just removed) reads as a task.
+    const b = this.beads?.find((x) => x.id === of);
+    return beadLabel(of, b ? isEpic(b) : false);
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1304,7 +1324,41 @@ class Board {
 
   private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    return risk ? h("span", { class: "risk-pill", title: `Risk: ${risk.name}${isEpic(b) ? " · highest among rated open tasks" : ""}` }, risk.name) : null;
+    if (!risk) return null;
+    this.askRiskMeanings();
+    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-risk-epic": "" } : {}) }, `${risk.name} risk`);
+    pill.title = this.riskTitle(pill);
+    return pill;
+  }
+
+  private riskTitle(pill: HTMLElement): string {
+    const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
+    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+  }
+
+  /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
+  private askRiskMeanings() {
+    if (this.room || this.riskMeaningsAsked) return;
+    this.riskMeaningsAsked = true;
+    void this.call<{ risk_levels?: RiskSettings; risk_levels_error?: string | null }>("get_settings").then((d) => {
+      const levels = d?.risk_levels;
+      // Factory defaults stand in for saved definitions that couldn't be read: not the host's.
+      if (!levels || d.risk_levels_error) {
+        this.riskMeaningsAsked = false;
+        return;
+      }
+      const meanings: Partial<Record<RiskLevel["code"], string>> = {};
+      for (const { code } of RISK_LEVELS) {
+        const text = levels[code.replace("-", "_") as keyof RiskSettings];
+        if (typeof text === "string" && text.trim()) meanings[code] = text.trim();
+      }
+      this.riskMeanings = meanings;
+      // Only tooltips change: set them in place rather than redraw under someone's typing.
+      for (const pill of this.el.querySelectorAll<HTMLElement>(".risk-pill[data-risk]")) pill.title = this.riskTitle(pill);
+    }, () => {
+      // The chip still says its level; the next one drawn asks again.
+      this.riskMeaningsAsked = false;
+    });
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
@@ -1446,7 +1500,7 @@ class Board {
       if (this.starting.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       if (columnOf(b, byId) === "blocked") {
-        this.toast(`Can't start ${b.id}: ${blockedWhy(b, byId)}.`);
+        this.toast(`Can't start ${this.label(b)}: ${blockedWhy(b, byId)}.`);
         this.render();
         return;
       }
@@ -1489,17 +1543,19 @@ class Board {
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill(b);
+      const risk = this.riskPill({ ...known, labels: b.labels });
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h("div", { class: "task-assignee" }, risk, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
-        this.detailDisclosure(b.id, "Details", h(
+        h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
+        this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
           h("dd", { title: `bd status: ${b.status}` }, lane),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
+          risk ? h("dt", {}, "Risk") : null,
+          risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           worked ? h("dt", {}, "Agent") : null,
@@ -1508,9 +1564,10 @@ class Board {
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
+          ...this.arciRows(known, byId),
         )),
         this.unblockSection(known, byId, data.comments, !!fromList),
-        b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
+        b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
@@ -1523,7 +1580,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.taskSection(`Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
         )),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1548,17 +1605,10 @@ class Board {
     return panel;
   }
 
-  private detailDisclosure(id: string, label: string, ...content: HTMLElement[]): HTMLDetailsElement {
+  /** A part of the task page under its heading, always shown. */
+  private taskSection(label: string, ...content: HTMLElement[]): HTMLElement {
     const section = label.replace(/ \(\d+\)$/, "");
-    const key = `${id}:${section}`;
-    const details = h("details", { class: "task-more", "data-task-section": section.toLowerCase() }, h("summary", {}, label), ...content);
-    details.open = this.expandedDetails.has(key);
-    details.addEventListener("toggle", () => {
-      if (!details.isConnected) return;
-      if (details.open) this.expandedDetails.add(key);
-      else this.expandedDetails.delete(key);
-    });
-    return details;
+    return h("section", { class: "task-section", "data-task-section": section.toLowerCase() }, h("h3", {}, label), ...content);
   }
 
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
@@ -1613,6 +1663,71 @@ class Board {
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
+  }
+
+  /** Consulted and Informed, each a list of people and agents the host edits. Under Informed, who
+   *  is really told when it's blocked or done: for now only this Mac's own person. A guest's board
+   *  doesn't hold the lists, so it shows neither row. */
+  private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
+    const p = this.people;
+    if (this.room || !p) return [];
+    const people = accountablePeople(p.host, p.members);
+    const everyone = [...people];
+    for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
+      if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
+    const row = (which: "consulted" | "informed", title: string) => {
+      const names = this.lists[b.id]?.[which] ?? [];
+      const busy = this.listing.has(b.id);
+      const chips = names.map((n) => {
+        const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
+        x.disabled = busy;
+        x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
+        return h("span", { class: "arci-chip" }, n, x);
+      });
+      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      const add = left.length
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
+        : null;
+      if (add) {
+        add.disabled = busy;
+        add.addEventListener("change", () => {
+          if (add.value) void this.setList(b, which, [...names, add.value]);
+        });
+      }
+      const said = which === "informed" ? informedNote(p.host, accountable, names) : null;
+      const note = said ? h("span", { class: "muted arci-note" }, said) : null;
+      return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
+    };
+    return [...row("consulted", "Consulted"), ...row("informed", "Informed")];
+  }
+
+  /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
+  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+    if (this.listing.has(b.id)) return;
+    const before = this.lists[b.id]?.[which] ?? [];
+    const put = (list: string[]) => {
+      const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
+      this.lists = next;
+    };
+    this.listing.add(b.id);
+    this.listGen++;
+    put(names);
+    this.render();
+    let ok = true;
+    try {
+      await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
+    } catch (e) {
+      ok = false;
+      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${asUiError(e).message}`);
+    }
+    this.listing.delete(b.id);
+    this.listGen++;
+    if (!ok) put(before);
+    this.render();
+    const added = names.find((n) => !before.includes(n));
+    const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
   /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */

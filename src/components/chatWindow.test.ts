@@ -30,7 +30,7 @@ it("draws a bounded window of a long thread, so a redraw costs the same at 1,000
   const ids = turnIds(view);
   expect(ids).toHaveLength(CHAT_PAGE);
   expect(ids.at(-1)).toBe("t999");
-  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 40);
+  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 46); // Each reply has both Reply and Keep controls.
   expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
 });
 

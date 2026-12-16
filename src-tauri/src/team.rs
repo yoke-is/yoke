@@ -437,7 +437,7 @@ pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction
         .actions()?
         .into_iter()
         .rev()
-        .find(|a| a.project == id)
+        .find(|a| a.project == id && a.kind != ActionKind::ClaudePointer)
         .filter(|a| chose_to_share(a, p)))
 }
 
@@ -470,6 +470,9 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
 
 fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     let now = b.store().get_project(&a.project).ok();
+    if a.kind == ActionKind::ClaudePointer {
+        return crate::claude_pointer::undo(a);
+    }
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
         return Err(BridgeError::Invalid(
@@ -487,7 +490,7 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
         (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
-        (ActionKind::OwnTeam, None) => {
+        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
@@ -496,12 +499,15 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
 
 /// The latest action on project `id`, while it can be undone and its Undo wasn't
 /// closed. Only the latest: an earlier action is never offered in its place.
+/// A CLAUDE.md pointer only holds the slot while it's open, so one undone or closed gives the
+/// earlier action back its Undo.
 pub fn last_undoable(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
     Ok(b.store()
         .actions()?
         .into_iter()
         .rev()
-        .find(|a| a.project == id)
+        .filter(|a| a.project == id)
+        .find(|a| a.kind != ActionKind::ClaudePointer || !(a.undone || a.dismissed))
         .filter(|a| !a.undone && !a.dismissed))
 }
 
@@ -518,7 +524,20 @@ pub(crate) fn log(
     before: Option<KitchenRef>,
     after: KitchenRef,
 ) -> Result<ProjectAction> {
-    let a = ProjectAction {
+    let a = action(project, kind, summary, before, after);
+    b.store().log_action(&a)?;
+    Ok(a)
+}
+
+/// A new, open action, not yet logged.
+pub(crate) fn action(
+    project: &str,
+    kind: ActionKind,
+    summary: String,
+    before: Option<KitchenRef>,
+    after: KitchenRef,
+) -> ProjectAction {
+    ProjectAction {
         id: store::new_id(),
         at: crate::chat::now_ms(),
         project: project.to_string(),
@@ -526,11 +545,10 @@ pub(crate) fn log(
         summary,
         before,
         after,
+        file: None,
         undone: false,
         dismissed: false,
-    };
-    b.store().log_action(&a)?;
-    Ok(a)
+    }
 }
 
 /// The project `p` shared its kitchen with, as the person knows it.

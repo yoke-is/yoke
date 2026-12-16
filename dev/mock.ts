@@ -272,6 +272,8 @@ let mockStop: {
 };
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
+/** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
+const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -372,8 +374,10 @@ const sharedBeads = (): unknown[] => {
 };
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
+/** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
+const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 /** Whose agents these are: the person signed in to Yoke. */
 const DROdio = { name: "DROdio", this_mac: false };
@@ -548,6 +552,20 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
     { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and stopped." },
     { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
     { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
+  ];
+  for (const e of events) record(project, e);
+}
+
+// `?notpickedup`: Yoke's notes on a message and an agent's request that nobody has picked up.
+if (params.has("notpickedup") && !thread(seed[0].id).some((e) => e.id === "01NOTPICKEDUP")) {
+  const project = seed[0].id;
+  const at = Date.now() - 6 * 60_000;
+  const note = (about: string, to: string, text: string): ChatEvent => ({ type: "agent_chat", id: `not-picked-up-${about}`, at: at + 5 * 60_000, from: { name: "Yoke", project }, to: { name: to, project }, reply_to: about, is_final: false, text: `<!-- yoke:needs-answer -->\n${text}` });
+  const events: ChatEvent[] = [
+    { type: "agent_chat", id: "01NOTPICKEDUPASK", at, from: { name: "AD", project }, to: { name: "AP", project: seed[1].id }, text: "@AP Review the relay change before it merges", file: "ask.md", request_hash: "mock-request" },
+    { type: "sent", id: "01NOTPICKEDUP", at, to: project, label: "AD", text: "Fix the login page, then list what changed" },
+    note("01NOTPICKEDUPASK", "AD", "Can't tell whether AP picked up AD's request “@AP Review the relay change before it me…”. Check AP's live screen."),
+    note("01NOTPICKEDUP", "you", "Not picked up: AD is paused, so it isn't working on your message “Fix the login page, then list what chang…”. Check AD's live screen."),
   ];
   for (const e of events) record(project, e);
 }
@@ -974,7 +992,8 @@ mockIPC(async (cmd, args) => {
     case "pull_request": {
       const number = Number(a.number);
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
-      return { repo, url: `https://github.com/${repo}/pull/${number}`, state: number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed" };
+      const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
@@ -1012,11 +1031,25 @@ mockIPC(async (cmd, args) => {
       actions.push(act);
       return act;
     }
-    case "last_project_action":
-      return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "claude_pointer_offer": {
+      const p = load().find((x) => x.id === a.id);
+      return !!p && p.kitchen.host === "local" && !params.has("claude-md") && !claudeMd.has(p.id);
+    }
+    case "point_claude_md": {
+      const p = load().find((x) => x.id === a.id)!;
+      claudeMd.add(p.id);
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "claude_pointer", summary: `Wrote ${p.folder}/CLAUDE.md with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.`, after: p.kitchen, file: `${p.folder}/CLAUDE.md`, undone: false };
+      actions.push(act);
+      return act;
+    }
+    case "last_project_action": {
+      // As the app: a closed CLAUDE.md pointer gives the slot back; any other closed action keeps it.
+      const last = [...actions].reverse().find((x) => x.project === a.id && (x.kind !== "claude_pointer" || !(x.undone || x.dismissed)));
+      return last && !last.undone && !last.dismissed ? last : null;
+    }
     case "team_shared_choice": {
       const p = load().find((x) => x.id === a.id);
-      const last = [...actions].reverse().find((x) => x.project === a.id);
+      const last = [...actions].reverse().find((x) => x.project === a.id && x.kind !== "claude_pointer");
       const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
       return back ? last : null;
     }
@@ -1027,6 +1060,7 @@ mockIPC(async (cmd, args) => {
       const act = actions.find((x) => x.id === a.action)!;
       act.undone = true;
       if (act.kind === "own_team") save(load().map((x) => (x.id === act.project ? { ...x, kitchen: act.before! } : x)));
+      else if (act.kind === "claude_pointer") claudeMd.delete(act.project);
       else save(load().filter((x) => x.id !== act.project));
       return act;
     }
@@ -1247,6 +1281,13 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "arci_lists":
+      return Object.fromEntries(arciLists);
+    case "arci_list_set": {
+      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
+      return "Me";
+    }
     case "accountable_list":
       return Object.fromEntries(accountable);
     case "accountable_set": {

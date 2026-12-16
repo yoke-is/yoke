@@ -1,6 +1,7 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
+import { tellArci } from "./arciTell";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -17,7 +18,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, eventKey, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -78,6 +79,15 @@ export function messageAuthor(projectId: string, id: string): { name: string; ho
   if (!e || (e.type !== "sent" && e.type !== "steered")) return null;
   const author = e.author ?? HOST;
   return { name: author.name, host: author.role === "host" };
+}
+
+/** Each project's latest backend copy of its thread, before lines only shown are merged in. */
+const savedCopies = new Map<string, ChatEvent[]>();
+
+/** A project's thread as the backend saved it, in the order it saved it; undefined until read.
+ *  Unlike the thread on screen it holds no line that was only shown, and nothing is merged into it. */
+export function savedThread(id: string): readonly ChatEvent[] | undefined {
+  return savedCopies.get(id);
 }
 
 export function threadTurns(projectId: string): Turn[] {
@@ -163,7 +173,9 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
+  const before = noted.get(projectId);
   noted.set(projectId, beads);
+  if (before) void tellArci(projectId, before, beads);
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
@@ -235,6 +247,7 @@ export async function loadThreads(projects: Project[]) {
         try {
           const events = await call<ChatEvent[]>("chat_history", { id: p.id });
           baseline(p.id, events);
+          savedCopies.set(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
@@ -456,7 +469,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     if (took.held) held.set(p.id, took.held);
     else held.delete(p.id);
     if (took.copy) {
-      countRoomConversations(p.id, took.copy);
+      tookBackendCopy(p.id, took.copy);
       const thread = mergePolled(took.copy, chat.threads.get(p.id) ?? []).thread;
       chat.threads.set(p.id, thread);
       noteThread(p.id, thread, chat.viewer);
@@ -529,6 +542,16 @@ function baseline(id: string, events: ChatEvent[]) {
   if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, chat.viewer));
 }
 
+/** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. True when
+ *  the saved copy changed, which the inbox reads even if the thread on screen didn't grow. */
+function tookBackendCopy(id: string, events: ChatEvent[]): boolean {
+  const was = savedCopies.get(id);
+  savedCopies.set(id, events);
+  countRoomConversations(id, events);
+  // By key: each answer is parsed afresh, so the same line is never the same object twice.
+  return !was || was.length !== events.length || (events.length > 0 && eventKey(was[was.length - 1]) !== eventKey(events[events.length - 1]));
+}
+
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
  *  snapshot is history, never counted: what it shows before then may be only local lines. */
 function countRoomConversations(id: string, events: ChatEvent[]) {
@@ -545,7 +568,7 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   // No cursor came with it: the next poll reads the whole thread again.
   held.delete(id);
-  countRoomConversations(id, events);
+  tookBackendCopy(id, events);
   chat.threads.set(id, events);
   noteThread(id, events, chat.viewer);
 }
@@ -588,10 +611,11 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       if (errorsChanged || requestChanged) render();
       return;
     }
-    countRoomConversations(id, events);
+    const savedChanged = tookBackendCopy(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || errorsChanged || requestChanged;
+    // The inbox reads the saved copy, so it changing is reason to redraw even when the screen's didn't.
+    const changed = grew || savedChanged || errorsChanged || requestChanged;
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
