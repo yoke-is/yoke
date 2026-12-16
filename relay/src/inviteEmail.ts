@@ -6,7 +6,7 @@
 // (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
-import { inviteRoom } from "../../src/invitePath";
+import { parseInvitePath } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
@@ -37,13 +37,12 @@ export function isEmail(s: string): boolean {
   return labels.length > 1 && labels.every((l) => l.length > 0);
 }
 
-/** What follows the `#` of an emailed link, exactly as the app writes it: the invite's secret, the
- *  staging relay for a room there, the invite's token, the task it opens on and that task's canvas,
- *  the role and the project's name, each no longer than the app makes it (a name is 40 characters,
- *  percent-encoded; a canvas id's rule is `stem` in src-tauri/src/canvas.rs).
+/** What follows the `#` of an emailed link: the invite's secret, the staging relay for a room there,
+ *  the invite's token, the task it opens on and that task's canvas, and legacy role and project hints.
+ *  The field lengths match the app's limits, including the canvas id in src-tauri/src/canvas.rs.
  *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
 const FRAGMENT =
-  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?$/;
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
 
 /** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
  *  says; else null. The link goes into the email exactly as given. */
@@ -51,8 +50,13 @@ export function linkSecret(link: string, room: string, origins: string[]): strin
   const at = link.indexOf("#");
   if (at < 0 || link.length > 2048) return null;
   const head = link.slice(0, at);
-  if (head.endsWith("/") || !origins.some((origin) => head.startsWith(origin) && inviteRoom(head.slice(origin.length)) === room)) return null;
-  return FRAGMENT.exec(link.slice(at + 1))?.[1] ?? null;
+  const origin = origins.find((origin) => head.startsWith(origin + "/"));
+  if (!origin || head.endsWith("/")) return null;
+  const path = parseInvitePath(head.slice(origin.length));
+  if (!path || path.room !== room) return null;
+  const fragment = link.slice(at + 1);
+  const match = FRAGMENT.exec(fragment);
+  return match && match[0] === fragment && (path.role || match[2]) ? match[1] : null;
 }
 
 /** Each send in `sends` (ms timestamps) still inside the day, or null when `now` is over a limit. */

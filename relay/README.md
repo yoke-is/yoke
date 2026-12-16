@@ -2,7 +2,7 @@
 
 A Cloudflare Worker with one Durable Object per room. It passes sealed frames
 between the host's Yoke app and the people it invited, keeps a short backlog for catch-up,
-and serves the invite page at `/join/<room>`. It never sees plaintext and never
+and serves the invite page at `/join/<project>/<role>/<room>` and the older `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
 which travels only in a reusable link's fragment, or wrapped so that only the invited person
 the host admitted can open it. The two frames that hand it over, an invited person's ask and
@@ -88,7 +88,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
-| `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on staging, `w=`, `b=`, `c=` after a `b=`, `r=`, `n=`, in that order; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
+| `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
@@ -137,10 +137,12 @@ also gives the address of a picture it draws for someone without one, which the
 relay leaves out. Invite secrets are
 stored as SHA-256 hashes; access tokens are not stored.
 
-A single-use invite's link is `https://yoke.is/join/<room>#i=<inviteSecret>&w=<token>`,
-where the token proves the guest's ask for the room key (below). A reusable link is
-`#k=<roomKey>&i=<inviteSecret>`. The page hands either to the app as
-`yoke://join/<room>#…`, with the same fragment.
+A single-use invite looks like `https://yoke.is/join/<project>/<role>/<room>#i=<inviteSecret>&w=<token>`.
+The token proves the guest's ask for the room key (below). A reusable link carries
+`#k=<roomKey>&i=<inviteSecret>`. The path displays the project and role. The relay
+uses the role stored for the invite secret. The shared link includes `relay=` only
+when the room is on a different server. The join page hands either link to the
+Mac app as `yoke://join/<room>#…`, with display hints for older apps.
 
 ## Control rooms
 
