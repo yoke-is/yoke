@@ -178,7 +178,7 @@ refuses it. Alerts for one room replace each other on the phone
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
 

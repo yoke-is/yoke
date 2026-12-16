@@ -1258,7 +1258,10 @@ impl GuestRoom {
                 return;
             }
         };
-        if !self.library_waiting.contains(&p.req) {
+        // The request ID is visible on the wire. Only our own parts may extend the wait.
+        if p.recipient.as_deref() != Some(self.j.member.as_str())
+            || !self.library_waiting.contains(&p.req)
+        {
             return;
         }
         let req = p.req.clone();
@@ -3034,6 +3037,65 @@ mod tests {
             1,
             "only the pending request should be opened: {errors}"
         );
+    }
+
+    #[test]
+    fn a_library_reply_names_the_asking_member() {
+        use crate::library_room::{seal, Ask, Reply, KIND};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let viewer = role(RoomRole::Viewer);
+        let sous = FakeSous::default();
+        h.refresh(&viewer).unwrap();
+        h.admit("m1", &sous, &viewer).1.unwrap();
+        g.hello(true, None, Some(RoomRole::Viewer));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        let ask = relayed(g.take_canvas_out(), "m1", &mut 0).pop().unwrap();
+        let answers = h.on_frame(ask, &sous, &viewer);
+        assert_eq!(answers.len(), 1);
+        let (_, plaintext) = g
+            .key
+            .open(
+                Sender::Host,
+                KIND,
+                &g.j.room,
+                answers[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        let part: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(part["recipient"].as_str(), Some(g.j.member.as_str()));
+
+        g.j.member = "m2".into();
+        for f in relayed(answers.clone(), HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        assert!(g.library_seen.is_none());
+
+        g.j.member = "m1".into();
+        let legacy = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            &req,
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(legacy, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        assert!(g.library_seen.is_none());
+
+        for f in relayed(answers, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(matches!(g.library_answer(&req), Some(Ok(_))));
     }
 
     #[test]
