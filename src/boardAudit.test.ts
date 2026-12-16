@@ -15,8 +15,10 @@ describe("a task's comments and audit log", () => {
       c("finch", "Should the chip read High risk?"),
       c("someone-new", "Status: still waiting."),
       c("imac-ph5", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."),
+      c("finch", "Merge it (PR #9)?)"),
+      c("finch", 'Did you mean "staging?"'),
     ], ["finch", "imac-ph5"]);
-    expect(people.map((x) => x.text)).toEqual(["Ship it after the release.", "Unblock: approve merging #973 (sign-in).", "Should the chip read High risk?", "Status: still waiting."]);
+    expect(people.map((x) => x.text)).toEqual(["Ship it after the release.", "Unblock: approve merging #973 (sign-in).", "Should the chip read High risk?", "Status: still waiting.", "Merge it (PR #9)?)", 'Did you mean "staging?"']);
     expect(notes.map((x) => x.text)).toEqual(["PR #966 queued at 78a7916a.", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."]);
   });
 
