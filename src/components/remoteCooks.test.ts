@@ -63,6 +63,14 @@ it("shows each remote agent like the panel's own: closed until opened, then its 
   expect(rows[0].querySelector('.caret')?.getAttribute('aria-expanded')).toBe("true");
   expect(rows[0].querySelector('.task-pill .pill-id')?.textContent).toBe("task-ph1");
   expect(rows[1].querySelector('.task-pill')).toBeNull();
+  // Renaming it keeps the new name in the remote project, not the one on screen.
+  rows[0].querySelector<HTMLButtonElement>('button.name')!.click();
+  const form = (await view()).querySelector<HTMLFormElement>('form.agent-rename')!;
+  form.querySelector('input')!.value = 'Builder';
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith('set_agent_alias', { id: remote.id, cook: 'ph-1', alias: 'Builder' }));
+  el = await view();
+  rows = rowsOf(el);
   let projectAtOpen = "";
   board.openBead.mockImplementation(() => { projectAtOpen = app.state.selected; });
   rows[0].querySelector<HTMLButtonElement>('.task-pill')!.click();
