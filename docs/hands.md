@@ -14,8 +14,8 @@ a label alone does not establish that a person must act. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.
 
-Nonurgent reviewed human requests become quiet pointers to the list. Other
-reviewed routine replies stay readable in Chat without creating attention badges,
+Nonurgent reviewed human requests become quiet pointers to the list. Only replies
+explicitly classified with `routine: true` stay readable in Chat without attention badges,
 OS banners or Away iMessage copies. Urgent warnings and required immediate asks
 bypass quiet treatment; ordinary human messages retain their existing behavior.
 If review or checklist storage fails, the human request remains visible in Chat.
