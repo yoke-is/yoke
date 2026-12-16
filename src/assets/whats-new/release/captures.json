@@ -1,6 +1,6 @@
 {
   "version": "0.1.21",
-  "source": "8e4275a007fd146a786639e99f9463340d31f908",
+  "source": "14352167f13b560880c028c5e4bfb48ad25dc13b",
   "images": [
     {
       "id": "chat-search",
@@ -84,6 +84,23 @@
           "text": "Download saves a copy in Downloads and shows it in Finder.",
           "x": 72.8,
           "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "library-guests",
+      "file": "library-guests.png",
+      "alt": "A guest’s view of a shared project’s Library",
+      "steps": [
+        {
+          "text": "Guests now see the project’s Library. It stays on the host’s Mac.",
+          "x": 37.8,
+          "y": 22.3
+        },
+        {
+          "text": "Owners and Collaborators can add to it; Viewers can look and open.",
+          "x": 43.5,
+          "y": 13.2
         }
       ]
     },
