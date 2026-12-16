@@ -5561,12 +5561,16 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             h.room.invited_by.get("00000000000000aa"),
             Some(&crate::room::Maker::Owner("m1".into()))
         );
+        // Its key token is kept, and the link carries it, so the guest's ask for the room key works.
+        let token = crate::room::tests::key_token(&h, "00000000000000aa").expect("a key token");
+        assert!(link.contains(&format!("&w={token}")), "{link}");
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
             .key
             .open(Sender::Host, "ack", ROOM, back[0].body.as_deref().unwrap())
             .unwrap();
         assert!(!String::from_utf8_lossy(&plain).contains("secret"));
+        assert!(!String::from_utf8_lossy(&plain).contains(&token));
         let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         let reply = v["ack"]["reply"].as_str().unwrap();
         assert!(g
@@ -5579,7 +5583,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             log.contains(r#""do":"invite""#) && log.contains(r#""by":"m1""#),
             "{log}"
         );
-        assert!(!log.contains("secret"), "{log}");
+        assert!(!log.contains("secret") && !log.contains(&token), "{log}");
     }
 
     #[test]
