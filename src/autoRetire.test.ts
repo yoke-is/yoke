@@ -102,3 +102,11 @@ describe("auto-retire", () => {
     expect([retireText(1.96 * H, true), retireCount(36 * M).unit]).toEqual(["1.9", "min"]);
   });
 });
+
+describe("automatic staffing owns its own retirement clocks", () => {
+  it("does not show or execute the separate idle-retire timer for staffed agents", () => {
+    const s = fresh(); s.staffed = new Set([clockKey("p", "Atlas")]);
+    expect(watch(s, [agent("Atlas"), agent("manual")], 0, 2 * H)).toEqual(["manual"]);
+    expect(retiresIn(s, "p", "Atlas", 2 * H)).toBeNull();
+  });
+});

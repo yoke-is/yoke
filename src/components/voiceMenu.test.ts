@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// These tests read an open row's detail; closed rows have tests of their own in panels.test.ts.
+const rows = vi.hoisted(() => ({ allOpen: true }));
+vi.mock("../agentOpen", async () => {
+  const real = await vi.importActual<typeof import("../agentOpen")>("../agentOpen");
+  return { ...real, isOpen: (p: string, c: string) => rows.allOpen || real.isOpen(p, c) };
+});
+
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const app = {

@@ -1,18 +1,16 @@
 import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
-import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
+import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Plus, Settings } from "lucide";
+import { Library, Plus } from "lucide";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
-import { icon, iconButton } from "./icons";
-import { SwarmIcon } from "./swarmIcon";
+import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
-import { versionLabel } from "./versionLabel";
-import { personChip } from "../signin";
+import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 
 export function sidebar(): HTMLElement {
@@ -46,7 +44,7 @@ export function sidebar(): HTMLElement {
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
-        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays; its Library is deleted.`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);
@@ -65,16 +63,35 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    personChip(),
+    libraryRow(),
+    memoryRow(),
     commandPaletteButton(),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), "swarms"), controlContext("Open Swarms: every project's Concierge and agents")),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
-    versionLabel(),
+    accountMenu(),
   );
+}
+
+/** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
+function libraryRow(): HTMLElement | null {
+  const p = selectedProject();
+  if (!p) return null;
+  const row = button([icon(Library), "Library"], () => {
+    if (state.mode.kind !== "view") state.mode = { kind: "view" };
+    setView("library");
+  }, "add");
+  if (state.mode.kind === "view" && state.view === "library") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show this project's files, pasted text, links and recordings", p));
+}
+
+/** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
+function memoryRow(): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || state.role === "guest") return null;
+  const row = button([icon(MemoryIcon), "Memory"], () => {
+    if (state.mode.kind !== "view") state.mode = { kind: "view" };
+    setView("memory");
+  }, "add");
+  if (state.mode.kind === "view" && state.view === "memory") row.setAttribute("aria-current", "page");
+  return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
 }
 
 function initial(name: string): string {

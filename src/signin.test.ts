@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
@@ -11,7 +11,15 @@ vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeIt
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-const { loadPerson, personChip, resetSignIn, signedIn, signInOverlay } = await import("./signin");
+vi.mock("./components/helpCard", () => ({ openHelp: vi.fn() }));
+vi.mock("./components/versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
+
+const { loadPerson, resetSignIn, signedIn, signedInPerson, signInOverlay } = await import("./signin");
+const { accountMenu, resetAccountMenu } = await import("./components/accountMenu");
+/** The sidebar's account row, or null while signed out. */
+const personChip = () => (signedInPerson() ? accountMenu() : null);
+/** Open the account menu from its row. */
+const openMenu = () => accountMenu().querySelector<HTMLButtonElement>(".account-row")!.click();
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
@@ -53,7 +61,7 @@ async function signInFromStep(heading: string) {
 
 beforeEach(async () => {
   app.call.mockReset();
-  resetSignIn();
+  resetSignIn(); resetAccountMenu();
   backend();
   await loadPerson();
 });
@@ -127,6 +135,77 @@ describe("sign-in", () => {
     expect((app.state as { view?: string }).view).toBe("chat");
   });
 
+  it.each([
+    ["room_create", "Share the Site project"],
+    ["room_link", "Share the Site project"],
+    ["guest_join", "Join this project"],
+  ])("asks again when %s finds the saved session no longer works, then retries once", async (command, heading) => {
+    const id = `expired-${command}`;
+    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    const original = app.call.getMockImplementation()!;
+    let expired = true;
+    app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
+      if (cmd === "auth_person") return ANA;
+      if (cmd === command && expired) throw { kind: "auth", message: "signed out; sign in again" };
+      if (cmd === "auth_sign_in") expired = false;
+      return original(cmd, ...args);
+    });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
+    await loadPerson();
+    expect(personChip()).not.toBeNull();
+    app.state.role = "fresh";
+    if (command === "guest_join") {
+      const form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    } else {
+      roomFacts({ ...project, id });
+      await settle();
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+    }
+    await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
+    expect(personChip()).toBeNull();
+    expect(calls().filter((c) => c === command)).toHaveLength(1);
+    await signInFromStep(heading);
+    await vi.waitFor(() => expect(calls().filter((c) => c === command)).toHaveLength(2));
+    expect(personChip()).not.toBeNull();
+  });
+
+  it.each([
+    ["room_create", "Share the Site project"],
+    ["room_link", "Share the Site project"],
+    ["guest_join", "Join this project"],
+  ])("after signing in again, a second refusal from %s shows its error instead of asking again", async (command, heading) => {
+    const id = `still-refused-${command}`;
+    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    const original = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
+      if (cmd === "auth_person") return ANA;
+      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and sign in again." };
+      return original(cmd, ...args);
+    });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
+    await loadPerson();
+    app.state.role = "fresh";
+    let form: HTMLFormElement | null = null;
+    if (command === "guest_join") {
+      form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    } else {
+      roomFacts({ ...project, id });
+      await settle();
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+    }
+    await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
+    await signInFromStep(heading);
+    await vi.waitFor(() => expect(calls().filter((c) => c === command)).toHaveLength(2));
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    const shown = command === "guest_join" ? welcome(() => {}).textContent : roomFacts({ ...project, id }).textContent;
+    expect(shown).toContain("didn't accept your sign-in");
+  });
+
   it("puts Sign in before Join, then joins under the Clerk name", async () => {
     const form = welcome(() => {}).querySelector("form")!;
     form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
@@ -157,7 +236,7 @@ describe("sign-in", () => {
       [{ ...ANA, name: " " }, "ana"],
       [{ ...ANA, name: "", email: "" }, "user_1"],
     ] as const) {
-      resetSignIn();
+      resetSignIn(); resetAccountMenu();
       backend(null, as);
       await loadPerson();
       const form = welcome(() => {}).querySelector("form")!;
@@ -170,7 +249,7 @@ describe("sign-in", () => {
   });
 
   it("waits for the saved session before asking to sign in", async () => {
-    resetSignIn();
+    resetSignIn(); resetAccountMenu();
     let give!: (p: unknown) => void;
     app.call.mockImplementation((cmd: string) => (cmd === "auth_person" ? new Promise((r) => (give = r)) : Promise.resolve(null)));
     const loading = loadPerson();
@@ -202,7 +281,7 @@ describe("sign-in", () => {
 
   it("when this build can't sign in, says so plainly and offers only Close", async () => {
     await loadRoom(null, "p6");
-    resetSignIn();
+    resetSignIn(); resetAccountMenu();
     app.call.mockClear();
     app.call.mockImplementation(async (cmd: string) => (cmd === "auth_available" ? false : null));
     await loadPerson();
@@ -235,13 +314,14 @@ describe("sign-in", () => {
     expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
   });
 
-  it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
+  it("shows Clerk's name and org in the account menu; Sign out returns to signed-out", async () => {
     await signInFrom();
+    app.state.role = "host";
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Welcome, AnaAna LeeSigned in");
-    click(chip, "Ana LeeSigned in");
+    expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
+    openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out", "Remove this Mac", "Delete account", "Ana LeeSigned in"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Settings", "Help", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -254,9 +334,10 @@ describe("sign-in", () => {
 
   it("never shows the org's id when Clerk gave no name", async () => {
     await signInFrom({ ...ANA, org_name: null }, "p6");
-    const chip = personChip()!;
-    expect(chip.querySelector(".person-chip")!.textContent).toBe("Ana LeeSigned in");
-    click(chip, "Ana LeeSigned in");
+    expect(personChip()!.querySelector(".account-row")!.textContent).toBe("AAna Lee");
+    openMenu();
+    // With no org name, the menu names the email instead.
+    expect(personChip()!.querySelector(".menu-head")!.textContent).toBe("AAna Leeana@example.com");
     expect(personChip()!.textContent).not.toContain("org_9");
     expect(personChip()!.textContent).not.toContain("Manage");
   });
@@ -303,7 +384,7 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   expect(calls()).toContain("room_create");
   const identity = personChip()!;
   expect(identity.textContent).toContain("Welcome, DROdio");
-  expect(identity.querySelector(".person-chip")!.textContent).toContain("DROdio");
+  expect(identity.querySelector(".account-row")!.textContent).toContain("DROdio");
   expect(identity.textContent).not.toMatch(/team|owner/i);
 });
 
@@ -337,7 +418,7 @@ it("only a sign-in for sharing goes through the page that sets up project access
   await signInFromStep("Join this project");
   expect(signIns()).toEqual([{ prepareOrganization: false }]);
 
-  app.call.mockReset(); resetSignIn();
+  app.call.mockReset(); resetSignIn(); resetAccountMenu();
   const p = { ...project, id: "hosted-org-setup" };
   await loadRoom(null, p.id, ANA);
   click(roomFacts(p), "Invite someone to this project");
@@ -362,7 +443,10 @@ describe("Remove this Mac and Delete account", () => {
       return null;
     });
     await loadPerson();
-    personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+    openMenu();
+    // Remove this Mac and Delete account sit behind the menu's own name row.
+    expect(personChip()!.textContent).not.toContain("Delete account");
+    personChip()!.querySelector<HTMLButtonElement>(".menu-head")!.click();
     return personChip()!;
   }
   const dialog = () => signInOverlay()!;

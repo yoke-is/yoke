@@ -10,11 +10,11 @@
 
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
-use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE};
+use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE, VIEWER_ONLY};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,7 +79,9 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
 }
 
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
-/// form the join page opens, which uses `default_relay`.
+/// form the join page opens, which uses `default_relay`. Either form may name the
+/// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
+/// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     let bad = || "That isn't a Yoke invite link. Paste the whole link the host sent.".to_string();
     let (head, frag) = link.trim().split_once('#').ok_or_else(bad)?;
@@ -129,6 +131,17 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             .map(str::to_string)
     };
     let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
+    // The first non-empty `relay=`, as the join page reads it.
+    let named = frag
+        .split('&')
+        .filter_map(|kv| kv.strip_prefix("relay="))
+        .find(|v| !v.is_empty());
+    let relay = match named {
+        Some(r) if crate::relay::trusted(r, default_relay) => {
+            r.trim_end_matches('/').to_ascii_lowercase()
+        }
+        _ => relay,
+    };
     if RoomKey::decode(&key).is_none() || !valid_id(&secret) {
         return Err(
             "This invite link is damaged: its key doesn't read. Ask the host to copy it again."
@@ -149,6 +162,17 @@ pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
+/// The relay refused the access token on redeem; the window asks the person to sign in again.
+pub const REDEEM_SIGN_IN_REFUSED: &str =
+    "Yoke's relay didn't accept your sign-in. Sign out and sign in again.";
+
+/// The relay refused this guest's account for this room.
+pub const NOT_LET_IN: &str =
+    "This link can't let your Yoke account in. Ask the host to share the project again and send you the new link.";
+/// Any other answer the relay gave a redeem, in words; the code itself goes to the log.
+pub const JOIN_FAILED: &str =
+    "Yoke couldn't join this project just now. Try again, or ask the host for a new link.";
+
 pub struct RelayRedeem;
 
 impl Redeem for RelayRedeem {
@@ -163,7 +187,7 @@ impl Redeem for RelayRedeem {
             .set("Authorization", &format!("Bearer {token}"))
             .send_json(serde_json::json!({"invite": i.secret, "name": name}));
         let v: serde_json::Value = match r {
-            Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+            Ok(r) => r.into_json().map_err(|_| JOIN_FAILED.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
                 let err = r
                     .into_json::<serde_json::Value>()
@@ -172,21 +196,31 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
-                    (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
-                    (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
-                    (409, _) => "This is your own project: open it from your projects instead.".into(),
+                    (401, _) => REDEEM_SIGN_IN_REFUSED.into(),
+                    // An older room that still checks the host's Clerk organization, or an
+                    // account Clerk has locked: either way, a new share is what the host can do.
+                    (403, "not_member") => NOT_LET_IN.into(),
+                    (403, "removed") => "The host removed you from this project. Ask them for a new invite.".into(),
+                    (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
+                    (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
                     (404, "no_room") => "This project is no longer shared. Ask the host for a new link.".into(),
-                    _ => format!("the relay answered {code} {err}"),
+                    _ => {
+                        eprintln!("yoke: redeeming an invite: the relay answered {code} {err}");
+                        JOIN_FAILED.into()
+                    }
                 });
             }
-            Err(e) => return Err(format!("couldn't reach Yoke's relay ({e})")),
+            Err(e) => {
+                eprintln!("yoke: redeeming an invite: {e}");
+                return Err(crate::relay::UNREACHABLE.into());
+            }
         };
         match (v["member"].as_str(), v["name"].as_str()) {
             (Some(m), Some(n)) => Ok((m.into(), n.into())),
-            _ => Err("the relay didn't let us in".into()),
+            _ => Err(JOIN_FAILED.into()),
         }
     }
 }
@@ -300,6 +334,14 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
+    /// Library asks' parts, until the socket sends them.
+    library_out: Vec<Frame>,
+    /// The host's Library answers coming in, and each whole answer by request until taken.
+    library_in: crate::library_room::Assembler,
+    library_waiting: HashSet<String>,
+    library_done: HashMap<String, Result<crate::library_room::Message, String>>,
+    /// When the last part of a Library answer came in.
+    library_seen: Option<Instant>,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -322,6 +364,42 @@ fn sentence(s: String) -> String {
 
 /// How long an Owner's ask waits for the host's app before giving up.
 pub const ASK_WAIT: Duration = Duration::from_secs(20);
+/// An ask the host's app didn't answer in `ASK_WAIT`.
+const NO_ANSWER: &str =
+    "The host's Yoke didn't answer. It has to be open and online for this; try again.";
+/// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
+pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
+
+/// Why an Owner's ask got no answer from the host's app.
+#[derive(Debug, PartialEq)]
+enum AskFailed {
+    /// Nothing came back within the wait: the host may still have done it.
+    NoAnswer,
+    /// Refused or never sent, in words for the guest.
+    Said(String),
+}
+
+impl AskFailed {
+    /// In words for the guest, with `no_answer` for an ask that may still have been done.
+    fn into_text(self, no_answer: &str) -> String {
+        match self {
+            AskFailed::NoAnswer => no_answer.into(),
+            AskFailed::Said(s) => s,
+        }
+    }
+}
+
+/// How long a Library ask waits with no part of the host's answer coming in.
+const LIBRARY_QUIET: Duration = Duration::from_secs(30);
+
+/// Why a Library ask ended with the host online but silent: a part lost, or a host's Yoke
+/// from before guests could see the Library.
+const LIBRARY_NO_ANSWER: &str =
+    "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
+
+/// Why a guest's Library can't be shown or added to.
+const LIBRARY_OFFLINE: &str =
+    "The host's Yoke has to be open and online to show its Library; try again.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -420,6 +498,11 @@ impl GuestRoom {
             on_canvas: None,
             cursors_in: Vec::new(),
             cursor_out: None,
+            library_out: Vec::new(),
+            library_in: crate::library_room::Assembler::default(),
+            library_waiting: HashSet::new(),
+            library_done: HashMap::new(),
+            library_seen: None,
             asks: Vec::new(),
         })
     }
@@ -521,7 +604,13 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         if self.j.access != crate::room::RoomRole::Owner {
-            return Err("Only an Owner can invite or admit people.".into());
+            return Err(match ask {
+                OwnerAsk::Steer { .. } => {
+                    "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
+                }
+                _ => "Only an Owner can invite or admit people.",
+            }
+            .into());
         }
         if !self.j.admitted {
             return Err("Wait for the host to let you in first.".into());
@@ -701,6 +790,11 @@ impl GuestRoom {
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
         self.canvas_out.clear();
         self.cursor_out = None;
+        // The host's answer can't come on a socket that's gone: the window's wait ends now.
+        self.library_out.clear();
+        for req in std::mem::take(&mut self.library_waiting) {
+            self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
+        }
     }
 
     pub fn removed(&mut self) {
@@ -725,7 +819,7 @@ impl GuestRoom {
         if self.j.deleted {
             "The host stopped sharing this project."
         } else if self.j.left_org {
-            "You're no longer in the host's organization."
+            "This project no longer lets your Yoke account in."
         } else {
             "The host removed you from this project."
         }
@@ -786,6 +880,11 @@ impl GuestRoom {
             return;
         }
         match f.kind.as_str() {
+            "presence" if crate::library_room::is_library(&body) => {
+                self.host_seen = Some(now);
+                self.on_library(&body, now);
+                return;
+            }
             "presence" => {
                 if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
                     self.host_seen = Some(now);
@@ -935,7 +1034,66 @@ impl GuestRoom {
     fn take_canvas_out(&mut self) -> Vec<Frame> {
         let mut out = std::mem::take(&mut self.canvas_out);
         out.extend(self.cursor_out.take());
+        out.append(&mut self.library_out);
         out
+    }
+
+    /// Seal a Library ask for the socket; its request id, to wait on. A Viewer adds nothing.
+    pub fn queue_library(
+        &mut self,
+        ask: &crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<String, String> {
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        if self.j.access == crate::room::RoomRole::Viewer
+            && matches!(ask, crate::library_room::Ask::Add { .. })
+        {
+            return Err(format!("{VIEWER_ONLY}."));
+        }
+        if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
+            return Err(LIBRARY_OFFLINE.into());
+        }
+        let req = crate::library_room::new_req();
+        let frames =
+            crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
+        self.library_out.extend(frames);
+        self.library_waiting.insert(req.clone());
+        Ok(req)
+    }
+
+    /// The host's whole answer to Library request `req`, once it is in.
+    pub fn library_answer(
+        &mut self,
+        req: &str,
+    ) -> Option<Result<crate::library_room::Message, String>> {
+        self.library_done.remove(req)
+    }
+
+    pub fn forget_library(&mut self, req: &str) {
+        self.library_waiting.remove(req);
+        self.library_done.remove(req);
+    }
+
+    /// A part of the host's Library answer: kept only for a request this window is waiting on.
+    fn on_library(&mut self, body: &str, now: Instant) {
+        let p = match crate::library_room::open(&self.key, Sender::Host, &self.j.room, body) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("yoke: a Library part from the host was refused: {e}");
+                return;
+            }
+        };
+        if !self.library_waiting.contains(&p.req) {
+            return;
+        }
+        let req = p.req.clone();
+        self.library_seen = Some(now);
+        if let Some(done) = self.library_in.take(&req, p, now) {
+            self.library_waiting.remove(&req);
+            self.library_done.insert(req, done);
+        }
     }
 
     /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
@@ -1448,17 +1606,57 @@ impl Guest {
         Ok(())
     }
 
+    /// Ask the host's app for its Library and wait for the answer: as long as its parts keep
+    /// coming, so a big item isn't cut off, and until the host has been quiet a while.
+    pub fn library(
+        &self,
+        id: &str,
+        ask: &crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room::Reply;
+        let req = self.with(id, |r| r.queue_library(ask, payload))??;
+        let start = Instant::now();
+        loop {
+            if let Some(a) = self.with(id, |r| r.library_answer(&req))? {
+                let (header, payload) = a.map_err(sentence)?;
+                return match serde_json::from_slice::<Reply>(&header) {
+                    Ok(Reply::Refused { error }) => Err(sentence(error)),
+                    Ok(reply) => Ok((reply, payload)),
+                    Err(_) => Err(OTHER_ANSWER.into()),
+                };
+            }
+            let heard = self.with(id, |r| r.library_seen)?.filter(|&t| t > start);
+            if heard.unwrap_or(start).elapsed() >= LIBRARY_QUIET {
+                let _ = self.with(id, |r| r.forget_library(&req));
+                return Err(LIBRARY_NO_ANSWER.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
     pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
-        let id = self.with("", |r| r.ask(ask))??;
+        self.wait_for(ask, wait).map_err(|e| e.into_text(NO_ANSWER))
+    }
+
+    fn wait_for(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
+        let id = self
+            .with("", |r| r.ask(ask))
+            .and_then(|r| r)
+            .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
-            if let Some(a) = self.with("", |r| r.answer(&id))? {
-                return a;
+            // Once sent, a failed read (the room left mid-wait) doesn't say the host didn't do it.
+            if let Some(a) = self
+                .with("", |r| r.answer(&id))
+                .map_err(|_| AskFailed::NoAnswer)?
+            {
+                return a.map_err(AskFailed::Said);
             }
             if Instant::now() >= until {
                 let _ = self.with("", |r| r.forget_ask(&id));
-                return Err("The host's Yoke didn't answer. It has to be open and online for this; try again.".into());
+                return Err(AskFailed::NoAnswer);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1469,6 +1667,27 @@ impl Guest {
     pub fn invite(&self, role: crate::room::RoomRole, name: &str) -> Result<String, String> {
         match self.ask_host(OwnerAsk::Invite { role }, ASK_WAIT)? {
             Answer::Link(l) => Ok(crate::room::invite_link_named(l, name)),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
+    /// their role and every steer rule, and records them as its author. The steer as recorded.
+    pub fn steer(&self, cook: &str, text: &str) -> Result<Event, String> {
+        self.steer_within(cook, text, ASK_WAIT)
+    }
+
+    fn steer_within(&self, cook: &str, text: &str, wait: Duration) -> Result<Event, String> {
+        let ask = OwnerAsk::Steer {
+            cook: cook.into(),
+            text: text.into(),
+        };
+        // An unanswered steer may still have been typed: a resend could type it twice.
+        let answer = self
+            .wait_for(ask, wait)
+            .map_err(|e| e.into_text(STEER_UNANSWERED))?;
+        match answer {
+            Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -1550,7 +1769,7 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
-    use crate::room::{invite_link, HostRoom};
+    use crate::room::{invite_link, HostRoom, RoomRole};
 
     const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
@@ -1730,6 +1949,100 @@ mod tests {
             format!("https://relay.test/join/{ROOM}#k={key}"),
         ] {
             assert!(parse_link(&bad, "https://d.test").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_staging_rooms_link_is_on_yoke_is_and_still_leads_to_the_staging_relay() {
+        let key = RoomKey::random().encode();
+        let d = tempfile::tempdir().unwrap();
+        let mut room = host_room(d.path()).room;
+        room.relay = "https://relay-staging.yoke.is/".into();
+        room.room = ROOM.into();
+        room.key = key.clone();
+        let link = invite_link(&room, "abc");
+        assert_eq!(
+            link,
+            format!(
+                "https://yoke.is/join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is"
+            )
+        );
+        let staging = Invite {
+            relay: "https://relay-staging.yoke.is".into(),
+            room: ROOM.into(),
+            key: key.clone(),
+            secret: "abc".into(),
+        };
+        // Pasted, or opened from the join page by a Yoke whose default is production.
+        assert_eq!(parse_link(&link, "https://yoke.is").unwrap(), staging);
+        let opened =
+            format!("yoke://join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is");
+        assert_eq!(parse_link(&opened, "https://yoke.is").unwrap(), staging);
+        // A link handed out before, opened from the staging join page, which adds `relay=`.
+        let old = format!("https://relay-staging.yoke.is/join/{ROOM}#k={key}&i=abc");
+        assert_eq!(parse_link(&old, "https://yoke.is").unwrap(), staging);
+        // A role (`r=`) in the same link is not a relay, before or after `relay=`.
+        for both in [
+            format!("{link}&r=viewer"),
+            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r=owner&relay=https://relay-staging.yoke.is"),
+            format!("yoke://join/{ROOM}#k={key}&r=viewer&i=abc&relay=https://relay-staging.yoke.is"),
+        ] {
+            assert_eq!(parse_link(&both, "https://yoke.is").unwrap(), staging, "{both}");
+        }
+        // The link as the host's app builds it, with its role hint, reads the same.
+        let with_role =
+            crate::room::invite_link_role(invite_link(&room, "abc"), crate::room::RoomRole::Viewer);
+        assert!(with_role.ends_with("&relay=https://relay-staging.yoke.is&r=viewer"));
+        assert_eq!(parse_link(&with_role, "https://yoke.is").unwrap(), staging);
+        // A room on any other relay keeps its link on that relay.
+        room.relay = "https://yoke.is".into();
+        assert_eq!(
+            invite_link(&room, "abc"),
+            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc")
+        );
+    }
+
+    #[test]
+    fn a_links_relay_names_only_yokes_own_relays_or_the_configured_one() {
+        let key = RoomKey::random().encode();
+        let local = "http://127.0.0.1:8787";
+        // (relay=, relay with this Yoke on a local relay, relay with this Yoke on production)
+        for (r, on_local, on_production) in [
+            ("https://evil.example", "https://yoke.is", "https://yoke.is"),
+            (
+                "https://yoke.is.evil.example",
+                "https://yoke.is",
+                "https://yoke.is",
+            ),
+            (
+                "http://relay-staging.yoke.is",
+                "https://yoke.is",
+                "https://yoke.is",
+            ),
+            (
+                "https://RELAY-STAGING.yoke.is/",
+                "https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+            ),
+            (local, local, "https://yoke.is"),
+            ("https://yoke.is/x", "https://yoke.is", "https://yoke.is"),
+            ("https://yoke.is?x", "https://yoke.is", "https://yoke.is"),
+            // Empty, or empty before the relay the join page added: that one counts.
+            ("", "https://yoke.is", "https://yoke.is"),
+            (
+                "&relay=https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+            ),
+        ] {
+            let link = format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&relay={r}");
+            assert_eq!(parse_link(&link, local).unwrap().relay, on_local, "{r}");
+            let opened = format!("yoke://join/{ROOM}#k={key}&i=abc&relay={r}");
+            assert_eq!(
+                parse_link(&opened, "https://yoke.is").unwrap().relay,
+                on_production,
+                "{r}"
+            );
         }
     }
 
@@ -2050,6 +2363,195 @@ mod tests {
         assert!(g.outgoing(&HashSet::from([id])).is_empty(), "nothing twice");
     }
 
+    /// A guest's Library ask, through the relay to the host and its answer back.
+    fn library_round(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        relay: &dyn crate::room::Members,
+        ask: crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room::Reply;
+        let req = g.queue_library(&ask, payload)?;
+        let sous = FakeSous::default();
+        let mut back = Vec::new();
+        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+            assert!(
+                !f.body.as_deref().unwrap().contains("meeting notes"),
+                "sealed"
+            );
+            back.extend(h.on_frame(f, &sous, relay));
+        }
+        for f in relayed(back, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let (header, bytes) = g.library_answer(&req).expect("answered")?;
+        match serde_json::from_slice(&header).unwrap() {
+            Reply::Refused { error } => Err(error),
+            r => Ok((r, bytes)),
+        }
+    }
+
+    fn role(r: RoomRole) -> crate::room::tests::FakeMembers {
+        crate::room::tests::FakeMembers(vec![crate::room::Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            role: r,
+        }])
+    }
+
+    #[test]
+    fn a_guest_sees_the_hosts_library_and_adds_to_it_only_as_their_role_allows() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let viewer = role(RoomRole::Viewer);
+        h.admit("m1", &sous, &viewer).1.unwrap();
+        let lib = Library::of(&d.path().join("host"), "P").unwrap();
+        let kept = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("meeting notes".into()),
+                    ..NewItem::default()
+                },
+                "DROdio",
+                1,
+            )
+            .unwrap();
+        g.hello(true, None, Some(RoomRole::Viewer));
+        // The host's Yoke has to be online first.
+        assert!(g.queue_library(&Ask::List {}, &[]).is_err());
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        // A Viewer lists and opens items.
+        let (r, _) = library_round(&mut h, &mut g, &viewer, Ask::List {}, &[]).unwrap();
+        assert!(matches!(r, Reply::Items { items } if items == [kept.clone()]));
+        let get = Ask::Get {
+            item: kept.id.clone(),
+        };
+        let (r, bytes) = library_round(&mut h, &mut g, &viewer, get, &[]).unwrap();
+        assert_eq!(
+            (r, bytes),
+            (
+                Reply::Content {
+                    mime: "text/plain".into()
+                },
+                b"meeting notes".to_vec()
+            )
+        );
+        // A Viewer adds nothing: its own Yoke won't ask, and the host refuses one that does.
+        let add = || Ask::Add {
+            kind: Kind::Text,
+            title: "Sam's".into(),
+            mime: String::new(),
+            url: None,
+        };
+        assert!(library_round(&mut h, &mut g, &viewer, add(), b"x").is_err());
+        g.j.access = RoomRole::Collaborator;
+        let err = library_round(&mut h, &mut g, &viewer, add(), b"x").unwrap_err();
+        assert_eq!(err, crate::room::VIEWER_ONLY);
+        // The host's record says Collaborator (a role raised needs the host's Admit again), but
+        // the relay says Viewer as of now: refused.
+        h.refresh(&role(RoomRole::Collaborator)).unwrap();
+        h.admit("m1", &sous, &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        let err = library_round(&mut h, &mut g, &viewer, add(), b"x").unwrap_err();
+        assert_eq!(err, crate::room::VIEWER_ONLY);
+        assert_eq!(lib.list().unwrap().len(), 1);
+        // Made a Collaborator on the relay and let in again by the host: their add is kept
+        // under their name.
+        let collab = role(RoomRole::Collaborator);
+        h.refresh(&collab).unwrap();
+        h.admit("m1", &sous, &collab).1.unwrap();
+        let (r, _) = library_round(&mut h, &mut g, &collab, add(), b"their notes").unwrap();
+        let Reply::Added { item } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(
+            (item.added_by.as_str(), item.title.as_str()),
+            ("Sam", "Sam's")
+        );
+        assert_eq!(lib.bytes(&item.id).unwrap().1, b"their notes");
+        // A Library that already holds 1 GB: a guest's add is refused until the host makes
+        // room, and opening that item is more than this guest may move right now.
+        let index = d.path().join("host/library/P/items.json");
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        v["items"][0]["size"] = crate::library_room::GUEST_ADD_MAX_BYTES.into();
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let err = library_round(&mut h, &mut g, &collab, add(), b"more").unwrap_err();
+        assert!(err.starts_with("The Library is full for guests"), "{err}");
+        let get = || Ask::Get {
+            item: v["items"][0]["id"].as_str().unwrap().into(),
+        };
+        // Each open of it costs a whole burst: two in a row can't both go, however the
+        // budget stood before.
+        let twice: Vec<_> = (0..2)
+            .map(|_| library_round(&mut h, &mut g, &collab, get(), &[]).err())
+            .collect();
+        assert!(
+            twice.contains(&Some(crate::library_room::TOO_MUCH.into())),
+            "{twice:?}"
+        );
+        // Removed by the host: their asks go unanswered.
+        h.room.revoked.push("m1".into());
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+            assert!(h.on_frame(f, &sous, &collab).is_empty());
+        }
+        assert!(g.library_answer(&req).is_none());
+    }
+
+    #[test]
+    fn a_library_wait_ends_when_the_socket_drops_and_strangers_answers_are_ignored() {
+        use crate::library_room::{seal, Ask, Reply};
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None, Some(RoomRole::Owner));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        // An answer to someone else's ask, from the host: not kept.
+        let other = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            "other",
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(other, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer("other").is_none());
+        // One claiming to answer ours but sent by another guest: not the host's, so not read.
+        let forged = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            &req,
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(forged, "m2", &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        // The socket goes: the wait ends at once, and nothing queued is sent later.
+        g.disconnected();
+        assert_eq!(g.library_answer(&req), Some(Err(LIBRARY_OFFLINE.into())));
+        assert!(g.take_canvas_out().is_empty());
+    }
+
     #[test]
     fn a_guests_send_to_agents_reaches_the_host_as_a_canvas_request() {
         let d = tempfile::tempdir().unwrap();
@@ -2156,6 +2658,7 @@ mod tests {
             text: "Done.".into(),
         };
         let sent = Event::Sent {
+            ticket: None,
             id: "T0".into(),
             at: 0,
             text: "make the button blue".into(),
@@ -2192,6 +2695,7 @@ mod tests {
         g.j.events.insert(
             0,
             Event::Sent {
+                ticket: None,
                 id: "T0".into(),
                 at: 0,
                 text: "hi".into(),
@@ -2332,6 +2836,7 @@ mod tests {
             let mut t = self.0.lock().unwrap();
             let id = format!("T{}", t.len());
             let e = Event::Sent {
+                ticket: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: text.into(),
@@ -2358,7 +2863,10 @@ mod tests {
         fn beads(&self) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!([{"id": "b-1", "title": "Blue button", "status": "open"}]))
         }
-        fn agents(&self) -> Result<serde_json::Value, String> {
+        fn agents(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Result<serde_json::Value, String> {
             Ok(
                 serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle", "active": null}]}),
             )
@@ -2947,6 +3455,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_sign_in_on_redeem_reads_as_the_sign_in_again_message() {
+        let (base, t) = http_once(401, r#"{"error":"unauthorized"}"#);
+        let invite = Invite {
+            relay: base,
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+        t.join().unwrap();
+        assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
+    }
+
+    #[test]
     fn redeeming_signs_in_with_clerk_and_explains_a_non_member() {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
@@ -2972,7 +3494,49 @@ mod tests {
             .redeem(&invite(&base), "typed", "tok-1")
             .unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("email you signed in with"), "{err}");
+        assert_eq!(err, NOT_LET_IN);
+    }
+
+    /// A room shared before project-only guests checks the host's Clerk organization, so a guest
+    /// outside it gets `not_member`: the words name the fix the host has, never a team.
+    #[test]
+    fn a_legacy_rooms_refusal_and_the_relays_other_answers_read_as_plain_words() {
+        let invite = |relay: &str| Invite {
+            relay: relay.into(),
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let said = |status, body| {
+            let (base, t) = http_once(status, body);
+            let err = RelayRedeem.redeem(&invite(&base), "", "tok").unwrap_err();
+            t.join().unwrap();
+            err
+        };
+        let legacy = said(403, r#"{"error":"not_member"}"#);
+        assert!(legacy.contains("share the project again"), "{legacy}");
+        assert!(
+            !legacy.contains("team") && !legacy.contains("organization"),
+            "{legacy}"
+        );
+        assert!(said(403, r#"{"error":"removed"}"#).contains("removed you"));
+        assert!(said(409, r#"{"error":"is_host"}"#).contains("your own project"));
+        assert!(said(429, r#"{"error":"rate_limited"}"#).contains("Wait a minute"));
+        for (status, body) in [
+            (409, r#"{"error":"conflict"}"#),
+            (500, "{}"),
+            (502, "<html>"),
+        ] {
+            let err = said(status, body);
+            assert_eq!(err, JOIN_FAILED, "{status}");
+        }
+        let err = RelayRedeem
+            .redeem(&invite("http://127.0.0.1:9"), "", "tok")
+            .unwrap_err();
+        assert!(
+            err.contains("can't reach") && !err.contains("127.0.0.1"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2991,7 +3555,8 @@ mod tests {
         let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("email you signed in with"), "{err}");
+        assert_eq!(err, crate::relay::NOT_MEMBER);
+        assert!(!err.contains("team"), "{err}");
     }
 
     #[test]
@@ -3081,7 +3646,18 @@ mod tests {
         ask: OwnerAsk,
         seq: &mut u64,
     ) -> (String, Vec<Frame>) {
-        let sous = FakeSous::default();
+        ask_with(h, g, relay, ask, seq, &FakeSous::default())
+    }
+
+    /// `ask_through` with the host's sous given, to see what the ask did there.
+    fn ask_with(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        relay: &dyn crate::room::Members,
+        ask: OwnerAsk,
+        seq: &mut u64,
+        sous: &FakeSous,
+    ) -> (String, Vec<Frame>) {
         let id = g.ask(ask).unwrap();
         let out = relayed(
             g.outgoing(&HashSet::new())
@@ -3093,7 +3669,7 @@ mod tests {
             seq,
         );
         assert_eq!(out.len(), 1);
-        let back = relayed(h.on_frame(out[0].clone(), &sous, relay), HOST, seq);
+        let back = relayed(h.on_frame(out[0].clone(), sous, relay), HOST, seq);
         for f in &back {
             g.on_frame(f.clone(), Instant::now());
         }
@@ -3150,6 +3726,103 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    #[test]
+    fn an_unanswered_steer_says_it_may_have_gone_rather_than_inviting_a_resend() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(Owner));
+        // Nothing listens here, so no host ever answers.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        g.connect(room);
+        let wait = Duration::from_millis(150);
+        assert_eq!(
+            g.steer_within("eng1", "use v2", wait),
+            Err(super::STEER_UNANSWERED.to_string())
+        );
+        assert!(!super::STEER_UNANSWERED.contains("try again"));
+        // A room left while the steer waits can't say the host didn't type it either.
+        std::thread::scope(|s| {
+            let steer = s.spawn(|| g.steer_within("eng1", "use v2", Duration::from_secs(30)));
+            // Leave only once the steer is sent: leaving first is a plain "not joined" refusal.
+            wait_for("the steer to be sent", 10, || {
+                g.with("", |r| !r.asks.is_empty()).unwrap()
+            });
+            let live = g.live.lock().unwrap().take();
+            assert_eq!(
+                steer.join().unwrap(),
+                Err(super::STEER_UNANSWERED.to_string())
+            );
+            *g.live.lock().unwrap() = live;
+        });
+        // Any other ask still says to try again.
+        assert_eq!(
+            g.ask_host(OwnerAsk::Members, wait).err().as_deref(),
+            Some(super::NO_ANSWER)
+        );
+        crate::stop::Halt::halt(&g);
+    }
+
+    #[test]
+    fn an_owner_steers_through_the_hosts_app_unless_held_and_no_one_else_can() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let steer = || OwnerAsk::Steer {
+            cook: "eng1".into(),
+            text: "use the v2 API".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        let Some(Ok(Answer::Steered(e))) = g.answer(&id) else {
+            panic!("not steered");
+        };
+        let Event::Steered { author, text, .. } = *e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(text, "use the v2 API");
+        // The host names who steered, from its own member list, never the guest's say.
+        assert_eq!(
+            (author.id.as_str(), author.role),
+            ("m1", crate::chat::Role::Guest)
+        );
+        let steered = sous.steered.borrow().clone();
+        assert_eq!(steered.len(), 1);
+        assert_eq!(
+            (steered[0].0.as_str(), steered[0].2.id.as_str()),
+            ("eng1", "m1")
+        );
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(
+            log.contains(r#""do":"steer""#) && log.contains(r#""by":"m1""#),
+            "{log}"
+        );
+        // While the host approves guests' messages first, a steer doesn't skip that line.
+        h.set_hold(true);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::STEER_HELD)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 1);
+        // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
+        h.set_hold(false);
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 1);
     }
 
     #[test]

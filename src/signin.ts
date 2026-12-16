@@ -1,5 +1,5 @@
 // Clerk sign-in as the app shows it: the Sign in step that Create room, Invite and
-// Join pass through, and the chip naming who is signed in and to which organization.
+// Join pass through, and the account actions the sidebar's account menu offers.
 // Hosting projects on this Mac never asks for it.
 
 import { call, render } from "./app";
@@ -26,7 +26,6 @@ let person: Person | null | undefined;
 let pending: { what: string; then: () => void; requireOrganization: boolean } | null = null;
 let waiting = false;
 let error: string | null = null;
-let menuOpen = false;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
 let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
@@ -70,6 +69,15 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   error = null;
   render();
   checkAvailable();
+}
+
+/** When the backend says the saved session no longer works, forget the person and show the
+ *  Sign in step; `then` retries the action once it succeeds. False for any other error. */
+export function signInAgain(e: unknown, what: string, then: () => void, requireOrganization = false): boolean {
+  if ((e as UiError)?.kind !== "auth") return false;
+  person = null;
+  signedIn(what, then, requireOrganization);
+  return true;
 }
 
 async function signIn() {
@@ -180,8 +188,7 @@ async function finishAccount() {
   }
 }
 
-function openAccount(action: "remove" | "delete", owner: string) {
-  menuOpen = false;
+export function openAccount(action: "remove" | "delete", owner: string) {
   account = { action, owner, agreed: false, busy: false, error: null };
   render();
 }
@@ -213,36 +220,25 @@ export function signInOverlay(): HTMLElement | null {
   );
 }
 
-async function signOut() {
-  menuOpen = false;
+export async function signOut() {
   await call("auth_sign_out").catch(() => {});
   person = null;
   welcomeName = null;
   render();
 }
 
-/** Who is signed in, with Sign out; nothing when signed out. */
-export function personChip(): HTMLElement | null {
-  if (!person) return null;
-  const p = person;
-  const chip = button([h("b", {}, shownName(p)), h("span", { class: "sub" }, "Signed in")], () => { welcomeName = null; menuOpen = !menuOpen; render(); }, "person-chip");
-  chip.setAttribute("title", p.email);
-  chip.setAttribute("aria-expanded", String(menuOpen));
-  return h(
-    "div",
-    { class: "person" },
-    welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null,
-    menuOpen
-      ? h(
-          "div",
-          { class: "person-menu", role: "menu" },
-          button("Sign out", () => void signOut(), "link"),
-          button("Remove this Mac", () => openAccount("remove", p.user_id), "link"),
-          button("Delete account", () => openAccount("delete", p.user_id), "link"),
-        )
-      : null,
-    chip,
-  );
+/** "Welcome, Ana" after a sign-in, until the account row is first clicked. */
+export function welcomeLine(): HTMLElement | null {
+  return welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null;
+}
+
+export function clearWelcome() {
+  welcomeName = null;
+}
+
+/** The Sign in step on its own, from the account row. */
+export function startSignIn() {
+  signedIn("sign in", () => {});
 }
 
 /** For tests: forget the session and any step on screen. */
@@ -251,7 +247,7 @@ export function resetSignIn() {
   welcomeName = null;
   loading = null;
   pending = null;
-  waiting = menuOpen = false;
+  waiting = false;
   account = null;
   error = null;
   available = undefined;

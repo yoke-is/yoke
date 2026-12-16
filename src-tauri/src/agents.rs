@@ -236,7 +236,7 @@ const SIGNED_OUT: i32 = 12;
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
-const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
@@ -253,7 +253,8 @@ exit 0
 /// Start a new cook in `project`'s kitchen with the default instructions
 /// ([`crate::instructions::hire`]), after checking what would make it fail in a way
 /// the human can fix. `account` is a saved account's id (see [`crate::accounts`]); none,
-/// or this Mac's own login, hires on that login.
+/// or this Mac's own login, hires on that login. `profile` carries the model and effort
+/// Add agent chose ([`crate::agent_models::profile`]).
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
@@ -261,19 +262,21 @@ pub fn hire(
     folder: &str,
     backend: &str,
     account: Option<&str>,
+    profile: &Profile,
 ) -> Result<Hire> {
     hire_in(
         b,
         project,
         (name, folder, backend, account),
-        &Profile::default(),
+        profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
 }
 
-/// How a Claude cook starts besides its name, folder and account, when it takes over from
-/// another: the other's kitchen role, model and effort, or its own instructions.
+/// How a cook starts besides its name, folder and account: the model and effort Add agent
+/// chose or, for a Claude cook taking over from another, the other's kitchen role, model and
+/// effort, or its own instructions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     /// A role in kitchen's roles folder, which brings its own instructions.
@@ -688,17 +691,64 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The hint Claude Code and Codex both show on their working line while a turn runs.
+const INTERRUPT_HINT: &str = "esc to interrupt";
+
+/// Whether the screen shows an agent in the middle of a turn: its working line, among the last
+/// lines (above the input box and footer), offers Escape. Older output that merely quotes the
+/// hint scrolls above them.
+pub fn mid_turn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .any(|l| l.contains(INTERRUPT_HINT))
+}
+
+/// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
+/// the working line's interrupt hint is on screen, so an agent whose turn already ended gets
+/// no key.
+pub fn press_escape(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={INTERRUPT_HINT}"),
+            "--",
+            cook,
+            "Escape",
+        ],
+    )?;
+    Ok(())
+}
+
+/// What runs `cook` (`claude`, `codex`), if its kitchen says.
+fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
+    agents.iter().find(|a| a.name == cook)?.backend.clone()
+}
+
+fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState> {
+    b.status(project).map(|s| s.agents).unwrap_or_default()
+}
+
 /// The numbered choice each of `cooks` is stopped at, if any. A cook whose
 /// screen can't be read is left out: the next read tries again.
 pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
     for c in cooks {
         check_cook(c)?;
     }
+    let agents = std::cell::OnceCell::new();
     Ok(cooks
         .iter()
         .filter_map(|c| {
             let screen = peek(b, project, c, false).ok()?;
-            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+            let p = asks::prompt(&screen.lines)?
+                .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
+            Some(asks::prompt_ask(&project.id, c, &p))
         })
         .collect())
 }
@@ -728,11 +778,17 @@ pub fn answer_prompt(
 ) -> Result<Answered> {
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
-    let Some(p) =
-        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    let Some(p) = asks::prompt(&screen.lines)
+        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
+        .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
     else {
         return Ok(Answered::Gone);
     };
+    if p.multi_select {
+        return Err(BridgeError::Invalid(
+            "This question takes several answers. Answer it in the agent's terminal, from the live view.".into(),
+        ));
+    }
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
@@ -1073,6 +1129,34 @@ mod tests {
     }
 
     #[test]
+    fn mid_turn_reads_each_backends_working_line_above_its_input_and_footer() {
+        let screen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Claude Code: working line, a two-line input box with a queued message, footer.
+        assert!(mid_turn(&screen(&[
+            "● Editing src/api.rs",
+            "✻ Working… (12s · ↓ 1.2k tokens · esc to interrupt)",
+            "",
+            "  ⎿ queued: also run the tests",
+            "╭──────────────────────────────╮",
+            "│ > and the docs               │",
+            "│   too                        │",
+            "╰──────────────────────────────╯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            "  ? for shortcuts",
+            "  k/eng1 | eng | t1",
+        ])));
+        // Codex.
+        assert!(mid_turn(&screen(&[
+            "• Running cargo test",
+            "Working (3s • esc to interrupt)",
+            "",
+            "› Ask Codex to do anything",
+            "  ⏎ send   ⌃J newline   ⌃T transcript",
+        ])));
+        assert!(!mid_turn(&screen(&["✻ Done.", "> ", "? for shortcuts"])));
+    }
+
+    #[test]
     fn type_line_expects_the_screen_then_presses_enter() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
@@ -1150,6 +1234,61 @@ mod tests {
             prompts(&rig.bridge, &p, &["../x".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_claude_prompt_with_its_top_off_screen_is_shown_but_never_pressed() {
+        // Claude Code's prompt without the rule that opens it, as on a short screen.
+        let cut = [
+            " │  && step 12 of a long command && git push origin main",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ];
+        for (backend, offered) in [("claude", false), ("codex", true)] {
+            let status = serde_json::json!({"kitchen_id": "k", "agents": [
+                {"name": "eng1", "role": "eng", "state": "busy", "backend": backend}]});
+            let rig = Rig::with_status(&status.to_string());
+            let p = rig.project("box", "chef", "/work/chef");
+            show(&rig, &cut);
+            let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+            assert_eq!(found[0].question, "Do you want to proceed?");
+            assert_eq!(!found[0].options.is_empty(), offered, "{backend}");
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1);
+            assert_eq!(answer.is_ok(), offered, "{backend}");
+            // An id from before the prompt was cut off doesn't get through either.
+            let whole = asks::prompt(&cut.map(String::from)).unwrap();
+            let id = asks::prompt_ask(&p.id, "eng1", &whole).id;
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1).unwrap();
+            assert_eq!(answer == Answered::Pressed, offered, "{backend}");
+            let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
+            assert_eq!(presses > 0, offered, "{backend}");
+        }
+    }
+
+    #[test]
+    fn answer_refuses_a_multi_select_question_with_its_reason() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let rule = "─".repeat(60);
+        show(
+            &rig,
+            &[
+                &rule,
+                "  Which colours do you like?",
+                "  ❯ 1. [ ] Red",
+                "    2. [ ] Blue",
+            ],
+        );
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
+            "{err:?}"
+        );
+        assert!(!rig.calls().iter().any(|c| c[0] == "press"));
     }
 
     #[test]

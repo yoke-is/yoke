@@ -4,15 +4,17 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
-import { chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
-import { Pencil } from "lucide";
+import { ChevronRight, Pencil } from "lucide";
+import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
@@ -47,7 +49,15 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role !== "guest") {
+    if (state.role === "guest") {
+      // The host's tickets stay the host's: the room's agents name each task by its bead,
+      // and the Board the room shares has the bead's title.
+      const last = beadsReadFor.get(p.id);
+      if (!last || Date.now() - last.at >= BEADS_MS) {
+        beadsReadFor.set(p.id, { key: "", at: Date.now() });
+        void loadBeadIds(p.id);
+      }
+    } else {
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
       // New tickets may name a bead filed since the ids were read, and claims change: read
@@ -70,6 +80,7 @@ export function agentsPanel(p: Project): HTMLElement {
 function row(p: Project, a: AgentState): HTMLElement {
   const r = agentRow(a);
   const kind = kindOf(a.backend);
+  const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
@@ -77,12 +88,16 @@ function row(p: Project, a: AgentState): HTMLElement {
   const first = a.active ? tickets?.[a.active] : undefined;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
-  const pill = bead ? taskPill(bead, p.id, named ? first : undefined) : null;
+  // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
+  const opened = isOpen(p.id, a.name);
+  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const preview = state.role === "guest" ? null : agentPreview(p.id, a.name);
+  const preview = state.role === "guest" || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const line = heldLine(a) || (previewing ? "" : named ? ticketWords(first!, bead!) : workingLine(a, tickets));
+  const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const held = heldLine(a);
+  const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   const details = heldDetails(a);
@@ -90,17 +105,17 @@ function row(p: Project, a: AgentState): HTMLElement {
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
-  const peek = !preview ? now : withContext(
-    button([now, hint, preview], () => openLive(p, a.name), "peek"),
-    controlContext(`Show ${shown}'s live screen`, p),
-  );
-  if (preview) {
-    peek!.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
-    peek!.setAttribute("title", "Open the live view");
-    if (watching) peek!.setAttribute("aria-pressed", "true");
-  }
+  // Closed, only why the agent is held stays, still one click from the screen a person may have to act on.
+  const live = (...parts: (HTMLElement | null)[]) => {
+    const b = button(parts, () => openLive(p, a.name), "peek");
+    b.setAttribute("aria-label", `Live view of ${shown}: ${line || stateWord(a)}`);
+    b.setAttribute("title", "Open the live view");
+    if (watching) b.setAttribute("aria-pressed", "true");
+    return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
+  };
+  const peek = !opened ? (held ? (state.role === "guest" ? now : live(now)) : null) : !preview ? now : live(now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
-  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
@@ -140,14 +155,14 @@ function row(p: Project, a: AgentState): HTMLElement {
         p,
       )
     : null;
-  const voiced = reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
+  const voiced = opened && reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
+    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -157,6 +172,17 @@ function row(p: Project, a: AgentState): HTMLElement {
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
+}
+
+/** Opens or closes an agent's row; the choice is kept. */
+function caret(project: string, cook: string, shown: string, opened: boolean): HTMLElement {
+  const b = button(icon(ChevronRight, 14), () => {
+    setOpen(project, cook, !opened);
+    render();
+  }, "caret");
+  b.setAttribute("aria-expanded", String(opened));
+  b.setAttribute("aria-label", `Details for ${shown}`);
+  return b;
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
@@ -209,6 +235,11 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
+
+/** The role and model beside an open agent's name; the whole text on hover when it's cut short. */
+function roleText(text: string): HTMLElement {
+  return h("span", { class: "role", title: text }, text);
+}
 
 /**
  * The name, a button that renames it: a name kept in Yoke (the Concierge's is

@@ -3,8 +3,8 @@
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
 // alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
-// also checks a two-digit needs-you count on the Board tab (?needs=12 adds tasks), the bar's only
-// needs-you count.
+// also checks a two-digit needs-you count (?needs=12 adds tasks) beside Board in Build's own bar
+// under the app bar, which fits too, and that the app bar itself carries no count.
 // With seven members (?members=7) their circles drop out whole, so they never push a control out.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
@@ -12,6 +12,21 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1293, 1300, 1400, 1500];
+// The bar is measured once it has stopped changing: its markup and width the same for 400ms, read
+// on each frame. A fixed sleep made the run's length grow with the runner's load until CI's
+// deadline cut it off; this waits only as long as the bar takes to settle, up to 10s a page.
+async function settled(page, at) {
+  await page.evaluate(() => delete window.__barSettle);
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('.app-bar');
+    const now = `${bar?.scrollWidth}|${bar?.clientWidth}|${bar?.innerHTML}`;
+    const s = (window.__barSettle ??= { at: performance.now(), last: now });
+    if (s.last !== now) Object.assign(s, { at: performance.now(), last: now });
+    return performance.now() - s.at >= 400;
+  }, null, { polling: 'raf', timeout: 10_000 }).catch((e) => {
+    throw new Error(`${at}: the app bar kept changing for 10s, so it was never measured`, { cause: e });
+  });
+}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members']]) {
@@ -20,8 +35,11 @@ try {
       await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
-      await page.waitForTimeout(1500);
+      // What each case adds arrives with the mock's data; the quiet window starts after it.
+      if (relay === 'up') await page.locator('.bar-act[aria-label="Invite people"]').waitFor({ state: 'attached' });
+      if (variant) await page.locator('.build-bar .badge:not(.waiting)').first().waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
+      await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
         const shown = (el) => (el?.getBoundingClientRect().width ?? 0) > 0;
@@ -39,13 +57,17 @@ try {
           modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           chips: bar.querySelectorAll('.needs-you-review, .review-needs-you').length,
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
-          count: bar.querySelector('.view-toggle .badge:not(.waiting)')?.textContent,
+          count: document.querySelector('.build-bar .badge:not(.waiting)')?.textContent,
+          barCounts: bar.querySelectorAll('.badge').length,
+          sub: ((b) => b && { scroll: b.scrollWidth, client: b.clientWidth })(document.querySelector('.build-bar')),
         };
       });
       const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
-      if (variant) assert.match(m.count ?? '', /^\d\d$/, `${at}: the Board tab's needs-you count should be two digits`);
+      if (variant) assert.match(m.count ?? '', /^\d\d$/, `${at}: the needs-you count beside Board should be two digits`);
+      assert.equal(m.barCounts, 0, `${at}: the app bar shows a count`);
       assert.equal(m.chips, 0, `${at}: a separate needs-you chip repeats the Board tab's count`);
+      assert.ok(m.sub && m.sub.scroll <= m.sub.client, `${at}: Build's bar is missing or cut off (${JSON.stringify(m.sub)})`);
       if (variant === 'members') {
         assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
         if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);

@@ -29,6 +29,11 @@ export type ChatEvent =
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
   | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
+  /** The host typed `text` into `cook`'s live session mid-task instead of queueing it; no answer is
+   *  awaited. `entered`: false when Enter didn't go through, leaving the line in the agent's input. */
+  | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
+  /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
+  | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
   /** The human cancelled message `id` before it was answered. */
   | { type: "cancelled"; id: string; at: number };
 
@@ -63,6 +68,10 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
+  steered?: "entered" | "typed";
+  /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
+  interrupted?: boolean;
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -109,6 +118,11 @@ export function turns(events: ChatEvent[]): Turn[] {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
       byId.set(e.id, t);
       out.push(t);
+    } else if (e.type === "interrupted") {
+      out.push({ id: e.id, at: e.at, text: "", to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, interrupted: true, author: e.author ?? HOST });
+    } else if (e.type === "steered") {
+      // No ticket, so no report: nothing waits on an answer.
+      out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
       const reply = { at: e.at, text: e.text, isFinal: true };
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
@@ -362,7 +376,20 @@ export const CONCIERGE = "";
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+  // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
+  // sets a new array), so its last answer stands while the viewer and roster are the same.
+  const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
+  const last = askedOf.get(events);
+  if (last?.asked === asked && last.length === events.length) return last.who;
+  const who = scanAskers(events, viewer, reachable);
+  askedOf.set(events, { asked, length: events.length, who });
+  return who;
+}
+
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
   for (const e of waitingAsks(events, viewer, reachable)) {

@@ -22,7 +22,7 @@ describe("guest banner", () => {
     app.state.joined = view({ removed: true });
     expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
     app.state.joined = view({ removed: true, left_org: true });
-    expect(guestBanner()?.textContent).toBe("You're no longer in the host's organization, so this project is closed to you. Leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
@@ -140,6 +140,26 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
     const form = welcome(() => {});
     expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
+  });
+
+  it("shows the Join form before the relay answers, says so, and drops the note once it does", async () => {
+    const { takeJoinLink } = await import("./guest");
+    Object.assign(app.state, { role: "fresh", relayUp: false });
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
+    await takeJoinLink();
+    const waiting = welcome(() => {});
+    expect(waiting.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
+    expect(waiting.querySelector("[role=status]")!.textContent).toContain("hasn't reached its relay yet");
+    // The check's next try can be far off, so Join is open meanwhile: joining asks the relay itself.
+    expect(waiting.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
+    // Clearing the field to paste another link doesn't take the form away.
+    waiting.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "";
+    expect(welcome(() => {}).querySelector("form")).not.toBeNull();
+    app.state.relayUp = true;
+    const up = welcome(() => {});
+    expect(up.querySelector("form")).not.toBeNull();
+    expect(up.querySelector("[role=status]")).toBeNull();
   });
 
   it("tells a host or a guest why it can't join, and leaves the form alone", async () => {

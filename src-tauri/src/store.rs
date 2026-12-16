@@ -114,6 +114,9 @@ pub struct Config {
     /// Credit-based AI is on by default; this preference survives an empty balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_ai_enabled: bool,
+    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_reply_review: bool,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
@@ -125,9 +128,24 @@ pub struct Config {
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
+    /// The percent of an account's limit at which the watcher moves its running agents to
+    /// another of the person's accounts; 0 is off, and unset is the default (90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_at: Option<u8>,
 }
 
 impl Config {
+    /// The switch threshold in percent, or `None` when the host turned it off. One Settings
+    /// doesn't offer (a hand-edited file) counts as unset, so Settings shows what is in force.
+    pub fn switch_at(&self) -> Option<u8> {
+        use crate::limit_move::{SWITCH_AT_CHOICES, SWITCH_AT_DEFAULT};
+        match self.switch_at.filter(|p| SWITCH_AT_CHOICES.contains(p)) {
+            None => Some(SWITCH_AT_DEFAULT),
+            Some(0) => None,
+            Some(p) => Some(p),
+        }
+    }
+
     /// Tick or untick a project's Memory: ticking sends its chat and its agents' conversations.
     pub fn set_sparkle(&mut self, project: &str, on: bool) {
         self.sparkle_projects.retain(|p| p != project);

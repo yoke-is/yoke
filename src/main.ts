@@ -3,7 +3,7 @@ import { notePlace } from "./nav";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -12,8 +12,10 @@ import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
+import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
+import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
@@ -28,8 +30,7 @@ import { sidebar } from "./components/sidebar";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
-import { toolbar } from "./components/toolbar";
-import { kitchensView, stopKitchens } from "./components/kitchensView";
+import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
@@ -50,7 +51,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -104,19 +105,22 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
-  else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)
     main = h(
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
+  else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
+  else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
+  withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The open agent-to-agent chat log takes the right-hand column in any project view; a task
@@ -127,7 +131,7 @@ function draw(top: HTMLElement[]) {
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
-  if (state.mode.kind !== "kitchens") stopKitchens();
+  if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);

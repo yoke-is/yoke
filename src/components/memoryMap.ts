@@ -1,7 +1,7 @@
 // A project plex of compact thoughts, with full records kept in the side detail.
 import { Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
-import { button, h } from "../dom";
-import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
+import { button, h, type Child } from "../dom";
+import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, placeTag, type LinkSegment, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { icon, MemoryIcon, type Icon } from "./icons";
 import { sidePanel } from "./sidePanel";
 
@@ -21,7 +21,7 @@ const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory"
 /** The map around the open thought; anything but the whole project also opens its detail in a
  *  closable side panel, which returns the map to the whole project. `editor` gives a thought
  *  open for editing its form, shown in the panel in place of the read-only detail. */
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null): HTMLElement {
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null, prose: (text: string) => Child[] = (t) => [t]): HTMLElement {
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
@@ -77,7 +77,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
   } else if (focus.kind !== "project") {
     const form = editor?.(focus) ?? null;
     if (form) detail.append(form);
-    else detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
+    else detail.append(h("p", { class: "mem-detail-text" }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
     if (!form && (focus.item || focus.bead || focus.message)) {
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
       detail.append(h("div", { class: "mem-thought-route" }, route));
@@ -113,6 +113,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     for (const el of map.querySelectorAll<HTMLElement>("[data-node]")) boxes.set(el.dataset.node!, el.getBoundingClientRect());
     svg.replaceChildren(); tags.replaceChildren();
     const tagged = new Set<string>();
+    const labels: { tag: HTMLElement; at: { x: number; y: number }; segments: LinkSegment[] }[] = [];
     for (const edge of layout.edges) {
       const a = boxes.get(edge.from), b = boxes.get(edge.to);
       if (!a || !b) continue;
@@ -126,18 +127,27 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       const y2 = (horizontal ? by : by > ay ? b.top : b.bottom) - base.y;
       const path = document.createElementNS(svg.namespaceURI, "path");
       let tagX = (x1 + x2) / 2, tagY = (y1 + y2) / 2;
+      let segments: LinkSegment[] = [];
       const upper = (focus.kind === "project" && graph.nodes.get(edge.to)?.kind === "group") || (!horizontal && Math.abs(ax - bx) < 2)
         ? routeUpperLink(a, b, [...boxes.values()], base) : null;
       if (upper) {
         path.setAttribute("d", upper.path);
-        tagX = upper.tagX; tagY = upper.tagY;
+        tagX = upper.tagX; tagY = upper.tagY; segments = upper.segments;
       } else path.setAttribute("d", horizontal ? `M ${x1} ${y1} C ${(x1 + x2) / 2} ${y1}, ${(x1 + x2) / 2} ${y2}, ${x2} ${y2}` : `M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}`);
       path.setAttribute("class", `mem-tone-${edge.tone ?? "knowledge"}`); svg.append(path);
       if (focus.kind !== "project" && tagged.has(edge.label)) continue;
       tagged.add(edge.label);
       const tag = h("span", { class: `mem-project-tag mem-tone-${edge.tone ?? "knowledge"}` }, edge.label);
-      tag.style.left = `${tagX}px`; tag.style.top = `${tagY}px`;
       tags.append(tag);
+      labels.push({ tag, at: { x: tagX, y: tagY }, segments });
+    }
+    // A label sits on its own link, clear of every title and every label placed before it.
+    const taken = [...boxes.values(), ...[...map.querySelectorAll<HTMLElement>(".mem-plex-more")].map((el) => el.getBoundingClientRect())].map((r) => ({ left: r.left - base.x, right: r.right - base.x, top: r.top - base.y, bottom: r.bottom - base.y }));
+    for (const { tag, at, segments } of labels) {
+      const size = { width: tag.offsetWidth, height: tag.offsetHeight };
+      const spot = placeTag(at, segments, size, taken);
+      tag.style.left = `${spot.x}px`; tag.style.top = `${spot.y}px`;
+      taken.push({ left: spot.x - size.width / 2, right: spot.x + size.width / 2, top: spot.y - size.height / 2, bottom: spot.y + size.height / 2 });
     }
   };
   frame = requestAnimationFrame(() => {

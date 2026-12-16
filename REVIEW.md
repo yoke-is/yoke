@@ -23,7 +23,11 @@ command per block; flag such a step where an in-app button would do.
   graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
   itself, or that calls a model API, is in the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
-  and automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`).
+  automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
+  and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
+  retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
+  records changes with Undo. Yoke still does not call model APIs.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
@@ -41,6 +45,12 @@ command per block; flag such a step where an in-app button would do.
    way to see whether it landed.
 4. **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
    (`src/contrast.test.ts`). Amber is for marks and fills, never for text.
+5. **A precheck that can't tell doesn't block.** An optional check before an action (is the
+   person signed in, is a tool installed) stops the action only on clear evidence of the
+   problem. When the status is unknown, unreadable, or the check itself fails, the real
+   action runs and its own error is what the person sees. Test the signed-in, signed-out,
+   unreadable and failing-check cases with stub commands, never the person's machine.
+   A check that guards access or safety still fails closed.
 
 ## Checks
 

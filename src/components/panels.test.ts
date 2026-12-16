@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
+const rows = vi.hoisted(() => ({ allOpen: true }));
+vi.mock("../agentOpen", async () => {
+  const real = await vi.importActual<typeof import("../agentOpen")>("../agentOpen");
+  return { ...real, isOpen: (p: string, c: string) => rows.allOpen || real.isOpen(p, c) };
+});
+
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
@@ -30,7 +37,7 @@ describe("agents panel", () => {
     app.state.status = new Map([
       ["p", { kitchen_id: "k", agents: [
         { name: "sous", role: "sous", state: "idle", active: null },
-        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2 },
+        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2, model: "opus", effort: "high" },
         { name: "rev", role: "reviewer", state: "idle", active: null },
         { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
       ] }],
@@ -42,6 +49,72 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+    rows.allOpen = false;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    try {
+      // app works on a task, so open it would show the task's pill.
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      let el = await panel();
+      const app1 = row(el, "app");
+      const caret = app1.querySelector<HTMLElement>(".who > .caret")!;
+      expect(caret.getAttribute("aria-expanded")).toBe("false");
+      expect(caret.getAttribute("aria-label")).toBe("Details for app");
+      // Closed: nothing below the name, and no role beside it...
+      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .role, .owner, .voice-line")).toBeNull();
+      // ...except why an agent is held, which a person may have to act on.
+      expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
+      app.render.mockClear();
+      click(caret);
+      expect(app.render).toHaveBeenCalled();
+      expect(JSON.parse(saved.get("yoke.agents-open")!)).toEqual(["p:app"]);
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      // Open, the role and the model kitchen started it with sit beside the name.
+      expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".peek")).not.toBeNull();
+      // Only that agent opened; a new module (as after a restart) reads it back.
+      expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      vi.resetModules();
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      click(row(el, "app").querySelector(".caret"));
+      el = await panel();
+      expect(row(el, "app").querySelector(".peek")).toBeNull();
+      // No lines between agents, open or closed.
+      const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
+      expect(css).toMatch(/^\.agent \{[^}]*border-bottom: none/m);
+    } finally {
+      rows.allOpen = true;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("makes a closed row's held line the live-screen button, so it opens in one click", async () => {
+    rows.allOpen = false;
+    try {
+      const held = row(await panel(), "ops").querySelector<HTMLButtonElement>("button.peek")!;
+      expect([held.querySelector(".now")?.textContent, held.getAttribute("aria-label"), held.closest(".agent")?.querySelector(".caret")?.getAttribute("aria-expanded")]).toEqual(["Blocked: login", "Live view of ops: Blocked: login", "false"]);
+      click(held);
+      const { liveCook, closeLive } = await import("./liveView");
+      expect(liveCook()).toEqual({ project: "p", cook: "ops" });
+      closeLive();
+      // A guest has no live view: the held line stays words.
+      app.state.role = "guest";
+      const guest = row(await panel(), "ops");
+      expect([guest.querySelector(".now")?.textContent, guest.querySelector(".peek")]).toEqual(["Blocked: login", null]);
+    } finally {
+      rows.allOpen = true;
+      app.state.role = "host";
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;
@@ -70,6 +143,14 @@ describe("agents panel", () => {
     expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
     expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
+  });
+
+  it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
+    const el = await panel();
+    expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+    // A narrow panel cuts it short; the whole text is still there on hover.
+    expect(row(el, "app").querySelector(".role")!.getAttribute("title")).toBe("eng · Opus, high effort");
+    expect(row(el, "rev").querySelector(".role")!.textContent).toBe("reviewer");
   });
 
   it("puts the agent's complete task pill below its name; a click opens that card beside Chat", async () => {
@@ -283,6 +364,31 @@ describe("agents panel", () => {
       expect(owner.getAttribute("title")).toContain("the host's Mac account");
     } finally { app.state.role = "host"; }
   });
+
+  it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[1].task = "yoke-7k2.4";
+    st.agents.push({ name: "solo", role: "eng", state: "busy", active: "t9" });
+    call.mockImplementation(async (cmd: unknown) => cmd === "beads_list"
+      ? [{ id: "yoke-7k2.4", title: "Detect when speech starts and stops", description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }]
+      : null);
+    app.state.role = "guest";
+    try {
+      await panel();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.objectContaining({ id: "p" })));
+      // The host’s brief is never asked for.
+      expect(call).not.toHaveBeenCalledWith("agent_brief", expect.anything());
+      await vi.waitFor(async () => expect(row(await panel(), "app").querySelector(".task-pill")?.getAttribute("data-bead-id")).toBe("yoke-7k2.4"));
+      const app1 = row(await panel(), "app");
+      expect(app1.querySelector(".now")!.textContent).toBe("Detect when speech starts and stops");
+      expect([...(await panel()).querySelectorAll(".now")].map((n) => n.textContent)).not.toContainEqual(expect.stringContaining("t1"));
+      // No task named: busy, without the ticket's id.
+      expect(row(await panel(), "solo").querySelector(".now")!.textContent).toBe("Working");
+    } finally {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    }
+  }, 20_000);
 
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
