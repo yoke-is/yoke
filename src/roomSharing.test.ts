@@ -896,4 +896,7 @@ it("opening Share again after a failed read drops the error and reads once more"
   await prepareInvite(p);
   await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")).toBeNull());
   await vi.waitFor(() => expect(reads()).toBe(before + 1));
+  // Once the refresh and the read have settled, still one: no second read follows.
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r));
+  expect(reads()).toBe(before + 1);
 });
