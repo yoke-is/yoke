@@ -27,7 +27,7 @@ it("reads retained descendants before the render moves them, restoring both scro
 
 it.each([
   ['main', '<main></main>'],
-  ['.projects', '<ul class="projects"></ul>'],
+  ['.side-lists', '<div class="side-lists"></div>'],
   ['.panel', '<aside class="panel"></aside>'],
   ['.epics', '<nav class="epics"></nav>'],
   ['.lane-cards', '<div data-column="backlog"><div class="lane-cards"></div></div>'],
