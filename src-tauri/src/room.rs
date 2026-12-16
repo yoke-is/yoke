@@ -1303,12 +1303,12 @@ impl HostRoom {
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
         let room = &self.room.room;
-        lr::seal(&self.key, Sender::Host, room, &req, &reply, &payload).unwrap_or_else(|error| {
-            lr::seal(
+        lr::seal_reply(&self.key, room, &req, member, &reply, &payload).unwrap_or_else(|error| {
+            lr::seal_reply(
                 &self.key,
-                Sender::Host,
                 room,
                 &req,
+                member,
                 &Reply::Refused { error },
                 &[],
             )
