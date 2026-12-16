@@ -5710,6 +5710,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_invite_link_line_keeps_its_room_through_redaction() {
+        // As src/guest.ts writes it: a whole 32-character room id would read as a key.
+        let line = super::ui_line("invite link for room 01234567: put in the Join form");
+        assert_eq!(super::report::redact(&line, None), line);
+        let whole = super::ui_line("invite link for room 0123456789abcdef0123456789abcdef: x");
+        assert!(!super::report::redact(&whole, None).contains("0123456789abcdef"));
+    }
+
     /// Command names in a `generate_handler![…]` list in `src`, without their module paths.
     fn handled(src: &str) -> Vec<&str> {
         let list = &src[src.find("generate_handler![").expect("handler list") + 18..];
