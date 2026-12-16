@@ -12,6 +12,8 @@ let setupFails = "";
 /** Holds `setup_install` until it settles, for a step still running. */
 let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
+/** What `agent_models` offers; null as a core without it answers. */
+let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
@@ -48,6 +50,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     if (setupFails) throw { kind: "failed", message: setupFails };
     return null;
   }
+  if (cmd === "agent_models") return modelOffer;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -71,7 +74,7 @@ const app = {
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
-vi.mock("./versionLabel", () => ({ versionLabel: () => null }));
+vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
 const drawn = async (el: Element | null | undefined, name: string) => {
@@ -86,6 +89,7 @@ const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLE
 
 beforeEach(() => {
   accounts = null;
+  modelOffer = null;
   vi.resetModules();
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, view: "chat", mode: { kind: "view" } });
@@ -226,7 +230,8 @@ describe("sidebar", () => {
     expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
     plus.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
-    expect(await drawn(withText(el, "Settings")!, "Settings")).toBe(true);
+    // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
+    expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     app.state.role = "guest";
     expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
@@ -802,6 +807,31 @@ describe("toolbar", () => {
     pick.value = "claude-default";
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Cedar", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
+  it("offers the runtime's models and efforts, starts on the project's last choice, and hires with the pick", async () => {
+    modelOffer = { models: ["sol", "luna", "astra"], efforts: ["low", "medium", "high", "xhigh", "max"], saved: { model: "luna", effort: "high" } };
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "Codex")!.click();
+    const model = byLabel(d, "Model") as HTMLSelectElement;
+    const effort = byLabel(d, "Effort") as HTMLSelectElement;
+    await vi.waitFor(() => expect(model.value).toBe("luna"));
+    expect(call).toHaveBeenCalledWith("agent_models", { id: "p", backend: "codex" });
+    expect([...model.options].map((o) => o.textContent)).toEqual(["Default", "Sol", "Luna", "Astra"]);
+    expect([...effort.options].map((o) => o.textContent)).toEqual(["Default", "Low", "Medium", "High", "Extra high", "Max"]);
+    expect(effort.value).toBe("high");
+    effort.value = "xhigh";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", expect.objectContaining({ name: "Atlas", backend: "codex", model: "luna", effort: "xhigh" })));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("(Luna, extra high effort)"));
+    // Back to Default sends neither, so the runtime chooses.
+    model.value = "";
+    effort.value = "";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(2));
+    const last = call.mock.calls.filter(([c]) => c === "agent_hire").at(-1)![1] as Record<string, unknown>;
+    expect(["model" in last, "effort" in last]).toEqual([false, false]);
   });
 
   it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
