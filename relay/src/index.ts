@@ -124,13 +124,17 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
 }
 
 /** `request` answered by room `id`'s Durable Object. One that fails inside answers
- * `room_unavailable`, so a client can name the cause; the error itself stays in the Worker's log. */
+ * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
+ * the error itself stays in the Worker's log. */
 async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
   try {
     return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
   } catch (e) {
     console.error("room failed:", e);
-    return json({ error: "room_unavailable" }, 503);
+    // The code in a header too: a websocket client reads the headers, and may stop before the body.
+    const res = json({ error: "room_unavailable" }, 503);
+    res.headers.set("x-yoke-error", "room_unavailable");
+    return res;
   }
 }
 

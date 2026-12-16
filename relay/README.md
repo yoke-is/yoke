@@ -78,7 +78,8 @@ All bodies are JSON. `<room>` is 32 hex characters. A missing or invalid token
 gets 401, a non-member of the room's org 403 `not_member`, a member who isn't the
 host 403 `host_only` on host routes, and Clerk being unreachable 503. A room
 whose Durable Object fails while answering, the websocket upgrade included, gets
-503 `room_unavailable`; the error itself goes only to the Worker's log.
+503 `room_unavailable`, also in an `x-yoke-error` header for a websocket client that
+reads no body; the error itself goes only to the Worker's log.
 
 | Route | Who | Result |
 |---|---|---|

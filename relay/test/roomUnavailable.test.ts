@@ -16,7 +16,7 @@ describe("a room whose Durable Object fails", () => {
       new Request(room, { method: "DELETE" }),
     ]) {
       const res = await worker.fetch(request, failing);
-      expect([res.status, await res.json()]).toEqual([503, { error: "room_unavailable" }]);
+      expect([res.status, res.headers.get("x-yoke-error"), await res.json()]).toEqual([503, "room_unavailable", { error: "room_unavailable" }]);
     }
     // The cause stays in the Worker's own log.
     expect(String(logged.mock.calls[0]?.[1])).toContain("Durable Object reset");
