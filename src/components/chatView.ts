@@ -501,9 +501,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       if (!run.mention) return run.text;
       return `${marker}${handles.push(run.text) - 1}${marker}`;
     }).join("");
-    const paint = withArci((run) => run.split(marker).flatMap((part, i) => (
-      i % 2 ? [h("span", { class: "mention" }, handles[Number(part)])] : agentRuns(p, unwrapPills(beadRuns(p, part)))
-    )));
+    const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
+    const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+    const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
+      if (!part) return [];
+      if (i % 2) return [h("span", { class: "mention" }, handles[Number(part)])];
+      return agentRuns(p, unwrapPills(beadRuns(p, part)));
+    }));
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = state.role === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -518,7 +522,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       h(
         "div",
         { class: "bubble" },
-        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(files.files, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
         mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
