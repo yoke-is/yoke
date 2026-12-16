@@ -2,6 +2,7 @@ import { env, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { JOIN_HTML, joinPage } from "../src/join";
+import wrangler from "../wrangler.toml?raw";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 
@@ -27,7 +28,29 @@ function fakeWindow(url: string) {
   return { w, els, replaced };
 }
 
+/** The plain vars wrangler.toml gives the production Worker (its inline `vars = { ... }`). */
+function productionVars(): Record<string, string> {
+  const section = wrangler.split(/^\[env\.production\]$/m)[1] ?? "";
+  const vars = section.match(/^vars\s*=\s*\{(.*)\}\s*$/m)?.[1] ?? "";
+  return Object.fromEntries([...vars.matchAll(/(\w+)\s*=\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]));
+}
+
 describe("join page", () => {
+  it("on yoke.is as deployed, offers the browser for a staging room's invite and keeps shared items off staging", async () => {
+    const staging = "https://relay-staging.yoke.is";
+    const production = { ...env as Env, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: undefined, ...productionVars() };
+    expect(production.DEPLOY_LOGIN_ORIGIN).toBe("https://yoke.is");
+    const url = `https://yoke.is/join/${ROOM}`;
+    const html = await (await worker.fetch(new Request(url), production)).text();
+    const [, webRelay, webApp] = html.match(/data-web-join-relay="([^"]*)" data-web-join-app="([^"]*)"/)!;
+    const fragment = `k=KEY&i=INV&relay=${staging}&r=viewer`;
+    const link = fakeWindow(`${url}#${fragment}`);
+    joinPage(link.w, webRelay, webApp);
+    expect(link.els.open).toMatchObject({ hidden: false, href: `https://app-staging.yoke.is/join/${ROOM}#${fragment}` });
+    const item = await worker.fetch(new Request(`https://yoke.is/s/${ROOM}/${ROOM}`), production);
+    expect(await item.text()).not.toContain("app-staging.yoke.is");
+  });
+
   it("keeps Mac as the primary action until the invitation relay's web app is ready", () => {
     const staging = "https://relay-staging.yoke.is";
     for (const webRelay of ["", "https://yoke.is"]) {

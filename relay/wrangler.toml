@@ -101,7 +101,8 @@ simple = { limit = 30, period = 60 }
 
 [env.production]
 name = "yoke-relay"
-vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
+# Invites naming the staging relay offer its browser app on yoke.is/join; shared items keep WEB_JOIN_RELAY.
+vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is", WEB_STAGING_INVITES = "true" }
 workers_dev = false
 routes = [
   { pattern = "yoke.is/api/deploys/*", zone_name = "yoke.is" },
