@@ -22,6 +22,8 @@ export interface Tile {
   large?: string;
   /** A remove button, for the composer. */
   remove?: HTMLElement;
+  /** The attachment's own actions, at its bottom right. */
+  actions?: HTMLElement | null;
 }
 
 export function attachmentTile(t: Tile): HTMLElement {
@@ -35,7 +37,7 @@ export function attachmentTile(t: Tile): HTMLElement {
     open,
     t.pdf ? h("span", { class: "attach-kind", "aria-hidden": "true" }, "PDF") : null,
     // Kept for the attachment's own actions (bottom right).
-    h("span", { class: "attach-actions-slot" }),
+    h("span", { class: "attach-actions-slot" }, t.actions ?? null),
     t.remove ?? null,
   );
   if (!shown) {
@@ -90,15 +92,15 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
 /** What a sent message carries: a thumbnail for each picture kept of a file, with its file name
  *  under it, and a named chip for any other file. `host`: this window is the host's, whose Mac
  *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
- *  file's path: only its name shows. */
-export function sentAttachmentStrip(files: SentFile[], host = false, msg?: string): HTMLElement {
+ *  file's path: only its name shows. `keep`: the button that keeps a file in the Library. */
+export function sentAttachmentStrip(files: SentFile[], host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
     ...files.map((f, i) =>
       f.picture
-        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host, msg, i))
-        : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name)),
+        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f) }), caption(f, host, msg, i))
+        : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
     ),
   );
 }

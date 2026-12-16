@@ -73,6 +73,10 @@ def browser_hint(path, env):
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None):
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
+    if server_command is None and not (repo / "node_modules/vite/bin/vite.js").is_file():
+        print(f"Vite is missing from {repo / 'node_modules'}; run npm ci in {repo} first.",
+              file=sys.stderr)
+        return 1
     if port is None:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))

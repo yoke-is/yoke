@@ -591,6 +591,12 @@ export function libraryView(p: Project): HTMLElement {
   return main;
 }
 
+/** An item kept from the chat: shown at the top of the project's Library if it's loaded. */
+export function keptInLibrary(project: string, item: LibraryItem) {
+  const s = shelves.get(project);
+  if (s && Array.isArray(s.items)) s.items = [item, ...s.items.filter((i) => i.id !== item.id)];
+}
+
 const requested = new Set<string>();
 function loadOnce(p: Project) {
   if (requested.has(p.id)) return;
