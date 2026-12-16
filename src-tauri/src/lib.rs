@@ -58,6 +58,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod replacements;
+pub mod reply_review;
 pub mod report;
 pub mod risk;
 pub mod room;
