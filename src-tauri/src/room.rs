@@ -70,6 +70,10 @@ pub struct Frame {
     /// A relay `member` frame: they left while waiting for Admit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<bool>,
+    /// A relay `member` frame: the host removed them, and they redeemed an invite since. The
+    /// relay keeps them removed, and never admits them, until the host's Admit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returning: Option<bool>,
 }
 
 /// Why a Viewer's message goes nowhere.
@@ -129,6 +133,10 @@ pub struct Member {
     /// What the relay says this member may do; a room saved before roles reads as Collaborator.
     #[serde(default)]
     pub role: RoomRole,
+    /// From the relay's member list: removed by the host, back through an invite since, and
+    /// waiting for Admit. Never kept with the room.
+    #[serde(default, skip_serializing)]
+    pub returning: bool,
 }
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
@@ -674,6 +682,9 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
+    /// How many members this app has removed since it opened the room: a member list read
+    /// without the room held counts someone as back only if no removal came in between.
+    removals: u64,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -732,6 +743,7 @@ impl HostRoom {
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
+            removals: 0,
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -967,9 +979,14 @@ impl HostRoom {
                     Vec::new()
                 }
                 (Some(id), Some(name)) => {
+                    let returning = f.returning == Some(true);
+                    if returning {
+                        self.came_back(id);
+                    }
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    if f.admitted == Some(true) && self.link_admits(role) {
+                    // Someone back after a removal waits for the host's Admit, whatever else it says.
+                    if !returning && f.admitted == Some(true) && self.link_admits(role) {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
                         self.admitted_now(id, sous).0
@@ -1857,9 +1874,35 @@ impl HostRoom {
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
         for m in list {
+            if m.returning {
+                self.came_back(&m.id);
+            }
             self.joined(&m.id, &m.name, m.photo, m.role);
         }
         self.persist();
+    }
+
+    /// How many removals this app has made, for `merge_read`.
+    pub fn removals(&self) -> u64 {
+        self.removals
+    }
+
+    /// Take in a member list read without the room held, after `removals()` gave `before`. A
+    /// removal since then may postdate the read, so the list's word that someone is back waits
+    /// for the next one.
+    pub fn merge_read(&mut self, mut list: Vec<Member>, before: u64) {
+        if self.removals != before {
+            for m in &mut list {
+                m.returning = false;
+            }
+        }
+        self.merge(list);
+    }
+
+    /// The relay says someone the host removed redeemed an invite since: they are no longer
+    /// removed here and, like anyone new, wait for the host's Admit.
+    fn came_back(&mut self, id: &str) {
+        self.room.revoked.retain(|r| r != id);
     }
 
     /// Whether the relay's word that a member came in admitted is the host's own: the host
@@ -2108,6 +2151,7 @@ impl HostRoom {
                 photo,
                 admitted: false,
                 role,
+                returning: false,
             }),
         }
         if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
@@ -2321,6 +2365,7 @@ impl HostRoom {
     /// Remove a member: the relay closes their sockets; their held messages go.
     pub fn revoke(&mut self, member: &str, members: &dyn Members) -> Result<(), String> {
         members.revoke(member)?;
+        self.removals += 1;
         self.room.revoked.push(member.into());
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
@@ -4692,6 +4737,125 @@ pub(crate) mod tests {
             HostRoom::load(d.path(), "P").unwrap().unwrap().room.revoked,
             vec!["m1"]
         );
+    }
+
+    /// The relay's word that someone the host removed redeemed an invite since.
+    const SAM_BACK: &str = r#"{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","returning":true}"#;
+
+    #[test]
+    fn someone_removed_and_invited_again_waits_for_admit_and_can_be_let_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.revoke("m1", &sam()).unwrap();
+        h.on_frame(relay_frame(SAM_BACK), &sous, &sam());
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert!(h.room.revoked.is_empty());
+        assert!(HostRoom::load(d.path(), "P")
+            .unwrap()
+            .unwrap()
+            .room
+            .revoked
+            .is_empty());
+        let out = h.on_frame(
+            send(
+                &h,
+                10,
+                "m1",
+                "c10",
+                serde_json::json!({"text": "back again"}),
+            ),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(
+            sous.sent.borrow().is_empty(),
+            "nothing reaches agents before Admit"
+        );
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        assert!(h.room.members[0].admitted);
+    }
+
+    #[test]
+    fn a_member_frame_for_someone_removed_that_doesnt_say_returning_is_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.revoke("m1", &sam()).unwrap();
+        // Sent before the removal, or by a relay that doesn't know the rule.
+        h.on_frame(
+            relay_frame(&SAM_BACK.replace(r#","returning":true"#, r#","admitted":true"#)),
+            &sous,
+            &sam(),
+        );
+        assert!(h.room.members.is_empty());
+        assert_eq!(h.room.revoked, vec!["m1"]);
+    }
+
+    #[test]
+    fn someone_back_after_a_removal_waits_for_admit_even_when_a_frame_says_admitted() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        assert!(
+            h.link_admits(RoomRole::Collaborator),
+            "a live link would admit anyone else"
+        );
+        h.revoke("m1", &sam()).unwrap();
+        let out = h.on_frame(
+            relay_frame(&SAM_BACK.replace(
+                r#""returning":true"#,
+                r#""returning":true,"admitted":true,"role":"collaborator""#,
+            )),
+            &sous,
+            &sam(),
+        );
+        assert!(out.is_empty(), "no room key on the relay's word");
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    #[test]
+    fn a_host_back_after_the_member_frame_aged_out_still_sees_them_waiting() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.revoke("m1", &sam()).unwrap();
+        // Days later, only the member list says so.
+        let back: Member = serde_json::from_value(
+            serde_json::json!({"id": "m1", "name": "Sam", "returning": true}),
+        )
+        .unwrap();
+        h.merge(vec![back]);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert!(h.room.revoked.is_empty());
+        // Never kept with the room: the next read says it again, or not.
+        assert!(!std::fs::read_to_string(path(d.path(), "P"))
+            .unwrap()
+            .contains("returning"));
+    }
+
+    #[test]
+    fn a_list_read_before_a_removal_doesnt_bring_them_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let back: Member = serde_json::from_value(
+            serde_json::json!({"id": "m1", "name": "Sam", "returning": true}),
+        )
+        .unwrap();
+        // Read without the room held; the host removes them before it is taken in.
+        let before = h.removals();
+        h.revoke("m1", &sam()).unwrap();
+        h.merge_read(vec![back.clone()], before);
+        assert!(h.room.members.is_empty());
+        assert_eq!(h.room.revoked, vec!["m1"]);
+        // A read after the removal counts.
+        let before = h.removals();
+        h.merge_read(vec![back], before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
     }
 
     #[test]
