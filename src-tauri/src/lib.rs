@@ -441,6 +441,17 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+/// A guest's window, or a first launch that hasn't chosen, runs only what GUEST_SAFE lists.
+fn mode_refusal(mode: guest::Mode, cmd: &str) -> Option<UiError> {
+    if mode == guest::Mode::Host || guest_may(cmd) {
+        return None;
+    }
+    Some(UiError {
+        kind: "host_only".into(),
+        message: "Only the host's Mac can do that.".into(),
+    })
+}
+
 /// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
 const SIGN_IN_AGAIN: [&str; 4] = [
     auth::SIGNED_OUT,
@@ -5758,11 +5769,8 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
-            if modes.mode() != guest::Mode::Host && !guest_may(invoke.message.command()) {
-                invoke.resolver.reject(UiError {
-                    kind: "host_only".into(),
-                    message: "Only the host's Mac can do that.".into(),
-                });
+            if let Some(e) = mode_refusal(modes.mode(), invoke.message.command()) {
+                invoke.resolver.reject(e);
                 return true;
             }
             if let Some(e) = stopped_refusal(gate.is_stopped(), invoke.message.command()) {
@@ -6165,6 +6173,14 @@ mod tests {
             .find(".invoke_handler(move |invoke|")
             .expect("invoke handler")..];
         let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        // Every command meets the mode gate first, and a refusal ends it before any route runs.
+        let gate = router
+            .find("mode_refusal(modes.mode(), invoke.message.command())")
+            .expect("the invoke handler checks mode_refusal");
+        let refused = &router[gate..router[gate..].find("return true;").unwrap() + gate];
+        assert!(refused.contains("invoke.resolver.reject(e);"));
+        assert!(gate < router.find("stopped_refusal(").unwrap());
+        assert!(gate < router.find("starts_with(\"").unwrap());
         let mut routed: Vec<&str> = router
             .split("starts_with(\"")
             .skip(1)
@@ -6370,6 +6386,65 @@ mod tests {
         assert!(guest_may("room_accountable"));
         assert!(guest_may("accountable_set"));
         assert!(!guest_may("accountable_list"));
+    }
+
+    #[test]
+    fn a_guest_or_unchosen_window_is_refused_every_host_only_command_but_never_stop() {
+        use crate::guest::Mode;
+        for mode in [Mode::Guest, Mode::Fresh] {
+            for cmd in HOST_ONLY {
+                let e = super::mode_refusal(mode, cmd).unwrap_or_else(|| panic!("{mode:?} {cmd}"));
+                assert_eq!(e.kind, "host_only", "{cmd}");
+            }
+            for cmd in GUEST_SAFE {
+                assert!(super::mode_refusal(mode, cmd).is_none(), "{mode:?} {cmd}");
+            }
+            assert!(super::mode_refusal(mode, "a_command_nobody_classified").is_some());
+            // The global stop works on every Mac, whatever it is.
+            for cmd in ["stop_state", "stop_all", "resume_all"] {
+                assert!(super::mode_refusal(mode, cmd).is_none(), "{mode:?} {cmd}");
+            }
+        }
+        for cmd in HOST_ONLY.iter().chain(GUEST_SAFE) {
+            assert!(super::mode_refusal(Mode::Host, cmd).is_none(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn no_command_that_runs_the_hosts_tools_or_sends_its_data_is_guest_safe() {
+        // Terminals, workers, deploys, CI, 1Password, reviews, screenshots, Memory, Here/Away,
+        // staffing, sign-ins to agent accounts and the host's rooms.
+        let host_tools = [
+            "terminal_",
+            "worker_",
+            "nearby_",
+            "deploy_",
+            "site_",
+            "starter_ci",
+            "env_",
+            "op_",
+            "knightwatch_",
+            "screenshot_",
+            "memory_",
+            "presence_",
+            "autoscale_",
+            "account_",
+            "bead_",
+            "session_",
+            "phone_",
+        ];
+        for cmd in GUEST_SAFE {
+            if let Some(family) = host_tools.iter().find(|f| cmd.starts_with(*f)) {
+                panic!("{cmd} is guest safe, but {family} commands use the host's own tools");
+            }
+        }
+        // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
+        for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
+            assert!(
+                ["room_accountable", "room_task_changes"].contains(cmd),
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
