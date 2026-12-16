@@ -235,6 +235,7 @@ describe("tasks that concern the guest", () => {
   });
   beforeEach(() => {
     vi.useFakeTimers();
+    stored.clear();
     Object.assign(app.state, { projects: [], mode: { kind: "view" } });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true }) : []));
@@ -253,6 +254,14 @@ describe("tasks that concern the guest", () => {
     expect(asked()).toEqual([]);
     await frames(1);
     expect(asked()).toHaveLength(1);
+  });
+
+  it("aren't told to someone who turns out to be removed", async () => {
+    await frames(1);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, removed: true }) : []));
+    await frames(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked()).toEqual([]);
   });
 
   it("are looked for again when the guest is back at the window", async () => {

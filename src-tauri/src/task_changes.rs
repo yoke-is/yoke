@@ -162,19 +162,19 @@ impl Look<'_> {
     }
 
     /// The members to tell of `b`. Picks, lists and authors are people's names, so a member goes by
-    /// theirs. A Viewer is never Accountable, even under the name of someone who is.
+    /// theirs. A Viewer is never Accountable, even under the name of someone who is, and a task
+    /// that falls to the host is no member's, even one with the host's name.
     fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
         let picks = self.picks;
         let people = crate::accountable::people(&picks.host, self.members);
         let author = |id: &str| self.author(id);
-        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author)
-            .unwrap_or(&picks.host);
+        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author);
         let informed = picks.lists.get(&b.id).map_or(&[][..], |l| &l.informed);
         let mut tell = BTreeMap::new();
         for m in self.members.iter().filter(|m| m.admitted) {
             let name = m.name.trim().to_lowercase();
             let is = |n: &str| !name.is_empty() && n.trim().to_lowercase() == name;
-            if m.role != RoomRole::Viewer && is(accountable) {
+            if m.role != RoomRole::Viewer && accountable.is_some_and(is) {
                 tell.insert(m.id.clone(), Why::Accountable);
             } else if informed.iter().any(|n| is(n)) {
                 tell.insert(m.id.clone(), Why::Informed);
@@ -288,12 +288,12 @@ mod tests {
     }
 
     #[test]
-    fn a_viewer_with_the_accountable_persons_name_isnt_told_they_are_accountable() {
+    fn a_shared_name_doesnt_make_a_viewer_or_the_hosts_namesake_accountable() {
         let mut host = Host::informing_ana(&["informed"]);
         host.members = vec![
             member("m1", "Ana", true, RoomRole::Collaborator),
             member("m2", "ana", true, RoomRole::Viewer),
-            member("m3", "Dan", true, RoomRole::Viewer),
+            member("m3", "Dan", true, RoomRole::Collaborator),
         ];
         host.picks.chosen.insert("anas".into(), "Ana".into());
         // No one is chosen for the other two, so they're Dan's, the host's.
