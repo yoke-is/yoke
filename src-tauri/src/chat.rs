@@ -1413,13 +1413,13 @@ impl Threads {
             for post in posts {
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
-                        if let Err(error) = self.held_agent_note(thread, &post, held) {
+                        if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }
                         continue;
                     }
                     match self.agent_outbox(bridge, project, &post, deliver) {
-                        Ok(true) => {}
+                        Ok(true) => self.held_agent_sent(thread, &post),
                         Ok(false) => continue,
                         Err(error) => {
                             failed.get_or_insert(error);
