@@ -822,6 +822,8 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        // The next socket starts from `last_seq` anyway: no second reconnect for the key.
+        self.rejoin = false;
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
         self.canvas_out.clear();
         self.cursor_out = None;
@@ -2977,6 +2979,12 @@ mod tests {
         assert!(g.view(now).problem.is_none());
         // The socket reconnects, once, and the relay replays from where the guest was.
         assert!(g.take_rejoin() && !g.take_rejoin());
+        g.rejoin = true;
+        g.disconnected();
+        assert!(
+            !g.take_rejoin(),
+            "a socket that dropped meanwhile needs no second reconnect"
+        );
         assert_eq!(g.j.last_seq, 0);
         for f in said.into_iter().chain(frames) {
             g.on_frame(f, now);
