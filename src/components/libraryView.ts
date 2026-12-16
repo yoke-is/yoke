@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -128,6 +128,9 @@ async function remove(p: Project, item: LibraryItem) {
   const s = shelf(p.id);
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
+  // The Remove button goes with its card: focus moves on rather than dropping to the page.
+  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value).map((i) => i.id) : [];
+  let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
     if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
@@ -136,10 +139,17 @@ async function remove(p: Project, item: LibraryItem) {
     s.removed = [...undoable(s.removed, at), { item, at }];
     s.error = undefined;
     s.copied = undefined;
+    next = focusAfterRemove(shown, item.id);
   } catch (e) {
     s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
   }
   render();
+  // Focus the person moved elsewhere while this ran stays where they put it.
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const main = document.querySelector<HTMLElement>("main.library");
+  const card = next ? main?.querySelector<HTMLElement>(`.lib-item[data-item="${CSS.escape(next)}"]`) : null;
+  // Nothing left to move to: Undo, on the line that says what was removed.
+  (card?.querySelector<HTMLElement>(".lib-remove") ?? main?.querySelector<HTMLElement>(".lib-undo"))?.focus();
 }
 
 async function undoRemove(p: Project) {
@@ -422,7 +432,7 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
-    iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon"),
+    iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove"),
   );
 }
 
@@ -512,7 +522,7 @@ export function libraryView(p: Project): HTMLElement {
   const status = [
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
-    last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
+    last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
