@@ -339,7 +339,8 @@ pub trait Sous {
     fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
         None
     }
-    /// The host's name, as people see it in the room.
+    /// The host's name as Yoke stores it, which Accountable picks are matched by. On the host's
+    /// messages people see the one from `shared_host`.
     fn host_name(&self) -> String {
         String::new()
     }
