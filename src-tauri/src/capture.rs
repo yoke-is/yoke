@@ -18,6 +18,43 @@ pub const MAX_REMOTE: u64 = 20 << 20;
 /// How long the person has to drag out a region before the capture gives up.
 const PICK_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The key that captures a region from any app into the message box on screen. macOS keeps
+/// ⌘⇧3, ⌘⇧4, ⌘⇧5 and ⌘⇧6 for its own screenshots; ⌘⇧2 is free there and in Yoke.
+pub const ANYWHERE_KEY: &str = "Command+Shift+2";
+/// What the window is told when that key is pressed: take a screenshot for the project on screen.
+pub const ANYWHERE_EVENT: &str = "capture-anywhere";
+
+/// Whether the key brings Yoke forward before the window hears it: a capture that can't run
+/// (stopped, or no Screen Recording) has to be explained where the person can see it. One that
+/// can runs with Yoke left where it is, and Yoke comes forward once it's done.
+pub fn forward_first(stopped: bool, access: &str) -> bool {
+    stopped || access == "not_granted"
+}
+
+/// Whether Yoke, left where it was for a capture, comes forward once it's done: unless the
+/// person cancelled. A window that stepped aside always comes back (`Comeback`).
+pub fn forward_unless_cancelled(shot: &Result<Shot>) -> bool {
+    !matches!(shot, Ok(Shot::Cancelled))
+}
+
+/// Brings a window that stepped aside back when dropped, however the capture ends: with a
+/// picture, an error, a panic, or the call abandoned.
+pub struct Comeback<F: FnMut()>(Option<F>);
+
+impl<F: FnMut()> Comeback<F> {
+    pub fn new(stepped_aside: bool, back: F) -> Self {
+        Self(stepped_aside.then_some(back))
+    }
+}
+
+impl<F: FnMut()> Drop for Comeback<F> {
+    fn drop(&mut self) {
+        if let Some(back) = self.0.as_mut() {
+            back();
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attachment {
     /// Where the project's agents can read it.
@@ -449,6 +486,92 @@ pub fn open_screen_settings() -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_anywhere_key_is_command_shift_2_and_clashes_with_no_other_key() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let key: Shortcut = ANYWHERE_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Digit2)
+        );
+        let stop: Shortcut = crate::stop::GLOBAL_KEY.parse().unwrap();
+        assert_ne!(key, stop);
+        // macOS's own screenshot keys.
+        for own in [Code::Digit3, Code::Digit4, Code::Digit5, Code::Digit6] {
+            assert_ne!(
+                key,
+                Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), own)
+            );
+        }
+        let window: Vec<_> = crate::shortcuts::table()
+            .into_iter()
+            .filter(|s| s.id != "screenshot")
+            .filter_map(|s| s.accel.parse::<Shortcut>().ok().map(|k| (s.id, k)))
+            .collect();
+        assert!(
+            window.len() > 20,
+            "the window's keys parse: {}",
+            window.len()
+        );
+        for (id, k) in window {
+            assert_ne!(key, k, "{id} already uses it");
+        }
+    }
+
+    #[test]
+    fn the_window_lists_the_anywhere_key_as_the_same_key() {
+        let s = crate::shortcuts::table()
+            .into_iter()
+            .find(|s| s.id == "screenshot")
+            .expect("listed on the shortcut sheet");
+        let listed: tauri_plugin_global_shortcut::Shortcut = s.accel.parse().unwrap();
+        assert_eq!(listed, ANYWHERE_KEY.parse().unwrap());
+        assert!(
+            s.menu.is_none(),
+            "a menu item would claim the key in Yoke only"
+        );
+    }
+
+    #[test]
+    fn the_key_brings_yoke_forward_first_only_for_a_capture_that_cannot_run() {
+        assert!(forward_first(true, "granted"), "stopped");
+        assert!(forward_first(false, "not_granted"));
+        assert!(forward_first(true, "not_granted"));
+        assert!(!forward_first(false, "granted"));
+        assert!(!forward_first(false, "unavailable"));
+    }
+
+    #[test]
+    fn a_window_that_stepped_aside_comes_back_even_when_the_capture_panics() {
+        use std::cell::Cell;
+        let back = Cell::new(0);
+        drop(Comeback::new(true, || back.set(back.get() + 1)));
+        assert_eq!(back.get(), 1);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _back = Comeback::new(true, || back.set(back.get() + 1));
+            panic!("screencapture went away");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(back.get(), 2, "brought back while unwinding");
+        drop(Comeback::new(false, || back.set(back.get() + 1)));
+        assert_eq!(
+            back.get(),
+            2,
+            "a window that didn't step aside isn't touched"
+        );
+    }
+
+    #[test]
+    fn yoke_comes_forward_after_a_capture_unless_cancelled_from_another_app() {
+        let taken = || Ok(Shot::Taken(PathBuf::from("/t/a.png")));
+        assert!(forward_unless_cancelled(&taken()));
+        assert!(forward_unless_cancelled(&Ok(Shot::Blank)));
+        assert!(forward_unless_cancelled(&Err(BridgeError::Failed(
+            "screencapture: x".into()
+        ))));
+        assert!(!forward_unless_cancelled(&Ok(Shot::Cancelled)));
+    }
 
     #[test]
     fn a_name_for_another_mac_keeps_only_safe_characters() {

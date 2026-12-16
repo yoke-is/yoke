@@ -1,4 +1,5 @@
-//! Read-only estimates of additional agent headroom, not a scheduler or a promise.
+//! Read-only estimates of agent capacity: how many agents a Mac can run at once, and the room
+//! for more right now. Not a scheduler or a promise.
 use crate::bridge::KitchenBridge;
 use crate::store::LOCAL;
 use serde::Serialize;
@@ -14,16 +15,22 @@ sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level
 #[derive(Debug, Serialize)]
 pub struct Host {
     pub host: String,
+    /// Room for more agents now.
     pub agents: Option<u32>,
+    /// Agents this Mac can run at once.
+    pub capacity: Option<u32>,
 }
 #[derive(Debug, Serialize)]
 pub struct Estimate {
     pub hosts: Vec<Host>,
     pub agents: u32,
+    /// Agents the Macs that answered can run at once.
+    pub capacity: u32,
     pub complete: bool,
 }
 
-fn estimate(text: &str) -> Option<u32> {
+/// The probe's four numbers: logical cores, memory bytes, free memory % and idle CPU %.
+fn sample(text: &str) -> Option<[f64; 4]> {
     let values: Vec<f64> = text
         .split_whitespace()
         .map(str::parse)
@@ -40,11 +47,40 @@ fn estimate(text: &str) -> Option<u32> {
     {
         return None;
     }
+    Some([cores, bytes, memory, idle])
+}
+
+fn estimate(text: &str) -> Option<u32> {
+    let [cores, bytes, memory, idle] = sample(text)?;
     // Reserve 20% memory headroom and 15% CPU. Budget 2 GiB and 1/4 core per
     // interactive agent; multi-core builds still use the separate build-slot gate.
     let ram = bytes / 2_147_483_648.0 * ((memory - 20.0).max(0.0) / 100.0);
     let cpu = cores * ((idle - 15.0).max(0.0) / 100.0) * 4.0;
     Some(ram.min(cpu).floor() as u32)
+}
+
+/// How many agents a Mac can run at once, from its cores and memory alone (not today's load):
+///
+///   capacity = max(1, min(floor((memory GiB - 8) / 3), logical cores * 2))
+///
+/// 8 GiB stays with macOS, Yoke and the person's own apps. Each agent is budgeted 3 GiB and half
+/// a core: measured on an 18-core, 128 GiB Mac running 22 agents (2026-12-15), each agent's own
+/// process held about 260 MiB, and everything it starts (language servers, test runners, dev
+/// servers) brought the whole Mac to 77 GiB resident, about 3.5 GiB per agent all in. Most of
+/// an agent's time is waiting on the model, so half a core each; builds queue on their own slots.
+/// (The headroom estimate above budgets a quarter core against idle CPU measured right now;
+/// this counts every core, busy or not, so it budgets more per agent.)
+///
+/// Only the first two numbers are read, so a missing load sample doesn't hide the capacity.
+fn capacity(text: &str) -> Option<u32> {
+    let mut values = text.split_whitespace().map(str::parse::<f64>);
+    let (cores, bytes) = (values.next()?.ok()?, values.next()?.ok()?);
+    if !(1.0..=4096.0).contains(&cores) || !bytes.is_finite() || bytes < 1.0 {
+        return None;
+    }
+    let gib = bytes / 1_073_741_824.0;
+    let by_memory = ((gib - 8.0) / 3.0).floor().max(0.0);
+    Some((by_memory.min(cores * 2.0) as u32).max(1))
 }
 
 pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
@@ -58,7 +94,7 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
             .into_iter()
             .map(|host| {
                 scope.spawn(move || {
-                    let agents = bridge
+                    let out = bridge
                         .run(
                             &host,
                             None,
@@ -66,9 +102,13 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
                             std::time::Duration::from_secs(10),
                         )
                         .ok()
-                        .filter(|out| out.success())
-                        .and_then(|out| estimate(&out.stdout));
-                    Host { host, agents }
+                        .filter(|out| out.success());
+                    let text = out.as_ref().map_or("", |out| out.stdout.as_str());
+                    Host {
+                        host,
+                        agents: estimate(text),
+                        capacity: capacity(text),
+                    }
                 })
             })
             .collect();
@@ -78,6 +118,7 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
     });
     Ok(Estimate {
         agents: hosts.iter().filter_map(|h| h.agents).sum(),
+        capacity: hosts.iter().filter_map(|h| h.capacity).sum(),
         complete: hosts.iter().all(|h| h.agents.is_some()),
         hosts,
     })
@@ -93,6 +134,28 @@ mod tests {
         assert_eq!(estimate("8\n34359738368\n10\n90\n"), Some(0));
         assert_eq!(estimate("8\n34359738368\n75\n10\n"), Some(0));
     }
+    #[test]
+    fn capacity_comes_from_cores_and_memory_not_load() {
+        const GIB: u64 = 1_073_741_824;
+        let mac = |cores: u32, gib: u64, free: u32, idle: u32| {
+            capacity(&format!("{cores}\n{}\n{free}\n{idle}\n", gib * GIB))
+        };
+        // This Mac: 18 cores, 128 GiB; cores bind first.
+        assert_eq!(mac(18, 128, 75, 90), Some(36));
+        // Busy now, same answer: capacity ignores today's load.
+        assert_eq!(mac(18, 128, 5, 0), Some(36));
+        // Memory binds: (64 - 8) / 3 = 18.67.
+        assert_eq!(mac(12, 64, 50, 50), Some(18));
+        assert_eq!(mac(8, 16, 50, 50), Some(2));
+        // Never below one agent.
+        assert_eq!(mac(8, 8, 50, 50), Some(1));
+        // The load sample doesn't matter, even when it's missing.
+        assert_eq!(capacity("18 137438953472"), Some(36));
+        assert_eq!(capacity("18 137438953472 75 NaN"), Some(36));
+        assert_eq!(capacity("0 137438953472"), None);
+        assert_eq!(capacity("18"), None);
+    }
+
     #[test]
     fn probe_uses_the_second_cpu_sample_and_rejects_missing_samples() {
         use std::io::Write;
