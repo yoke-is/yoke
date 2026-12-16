@@ -16,7 +16,7 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
-import { isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
+import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
@@ -948,11 +948,20 @@ mockIPC(async (cmd, args) => {
       const items = libraryMock("library_list", a, opts) as LibraryItem[];
       const item = items.find((i) => i.id === a.item);
       if (!item || !isMemorySource(item)) {
-        throw { kind: "invalid", message: "Choose a pasted note or a .txt or .md file." };
+        throw { kind: "invalid", message: "Choose a pasted note or a .txt, .md or .pdf file." };
       }
       if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
       const { data } = libraryMock("library_content", a, opts) as { data: string };
-      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      let text: string;
+      if (item.file && isMemoryPdfFile(item.file, item.size)) {
+        // The mock simulates PDFKit only for the explicit browser fixture.
+        if (data !== btoa("%PDF-1.4\n% Yoke mock: selectable text\n")) {
+          throw { kind: "invalid", message: "This PDF has no selectable text." };
+        }
+        text = "Send the signed release checklist to the project owner.";
+      } else {
+        text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      }
       if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
       const id = `library-moment-${item.id}-${item.file}`;
       const found = libraryFinds.get(a.id) ?? [];

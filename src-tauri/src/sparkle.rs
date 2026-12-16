@@ -1570,6 +1570,55 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_pdf_uses_the_funded_text_turn_and_keeps_its_source() {
+        use crate::library::{test_pdf_with_pages, Kind, Library, NewItem};
+        use base64::Engine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::of(dir.path(), "project").unwrap();
+        let pdf = test_pdf_with_pages(&[
+            "BT /F1 12 Tf 15 30 Td (Ship on Tuesday. spk_test_exampleKey) Tj ET".into(),
+        ]);
+        let item = library
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "Private document.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(pdf)),
+                    ..Default::default()
+                },
+                "Local Person",
+                1,
+            )
+            .unwrap();
+        let text = library
+            .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
+            .unwrap();
+        let input = LibraryInput::new(&item.id, &text, 1, "Local Person").unwrap();
+        let api = LibraryFake::default();
+        api.seconds.set(input.seconds() - 1);
+        assert!(find_library(&api, dir.path(), &input)
+            .unwrap_err()
+            .contains("more credits"));
+        assert_eq!(api.opened.get(), 0);
+        api.seconds.set(input.seconds());
+        api.replies
+            .borrow_mut()
+            .push_back(library_finished(vec![found_in_library("m1", "memory")]));
+        assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+        let sent = api.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].text, "Ship on Tuesday. [REDACTED SECRET]");
+        assert_eq!(sent[0].name, LIBRARY_SPEAKER);
+        let MemoryState::Ready { moments, .. } = cached(dir.path(), "project") else {
+            panic!("the PDF result is available to Memory");
+        };
+        assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
+    }
+
     #[test]
     fn library_follows_a_dropped_stream_without_sending_twice_and_keeps_the_source() {
         let dir = tempfile::tempdir().unwrap();

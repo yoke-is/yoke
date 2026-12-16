@@ -3462,7 +3462,9 @@ async fn library_make_memories(
             }
             Ok(())
         };
-        let text = lib.memory_text(&item, &expected_file)?;
+        let text = lib.memory_text(&item, &expected_file, &|| check().is_err());
+        check().map_err(BridgeError::Invalid)?;
+        let text = text?;
         let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
             .map_err(BridgeError::Invalid)?;
         let seconds =
