@@ -106,6 +106,8 @@ describe("Settings > Read aloud", () => {
     const voice = s.element.querySelector<HTMLSelectElement>('select[aria-label="Default voice"]')!;
     expect([...voice.options].map((o) => o.textContent)).toEqual(["Mac voice (system setting)", "Samantha", "Daniel"]);
     expect(voice.value).toBe("com.apple.voice.compact.en-US.Samantha");
+    // No agent has a voice of its own, so nothing here sends anyone to an agent's ⋯ menu for one.
+    expect(s.element.textContent).not.toContain("⋯");
     voice.value = "com.apple.voice.enhanced.en-GB.Daniel";
     voice.dispatchEvent(new Event("change"));
     await settle();
