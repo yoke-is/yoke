@@ -1434,6 +1434,8 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "session_helper_path":
+      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
