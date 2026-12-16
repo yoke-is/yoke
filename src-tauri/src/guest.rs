@@ -2596,7 +2596,10 @@ mod tests {
         v["items"][0]["size"] = crate::library_room::GUEST_ADD_MAX_BYTES.into();
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
         let err = library_round(&mut h, &mut g, &collab, add(), b"more").unwrap_err();
-        assert!(err.starts_with("The Library is full for guests"), "{err}");
+        assert!(
+            err.starts_with("The Library is full for invited people"),
+            "{err}"
+        );
         let get = || Ask::Get {
             item: v["items"][0]["id"].as_str().unwrap().into(),
         };
