@@ -32,13 +32,14 @@ describe("the Library page at each role", () => {
     call.mockReset().mockImplementation(answer);
   });
 
-  it("gives a Viewer the items to open, with nothing to add or remove", async () => {
+  it("gives a Viewer the items to look at, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
     expect(el.textContent).toContain("Meeting notes");
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
     expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("As a Viewer you can look at and open items.");
+    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the page says nothing of opening.
+    expect(el.textContent).not.toMatch(/\bopen items\b/);
     // Open and Download act on the host's Mac: not a guest's.
     expect(el.querySelector('[aria-label^="Download"]')).toBeNull();
     expect(el.querySelector('[aria-label="Open Meeting notes"]')).toBeNull();
@@ -61,7 +62,7 @@ describe("the Library page at each role", () => {
   });
 
   it.each([
-    ["viewer", "Kept on the project owner's Mac. As a Viewer you can look at and open items."],
+    ["viewer", "Kept on the project owner's Mac."],
     ["collaborator", "Kept on the project owner's Mac. What you add is saved there under your name."],
     ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items."],
   ])("tells an invited %s where the Library is kept, naming the project owner", async (access, note) => {
