@@ -2,7 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", file: "01ITEM.txt", added_by: "DROdio", added_at: 1 };
-const call = vi.fn(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown);
+/** The host's answers unless a test swaps in its own. */
+const answer = async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown;
+const call = vi.fn(answer);
 const app = {
   call,
   render: vi.fn(),
@@ -26,7 +28,9 @@ async function page(role: "host" | "guest", access?: string) {
 
 describe("the Library page at each role", () => {
   // A test that swaps in its own answers can't leak them into the next, even when it fails.
-  beforeEach(() => call.mockReset().mockImplementation(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown));
+  beforeEach(() => {
+    call.mockReset().mockImplementation(answer);
+  });
 
   it("gives a Viewer the items to open, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
@@ -98,6 +102,5 @@ describe("the Library page at each role", () => {
     expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
     undo.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Meeting notes", text: "meeting notes" } }));
-    call.mockImplementation(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown);
   });
 });
