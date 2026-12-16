@@ -40,9 +40,26 @@ describe("risk pills", () => {
     expect(el.querySelector(".drawer .task-assignee .risk-pill")).toBeNull();
     expect(call.mock.calls.filter(([cmd]) => cmd === "get_settings")).toHaveLength(1);
   });
+  it("gives an epic's chip the definition of its highest open task's level, and asks again after a failed read", async () => {
+    const epic = { ...beads[0], id: "risk-e", issue_type: "epic", labels: [] };
+    const task = { ...beads[0], id: "risk-e.1", parent: epic.id, labels: ["risk:very-high"] };
+    let fail = true;
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [epic, task];
+      if (cmd === "bead_show") return { bead: task, comments: [] };
+      if (cmd === "get_settings") { if (fail) throw { kind: "failed", message: "busy" }; return { risk_levels: { very_high: "Irreversible." } }; }
+      return null;
+    });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.getAttribute("title")).toBe("Very high risk\nThe highest among its rated open tasks."));
+    fail = false;
+    await openBead(task.id);
+    await vi.waitFor(() => expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.getAttribute("title")).toBe("Very high risk: Irreversible.\nThe highest among its rated open tasks."));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toBe("Very high risk: Irreversible."));
+  });
   it("on a guest's board, where the host's settings can't be read, still says it's a risk", async () => {
     const task = { ...beads[0], labels: ["risk:low"] };
-    const call = vi.fn(async () => [task]);
+    const call = vi.fn(async (_cmd: string) => [task]);
     const el = boardView(room, call as never, true);
     await vi.waitFor(() => expect(el.querySelector(".card .risk-pill")?.textContent).toBe("Low risk"));
     expect(el.querySelector(".card .risk-pill")?.getAttribute("title")).toBe("Low risk");
