@@ -32,7 +32,7 @@ describe("firstLine", () => {
   });
 });
 
-it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner and the notice line otherwise", () => {
   let front = true;
   const main = { inert: false };
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
@@ -54,8 +54,10 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   main.inert = false;
   state.mode.kind = "settings";
   expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  // In the background a banner, which may be off or missed, so the notice line also waits for
+  // the person's return: a guest has no Inbox to find it in later.
   front = false;
-  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  expect(tell()).toEqual({ line: [said], note: [], banner: [["notify", { thread: "p", ...news }]] });
   vi.unstubAllGlobals();
 });
 
