@@ -4648,7 +4648,7 @@ async fn item_share_create(
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
     on_rooms(r, move |r| {
-        let may_send = || !stop.is_stopped() && guest.mode() == guest::Mode::Host;
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
@@ -4681,7 +4681,7 @@ async fn item_share_visibility(
     let shares = Arc::clone(shares.inner());
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
     on_rooms(r, move |r| {
-        let may_send = || !stop.is_stopped() && guest.mode() == guest::Mode::Host;
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
             return Err("Resume Yoke on the host Mac to change link visibility.".into());
         }
