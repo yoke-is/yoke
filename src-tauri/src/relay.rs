@@ -115,6 +115,25 @@ fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, 
     }
 }
 
+/// A Remove's answer: whether the relay recorded the removal. When the person had already left,
+/// it says so with `removed`, which a relay from before that fix never sent. A room the relay
+/// no longer has holds no one to keep out.
+fn recorded(r: Result<ureq::Response, ureq::Error>) -> Result<bool, String> {
+    let resp = match r {
+        Err(ureq::Error::Status(404, resp)) => resp,
+        r => return r.map(|_| true).map_err(identity),
+    };
+    let said: serde_json::Value = resp.into_json().unwrap_or_default();
+    match said["error"].as_str() {
+        Some("no_member") => Ok(said["removed"] == true),
+        Some("no_room") => Ok(true),
+        code => {
+            eprintln!("yoke: the relay answered 404 {}", code.unwrap_or_default());
+            Err(SHARING_FAILED.into())
+        }
+    }
+}
+
 /// Any other failure, in words; what the relay or the network said goes to the log.
 fn why(e: ureq::Error) -> String {
     match e {
@@ -696,16 +715,14 @@ impl Members for Api {
             .map_err(identity)
             .map(drop)
     }
-    fn revoke(&self, member: &str) -> Result<(), String> {
+    fn revoke(&self, member: &str) -> Result<bool, String> {
         let member = member_segment(member)?;
-        gone(
+        recorded(
             agent()
                 .delete(&format!("{}/members/{member}", self.url))
                 .set("Authorization", &bearer(&self.token)?)
                 .call(),
-            &["no_member", "no_room"],
         )
-        .map(drop)
     }
     fn drop_invite(&self, invite: &str) -> Result<bool, String> {
         Api::drop_invite(self, invite)
@@ -1617,6 +1634,29 @@ mod tests {
             ),
             Ok(false)
         );
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // `recorded` takes ureq's own result type
+    fn a_remove_counts_as_recorded_only_when_the_relay_says_so() {
+        let r = |status: u16, body: &str| {
+            Err(ureq::Error::Status(
+                status,
+                ureq::Response::new(status, "x", body).unwrap(),
+            ))
+        };
+        let removed = Ok(ureq::Response::new(204, "No Content", "").unwrap());
+        assert_eq!(recorded(removed), Ok(true));
+        let left = r#"{"error":"no_member","removed":true}"#;
+        assert_eq!(recorded(r(404, left)), Ok(true), "they had left; recorded");
+        let older = r#"{"error":"no_member"}"#;
+        assert_eq!(recorded(r(404, older)), Ok(false), "an older relay");
+        assert_eq!(recorded(r(404, r#"{"error":"no_room"}"#)), Ok(true));
+        assert_eq!(
+            recorded(r(404, "<html>Not Found</html>")),
+            Err(SHARING_FAILED.into())
+        );
+        assert_eq!(recorded(r(500, "{}")), Err(SHARING_FAILED.into()));
     }
 
     #[test]

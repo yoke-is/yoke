@@ -524,7 +524,8 @@ export class Room extends DurableObject<RoomEnv> {
       // leave that lands first doesn't undo the Remove.
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
-      if (!n) return error("no_member", 404);
+      // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
+      if (!n) return json({ error: "no_member", removed: true }, 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
