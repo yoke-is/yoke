@@ -191,10 +191,12 @@ impl Record {
         let unnamed = agent.is_some_and(|a| a.active.is_none() && a.busy);
         match (t.status.as_str(), hindered) {
             ("queued" | "delivering", None) if elsewhere => Pickup::Behind,
-            ("queued" | "delivering", None) if unnamed => Pickup::Stuck {
+            ("queued", None) if unnamed => Pickup::Stuck {
                 why: Why::Busy,
                 over: false,
             },
+            // Handed over while the agent is still in a turn: it starts on it next.
+            ("delivering", None) if unnamed => Pickup::Behind,
             // Held because nothing confirmed the delivery: the message may have gone through.
             ("delivering", Some(_)) => unclear(false),
             ("queued" | "delivering", why) => Pickup::Stuck {
@@ -880,6 +882,18 @@ mod tests {
                 "{notes:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_message_being_handed_to_an_agent_busy_with_no_ticket_is_left_alone() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(
+            &[("sous", serde_json::json!({"busy": true}))],
+            &[("t1", "sous", "delivering")],
+        );
+        s.looks(270, 900);
+        assert_eq!(s.notes(), Vec::<String>::new());
     }
 
     #[test]
