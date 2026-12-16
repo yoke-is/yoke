@@ -1801,7 +1801,7 @@ impl HostRoom {
             &self.room.room,
             &Seen {
                 from: HOST.into(),
-                name: "Host".into(),
+                name: "Owner".into(),
                 cursor: c.clone(),
             },
         ))
