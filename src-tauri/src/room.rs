@@ -4780,6 +4780,18 @@ pub(crate) mod tests {
     const COLLABORATOR: RoomRole = RoomRole::Collaborator;
 
     #[test]
+    fn an_admitted_members_earlier_names_are_kept_once_each_for_records_that_name_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        called(&mut h, "m1", "SAMANTHA", COLLABORATOR);
+        called(&mut h, "m1", "Sam", COLLABORATOR);
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        let earlier = |h: &HostRoom| h.room.member_names.get("m1").cloned().unwrap_or_default();
+        assert_eq!(earlier(&h), ["Sam", "SAMANTHA"]);
+    }
+
+    #[test]
     fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {
         let d = tempfile::tempdir().unwrap();
         let mut h = with_picks(d.path());

@@ -79,8 +79,10 @@ export function accountableFor(
   const person = (name: string | null | undefined, id?: string) => {
     if (id ? id === identity?.hostId : nameKey(name) && nameKey(name) === nameKey(host)) return owner;
     if (identity) {
-      const member = memberForIdentity(identity.members, name, id, identity.priorNames);
-      if (!member || member.role === "viewer") return undefined;
+      // A Viewer is never Accountable, so a name is matched among those who may be.
+      const eligible = identity.members.filter((m) => m.role !== "viewer");
+      const member = memberForIdentity(eligible, name, id, identity.priorNames);
+      if (!member) return undefined;
       return { name: member.name, ...(member.id ? { id: member.id } : {}) };
     }
     if (id) return undefined;
@@ -98,9 +100,8 @@ export function accountableFor(
       // An epic that only falls back to the host leaves the task its own creator or message.
       if (up.from !== "host") return { ...up, from: "epic" };
     }
-    const recorded = t.created_by?.trim();
-    const creatorId = recorded && (recorded.startsWith("user_") || identity?.members.some((m) => m.id === recorded)) ? recorded : undefined;
-    const creator = person(recorded, creatorId);
+    // bd records the creator by name (its --actor), never by sign-in id.
+    const creator = person(t.created_by);
     if (creator) return { ...creator, from: "creator" };
     // The first cited message whose author can be Accountable.
     for (const msg of sourceMessages(t)) {

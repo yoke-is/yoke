@@ -92,20 +92,21 @@ fn name_key(name: &str) -> String {
 
 /// Only fall back to a name for an older record that has no member id.
 pub fn member_for_identity<'a>(
-    members: &'a [Member],
+    members: impl IntoIterator<Item = &'a Member>,
     prior_names: &MemberNames,
     name: &str,
     id: Option<&str>,
 ) -> Option<&'a Member> {
+    let mut members = members.into_iter();
     if let Some(id) = id.filter(|id| !id.is_empty()) {
-        return members.iter().find(|m| m.admitted && m.id == id);
+        return members.find(|m| m.admitted && m.id == id);
     }
     let name = name_key(name);
     if name.is_empty() {
         return None;
     }
     let used = |names: &[String]| names.iter().any(|n| name_key(n) == name);
-    let mut matches = members.iter().filter(|m| {
+    let mut matches = members.filter(|m| {
         m.admitted && (name_key(&m.name) == name || prior_names.get(&m.id).is_some_and(|n| used(n)))
     });
     let person = matches.next()?;
@@ -138,9 +139,9 @@ pub fn person_for<'a>(
         if id.is_none() && !host.is_empty() && name_key(name) == host {
             return Some(Person::Host);
         }
-        member_for_identity(members, prior_names, name, id)
-            .filter(|m| m.role != RoomRole::Viewer)
-            .map(Person::Member)
+        // A Viewer is never Accountable, so a name is matched among those who may be.
+        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+        member_for_identity(eligible, prior_names, name, id).map(Person::Member)
     };
     // The task, its epic, and so on up.
     let mut line = vec![bead];
@@ -154,11 +155,8 @@ pub fn person_for<'a>(
     let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
-            let creator = b.created_by.as_deref().and_then(|name| {
-                let id = name.trim();
-                let stored_id = id.starts_with("user_") || members.iter().any(|m| m.id == id);
-                person(name, stored_id.then_some(id))
-            });
+            // bd records the creator by name (its --actor), never by sign-in id.
+            let creator = b.created_by.as_deref().and_then(|name| person(name, None));
             creator.or_else(|| {
                 asked.find_map(|m| {
                     let by = author(&m[1])?;

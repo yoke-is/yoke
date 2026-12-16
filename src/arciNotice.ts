@@ -57,7 +57,7 @@ export function hostHears(
   if (picked.id ? picked.id === identity?.hostId : picked.name.toLowerCase() === h) return "accountable";
   const me = arciPerson(host, identity?.hostId);
   const audience = [me, ...members.filter((m) => m.admitted).map((m) => arciPerson(m.name, m.id))];
-  return (lists[b.id]?.informed ?? []).some((entry) => resolveArci(entry, audience, identity?.priorNames) === me) ? "informed" : null;
+  return (lists[b.id]?.informed ?? []).some((entry) => resolveArci(entry, audience, identity?.priorNames, me) === me) ? "informed" : null;
 }
 
 /** What the host is told of one read's changes: "Done: Title" and why they hear it, or for several
@@ -78,7 +78,7 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
 export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const audience = [host, ...guests];
-  const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames) }));
+  const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames, host) }));
   const hostTold = !!arciName(host).trim() && recipients.some(({ person }) => person === host);
   const others: string[] = [];
   for (const { entry, person } of recipients) {
