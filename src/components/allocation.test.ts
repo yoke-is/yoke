@@ -74,7 +74,7 @@ describe("agent allocation", () => {
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
-    for (const none of [macs(null), new Error("offline")]) {
+    for (const none of [macs(null, null, null), new Error("offline")]) {
       capacity = none;
       openAllocation();
       await flush();
@@ -101,6 +101,15 @@ describe("agent allocation", () => {
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+  });
+
+  it("loads each saved Mac capacity and lowers the visible total on a partial answer", async () => {
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: {}, agents: 48, macs: 2, hosts: { mac0: 36, mac1: 12 } }));
+    capacity = macs(24, null);
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~36 agents at once");
+    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).hosts).toEqual({ mac0: 24, mac1: 12 });
   });
 
   it("drops an answer to an older request that arrives after a newer one", async () => {
