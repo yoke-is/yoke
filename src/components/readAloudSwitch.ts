@@ -90,7 +90,7 @@ function next() {
     if (!root) continue;
     mine = item.key;
     reading = true;
-    void shared().play(item.key, root, { voice: item.voice });
+    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0 });
     return;
   }
 }

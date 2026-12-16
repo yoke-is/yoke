@@ -6,14 +6,37 @@ text**, a catalogue ID from `GOOGLE_VOICES`, and the Worker secret
 `GOOGLE_TTS_API_KEY`. The secret must be restricted to the Text-to-Speech API.
 It is sent in `x-goog-api-key` to one fixed HTTPS endpoint, never in a URL.
 
-The adapter is ready to call with that secret. It is **not a public synthesis
-endpoint**. The current relay still serves only `/api/speech/charge`, and the
-shipped player still uses the Mac speech engine. A metered `/api/speech` handler
-and a paid `Speaker` must connect this adapter before Google replaces the Mac
-voice. Those boundaries must supply verified Clerk identity, AI/Stop consent,
-credit authorization/refunds, idempotency and usage ceilings; the provider
-adapter must never become an unmetered HTTP proxy. Adding a key alone does not
-switch existing users to Google.
+## Metered relay endpoint
+
+`POST /api/speech` requires a Clerk bearer token and accepts JSON with
+`operation` (a ULID), `voice` (a catalogue ID) and `text` (1–1,000 Unicode code
+points of prepared and redacted text). Optional `previous_text` and `next_text`
+are limited to 300 code points each and are discarded for Google. The app checks
+the Google voice preference, AI Enabled, Stop and any known zero balance before
+sending text. The signed-in account pays for speech.
+The existing `POST /api/speech/charge` still supports the Mac voice.
+
+Successful responses stream the events below as NDJSON with `Cache-Control:
+no-store`. A failed request before the first clip returns a JSON error. A stream
+that fails after publishing a clip closes without `done`. A repeated operation
+returns HTTP 409 with `operation_closed`. It cannot restart synthesis.
+
+The relay allows 30 requests per minute per verified account, one active request
+per account and 20,000 input code points per UTC day. The shared monthly budget
+counts reserved Google-billable SSML characters. It keeps the reservation even
+when a provider failure or cancellation could still incur provider usage. The
+account ledger records each audio/alignment pair just before putting it in the
+response stream and refunds remaining clips. If a stop prevents a recorded pair
+from entering the stream, settlement refunds that pair too. After an abrupt
+Worker failure, the next account access settles the expired reservation and
+counts the last recorded pair as handed off because delivery is unknown. Only
+the operation, credit amounts and usage counts are retained.
+
+The endpoint requires `SPEECH_ENABLED=true`, positive integer settings
+`SPEECH_MONTHLY_CHARS` and `SPEECH_UNITS_PER_CHAR`, and the Worker secret
+`GOOGLE_TTS_API_KEY`. Staging uses 3,200 ledger units per Google-billable
+character and caps provider use at 100,000 billable characters per UTC month.
+Production requires its own enablement and approved price.
 
 ## Adapter contract
 
@@ -85,16 +108,15 @@ Official sources checked before implementation:
   marks for Neural2. Chirp 3 HD's supported subset excludes marks and ignores
   unsupported elements, so it cannot provide this adapter's measured alignment.
 
-No real Google key was available for this implementation. The by-ear Neural2 /
-Chirp comparison and live staging smoke remain unperformed. Mock output is not
-evidence of either voice quality or provider availability.
+The live relay smoke test requires staging configuration. The mock runner uses
+a silent fixture. Use a live sample for voice quality and provider verification.
 
 ## Verification and smoke run
 
 ```sh
 cd relay
 npm ci --no-audit --no-fund
-bash ../scripts/slot.sh -- npx vitest run test/googleTts.test.ts
+bash ../scripts/slot.sh -- npx vitest run test/googleTts.test.ts test/paidSpeech.test.ts
 npm run typecheck
 node scripts/google-tts-smoke.mjs --mock
 ```

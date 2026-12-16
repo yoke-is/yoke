@@ -34,7 +34,7 @@ const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").
 const finish = (id: string) => events.handlers.get("tts_done")?.({ payload: { id } });
 
 /** Fresh modules, with `ai_status` answering `status`; returns the switch module and its button. */
-async function load() {
+async function load(naturalSpeech = false) {
   vi.resetModules();
   app.call.mockReset();
   app.render.mockReset();
@@ -46,6 +46,8 @@ async function load() {
       return status;
     }
     if (cmd === "tts_charge") return charge;
+    if (cmd === "tts_natural_preference") return naturalSpeech;
+    if (cmd === "tts_natural") return { status: "no_credits" };
     if (cmd === "voices_get") return { voices: {}, speed: {} };
     if (cmd === "tts_voices") return [];
     return null;
@@ -87,6 +89,21 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
     const next = await load();
     expect(next.toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("does not send the first new reply for synthesis when a saved switch starts with zero credits", async () => {
+    saved.set("yoke.readAloud", "1");
+    status = { ...ON, active: false, balance_units: 0 };
+    const { toggle, readNewReply } = await load(true);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
+    await flush();
+
+    expect(cmds()).not.toContain("tts_natural");
+    expect(cmds()).not.toContain("tts_charge");
+    expect(spoken()).toEqual([]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
   it("shows its shortcut, ⌘⇧R, on hover and to assistive tech", async () => {

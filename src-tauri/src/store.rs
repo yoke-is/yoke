@@ -114,6 +114,9 @@ pub struct Config {
     /// Credit-based AI is on by default; this preference survives an empty balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_ai_enabled: bool,
+    /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub natural_speech: bool,
     /// Escape hatch for reply review; ordinary replies are reviewed by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_reply_review: bool,
