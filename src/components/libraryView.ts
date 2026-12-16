@@ -91,10 +91,12 @@ function shelf(id: string): Shelf {
 
 const REFRESH_FAILED = "Couldn't refresh the Library:";
 
-async function load(p: Project) {
+/** `quiet` skips the redraw when the list and its error came back as they were. */
+async function load(p: Project, quiet = false) {
   const s = shelf(p.id);
   const r = s.reads;
   const turn = ++r.started;
+  const was = { items: JSON.stringify(s.items), error: s.error };
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
     // A read that began earlier but came back later has an older list.
@@ -113,7 +115,32 @@ async function load(p: Project) {
       else s.items = e as UiError;
     }
   }
+  if (quiet && s.error === was.error && JSON.stringify(s.items) === was.items) return;
   render();
+}
+
+/** How often the Library on screen reads its list again, for items a teammate added. */
+const REFRESH_MS = 10_000;
+let watching: { project: string; timer: number; reading: boolean } | null = null;
+
+/** Keeps the shown project's list fresh: read again on coming back, then every REFRESH_MS. */
+function watch(p: Project) {
+  if (watching?.project === p.id) return;
+  unwatch();
+  const w = { project: p.id, timer: 0, reading: false };
+  const refresh = () => {
+    if (w.reading || document.hidden || !connectionsRunning() || !Array.isArray(shelf(p.id).items)) return;
+    w.reading = true;
+    void load(p, true).finally(() => (w.reading = false));
+  };
+  w.timer = window.setInterval(refresh, REFRESH_MS);
+  watching = w;
+  refresh();
+}
+
+function unwatch() {
+  if (watching) window.clearInterval(watching.timer);
+  watching = null;
 }
 
 async function add(p: Project, label: string, item: Record<string, unknown>): Promise<LibraryItem | null> {
@@ -409,11 +436,14 @@ async function addPaste(p: Project, find = false) {
     render();
     return;
   }
-  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, titled: true, text });
+  const title = f.pasteTitle.value;
+  const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
-    f.paste.value = "";
-    f.pasteTitle.value = "";
-    shelf(p.id).adder = null;
+    // Saving can take seconds over a room: what was typed meanwhile stays.
+    const kept = f.paste.value !== text || f.pasteTitle.value !== title;
+    if (f.paste.value === text) f.paste.value = "";
+    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (!kept) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -450,7 +480,9 @@ async function addUrl(p: Project) {
     render();
     return;
   }
+  const typed = f.url.value;
   if (await add(p, "the link", { kind: "url", url })) {
+    if (f.url.value !== typed) return;
     f.url.value = "";
     shelf(p.id).adder = null;
     render();
@@ -533,6 +565,7 @@ async function saveTake(p: Project) {
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
   micTurn++;
+  unwatch();
   focused = null;
   memoryAvailability = null;
   for (const s of shelves.values()) {
@@ -822,6 +855,7 @@ export function libraryView(p: Project): HTMLElement {
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
+  watch(p);
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
   for (const d of DENSITIES) {

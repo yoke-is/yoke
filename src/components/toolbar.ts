@@ -83,10 +83,12 @@ export function toolbar(): HTMLElement {
   return bar;
 }
 
-/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */
+/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat, except on the
+ *  Library page, which a guest has too. */
 function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
+  if (view === "library") return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }

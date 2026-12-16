@@ -17,6 +17,8 @@ try {
     const items = page.locator('main.library .lib-item');
     await items.first().waitFor();
     assert.equal(await items.count(), 5);
+    await page.locator('header.app-bar').screenshot({ path: `${out}/guest-${access}-bar-${process.env.SHOT_TAG ?? 'now'}.png` });
+    assert.equal(await page.locator('.view-toggle button[aria-label="Build"]').getAttribute('aria-pressed'), 'false', 'Build is not selected on the Library page');
     const owner = access === 'owner';
     assert.equal(await page.locator('main.library [aria-label^="Remove"]').count(), owner ? 5 : 0, 'only Owners remove');
     assert.equal(await page.locator('main.library [aria-label^="Edit"]').count(), owner ? 5 : 0, 'only Owners edit');

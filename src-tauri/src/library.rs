@@ -33,6 +33,8 @@ const TITLE: usize = 200;
 pub const BRIEF_MAX: usize = 50;
 pub const BRIEF_BYTES: usize = 12 * 1024;
 const UNTITLED_FILE: &str = "Untitled file";
+/// Said in place of a parse error, which names the file's full path on the host's Mac.
+pub const UNREADABLE_LIST: &str = "The Library's list of items (items.json) isn't readable.";
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -308,7 +310,16 @@ impl Library {
     }
 
     fn read(&self) -> io::Result<Index> {
-        Ok(read_json(&self.index_path())?.unwrap_or_default())
+        match read_json(&self.index_path()) {
+            Ok(index) => Ok(index.unwrap_or_default()),
+            // The parse error names the full path and the parser's words; those stay in the
+            // host's log, since the answer can go to an invited person.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                eprintln!("yoke: {e}");
+                Err(io::Error::new(io::ErrorKind::InvalidData, UNREADABLE_LIST))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Writes the index, then deletes files removed or replaced longer ago than [`KEEP_REMOVED_MS`].

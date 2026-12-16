@@ -4085,6 +4085,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_guest_never_sees_the_hosts_path_when_the_library_list_is_unreadable() {
+        use crate::library_room::Ask;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let index = dir
+            .path()
+            .join("library")
+            .join(&h.room.project)
+            .join("items.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, b"{ not json").unwrap();
+        let Err(e) = h.library_answer("m1", Ask::List {}, Vec::new(), &sam()) else {
+            panic!("an unreadable list can't be answered");
+        };
+        let host_dir = dir.path().display().to_string();
+        assert!(!e.contains(&host_dir), "{e}");
+        assert!(!e.contains("line 1"), "{e}");
+        assert_eq!(e, crate::library::UNREADABLE_LIST);
+    }
+
+    #[test]
     fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};

@@ -372,6 +372,15 @@ describe("toolbar", () => {
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
+  it("leaves a guest's Build unselected on the Library page", async () => {
+    app.state.role = "guest";
+    const { toolbar } = await import("./toolbar");
+    try {
+      app.state.view = "library";
+      expect(toolbar().querySelector(".view-toggle button[aria-label=Build]")!.getAttribute("aria-pressed")).toBe("false");
+    } finally { app.state.view = "chat"; }
+  });
+
   it("hides Chat and Board off Build, and Build goes back to the last of them shown", async () => {
     const { toolbar } = await import("./toolbar");
     try {
