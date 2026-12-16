@@ -969,13 +969,26 @@ async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
     id: String,
-) -> R<()> {
+) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
         memory_store::forget_everywhere(b.store().dir(), &id);
+        // The Forget prompt promises this, so a failure is said, not only logged.
+        let library = library::forget_project(b.store().dir(), &id)
+            .err()
+            .map(|e| {
+                eprintln!("yoke: couldn't delete the removed project's Library: {e}");
+                let dir = b.store().dir().join("library").join(&id);
+                let home = store::home();
+                let shown = match dir.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.display()),
+                    Err(_) => dir.display().to_string(),
+                };
+                format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
+            });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -993,7 +1006,7 @@ async fn remove_project(
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
         });
-        Ok(())
+        Ok(library)
     })
     .await
 }
@@ -1505,6 +1518,7 @@ async fn chat_image(
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
 /// ahead of it if given. A guest's message always goes to the room's sous.
+/// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -1516,7 +1530,15 @@ async fn chat_send(
     text: String,
     context: Option<String>,
     cook: Option<String>,
+    steer: Option<bool>,
 ) -> R<Option<Event>> {
+    let steer = steer.unwrap_or(false);
+    if let Some(why) = steer_refusal(g.mode(), steer, cook.as_deref(), context.as_deref()) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: why.into(),
+        });
+    }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
@@ -1529,6 +1551,9 @@ async fn chat_send(
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
+        if let (true, Some(cook)) = (steer, cook.as_deref()) {
+            return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        }
         if let Some(cook) = cook.as_deref().filter(|c| *c != "sous") {
             return Ok(Some(t.send_to_cook(
                 b,
@@ -1549,6 +1574,31 @@ async fn chat_send(
         )?))
     })
     .await
+}
+
+/// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
+/// quoted context (a steer is typed as one line into that agent's session).
+fn steer_refusal(
+    mode: guest::Mode,
+    steer: bool,
+    cook: Option<&str>,
+    context: Option<&str>,
+) -> Option<&'static str> {
+    if !steer {
+        return None;
+    }
+    if mode != guest::Mode::Host {
+        return Some(
+            "Only the host can steer an agent. Your message can go to the Concierge instead.",
+        );
+    }
+    if cook.is_none_or(|c| c == "sous") {
+        return Some("Steer goes to one agent: start the message with its @name.");
+    }
+    if context.is_some_and(|c| !c.trim().is_empty()) {
+        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+    }
+    None
 }
 
 /// Record a line of an @-bot exchange in project `id`'s thread. Only the
@@ -4939,6 +4989,32 @@ mod tests {
                 "{listed} is listed but not a command"
             );
         }
+    }
+
+    #[test]
+    fn only_the_host_steers_one_agent_without_a_quote() {
+        use crate::guest::Mode;
+        assert_eq!(
+            super::steer_refusal(Mode::Guest, false, None, Some("q")),
+            None
+        );
+        assert_eq!(
+            super::steer_refusal(Mode::Host, true, Some("eng1"), None),
+            None
+        );
+        assert_eq!(
+            super::steer_refusal(Mode::Host, true, Some("eng1"), Some(" ")),
+            None
+        );
+        for mode in [Mode::Guest, Mode::Fresh] {
+            assert!(super::steer_refusal(mode, true, Some("eng1"), None)
+                .unwrap()
+                .starts_with("Only the host"));
+        }
+        for cook in [None, Some("sous")] {
+            assert!(super::steer_refusal(Mode::Host, true, cook, None).is_some());
+        }
+        assert!(super::steer_refusal(Mode::Host, true, Some("eng1"), Some("[quote]")).is_some());
     }
 
     #[test]

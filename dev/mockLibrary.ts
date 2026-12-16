@@ -10,17 +10,20 @@ const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
 let seq = 0;
 
+/** An id shaped like the core's ULIDs, so references to mock items work as they would. */
+const demoId = (n: number) => `01JFDEMQ${String(n).padStart(18, "0")}`;
+
 const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
 
 function demo(picture: string): Stored[] {
   const at = Date.UTC(2026, 11, 15, 17);
   const notes = "Launch checklist\n\n1. Freeze the release branch on Tuesday.\n2. Record the walkthrough video.\n3. Post the changelog and the Features page together.\n\nOwner: AD. Risks: the merge queue is slow before noon, so land the last PRs early.";
   return [
-    { item: { id: "lib-1", kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: "lib-1.png", added_by: "AD", added_at: at }, data: picture.split(",")[1] },
-    { item: { id: "lib-2", kind: "text", title: "Launch checklist", mime: "text/plain", size: notes.length, excerpt: notes.slice(0, 280), file: "lib-2.txt", added_by: "AD", added_at: at - 3_600_000 }, data: b64(notes) },
-    { item: { id: "lib-3", kind: "url", title: "yoke.is", mime: "", size: 0, excerpt: "https://yoke.is/docs", url: "https://yoke.is/docs", added_by: "AD", added_at: at - 7_200_000 } },
-    { item: { id: "lib-4", kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: "lib-4.wav", added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
-    { item: { id: "lib-5", kind: "file", title: "Pricing model Q1.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 48_210, excerpt: "", file: "lib-5.xlsx", added_by: "AD", added_at: at - 2 * 86_400_000 } },
+    { item: { id: demoId(1), kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(1)}.png`, added_by: "AD", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: demoId(2), kind: "text", title: "Launch checklist", mime: "text/plain", size: notes.length, excerpt: notes.slice(0, 280), file: `${demoId(2)}.txt`, added_by: "AD", added_at: at - 3_600_000 }, data: b64(notes) },
+    { item: { id: demoId(3), kind: "url", title: "yoke.is", mime: "", size: 0, excerpt: "https://yoke.is/docs", url: "https://yoke.is/docs", added_by: "AD", added_at: at - 7_200_000 } },
+    { item: { id: demoId(4), kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: `${demoId(4)}.wav`, added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
+    { item: { id: demoId(5), kind: "file", title: "Pricing model Q1.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 48_210, excerpt: "", file: `${demoId(5)}.xlsx`, added_by: "AD", added_at: at - 2 * 86_400_000 } },
   ];
 }
 
@@ -49,7 +52,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
-      const itemId = `mock-${++seq}`;
+      const itemId = demoId(100 + ++seq);
       const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now() };
       let s: Stored;
       if (n.kind === "url") {

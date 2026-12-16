@@ -2,13 +2,15 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, ExternalLink, File, FileImage, FileText, Globe, Mic, Search, Square, Trash2, Upload } from "lucide";
-import { call, render, state } from "../app";
+import { AudioLines, ClipboardPaste, Copy, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Search, Square, Trash2, Upload } from "lucide";
+import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { clock, DENSITIES, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
+import { libraryRef, refState, type Reads } from "../libraryRefLogic";
+import { addLibraryRef } from "./composer";
 
 const DENSITY_KEY = "yoke.library.view";
 type Adder = "paste" | "url" | "record";
@@ -21,6 +23,9 @@ interface Shelf {
   error?: string;
   /** The item removed last, for Undo. */
   removed?: LibraryItem;
+  /** The title of the item whose reference was copied last. */
+  copied?: string;
+  reads: Reads;
 }
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
@@ -28,6 +33,9 @@ const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaEl
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
 const previews = new Map<string, HTMLElement>();
+/** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
+let focused: { project: string; item: string; scrolled: boolean } | null = null;
+
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
 
 interface Recording {
@@ -51,18 +59,35 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [] };
+    s = { items: "loading", adder: null, saving: [], reads: { started: 0, applied: 0, failed: false } };
     shelves.set(id, s);
   }
   return s;
 }
 
+const REFRESH_FAILED = "Couldn't refresh the Library:";
+
 async function load(p: Project) {
   const s = shelf(p.id);
+  const r = s.reads;
+  const turn = ++r.started;
   try {
-    s.items = await call<LibraryItem[]>("library_list", { id: p.id });
+    const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // A read that began earlier but came back later has an older list.
+    if (turn > r.applied) {
+      r.applied = turn;
+      r.failed = false;
+      s.items = items;
+      if (s.error?.startsWith(REFRESH_FAILED)) s.error = undefined;
+    }
   } catch (e) {
-    s.items = e as UiError;
+    // A failed refresh keeps the list already shown, and says why; one older than the list
+    // shown says nothing about it.
+    if (turn > r.applied) {
+      r.failed = true;
+      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${(e as UiError).message}`;
+      else s.items = e as UiError;
+    }
   }
   render();
 }
@@ -71,6 +96,7 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
   const s = shelf(p.id);
   s.saving.push(label);
   s.error = undefined;
+  s.copied = undefined;
   render();
   try {
     const added = await call<LibraryItem>("library_add", { id: p.id, item });
@@ -107,6 +133,7 @@ async function remove(p: Project, item: LibraryItem) {
     previews.delete(item.id);
     s.removed = item;
     s.error = undefined;
+    s.copied = undefined;
   } catch (e) {
     s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
   }
@@ -248,6 +275,8 @@ async function saveTake(p: Project) {
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
   micTurn++;
+  focused = null;
+  for (const s of shelves.values()) s.copied = undefined;
   if (recording) {
     clearInterval(recording.timer);
     recording.dropped = true;
@@ -319,7 +348,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   return null;
 }
 
-const KIND_ICON = (i: LibraryItem): Icon => {
+export const KIND_ICON = (i: LibraryItem): Icon => {
   const p = previewOf(i);
   return i.kind === "url" ? Globe : i.kind === "audio" || p === "audio" ? AudioLines : p === "image" ? FileImage : i.kind === "text" || p === "text" || p === "pdf" ? FileText : File;
 };
@@ -337,10 +366,57 @@ function meta(i: LibraryItem): HTMLElement {
   return h("span", { class: "lib-meta" }, bits.join(" · "));
 }
 
+/** How many lists the project had read when an item was first missing from one, by project/id. */
+const missingAt = new Map<string, number>();
+
+/** An item as its project's Library lists it: null once it's gone, "loading" until the list is
+ *  read, "unknown" when the list couldn't be read. */
+export function libraryItem(project: string, item: string): LibraryItem | null | "loading" | "unknown" {
+  const s = shelf(project);
+  const p = state.projects.find((x) => x.id === project);
+  const key = `${project}/${item}`;
+  const since = missingAt.get(key);
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since, s.reads);
+  if (got.kind === "loading" && p) loadOnce(p);
+  if (got.kind === "found") missingAt.delete(key);
+  // Added since the list was read (on another device, or by the core): read it again first.
+  if (got.kind === "recheck") {
+    if (since === undefined) missingAt.set(key, s.reads.started);
+    if (p && got.read) void load(p);
+    return "loading";
+  }
+  return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
+}
+
+/** Shows the item in its project's Library, scrolled to and highlighted. */
+export function openLibraryItem(project: string, item: string) {
+  focused = { project, item, scrolled: false };
+  // A search that hides the item would make the click look like it did nothing.
+  const f = fields.get(project);
+  const i = libraryItem(project, item);
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
+  setView("library");
+}
+
+async function copyRef(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  try {
+    await navigator.clipboard.writeText(libraryRef(i.id));
+    s.error = undefined;
+    s.copied = i.title;
+  } catch {
+    s.copied = undefined;
+    s.error = `Couldn't copy the reference to ${i.title}.`;
+  }
+  render();
+}
+
 function actions(p: Project, i: LibraryItem): HTMLElement {
   return h(
     "span",
     { class: "lib-actions" },
+    iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
+    iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
     rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon") : null,
   );
@@ -389,13 +465,23 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
 function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url ? button(i.title, () => openLink(i.url!), "lib-name link") : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
-  return h(
+  const on = focused?.project === p.id && focused.item === i.id;
+  // Dragged by its head (not the previews, whose controls need the pointer) into the message
+  // box or a memory's text, the item goes in as its reference.
+  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
+  const li = h(
     "li",
-    { class: "lib-item", "data-kind": i.kind },
-    h("div", { class: "lib-item-head" }, icon(KIND_ICON(i)), title, actions(p, i)),
+    { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
+    head,
     density === "compact" ? meta(i) : h("div", { class: "lib-item-body" }, meta(i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
     density === "expanded" ? preview(p, i) : null,
   );
+  if (on && focused && !focused.scrolled) {
+    focused.scrolled = true;
+    requestAnimationFrame(() => li.isConnected && li.scrollIntoView({ block: "center" }));
+  }
+  return li;
 }
 
 export function libraryView(p: Project): HTMLElement {
@@ -427,7 +513,10 @@ export function libraryView(p: Project): HTMLElement {
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     s.removed ? h("p", { class: "lib-status", role: "status" }, `Removed ${s.removed.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
+    s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
   ];
+  const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
+  if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
   const main = h(
     "main",
     { class: "library", "aria-label": "Library" },
