@@ -108,6 +108,13 @@ fn couldnt(what: &str) -> BridgeError {
     ))
 }
 
+fn changed() -> BridgeError {
+    BridgeError::Invalid(
+        "CLAUDE.md has changed since Yoke wrote it, so Yoke won't delete it. Edit or delete it yourself."
+            .into(),
+    )
+}
+
 /// Whether `claude` holds just the pointer line.
 fn is_pointer(claude: &Path) -> bool {
     fs::read_to_string(claude).is_ok_and(|t| t.trim_end() == POINTER.trim_end())
@@ -121,16 +128,15 @@ pub fn undo(a: &ProjectAction) -> Result<()> {
     };
     match fs::read_to_string(claude) {
         Err(e) if e.kind() == ErrorKind::NotFound && absent(claude) => return Ok(()),
+        // Not text, or not a file: something else is there now.
+        Err(e) if matches!(e.kind(), ErrorKind::InvalidData | ErrorKind::IsADirectory) => {
+            return Err(changed())
+        }
         Err(e) => {
             eprintln!("yoke: reading {}: {e}", claude.display());
             return Err(couldnt("read"));
         }
-        Ok(t) if t.trim_end() != POINTER.trim_end() => {
-            return Err(BridgeError::Invalid(
-                "CLAUDE.md has changed since Yoke wrote it, so Yoke won't delete it. Edit or delete it yourself."
-                    .into(),
-            ))
-        }
+        Ok(t) if t.trim_end() != POINTER.trim_end() => return Err(changed()),
         Ok(_) => {}
     }
     fs::remove_file(claude).map_err(|e| {
@@ -322,5 +328,22 @@ mod tests {
             other.path().join("CLAUDE.md").exists(),
             "not the one it wrote"
         );
+    }
+
+    #[test]
+    fn undo_calls_a_file_that_is_no_longer_text_or_a_file_changed() {
+        let (rig, folder) = rig();
+        let a = point(&rig.bridge, "yoke").unwrap();
+        fs::write(claude(&folder), [0xff, 0xfe, 0x00]).unwrap();
+        let e = crate::team::undo(&rig.bridge, &a.id)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("changed since"), "{e}");
+        fs::remove_file(claude(&folder)).unwrap();
+        fs::create_dir(claude(&folder)).unwrap();
+        let e = crate::team::undo(&rig.bridge, &a.id)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("changed since"), "{e}");
     }
 }
