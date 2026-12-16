@@ -1243,6 +1243,14 @@ impl GuestRoom {
 
     /// A part of the host's Library answer: kept only for a request this window is waiting on.
     fn on_library(&mut self, body: &str, now: Instant) {
+        let req = body.split_once('.').and_then(|(id, _)| {
+            id.strip_prefix(crate::library_room::PREFIX)?
+                .rsplit_once('-')
+                .map(|(req, _)| req)
+        });
+        if !req.is_some_and(|req| self.library_waiting.contains(req)) {
+            return;
+        }
         let p = match crate::library_room::open(&self.key, Sender::Host, &self.j.room, body) {
             Ok(p) => p,
             Err(e) => {
@@ -2991,6 +2999,41 @@ mod tests {
             assert!(h.on_frame(f, &sous, &collab).is_empty());
         }
         assert!(g.library_answer(&req).is_none());
+    }
+
+    #[test]
+    fn library_answers_for_other_requests_are_not_opened() {
+        const CHILD: &str = "YOKE_TEST_LIBRARY_REQUEST_FILTER";
+        if std::env::var_os(CHILD).is_some() {
+            let d = tempfile::tempdir().unwrap();
+            let (_h, mut g) = pair(d.path());
+            g.library_waiting.insert("mine-one".into());
+            let other_key = crate::seal::RoomKey::random();
+            for id in ["lib-other-0", "lib-mine-one-extra-0", "lib-mine-one-0"] {
+                let body = other_key.seal(Sender::Host, "presence", &g.j.room, id, b"{}");
+                g.on_library(&body, Instant::now());
+            }
+            return;
+        }
+        // Only our request reaches authentication; unrelated ciphertext stays unopened.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "guest::tests::library_answers_for_other_requests_are_not_opened",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            errors
+                .matches("a Library part from the host was refused")
+                .count(),
+            1,
+            "only the pending request should be opened: {errors}"
+        );
     }
 
     #[test]
