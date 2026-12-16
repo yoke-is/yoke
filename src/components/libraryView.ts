@@ -8,7 +8,7 @@ import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -51,6 +51,11 @@ const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaEl
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
 const previews = new Map<string, HTMLElement>();
+/** Host thumbnails kept in this window, including misses and shared in-flight reads. */
+const thumbnails = new Map<string, string | null | Promise<string | null>>();
+const THUMBNAILS_KEPT = 48;
+const thumbnailTargets = new WeakMap<Element, () => void>();
+let thumbnailObserver: IntersectionObserver | undefined;
 /** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
 let focused: { project: string; item: string; scrolled: boolean } | null = null;
 let memoryAvailability: { project: string; allowed: boolean } | null = null;
@@ -199,6 +204,7 @@ async function remove(p: Project, item: LibraryItem) {
     if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
     contents.delete(item.id);
     previews.delete(item.id);
+    thumbnails.delete(thumbnailKey(p.id, item));
     s.removed = [...undoable(s.removed, at), { item, at }];
     s.edited = undefined;
     s.error = undefined;
@@ -532,6 +538,7 @@ async function saveTake(p: Project) {
 
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
+  thumbnailObserver?.disconnect();
   micTurn++;
   focused = null;
   memoryAvailability = null;
@@ -766,11 +773,71 @@ function readContent(p: Project, i: LibraryItem) {
     });
 }
 
+function thumbnailKey(project: string, i: LibraryItem): string {
+  return `${project}/${i.id}/${i.file}/${i.size}`;
+}
+
+async function readThumbnail(p: Project, i: LibraryItem): Promise<string | null> {
+  const key = thumbnailKey(p.id, i);
+  const known = thumbnails.get(key);
+  if (known !== undefined) {
+    // Keep recently seen cards when a long Library scrolls past the cache limit.
+    thumbnails.delete(key);
+    thumbnails.set(key, known);
+    return known;
+  }
+  const request = call<string | null>("library_preview", { id: p.id, item: i.id }).catch(() => {
+    // A stopped or interrupted read should be tried again on a later visit.
+    if (thumbnails.get(key) === request) thumbnails.delete(key);
+    return null;
+  });
+  thumbnails.set(key, request);
+  const picture = await request;
+  if (thumbnails.get(key) === request) {
+    thumbnails.set(key, picture);
+    for (const [old, value] of thumbnails) {
+      if (thumbnails.size <= THUMBNAILS_KEPT) break;
+      if (!(value instanceof Promise)) thumbnails.delete(old);
+    }
+  }
+  return picture;
+}
+
+function iconPreview(i: LibraryItem, thumbnail = false): HTMLElement {
+  return h("div", { class: thumbnail ? "lib-preview none thumbnail" : "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
+}
+
+function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLElement {
+  const box = iconPreview(i, true);
+  if (!(i.size > 0 && i.size <= MAX_BYTES) || typeof IntersectionObserver === "undefined") return box;
+  const show = async () => {
+    const picture = await readThumbnail(p, i);
+    if (!picture?.startsWith("data:image/png;base64,") || !box.isConnected) return;
+    const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
+    try { await img.decode(); } catch { return; }
+    if (!box.isConnected) return;
+    box.classList.replace("none", "image");
+    box.replaceChildren(img);
+  };
+  thumbnailObserver ??= new IntersectionObserver((entries, observer) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      const read = thumbnailTargets.get(target);
+      thumbnailTargets.delete(target);
+      if (target.isConnected) read?.();
+    }
+  });
+  thumbnailTargets.set(box, () => void show());
+  thumbnailObserver.observe(box);
+  return box;
+}
+
 /** The item's content, for Expanded. */
 function preview(p: Project, i: LibraryItem): HTMLElement {
   const kind = previewOf(i);
   if (kind === "link") return h("div", { class: "lib-preview link" }, h("span", { class: "lib-url-text" }, i.url ?? ""));
-  if (kind === "none" || kind === "pdf") return h("div", { class: "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
+  if (kind === "none" || kind === "pdf") return iconPreview(i);
   if (!loadsContent(i)) return h("div", { class: "lib-preview text" }, h("pre", {}, i.excerpt));
   readContent(p, i);
   const got = contents.get(i.id);
@@ -802,12 +869,17 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   // box or a memory's text, the item goes in as its reference.
   const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
+  const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
+  const local = localFile ? localThumbnailKind(i) : null;
+  const content = local ? thumbnail(p, i, local)
+    : density === "expanded" ? preview(p, i)
+    : localFile ? iconPreview(i, true) : null;
   const li = h(
     "li",
     { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
     head,
     density === "compact" ? meta(p, i) : h("div", { class: "lib-item-body" }, meta(p, i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
-    density === "expanded" ? preview(p, i) : null,
+    content,
   );
   if (on && focused && !focused.scrolled) {
     focused.scrolled = true;
@@ -817,6 +889,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
 }
 
 export function libraryView(p: Project): HTMLElement {
+  thumbnailObserver?.disconnect();
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
@@ -897,6 +970,7 @@ const requested = new Set<string>();
 export function forgetLibrary(id: string) {
   shelves.delete(id);
   requested.delete(id);
+  for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);
 }
 
 function loadOnce(p: Project) {

@@ -301,6 +301,7 @@ const HOST_ONLY: &[&str] = &[
     "account_trust",
     // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
+    "library_preview",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
@@ -3605,6 +3606,35 @@ async fn library_content(
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
+/// A Library card's thumbnail, rendered from a saved item on its host Mac.
+#[tauri::command]
+async fn library_preview(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    item: String,
+) -> R<Option<String>> {
+    let g = Arc::clone(g.inner());
+    let stop = Arc::clone(stop.inner());
+    blocking(&b, move |b| {
+        let stopped = std::cell::Cell::new(false);
+        let give_up = || {
+            stopped.set(stopped.get() || stop.is_stopped());
+            stopped.get() || !g.hosts(&id)
+        };
+        let preview = project_library(b, &id)
+            .ok()
+            .and_then(|library| library.preview(&item, &give_up));
+        if let Some(error) = stopped_refusal(stopped.get() || stop.is_stopped(), "library_preview")
+        {
+            return Err(error);
+        }
+        Ok(preview)
+    })
+    .await
+}
+
 /// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
 /// under the host's name. Only a file that message lists, in a message the host sent, in a
 /// project on this Mac (`library::attached_in`).
@@ -5962,6 +5992,7 @@ pub fn run() {
             library_list,
             library_add,
             library_content,
+            library_preview,
             library_open,
             library_add_attachment,
             library_download,

@@ -93,6 +93,16 @@ export function loadsContent(i: LibraryItem): boolean {
   return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
 }
 
+/** What macOS can thumbnail locally. A stored suffix fills in a missing or generic MIME type. */
+export function localThumbnailKind(i: LibraryItem): "pdf" | "image" | null {
+  if (i.kind !== "file" || !i.file) return null;
+  if (i.mime === "application/pdf") return "pdf";
+  if (/^image\/(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp|x-ms-bmp)$/.test(i.mime)) return "image";
+  if (i.mime && i.mime !== "application/octet-stream") return null;
+  if (/\.pdf$/i.test(i.file)) return "pdf";
+  return /\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp)$/i.test(i.file) ? "image" : null;
+}
+
 export function sizeLabel(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
