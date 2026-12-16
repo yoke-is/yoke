@@ -519,11 +519,12 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "POST") return this.admit(m[1]);
     m = pathname.match(/^\/members\/(user_\w+)$/);
     if (m && method === "DELETE") {
+      // Removed until the host admits them again: a reusable link they still hold is refused, and a
+      // new invite only lets them wait for that Admit. Recorded even when they are no longer a
+      // member: someone who left while waiting, just before this landed, is still removed.
+      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
-      // Removed until the host admits them again: a reusable link they still hold is refused, and a
-      // new invite only lets them wait for that Admit.
-      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
