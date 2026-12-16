@@ -1156,10 +1156,14 @@ class Board {
     const risk = riskOf(b, this.beads ?? []);
     if (!risk) return null;
     this.askRiskMeanings();
-    const label = `${risk.name} risk`;
-    const meaning = this.riskMeanings?.[risk.code];
-    const title = `${label}${meaning ? `: ${meaning}` : ""}${isEpic(b) ? "\nThe highest among its rated open tasks." : ""}`;
-    return h("span", { class: "risk-pill", title }, label);
+    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-epic": "" } : {}) }, `${risk.name} risk`);
+    pill.title = this.riskTitle(pill);
+    return pill;
+  }
+
+  private riskTitle(pill: HTMLElement): string {
+    const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
+    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-epic") ? "\nThe highest among its rated open tasks." : ""}`;
   }
 
   /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
@@ -1175,8 +1179,12 @@ class Board {
         if (typeof text === "string" && text.trim()) meanings[code] = text.trim();
       }
       this.riskMeanings = meanings;
-      if (!this.stopped) this.render();
-    }, () => { /* the chip still says its level */ });
+      // Only tooltips change: set them in place rather than redraw under someone's typing.
+      for (const pill of this.el.querySelectorAll<HTMLElement>(".risk-pill[data-risk]")) pill.title = this.riskTitle(pill);
+    }, () => {
+      // The chip still says its level; the next one drawn asks again.
+      this.riskMeaningsAsked = false;
+    });
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
