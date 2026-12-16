@@ -35,6 +35,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
+pub mod knightwatch_post;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;

@@ -74,16 +74,18 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
   const busy = pull.review === "pending" || pull.review === "running";
   const state: [string, string] = pull.review === "running" ? ["running", "Reviewing"]
     : pull.review === "pending" ? ["pending", "Waiting"]
+    : pull.review === "post-failed" ? ["failed", "Review complete; GitHub posting unconfirmed"]
     : pull.review === "failed" && !current ? ["failed", KW_LABEL.failed]
     : saved ? savedState(saved) : ["none", "No verdict"];
   const sending = ask.asking === pull.number;
-  const go = !busy && !current && ask.mode !== "off" && ask.setup?.ready
-    ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
+  const go = !busy && (!current || pull.review === "post-failed") && ask.mode !== "off" && ask.setup?.ready
+    ? button(sending ? "Asking…" : saved || pull.review === "failed" || pull.review === "post-failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
   if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
   return h("li", { "data-pr": String(pull.number) },
     rowHead(pull.number, state, pull.title, go),
     ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
       : pull.review === "pending" ? [h("p", { role: "status" }, ask.setup && !ask.setup.ready ? "Starts once setup is done." : "Waiting for its turn. Reviews run one at a time.")]
+      : pull.review === "post-failed" ? [h("p", {}, "The local review completed. Check GitHub before asking for another review; a request already sent may have arrived.")]
       : pull.review === "failed" && !current ? [h("p", {}, "The last review of this commit didn't finish, so there is no verdict.")]
       : saved ? verdict(saved) : [h("p", {}, `No saved review was found. The pull request is at ${short(pull.head)}.`)]));
 }
@@ -96,7 +98,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
   const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
   install.disabled = ask.installing;
   return [
-    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
+    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Configured GitHub Apps can publish completed reviews.`),
     setup && !setup.ready ? h("div", { class: "deploy-warning" }, h("strong", {}, "Setup needed"), h("ul", {}, ...setup.missing.map(m => h("li", {}, m))), setup.installed ? null : install) : null,
     !setup && !error ? h("p", { role: "status" }, "Checking setup…") : null,
     error,
