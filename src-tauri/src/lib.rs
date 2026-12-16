@@ -2376,11 +2376,12 @@ fn memory_events(
     events
 }
 
-/// How long one Memory read spends reading the agents' screens; the rest wait for the next.
+/// After this long, one Memory read starts no more screen reads; the rest wait for the next.
+/// A read already under way can take the bridge's own call limit.
 const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Each of the project's agents and its whole screen, one after another for up to
-/// `SCREENS_FOR` and until everything is stopped; one not reached is left for the next read.
+/// Each of the project's agents and its whole screen, one after another, starting none after
+/// `SCREENS_FOR` or once everything is stopped; one not reached is left for the next read.
 /// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
 /// from ever being read.
 fn screens_of(

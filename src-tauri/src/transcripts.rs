@@ -208,8 +208,18 @@ pub fn capture(
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(dir, project);
-    // A log that can't be read is started again rather than stopping every later read.
-    let mut log = read_json::<Log>(&file).ok().flatten().unwrap_or_default();
+    // A log that doesn't parse is started again rather than stopping every later read; any
+    // other error leaves it as it is.
+    let mut log = match read_json::<Log>(&file) {
+        Ok(log) => log.unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            crate::applog::write(&format!(
+                "Memory: started {project}'s session log again: {e}"
+            ));
+            Log::default()
+        }
+        Err(e) => return Err(e),
+    };
     log.read_at = now;
     for (cook, raw) in screens {
         // Redacted first, so neither what is kept to compare with nor a chunk holds a secret.
@@ -419,6 +429,20 @@ mod tests {
             "ok",
         ]));
         assert_eq!(out[1], "ok");
+        // A full-width one-word line that is a key only with each neighbour: the earlier pair
+        // already rewrote it, and the later one leaves it alone instead of cutting at a stale
+        // offset.
+        let out = redacted(vec![
+            format!("{}ghp_ab", "x ".repeat(19)),
+            "abcd".repeat(11),
+            "EFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+        ]);
+        assert!(
+            out.iter()
+                .all(|l| !l.contains("abcd") && !l.contains("EFGH")),
+            "{out:?}"
+        );
+        assert_eq!(out[1], crate::secrets::MARKER);
         // A full-width line that is one word, between two others: no offset goes wrong.
         let long = "ghp_".to_string() + &"a1".repeat(30);
         let out = redacted(vec![long.clone(), long.clone(), "tail".into()]);
