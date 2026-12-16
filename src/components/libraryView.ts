@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
+import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -126,12 +126,14 @@ async function addFiles(p: Project, list: FileList | File[]) {
 
 async function remove(p: Project, item: LibraryItem) {
   const s = shelf(p.id);
+  // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
+  const at = Date.now();
   try {
     await call("library_remove", { id: p.id, item: item.id });
     if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
     contents.delete(item.id);
     previews.delete(item.id);
-    s.removed = [...undoable(s.removed, Date.now()), { item, at: Date.now() }];
+    s.removed = [...undoable(s.removed, at), { item, at }];
     s.error = undefined;
     s.copied = undefined;
   } catch (e) {
@@ -147,9 +149,10 @@ async function undoRemove(p: Project) {
   if (!item) return render();
   try {
     await call("library_restore", { id: p.id, item: item.id });
-    s.removed = s.removed.filter((r) => r.item !== item);
+    s.removed = s.removed.filter((r) => r.item.id !== item.id);
     await load(p);
   } catch (e) {
+    s.removed = setAside(s.removed, item.id);
     s.error = `Couldn't bring ${item.title} back: ${(e as UiError).message}`;
     render();
   }
