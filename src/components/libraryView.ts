@@ -75,6 +75,8 @@ interface Recording {
 let recording: Recording | null = null;
 /** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
 let micTurn = 0;
+/** The project whose Library is on screen, or null once the Library is left. */
+let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
@@ -409,11 +411,13 @@ async function addPaste(p: Project, find = false) {
     render();
     return;
   }
-  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, titled: true, text });
+  const title = f.pasteTitle.value;
+  const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
-    f.paste.value = "";
-    f.pasteTitle.value = "";
-    shelf(p.id).adder = null;
+    // A save can take seconds: only what it saved is cleared, never what was typed since.
+    if (f.paste.value === text) f.paste.value = "";
+    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -444,13 +448,14 @@ async function addMemoryFile(p: Project, file: File) {
 
 async function addUrl(p: Project) {
   const f = inputs(p);
-  const url = webAddress(f.url.value);
+  const typed = f.url.value;
+  const url = webAddress(typed);
   if (!url) {
     shelf(p.id).error = "Add a web address, like https://example.com.";
     render();
     return;
   }
-  if (await add(p, "the link", { kind: "url", url })) {
+  if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.url.value = "";
     shelf(p.id).adder = null;
     render();
@@ -532,6 +537,7 @@ async function saveTake(p: Project) {
 
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
+  onScreen = null;
   micTurn++;
   focused = null;
   memoryAvailability = null;
@@ -822,6 +828,9 @@ export function libraryView(p: Project): HTMLElement {
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
+  // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
+  else if (onScreen !== p.id) void load(p);
+  onScreen = p.id;
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
   for (const d of DENSITIES) {

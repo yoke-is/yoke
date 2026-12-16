@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const items = [
   { id: "f1", kind: "file", title: "deck.pdf", mime: "application/pdf", size: 4, excerpt: "", file: "f1.pdf", added_by: "AD", added_at: 2 },
@@ -84,5 +84,81 @@ describe("Library file items", () => {
     button("Open deck.pdf")!.click();
     await flush();
     expect(show().querySelector('[role="alert"]')!.textContent).toBe("Couldn't open deck.pdf: This file can only be downloaded.");
+  });
+});
+
+describe("Library list freshness", () => {
+  it("reads the list again each time the Library is opened, not on every redraw", async () => {
+    const { leaveLibrary } = await import("./libraryView");
+    show();
+    await flush();
+    expect(calls("library_list")).toEqual([]);
+    const added = { id: "t9", kind: "text", title: "Teammate's notes", mime: "text/plain", size: 5, excerpt: "notes", file: "t9.txt", added_by: "Sam", added_at: 3 };
+    items.unshift(added);
+    try {
+      leaveLibrary();
+      show();
+      await flush();
+      expect(calls("library_list")).toEqual([{ id: "p1" }]);
+      expect(show().textContent).toContain("Teammate's notes");
+    } finally {
+      items.shift();
+    }
+  });
+});
+
+describe("adding while a save is in flight", () => {
+  const open = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === label)!.click();
+  const press = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === label)!.click();
+  /** Holds each library_add until the returned release is called. */
+  const holdAdds = () => {
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let release = () => {};
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd !== "library_add") return base(cmd);
+      await new Promise<void>((r) => (release = r));
+      return { id: "n1", kind: "text", title: "Saved", mime: "text/plain", size: 1, excerpt: "", file: "n1.txt", added_by: "AD", added_at: 9 };
+    });
+    return { release: () => release(), restore: () => call.mockImplementation(base) };
+  };
+
+  it("keeps what was typed into the paste fields after pressing Add", async () => {
+    const hold = holdAdds();
+    try {
+      open("Paste content");
+      const paste = show().querySelector<HTMLTextAreaElement>(".lib-paste")!;
+      const title = show().querySelector<HTMLInputElement>(".lib-title")!;
+      paste.value = "first";
+      title.value = "One";
+      press("Add to Library");
+      await flush();
+      paste.value = "second, typed while saving";
+      hold.release();
+      await flush();
+      await flush();
+      expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")?.value).toBe("second, typed while saving");
+      expect(title.value).toBe("");
+    } finally {
+      hold.restore();
+    }
+  });
+
+  it("keeps a web address typed after pressing Add link", async () => {
+    const hold = holdAdds();
+    try {
+      open("Add a URL");
+      const url = show().querySelector<HTMLInputElement>(".lib-url")!;
+      url.value = "https://one.example";
+      press("Add link");
+      await flush();
+      url.value = "https://two.example";
+      hold.release();
+      await flush();
+      await flush();
+      expect(show().querySelector<HTMLInputElement>(".lib-url")?.value).toBe("https://two.example");
+    } finally {
+      hold.restore();
+    }
   });
 });
