@@ -17,7 +17,7 @@ struct Review {
     at: u64,
     verdict: Option<Verdict>,
     #[serde(default)]
-    confirmed: bool,
+    sent: bool,
     #[serde(default)]
     retried: bool,
 }
@@ -27,10 +27,9 @@ impl Review {
         self.at == 0 || crate::chat::now_ms().saturating_sub(self.at) >= WAIT_MS
     }
 
-    // Zero records a refused dispatch. A timestamp alone can't distinguish an
-    // accepted ticket from an unconfirmed receipt or an older saved record.
+    // Zero records a refused dispatch. Records saved before `sent` existed never retry.
     fn can_retry(&self) -> bool {
-        !self.retried && (self.at == 0 || self.confirmed)
+        !self.retried && (self.at == 0 || self.sent)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -196,7 +195,7 @@ pub(crate) fn check_in_background(
             id: store::new_id(),
             at: crate::chat::now_ms(),
             verdict: None,
-            confirmed: false,
+            sent: false,
             retried: false,
         };
         // Persist first so an unconfirmed ticket cannot be dispatched twice.
@@ -241,7 +240,7 @@ pub(crate) fn allows(
         id: store::new_id(),
         at: crate::chat::now_ms(),
         verdict: None,
-        confirmed: false,
+        sent: false,
         retried,
     };
     // Persist the fresh ID and reserve the retry before crossing the dispatch boundary.
@@ -252,13 +251,12 @@ pub(crate) fn allows(
         &prompt(source, text, &policy, &review.id, &hash),
         threads,
     ) {
-        Ok(()) if task => {
-            review.confirmed = true;
+        // A lost reply or SSH connection may follow delivery, so wait for an answer before retrying.
+        Ok(()) | Err(BridgeError::Unconfirmed(_) | BridgeError::Unreachable(_)) if task => {
+            review.sent = true;
             store::write_json(&path, &review)?;
         }
         Ok(()) | Err(BridgeError::Unconfirmed(_)) => {}
-        // Losing SSH can happen after the remote kitchen has received the ticket.
-        Err(BridgeError::Unreachable(_)) if task => {}
         Err(_) => {
             review.at = 0;
             store::write_json(&path, &review)?;
@@ -607,7 +605,7 @@ mod failure_tests {
     }
 
     #[test]
-    fn an_unconfirmed_task_review_does_not_retry_after_expiry() {
+    fn an_unconfirmed_task_review_retries_once_after_expiry() {
         let (rig, project, threads, _) = setup();
         let source = format!("task/{}/test-1", project.id);
         let text = "Finish sign-in.";
@@ -621,15 +619,15 @@ mod failure_tests {
         review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
         store::write_json(&path, &review).unwrap();
 
-        assert!(check().unwrap().unwrap().contains(text));
-        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert!(check().is_err());
+        assert!(!settled(&rig.bridge, &hash).unwrap());
         assert_eq!(
             rig.calls()
                 .iter()
                 .filter(|call| call[0] == "ticket")
                 .count(),
-            1,
-            "an unconfirmed ticket may have been queued"
+            2,
+            "an unconfirmed ticket that stays unanswered gets one retry"
         );
     }
 
@@ -926,7 +924,7 @@ mod hands_settlement_tests {
             id: "expired".into(),
             at: crate::chat::now_ms(),
             verdict: None,
-            confirmed: false,
+            sent: false,
             retried: false,
         };
         store::write_json(&path, &review).unwrap();
@@ -1224,7 +1222,7 @@ mod objection_tests {
                     urgent: false,
                     routine: false,
                 }),
-                confirmed: false,
+                sent: false,
                 retried: false,
             },
         )
