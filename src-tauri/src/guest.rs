@@ -3839,7 +3839,6 @@ mod tests {
             serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
         let relay = people(Collaborator, Owner);
         h.refresh(&relay).unwrap();
-        h.tick(&sous, true);
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Collaborator));
@@ -3848,6 +3847,13 @@ mod tests {
             bead: "demo-1".into(),
             name: name.into(),
         };
+        // Before the host's app has read its task list, it says so rather than "not a task".
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NO_TASKS_YET)))
+        );
+        h.tick(&sous, true);
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
         let Some(Ok(Answer::Accountable(chosen))) = g.answer(&id) else {
             panic!("not set: {:?}", g.answer(&id));
