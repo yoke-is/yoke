@@ -28,7 +28,7 @@ Yoke.
 - `grok.rs` reads an xAI key from the 1Password item `xAI API key (Yoke)` in a vault named Yoke,
   through `op item get`. It finds `op` at the Homebrew or installer path and uses a fixed
   timeout. The Keychain comes first.
-- `HOST_ONLY` in `lib.rs` lists the commands a room guest may never run. A test checks every
+- `HOST_ONLY` in `lib.rs` lists the commands an invited person's window may never run. A test checks every
   command is in exactly one of `HOST_ONLY` and `GUEST_SAFE`.
 - Swarm cooks inherit the swarm's environment and read `.env` from their folder. Cooks that
   need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't manage
@@ -155,7 +155,7 @@ Environments does today. Before PR 2, someone checks it against this design. If 
 restore on a new Mac, v1 shrinks to backing up into it, or to pointing the person at it.
 
 ### 3. UI: a 1Password section in Settings
-- It is hidden in a guest's window.
+- It is hidden in an invited person's window.
 - It walks the chain one step at a time: "Install the 1Password CLI" (a link, since Yoke doesn't
   install it), "Turn on Integrate with 1Password CLI in the 1Password app" with a Check again
   button, then an account picker (only when more than one account is signed in), then a vault

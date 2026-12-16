@@ -89,7 +89,7 @@ export function connectSessionForm(p: Project): HTMLFormElement {
       const failed = await change("session_disconnect", p, n);
       say(failed ? failed.message : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. It can message agents here, but can't get messages yet. `, undo);
+    say(`Connected ${n}. It can message agents here, and they can message it as @${n}. `, undo);
   });
   return form;
 }

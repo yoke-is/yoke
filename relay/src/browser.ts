@@ -8,7 +8,7 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
   if (/^\/api\/rooms\/[0-9a-f]{32}\/ws$/.test(path) && origin !== null && !allowed)
     return Response.json({ error: "origin_not_allowed" }, { status: 403, headers: { "cache-control": "no-store" } });
   const method = path === "/api/health" ? "GET" : path === "/api/account" ? "DELETE"
-    : /^\/api\/rooms\/[0-9a-f]{32}\/redeem$/.test(path) ? "POST" : null;
+    : /^\/api\/rooms\/[0-9a-f]{32}\/(redeem|leave)$/.test(path) ? "POST" : null;
   if (!method) return next();
   const response = request.method === "OPTIONS" && allowed ? new Response(null, { status: 204 }) : await next();
   const result = new Response(response.body, response);

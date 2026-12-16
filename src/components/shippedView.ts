@@ -7,7 +7,7 @@ import { askPublic } from "./askPublic";
 import { icon } from "./icons";
 import { accessLine, canGo, deployedLine, productKey, stateLabel, switchHint, type Product } from "./shippedLogic";
 import { sidePanel } from "./sidePanel";
-import { noteAccess } from "./sitePreview";
+import { noteAccess, readAccess, setAccess } from "./sitePreview";
 
 /** A project's products while Shipped shows them; `open` is the tile whose panel is open, `asking`
  *  the switch that asks before its product goes public. */
@@ -23,7 +23,7 @@ async function load(s: Shelf) {
   s.asking = undefined;
   // A screenshot taken since the last look is asked for again.
   for (const [key, url] of thumbs) if (url === null && !asking.has(key)) thumbs.delete(key);
-  try { s.products = await call<Product[]>("products", { project: s.project }); s.error = undefined; }
+  try { s.products = await readAccess(s.project, () => call<Product[]>("products", { project: s.project })); s.error = undefined; }
   catch {
     s.error = "Couldn't list what this project shipped.";
     // Kept tiles no longer vouch for their state, or for who can open them.
@@ -52,7 +52,7 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   s.loading = true;
   render();
   let failed: string | undefined;
-  try { await call("site_access_set", { id: pr.project, access }); noteAccess(pr.project, access); }
+  try { await setAccess(pr.project, access); noteAccess(pr.project, access); }
   catch (e) {
     const err = e as { kind?: string; message?: string } | null;
     // Stopped: nothing was sent, so nothing changed.
