@@ -275,7 +275,7 @@ export function settingsView(call: Call): HTMLElement {
   for (const input of [mergeThreshold, actionThreshold, automaticDeploys]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
-    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys, levelInstructions]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
