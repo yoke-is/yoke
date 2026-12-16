@@ -8,7 +8,7 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 function fakeWindow(url: string) {
   const u = new URL(url);
   const els: Record<string, { hidden: boolean; href: string; className: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "mac", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "mark"].includes(id), href: "#", className: "", textContent: "" };
+  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" };
   const replaced: string[] = [];
   const w = {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
@@ -26,6 +26,7 @@ describe("join page", () => {
       joinPage(w, webRelay, "https://app.yoke.is");
       expect(els.open.hidden).toBe(true);
       expect(els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#k=KEY&i=INV&r=viewer&relay=${staging}` });
+      expect(els.download.hidden).toBe(false);
     }
   });
 
@@ -36,6 +37,7 @@ describe("join page", () => {
       joinPage(w, relay, app);
       expect(els.open.href).toBe(`${app}/join/${ROOM}#${fragment}&relay=${relay}`);
       expect(els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}&relay=${relay}`);
+      expect(els.download.hidden).toBe(true);
       expect(replaced).toEqual([`/join/${ROOM}`]);
     }
   });
@@ -182,10 +184,10 @@ describe("join page", () => {
     }
   });
 
-  it("offers a browser primary button and Mac text link without a download", () => {
+  it("offers an installer text link alongside the browser and Mac opening actions", () => {
     expect(JOIN_HTML).toContain("You're invited to join");
     expect(JOIN_HTML).toContain("Open in Yoke");
-    expect(JOIN_HTML).not.toContain("Download Yoke for Mac");
+    expect(JOIN_HTML).toContain('class="mac" id="download" href="https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg" hidden>Download Yoke for Mac');
     expect(JOIN_HTML).toContain('class="button" id="open"');
     expect(JOIN_HTML).toContain('class="mac" id="mac"');
     expect(JOIN_HTML).toContain("Open in browser");
@@ -202,6 +204,7 @@ describe("join page", () => {
       expect(els.missing.hidden).toBe(false);
       expect(els.invite.hidden).toBe(true);
       expect(els.open.href).toBe("#");
+      expect(els.download.hidden).toBe(false);
     }
   });
 });

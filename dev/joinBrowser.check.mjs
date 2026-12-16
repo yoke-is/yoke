@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 const server = await createServer({configFile:false,optimizeDeps:{noDiscovery:true},server:{middlewareMode:true,hmr:false},appType:'custom'});
 const staging = 'https://relay-staging.yoke.is';
+const installer = 'https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg';
 const pages = new Map();
 try {
   const {joinResponse} = await server.ssrLoadModule('/relay/src/join.ts');
@@ -37,15 +38,32 @@ try {
     assert.equal(await page.locator('#mac').isVisible(),true);
     assert.equal(await page.locator('#mac').getAttribute('class'),available ? 'mac' : 'button');
     assert.equal(await page.locator('#mac').getAttribute('href'),`yoke://join/${room}#${fragment}`);
+    const download = page.locator('#download');
+    assert.equal(await download.isVisible(),!available,'installer visibility on a valid invitation');
+    if (!available) {
+      assert.equal(await download.getAttribute('href'),installer);
+      assert.equal(await download.getAttribute('class'),'mac');
+    }
     if(available) {
       assert.equal(await page.locator('#open').getAttribute('href'),`https://app-staging.yoke.is/join/${room}#${fragment}`);
       await page.screenshot({path:`${dir}/browser-join-${width}.png`});
     } else if (!ready) {
       await page.screenshot({path:`${dir}/mac-join-before-web-launch.png`});
     }
-    assert.equal(await page.getByText('Download Yoke for Mac').count(),0);
     assert.deepEqual(errors,[]);
     console.log(`${width}x${height}: ${available ? 'browser primary' : 'Mac-only fallback'}; fragment cleared; CSP clean; mock fixture.`);
+    if (available && width === 390) {
+      await page.reload();
+      await page.locator('#missing').waitFor({state:'visible'});
+      assert.equal(await page.locator('#open').isVisible(),false);
+      assert.equal(await page.locator('#mac').isVisible(),false);
+      assert.equal(await download.isVisible(),true,'installer visibility on an incomplete invitation');
+      assert.equal(await download.getAttribute('href'),installer);
+      assert.equal(await download.getAttribute('class'),'mac');
+      assert.deepEqual(errors,[]);
+      await page.screenshot({path:`${dir}/incomplete-invite-${width}.png`});
+      console.log(`${width}x${height}: incomplete invitation with secondary installer link; CSP clean; mock fixture.`);
+    }
     await page.close();
   }
 } finally { await browser.close(); }
