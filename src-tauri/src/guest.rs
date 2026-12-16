@@ -1217,6 +1217,19 @@ impl GuestRoom {
         self.j.agents.clone()
     }
 
+    /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
+    fn note_accountable(&mut self, chosen: &std::collections::BTreeMap<String, String>) {
+        if let Some(a) = self
+            .j
+            .beads
+            .as_mut()
+            .and_then(|b| b.get_mut("accountable"))
+            .filter(|a| a.is_object())
+        {
+            a["chosen"] = serde_json::json!(chosen);
+        }
+    }
+
     /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
     pub fn accountable(&self) -> Option<serde_json::Value> {
         self.j
@@ -1693,7 +1706,11 @@ impl Guest {
             name: name.into(),
         };
         match self.ask_host(ask, ASK_WAIT)? {
-            Answer::Accountable(chosen) => Ok(chosen),
+            Answer::Accountable(chosen) => {
+                // Shown at once, not put back by the snapshot from before the change.
+                let _ = self.with("", |r| r.note_accountable(&chosen));
+                Ok(chosen)
+            }
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -3879,6 +3896,8 @@ mod tests {
         h.admit("m2", &sous, &relay).1.unwrap();
         let people = ["Dan".to_string(), "Sam".to_string()];
         crate::accountable::set(&picks, "P", "demo-1", "Sam", "Dan", &people).unwrap();
+        // A pick for a bead that isn't sent doesn't go either.
+        crate::accountable::set(&picks, "P", "gone-9", "Sam", "Dan", &people).unwrap();
         let mut seq = 0;
         let frames: Vec<_> = h
             .tick(&sous, true)
@@ -3895,6 +3914,12 @@ mod tests {
             )
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
+        // The host's answer to a guest's change shows at once, before its next beads.
+        g.note_accountable(&[("demo-1".to_string(), "Dan".to_string())].into());
+        assert_eq!(
+            g.accountable().unwrap()["chosen"],
+            serde_json::json!({"demo-1": "Dan"})
+        );
         // A change is sent at the next round.
         crate::accountable::set(&picks, "P", "demo-1", "", "Dan", &people).unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));

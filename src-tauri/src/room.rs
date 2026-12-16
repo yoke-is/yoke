@@ -302,6 +302,10 @@ pub trait Sous {
     fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
         None
     }
+    /// The host's name, as people see it in the room.
+    fn host_name(&self) -> String {
+        String::new()
+    }
     /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
     /// against `people`. The picks after it.
     fn set_accountable(
@@ -949,7 +953,7 @@ impl HostRoom {
                 // the change is made and logged under the asker's name, never a name they sent.
                 OwnerAsk::Accountable { bead, name } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
-                    let host = sous.accountable().map(|(h, _)| h).unwrap_or_default();
+                    let host = sous.host_name();
                     let people = crate::accountable::people(&host, &self.room.members);
                     (
                         Vec::new(),
@@ -1820,11 +1824,23 @@ impl HostRoom {
     ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
-            let mut v = fit_beads(value);
-            if let Some((host, chosen)) = accountable {
+            // Who is Accountable shares the frame with the beads: its room is kept first, and
+            // only the picks for beads that fit go.
+            let ids = bead_ids(value);
+            let extra = accountable.map(|(host, chosen)| {
                 let people = crate::accountable::people(host, &self.room.members);
-                v["accountable"] =
-                    serde_json::json!({ "host": host, "people": people, "chosen": chosen });
+                let chosen: BTreeMap<_, _> =
+                    chosen.iter().filter(|(b, _)| ids.contains(*b)).collect();
+                serde_json::json!({ "host": host, "people": people, "chosen": chosen })
+            });
+            let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
+            let mut v = fit_beads_within(value, reserve);
+            if let Some(mut a) = extra {
+                let kept = bead_ids(&v["beads"]);
+                if let Some(chosen) = a["chosen"].as_object_mut() {
+                    chosen.retain(|b, _| kept.contains(b));
+                }
+                v["accountable"] = a;
             }
             fitted = v;
             &fitted
@@ -1929,12 +1945,17 @@ pub const MAX_PLAIN: usize = 190_000;
 /// The `beads` snapshot as `{beads, omitted}`: open beads first, then closed
 /// ones, as many as fit in a frame; `omitted` counts the rest.
 pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
+    fit_beads_within(list, 0)
+}
+
+/// `fit_beads`, leaving `reserve` bytes of the frame for what goes with the beads.
+fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Value {
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
     for b in open.into_iter().chain(closed) {
         let n = b.to_string().len() + 1;
-        if size + n > MAX_PLAIN {
+        if size + n + reserve > MAX_PLAIN {
             omitted += 1;
             continue;
         }
@@ -2062,7 +2083,10 @@ impl Sous for AppSous<'_> {
         let chosen = crate::accountable::list(self.bridge.store().dir(), &self.project)
             .map_err(|e| eprintln!("yoke: room Accountable picks: {e}"))
             .ok()?;
-        Some((self.bridge.host_author().name, chosen))
+        Some((self.host_name(), chosen))
+    }
+    fn host_name(&self) -> String {
+        self.bridge.host_author().name
     }
     fn set_accountable(
         &self,
@@ -2324,7 +2348,13 @@ pub(crate) mod tests {
     impl Sous for FakeSous {
         fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
             let dir = self.accountable.borrow().clone()?;
-            Some(("Dan".into(), crate::accountable::list(&dir, "P").unwrap()))
+            Some((
+                self.host_name(),
+                crate::accountable::list(&dir, "P").unwrap(),
+            ))
+        }
+        fn host_name(&self) -> String {
+            "Dan".into()
         }
         fn set_accountable(
             &self,
