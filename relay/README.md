@@ -268,6 +268,20 @@ closes it when the token expires.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
 
+### Browser guests
+
+Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
+Preflight allows only each route's method and `authorization, content-type`;
+Clerk authentication and room permissions still apply. Other routes, including
+`/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
+native clients without an Origin retain their existing behavior.
+
+Invitations offer Open in browser first, then a Mac app text link. The fragment
+keeps `r=` as the role hint and `relay=` as the original relay; staging links use
+app-staging. The key and secret stay in the fragment and the page's network access
+remains blocked. Deploy this browser-first page with the corresponding web app.
+
 ### Read-aloud charges
 
 Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply

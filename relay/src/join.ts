@@ -3,8 +3,6 @@
 // clears it from the address bar and history, and hands it to the app. It loads
 // no analytics or other outside script, and its CSP forbids any network request.
 
-export const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
-
 interface JoinWindow {
   location: { hash: string; pathname: string; origin: string };
   history: { replaceState(data: unknown, unused: string, url: string): void };
@@ -25,7 +23,11 @@ export function joinPage(w: JoinWindow): void {
   }
   // The app reaches the room on the relay the link names, else on the one serving this page.
   if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
-  d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
+  d.getElementById("mac")!.href = "yoke://join/" + room + "#" + frag;
+  // r= already carries the role hint; relay= keeps the original transport unambiguous.
+  var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
+  var app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : "https://app.yoke.is";
+  d.getElementById("open")!.href = app + "/join/" + room + "#" + frag;
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
   // characters the app drops from display names are dropped here too, so a name
@@ -78,7 +80,7 @@ const html = `<!DOCTYPE html>
   main { max-width: 34rem; margin: 12vh auto; padding: 0 1.5rem; }
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
-  a.button.secondary { background: transparent; color: #1d1d1b; border: 1px solid #1d1d1b; }
+  a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
   .lede { font-size: 1.1rem; margin: 0 0 .6rem; color: #6b6b66; }
   .project { display: flex; align-items: center; gap: .75rem; font-size: 1.8rem; font-weight: 600; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
   .mark { flex: none; display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .6rem; background: #1d1d1b; color: #faf9f6; font-size: 1.3rem; }
@@ -90,13 +92,12 @@ const html = `<!DOCTYPE html>
   <section id="invite" hidden>
     <p class="lede" id="invitation">You're invited to join</p>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
-    <a class="button" id="open" href="#">Open in Yoke</a>
-    <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
+    <a class="button" id="open" href="#">Open in browser</a>
+    <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
   </section>
   <section id="missing" hidden>
     <h1>This invite link is incomplete</h1>
     <p>Open the full link from your invitation again. If you reloaded this page, that's why: the page forgets the secret part of the link as soon as it reads it.</p>
-    <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
   </section>
 </main>
 <script>${script}</script>

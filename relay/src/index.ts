@@ -2,6 +2,7 @@ import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech } from "./speech";
+import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
@@ -115,7 +116,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
-export default {
+const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
@@ -169,5 +170,11 @@ export default {
     if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse();
 
     return json({ error: "not_found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;
+
+export default {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return browserAccess(request, () => handler.fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<Env>;
