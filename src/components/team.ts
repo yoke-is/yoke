@@ -4,6 +4,7 @@ import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { sharingNote, undoHint, type ProjectAction } from "../teamLogic";
 
 /** Latest undoable action on each project, read from disk. */
@@ -104,7 +105,7 @@ function busy(b: HTMLButtonElement, p: Project): HTMLButtonElement {
 
 /** The project's own-team line: what was done, with Undo, or the swarm it shares by choice. */
 export function teamLine(p: Project): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (isGuestIn(p.id)) return null;
   const err = problem?.id === p.id ? h("p", { class: "error" }, problem.message) : null;
   // The log outlives the app: after a restart, Undo comes back from it.
   if (!read.has(p.id)) {

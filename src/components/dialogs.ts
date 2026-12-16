@@ -7,6 +7,7 @@ import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
+import { ownProjects } from "../role";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
@@ -235,7 +236,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
   for (const pending of [...reserved, ...sessionNames(p.id)]) taken.add(pending);
-  for (const project of state.projects) {
+  for (const project of ownProjects()) {
     for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
   }
   const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });

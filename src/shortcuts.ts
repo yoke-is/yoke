@@ -3,6 +3,7 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
+import { guestHere } from "./role";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
@@ -25,7 +26,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return false;
+  if (!p || (guestHere() && (view === "memory" || view === "deploy"))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -41,7 +42,7 @@ function focusComposer(): boolean {
 /** A screenshot into the message box on screen, as its button takes one; ⌘⇧2 reaches it from any app. */
 function captureAnywhere(): boolean {
   const p = selectedProject();
-  if (!p || state.role === "guest") return false;
+  if (!p || guestHere()) return false;
   show("chat");
   void screenshot(p);
   return true;
@@ -62,7 +63,7 @@ function replacePalette(): true {
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
-  if (!p || state.role === "guest" || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (!p || guestHere() || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
   openDialog(kind, p.id);
   return true;
 }

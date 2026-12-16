@@ -173,6 +173,16 @@ export async function guestTake(call: Call) {
   if (parts.length) await guestRoom(call).receive(parts);
 }
 
+/** This Mac left the room it joined: a room joined later starts afresh. */
+export function guestLeft() {
+  guest?.close();
+  guest = null;
+  guestCursors?.dispose();
+  guestCursors = null;
+  hostOnline = true;
+  viewer = false;
+}
+
 export function guestHostOnline(on: boolean) {
   hostOnline = on;
   guest?.setHostOnline(on);

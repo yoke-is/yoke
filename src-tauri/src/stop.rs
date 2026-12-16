@@ -1674,8 +1674,9 @@ mod tests {
             // Tests start threads for stand-in servers; they run nothing in the app.
             let end = (1..lines.len())
                 .find(|&i| {
+                    let module = lines[i].trim_start();
                     lines[i - 1].trim() == "#[cfg(test)]"
-                        && lines[i].trim_start().starts_with("mod ")
+                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
                 })
                 .map_or(lines.len(), |i| i - 1);
             for (i, l) in lines[..end].iter().enumerate() {

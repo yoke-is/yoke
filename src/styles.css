@@ -561,6 +561,10 @@ button.link { text-decoration: underline; font-weight: 500; }
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }
+.form-view .add-form h2, .add-own { margin: 0; font-size: 16px; }
+/* Add project's two ways in, one under the other. */
+.form-view:not(.welcome) > .add-form + .add-form, .add-own { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--line); }
+.add-own { width: min(520px, 100% - 64px); margin: 28px auto 14px; }
 .add-form button:disabled { opacity: 0.55; cursor: default; }
 .errors, .error { color: var(--danger); }
 .empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
@@ -573,7 +577,7 @@ button.link { text-decoration: underline; font-weight: 500; }
 .welcome { display: flex; flex-direction: column; align-items: center; gap: 32px; height: 100vh; overflow: auto; box-sizing: border-box; }
 .welcome .lockup { width: 140px; }
 .welcome h2 { margin: 0; font-size: 16px; }
-.welcome textarea { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); font: inherit; resize: vertical; }
+.form-view .add-form textarea { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); font: inherit; resize: vertical; }
 .msg.pending .bubble { opacity: 0.6; }
 .msg.pending .note { margin-top: 4px; }
 

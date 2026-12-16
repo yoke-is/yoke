@@ -2,7 +2,8 @@
 // aloud in turn, never over another reading, and each one is charged like a Listen press.
 // Offered only while AI Enabled is on with credits to spend.
 import { Volume2 } from "lucide";
-import { render, setMode, state } from "../app";
+import { render, setMode } from "../app";
+import { guestHere, isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { button, h } from "../dom";
 import { onStop } from "../stopSignal";
@@ -177,7 +178,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
   drawn.ids.add(id);
   // Older replies drawn for the first time (Show earlier), or ones that finished while the chat
   // was away but arrived after it came back, finished before it was on screen.
-  if (!on || state.role === "guest" || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
+  if (!on || isGuestIn(drawn.project) || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
   heard.add(id);
   watch();
   queue.push({ key, body, voice });
@@ -215,7 +216,7 @@ function paint() {
 
 /** The switch and any notice under it; none for a guest, whose credits the host refuses. */
 export function readAloudSwitch(): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestHere()) return null;
   if (aiStatusNow() === undefined) void readStatus();
   // Kept across redraws so keyboard focus stays on it.
   toggle ??= withShortcut(iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle"), "read-aloud");

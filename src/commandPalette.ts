@@ -12,6 +12,7 @@ import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { openReport } from "./components/reportProblem";
 import { focusSettingsSection } from "./settings";
+import { roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -29,7 +30,7 @@ function destinations(): PaletteEntry[] {
   for (const p of state.projects) {
     entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
-    if (state.role === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
+    if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
     }
   }
@@ -38,9 +39,9 @@ function destinations(): PaletteEntry[] {
   if (p) {
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
     action("library", "Open Library", p.name, "files links recordings");
-    if (state.role === "host") action("memory", "Open Memory", p.name);
+    if (roleIn(p.id) === "host") action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
-    if (state.role === "host") {
+    if (roleIn(p.id) === "host") {
       action("add-agent", "Add agent…", p.name);
       if (state.relayUp) action("invite", "Invite people…", p.name);
     }

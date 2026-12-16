@@ -176,6 +176,7 @@ const HOST_ONLY: &[&str] = &[
     "drawing_save",
     "sketch_draft",
     "chat_cancel",
+    "chat_record",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_image",
     "chat_agent_action",
@@ -390,7 +391,6 @@ const GUEST_SAFE: &[&str] = &[
     "chat_outbox",
     "agent_aliases",
     // This Mac's own window, settings, logs, updates and dictation.
-    "chat_record",
     "set_badge",
     "notify",
     "open_url",
@@ -425,6 +425,24 @@ const GUEST_SAFE: &[&str] = &[
 
 fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
+}
+
+/// Why this window can't run `cmd`, if it can't: what GUEST_SAFE doesn't list runs only on a Mac
+/// that hosts, and there only for its own projects, never when `args` name the one it joined.
+fn host_only_refusal(
+    g: &guest::Guest,
+    cmd: &str,
+    args: &tauri::ipc::InvokeBody,
+) -> Option<UiError> {
+    let theirs = || match args {
+        tauri::ipc::InvokeBody::Json(v) => g.names_joined(v),
+        // A command reads its arguments by name, and bytes have none.
+        tauri::ipc::InvokeBody::Raw(_) => false,
+    };
+    (!guest_may(cmd) && (g.mode() != guest::Mode::Host || theirs())).then(|| UiError {
+        kind: "host_only".into(),
+        message: "Only the host's Mac can do that.".into(),
+    })
 }
 
 /// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
@@ -501,7 +519,9 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
     if g.mode() != guest::Mode::Host {
         return Ok(g.projects());
     }
-    blocking(&b, |b| Ok(b.ensure_seeded()?)).await
+    let mut all = blocking(&b, |b| Ok(b.ensure_seeded()?)).await?;
+    all.extend(g.projects());
+    Ok(all)
 }
 
 #[tauri::command]
@@ -522,7 +542,7 @@ async fn ensure_project_swarms(
     .await
 }
 
-/// What this copy of Yoke is, and the joined room if it is a guest.
+/// What this copy of Yoke is, and the room it joined, if any.
 #[derive(Serialize)]
 struct AppMode {
     mode: guest::Mode,
@@ -628,7 +648,8 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
             if e.state != ShortcutState::Pressed {
                 return;
             }
-            // A guest's window attaches nothing.
+            // A Mac that only joined attaches nothing; on a host the window knows which project is
+            // on screen.
             let guest = app.try_state::<Arc<guest::Guest>>();
             if guest.is_some_and(|g| g.mode() == guest::Mode::Guest) {
                 return;
@@ -1598,7 +1619,7 @@ async fn kitchen_status(
     s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<serde_json::Value> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(
             g.with(&id, |r| r.agents())
                 .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
@@ -1630,7 +1651,7 @@ async fn kitchen_status(
 
 #[tauri::command]
 async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<bool> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.has_beads()));
     }
     blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
@@ -1771,7 +1792,7 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<Event>> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.thread()));
     }
     let t = Arc::clone(t.inner());
@@ -1809,14 +1830,16 @@ async fn chat_send(
     steer: Option<bool>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
-    if let Some(why) = steer_refusal(g.mode(), steer, cook.as_deref(), context.as_deref()) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: why.into(),
-        });
+    let invalid = |why: &str| UiError {
+        kind: "invalid".into(),
+        message: why.into(),
+    };
+    let mode = send_mode(&g, &id, &to).map_err(invalid)?;
+    if let Some(why) = steer_refusal(mode, steer, cook.as_deref(), context.as_deref()) {
+        return Err(invalid(why));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
-    if g.mode() != guest::Mode::Host {
+    if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
@@ -1882,6 +1905,16 @@ async fn chat_interrupt(
         Ok(t.interrupt_cook(b, &id, &to, &cook)?)
     })
     .await
+}
+
+/// What this Mac is for a message in project `id`'s thread to project `to`, or why it can't go:
+/// words for this Mac's own projects never reach the host of the one it joined, nor its words them.
+fn send_mode(g: &guest::Guest, id: &str, to: &str) -> Result<guest::Mode, &'static str> {
+    let mode = g.mode_in(id);
+    if mode != g.mode_in(to) {
+        return Err("A message can't go between your own project and one you joined. Open that project and write it there.");
+    }
+    Ok(mode)
 }
 
 const STEER_ONE_AGENT: &str = "Steer goes to one agent: start the message with its @name.";
@@ -2083,7 +2116,7 @@ async fn chat_poll(
     id: String,
     since: Option<u64>,
 ) -> R<Polled> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
@@ -2105,7 +2138,7 @@ async fn chat_outbox(
     id: String,
     since: Option<u64>,
 ) -> R<Polled> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
@@ -2134,7 +2167,7 @@ async fn beads_list(
     known: Option<String>,
 ) -> R<serde_json::Value> {
     // A guest's list comes from the host's snapshot: always the whole list.
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.beads()));
     }
     blocking(&b, move |b| {
@@ -2272,7 +2305,7 @@ async fn accountable_list(
 /// concerns, as the host sent them with the beads. The window tells this guest of theirs once.
 #[tauri::command]
 async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value> {
-    if g.mode() == guest::Mode::Host {
+    if g.mode_in(&id) == guest::Mode::Host {
         return Ok(serde_json::json!([]));
     }
     from_room(g.with(&id, |r| r.task_changes()))
@@ -2282,7 +2315,7 @@ async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value
 /// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
 #[tauri::command]
 async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
-    if g.mode() == guest::Mode::Host {
+    if g.mode_in(&id) == guest::Mode::Host {
         return Ok(None);
     }
     from_room(g.with(&id, |r| r.accountable()))
@@ -2317,7 +2350,7 @@ async fn accountable_set(
     expect: Option<String>,
     version: Option<usize>,
 ) -> R<serde_json::Value> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.set_accountable(&bead, &name, expect.as_deref(), version)).map(|done| {
@@ -3172,7 +3205,7 @@ async fn library_list(
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<library::Item>> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(
@@ -3197,7 +3230,7 @@ async fn library_add(
     item: library::NewItem,
 ) -> R<library::Item> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room((|| {
@@ -3225,7 +3258,7 @@ async fn library_content(
     id: String,
     item: String,
 ) -> R<library::Content> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(
@@ -3326,7 +3359,7 @@ async fn library_edit(
     item: String,
     change: library::Edit,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         let words = change.text.is_some();
         let payload = change.text.unwrap_or_default().into_bytes();
         let ask = library_room::Ask::Edit {
@@ -3351,7 +3384,7 @@ async fn library_remove(
     id: String,
     item: String,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
             .await;
     }
@@ -3370,7 +3403,7 @@ async fn library_restore(
     item: String,
     edit: Option<library::UndoEdit>,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if g.mode_in(&id) != guest::Mode::Host {
         return library_change_in_room(
             &b,
             &g,
@@ -4749,12 +4782,14 @@ async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) 
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// The address of a sandboxed frame showing `url`, a page that project `id` names.
 #[tauri::command]
 fn page_preview_open(
     window: tauri::WebviewWindow,
     previews: State<'_, Arc<page_preview::Previews>>,
     stop: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
+    id: String,
     url: String,
 ) -> R<String> {
     if stop.is_stopped() {
@@ -4763,7 +4798,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
-    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
+    page_preview::viewer_may_open(g.mode_in(&id) == guest::Mode::Guest, &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),
@@ -5183,8 +5218,8 @@ pub fn run() {
                 Arc::new(move || drop(c.emit("guest-canvas", ""))),
             );
             // Whatever the mode: a guest who leaves, or a first launch, may host in
-            // this same run, and its rooms need the callback. A guest has no
-            // projects or saved rooms, so this starts nothing for one.
+            // this same run, and its rooms need the callback. A Mac that only joined has
+            // no projects or saved rooms, so this starts nothing for one.
             // one-shot: connects the saved rooms, whose loops stop::spawn runs
             std::thread::spawn(move || {
                 let c = app.clone();
@@ -5464,11 +5499,10 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
-            if modes.mode() != guest::Mode::Host && !guest_may(invoke.message.command()) {
-                invoke.resolver.reject(UiError {
-                    kind: "host_only".into(),
-                    message: "Only the host's Mac can do that.".into(),
-                });
+            if let Some(e) =
+                host_only_refusal(&modes, invoke.message.command(), invoke.message.payload())
+            {
+                invoke.resolver.reject(e);
                 return true;
             }
             if let Some(e) = stopped_refusal(gate.is_stopped(), invoke.message.command()) {
@@ -6032,11 +6066,70 @@ mod tests {
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
+        // Bots and Help answer the host, so their lines go only in this Mac's own threads.
+        assert!(!guest_may("chat_record"));
         assert!(guest_may("room_task_changes"));
         // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
         assert!(guest_may("room_accountable"));
         assert!(guest_may("accountable_set"));
         assert!(!guest_may("accountable_list"));
+    }
+
+    #[test]
+    fn a_mac_that_hosts_runs_host_only_commands_for_its_own_projects_and_not_the_joined_one() {
+        use serde_json::json;
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let refused = |g: &crate::guest::Guest, cmd: &str, args: serde_json::Value| {
+            super::host_only_refusal(g, cmd, &tauri::ipc::InvokeBody::Json(args)).map(|e| e.kind)
+        };
+        let no = Some("host_only".to_string());
+        for cmd in [
+            "remove_project",
+            "deploy_inspect",
+            "chat_interrupt",
+            "bd_init",
+        ] {
+            assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
+            assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
+        }
+        // Named as where a message goes, or as a key in the agent split.
+        assert_eq!(
+            refused(&g, "chat_interrupt", json!({ "id": "mine", "to": room })),
+            no
+        );
+        let split = json!({ "allocation": { "shares": { "mine": 50, room: 50 } } });
+        assert_eq!(refused(&g, "set_allocation", split), no);
+        // What a guest may run answers for either project, and Mac-wide commands still run.
+        assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
+        assert_eq!(refused(&g, "accounts_list", json!({})), None);
+        // A Mac that doesn't host runs none of them, whatever they name.
+        let fresh = crate::guest::Guest::new(d.path().join("fresh"));
+        assert_eq!(
+            refused(&fresh, "deploy_inspect", json!({ "id": "mine" })),
+            no
+        );
+        assert_eq!(refused(&fresh, "accounts_list", json!({})), no);
+        assert_eq!(refused(&fresh, "guest_join", json!({})), None);
+    }
+
+    #[test]
+    fn a_message_never_crosses_between_this_macs_projects_and_the_joined_one() {
+        use crate::guest::Mode;
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        assert_eq!(super::send_mode(&g, "mine", "mine"), Ok(Mode::Host));
+        assert_eq!(super::send_mode(&g, "mine", "also mine"), Ok(Mode::Host));
+        assert_eq!(super::send_mode(&g, room, room), Ok(Mode::Guest));
+        for (id, to) in [("mine", room), (room, "mine")] {
+            let why = super::send_mode(&g, id, to).unwrap_err();
+            assert!(why.starts_with("A message can't go between"), "{why}");
+        }
+        // A Mac that only joins has one room, whatever a message names.
+        let fresh = crate::guest::Guest::new(d.path().join("fresh"));
+        assert_eq!(super::send_mode(&fresh, "x", "y"), Ok(Mode::Fresh));
     }
 
     #[test]
