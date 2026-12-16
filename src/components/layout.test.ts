@@ -357,7 +357,7 @@ describe("toolbar", () => {
     expect([first(withBuildBar(main("chat"), p)), first(withBuildBar(main("board"), p))]).toEqual(["sub-bar build-bar", "sub-bar build-bar"]);
     expect(["memory", "deploy", "shipped", "library", "empty"].map((c) => first(withBuildBar(main(c), p)))).toEqual(["", "", "", "", ""]);
     expect(first(withBuildBar(main("chat"), undefined))).toBe("");
-    app.state.mode = { kind: "kitchens" };
+    app.state.mode = { kind: "settings" };
     try { expect(first(withBuildBar(main("chat"), p))).toBe(""); } finally { app.state.mode = { kind: "view" }; }
   });
 
