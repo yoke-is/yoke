@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "a5e6f958d37d4667052d88d124a070ee0bf9e726",
+  "source": "8d332da1adbd096c6751a78822ec2eaf2b8aea02",
   "images": [
     {
       "id": "inbox",
@@ -43,12 +43,12 @@
       "steps": [
         {
           "text": "Reply is its own button now, right after Copy.",
-          "x": 26.8,
+          "x": 26.5,
           "y": 46.4
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 35.2,
+          "x": 34.9,
           "y": 63.8
         }
       ]
