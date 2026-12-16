@@ -514,7 +514,8 @@ impl Rooms {
 
     /// Hand the invite `id` to the host's mail app with `open`. One it doesn't take is withdrawn:
     /// the window shows no row for it, so the host couldn't, and the relay may have emailed it
-    /// after all without saying so.
+    /// after all without saying so. That goes ahead while everything is stopped, as
+    /// `room_link_revoke` does: it only cuts people off.
     pub fn mail_or_withdraw(
         &self,
         project: &str,

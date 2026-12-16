@@ -727,15 +727,17 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
       // Key asks and messages each have their own count: someone who wrote a lot today can still join
-      // again, and the asks a waiting guest's reconnects send don't use up their messages.
+      // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
+      // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
+      // to tell.
       const held = this.sql
-        .exec<{ n: number }>(
-          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND (json_extract(frame, '$.body') GLOB 'keyask.*') = ?",
+        .exec<{ body: string }>(
+          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
           Date.now() - BACKLOG_MS,
-          keyAsk ? 1 : 0,
         )
-        .one().n;
+        .toArray()
+        .filter((f) => KEY_ASK.test(f.body) === keyAsk).length;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");
     }
 
