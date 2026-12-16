@@ -403,7 +403,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
-      // So a reusable link they still hold can't bring them back; an invite made for them can.
+      // Removed until the host admits them again: a reusable link they still hold is refused, and a
+      // new invite only lets them wait for that Admit.
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
