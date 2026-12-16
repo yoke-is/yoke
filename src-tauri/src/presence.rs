@@ -762,6 +762,62 @@ fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
     }
 }
 
+/// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
+/// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
+pub fn for_agents(s: &Snapshot) -> String {
+    serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
+}
+
+/// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
+/// one asleep Mac doesn't cost an SSH timeout every tick.
+pub const AGENT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps each agent Mac's presence file in step with Here/Away, writing only what changed.
+#[derive(Default)]
+pub struct AgentCopies {
+    written: Mutex<BTreeMap<String, String>>,
+    failed: Mutex<BTreeMap<String, std::time::Instant>>,
+}
+
+impl AgentCopies {
+    /// Writes `json` to each host whose file doesn't already hold it; a failure is returned and
+    /// that host is left alone for `AGENT_RETRY`.
+    pub fn publish<'a>(
+        &self,
+        json: &str,
+        hosts: impl IntoIterator<Item = &'a str>,
+        now: std::time::Instant,
+        write: impl Fn(&str, &str) -> Result<()>,
+    ) -> Vec<(String, BridgeError)> {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts: std::collections::BTreeSet<&str> = hosts.into_iter().collect();
+        written.retain(|h, _| hosts.contains(h.as_str()));
+        failed.retain(|h, _| hosts.contains(h.as_str()));
+        let mut errors = Vec::new();
+        for host in hosts {
+            if written.get(host).is_some_and(|w| w == json)
+                || failed
+                    .get(host)
+                    .is_some_and(|at| now.duration_since(*at) < AGENT_RETRY)
+            {
+                continue;
+            }
+            match write(host, json) {
+                Ok(()) => {
+                    failed.remove(host);
+                    written.insert(host.to_string(), json.to_string());
+                }
+                Err(e) => {
+                    failed.insert(host.to_string(), now);
+                    errors.push((host.to_string(), e));
+                }
+            }
+        }
+        errors
+    }
+}
+
 /// How often the background loop ticks presence.
 pub const TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -857,6 +913,89 @@ impl crate::stop::Halt for PresenceLoop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
+        let mut snap = snapshot(&Saved::new(0), false);
+        assert_eq!(for_agents(&snap), r#"{"automatic":false,"mode":"here"}"#);
+        let copies = AgentCopies::default();
+        let writes = Mutex::new(Vec::new());
+        let write = |h: &str, j: &str| {
+            writes.lock().unwrap().push((h.to_string(), j.to_string()));
+            Ok(())
+        };
+        let t0 = std::time::Instant::now();
+        let here = for_agents(&snap);
+        assert!(copies
+            .publish(&here, ["local", "imac"], t0, write)
+            .is_empty());
+        assert!(copies
+            .publish(&here, ["imac", "local"], t0, write)
+            .is_empty());
+        assert_eq!(
+            writes.lock().unwrap().len(),
+            2,
+            "unchanged: nothing written again"
+        );
+        snap.mode = Mode::Away;
+        snap.automatic = true;
+        let away = for_agents(&snap);
+        assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
+        copies.publish(&away, ["local", "imac"], t0, write);
+        let w = writes.lock().unwrap().clone();
+        assert_eq!(
+            w[2..],
+            [
+                ("imac".into(), away.clone()),
+                ("local".into(), away.clone())
+            ]
+        );
+        // A Mac that leaves the projects and comes back is written again.
+        copies.publish(&away, ["local"], t0, write);
+        copies.publish(&away, ["local", "imac"], t0, write);
+        assert_eq!(writes.lock().unwrap().last().unwrap().0, "imac");
+        assert_eq!(writes.lock().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn what_agents_read_follows_the_settings_toggle() {
+        let s = setup();
+        let read = |now| for_agents(&s.presence.state(now, false).unwrap());
+        assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);
+        s.presence.set(Mode::Here, 5_000, false).unwrap();
+        assert_eq!(read(6_000), r#"{"automatic":false,"mode":"here"}"#);
+    }
+
+    #[test]
+    fn a_mac_that_cant_be_written_waits_before_the_next_try_and_the_others_go_on() {
+        let copies = AgentCopies::default();
+        let tries = Mutex::new(Vec::new());
+        let write = |h: &str, _: &str| {
+            tries.lock().unwrap().push(h.to_string());
+            if h == "asleep" {
+                Err(BridgeError::Failed("ssh: timed out".into()))
+            } else {
+                Ok(())
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let errors = copies.publish("a", ["asleep", "local"], t0, write);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, "asleep");
+        assert!(copies
+            .publish("b", ["asleep", "local"], t0 + AGENT_RETRY / 2, write)
+            .is_empty());
+        assert_eq!(*tries.lock().unwrap(), ["asleep", "local", "local"]);
+        assert_eq!(
+            copies
+                .publish("b", ["asleep", "local"], t0 + AGENT_RETRY, write)
+                .len(),
+            1
+        );
+        assert_eq!(tries.lock().unwrap().last().unwrap(), "asleep");
+    }
+
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
