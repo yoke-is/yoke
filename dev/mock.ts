@@ -109,6 +109,7 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   tts=fail            read-aloud audio fails: each reply spoken ends in an error
 //   unreachable         remote hosts are unreachable
 //   update=none|error   no update is offered, or the check fails; default: one is ready
 //   updated             the page reloaded after an update (the mock sets it)
@@ -989,6 +990,11 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
     case "tts_speak": {
       stopAll();
       const id = String(a.id);
+      // `?tts=fail`: the audio output fails, as when the Mac's speech engine can't play.
+      if (params.get("tts") === "fail") {
+        ttsTimers.push(window.setTimeout(() => void emit("tts_error", { id, message: "no audio output" }), 300));
+        return null;
+      }
       const words = [...String(a.text).matchAll(/\S+/g)];
       ttsTimers = words.map((m, i) => window.setTimeout(() => void emit("tts_word", { id, start: m.index, len: m[0].length }), i * 250));
       ttsTimers.push(window.setTimeout(() => void emit("tts_done", { id }), words.length * 250));

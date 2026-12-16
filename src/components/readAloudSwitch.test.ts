@@ -282,6 +282,27 @@ it.each([
   } finally { vi.useRealTimers(); }
 });
 
+it("stops charging queued replies when the audio output fails, until a Listen plays", async () => {
+  const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
+  const charges = () => cmds().filter(c => c === "tts_charge").length;
+  mod.readNewReply("p:a", Date.now() + 1, "a", () => body("First reply."));
+  mod.readNewReply("p:b", Date.now() + 2, "b", () => body("Second reply.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["First reply."]);
+  events.handlers.get("tts_error")?.({ payload: { id: spoken()[0].id, message: "no audio output" } }); await flush();
+  expect(charges()).toBe(1);
+  expect(spoken()).toHaveLength(1);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt: Couldn't read this reply aloud.");
+  mod.readNewReply("p:c", Date.now() + 3, "c", () => body("Third reply.")); await flush();
+  expect(charges()).toBe(1);
+  // A Listen that plays shows the output works again: new replies are read once more.
+  const { shared } = await import("./listenButton");
+  await shared().play("manual", body("Manual Listen.")); await flush();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+  finish(spoken().at(-1)!.id); await flush();
+  mod.readNewReply("p:d", Date.now() + 4, "d", () => body("Fourth reply.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["First reply.", "Manual Listen.", "Fourth reply."]);
+});
+
 it("starts an already queued automatic reply after Escape ends a manual Listen", async () => {
   const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
   const { shared } = await import("./listenButton");

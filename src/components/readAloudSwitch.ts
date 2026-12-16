@@ -29,14 +29,16 @@ let checkingBalance = false;
 let subscribed = false;
 let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
+/** The audio output failed: each later reply would be charged and fail too, until a Listen plays. */
+let blockedByError = false;
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
-const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop &&
+const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
 onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
-  if (active) { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+  if (active) { blockedByStop = blockedByAi = blockedByError = false; since = Date.now(); watch(); }
 });
 
 onSpeakEligibility(active => {
@@ -119,6 +121,7 @@ function watch() {
       lease?.release(); lease = null;
     }
     const was = reading;
+    if (s.status === "playing") blockedByError = false;
     if (s.status === "playing" && notice && !notice.fromStatus) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
@@ -131,6 +134,13 @@ function watch() {
     if (was && s.status === "refused" && s.key === mine && automatic()) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until the status recovers.
       blockedByAi = true;
+      clearQueued();
+      say(s.notice, true);
+      return;
+    }
+    if (was && s.status === "error" && s.key === mine && automatic()) {
+      // The reply was charged and couldn't play: read no more until a Listen plays.
+      blockedByError = true;
       clearQueued();
       say(s.notice, true);
       return;
