@@ -31,6 +31,22 @@ try {
   await page.screenshot({ path: `${out}/task-refresh-failed.png` });
   await page.locator('.drawer button.close').click();
 
+  // A task never read before is drawn from the Board's list, with a line where its comments go.
+  const other = page.locator('.board-view .card').nth(1);
+  const title = ((await other.locator('button.t').textContent()) ?? '').trim();
+  await other.click();
+  const fromList = page.locator('.drawer .task-from-list');
+  await fromList.waitFor({ timeout: 10000 });
+  assert.match(await fromList.textContent(), /Couldn't read this task's comments \(bd took too long\)\. Trying again\./);
+  assert.equal(await page.locator('.drawer .error').count(), 0, 'no error page for a task on the list');
+  assert.equal((await page.locator('.drawer .title-edit').inputValue()).trim(), title);
+  for (const width of [760, 1440]) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.screenshot({ path: `${out}/task-first-read-failed-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.locator('.drawer button.close').click();
+
   // The Board's next poll fails too: the lanes stay, with one line over them.
   const boardNote = page.locator('.board-view .board-refresh-note');
   await boardNote.waitFor({ timeout: 10000 });
