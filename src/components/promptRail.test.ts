@@ -305,3 +305,38 @@ describe("the rail", () => {
     expect(stepTarget(tops, 800, 400, 1200, 1)).toBe(-1);
   });
 });
+
+describe("the place a send left", () => {
+  it("keeps one button for a mark through redraws, so its fade isn't restarted, and a new mark replaces it", () => {
+    const thread = document.createElement("div");
+    const msg = document.createElement("div");
+    thread.append(msg);
+    const r = promptRail(thread, []);
+    let opened = 0;
+    const at = Date.now() - 5_000;
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    const dot = r.el.querySelector<HTMLButtonElement>(".rail-back")!;
+    expect(dot.getAttribute("aria-label")).toBe("Back to where you were reading");
+    expect(dot.style.animationDuration).toBe("4000ms");
+    expect(parseInt(dot.style.animationDelay)).toBeGreaterThan(24_000);
+    expect(parseInt(dot.style.animationDelay)).toBeLessThanOrEqual(25_000);
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    expect(r.el.querySelector(".rail-back")).toBe(dot);
+    dot.click();
+    expect(opened).toBe(1);
+    r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
+    expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
+    expect(r.el.querySelector(".rail-back")).not.toBe(dot);
+    // Fading, it still goes back.
+    r.back({ el: msg, at: Date.now() - 33_000, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(opened).toBe(2);
+    // Faded, its button no longer goes back, even before it is taken away.
+    let late = 0;
+    r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(late).toBe(0);
+    r.back(null);
+    expect(r.el.querySelector(".rail-back")).toBeNull();
+  });
+});

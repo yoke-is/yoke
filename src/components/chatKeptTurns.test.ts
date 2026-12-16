@@ -4,7 +4,7 @@ const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
 const railUpdates: { text: string }[][] = [];
-vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {} }) }));
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {}, back: () => {} }) }));
 const readNewReply = vi.fn();
 vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
 afterEach(async () => {
