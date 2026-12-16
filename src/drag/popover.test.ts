@@ -35,6 +35,20 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("looks up what an answer names as its own project's", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    chat.threads.set("p", [
+      { type: "sent", id: "m0", at, text: "Is PR #12 in?", to: "p", label: "Concierge", context: "[Selected] pr" },
+      { type: "reply", id: "m0", at: at + 1, file: "m0.md", seq: null, is_final: true, text: "PR #34 replaced it." },
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] pr", () => {});
+    await vi.waitFor(() => expect((app.call.mock.calls as unknown[][]).filter((c) => c[0] === "pull_request").map((c) => c[1])).toEqual([expect.objectContaining({ id: "p" })]));
+    await pop.close();
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");

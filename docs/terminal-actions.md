@@ -23,7 +23,7 @@ Each action that puts text into one of them is one of two things:
 | Open an agent's terminal (live view's terminal button) | `liveView.ts` `popOut` → `attachInTerminal` | `agent_attach_command`, built by the core: `kitchen attach --kitchen NAME -- COOK`, every word quoted, wrapped in `ssh -t` for a remote swarm | **Runs.** Gets a new tab named after the agent; the line plus `\r` goes in through `terminal_write`. That tab is marked `attach` and no later paste goes into it, since it now shows the agent and its input box would take a paste as a message. |
 | Keys the person types in the drawer | `term.onData` → `terminal_write` | the person | Their own keystrokes, unchanged. |
 
-An invited person's window has neither button: it has no drawer (`state.role === "guest"`).
+Neither button shows in a project this Mac joined: the drawer is only for the projects it hosts (`isGuestIn`).
 
 Both go through `pasteFor` (`src/terminalLogic.ts`), which strips control and format characters
 and, when the shell hasn't turned on bracketed paste, refuses a block with several lines or a tab:
