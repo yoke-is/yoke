@@ -8,12 +8,13 @@ import { button, focusKeyed, h } from "./dom";
 import { centredSquare } from "./photoLogic";
 import { avatar, picture, type Picture } from "./photos";
 import { accountFailure, personEdited, rereadPerson, shownName, signedInPerson, type Person } from "./signin";
+import { stop } from "./stop";
 
 /** The longest name Yoke shows (NAME_MAX in src-tauri/src/chat.rs). */
 const NAME_MAX = 40;
 /** A photo is saved as a square this many pixels wide. */
 const SIDE = 512;
-/** The largest file opened, in bytes: the window holds all of it, and the picture, in memory. */
+/** The largest file opened, in bytes: the window holds all of it in memory. */
 const FILE_MAX = 50_000_000;
 
 /** The signed-in person's photo, read once for each sign-in. */
@@ -175,7 +176,8 @@ export function profileOverlay(): HTMLElement | null {
   const unread = d.photo === undefined && saved.failed();
   const choosePhoto = focusKeyed(button(shown ? "Change photo" : "Upload photo", () => d.file.click(), "btn"), "profile:photo", NAME);
   const remove = shown || unread ? focusKeyed(button("Remove photo", () => {
-    d.photo = saved.now() === null ? undefined : null;
+    // Over one nobody could see, this only drops the new choice; pressed again, it removes that one.
+    d.photo = saved.now() || unread ? null : undefined;
     render();
   }, "link"), "profile:remove", "profile:photo") : null;
   const cancel = focusKeyed(button("Cancel", close, "btn"), "profile:cancel", NAME);
@@ -187,7 +189,7 @@ export function profileOverlay(): HTMLElement | null {
     "form",
     {},
     h("div", { class: "profile-photo" }, avatar(d.name.value.trim() || d.before, shown), choosePhoto, remove, d.file),
-    unread ? alert("Your photo couldn't be loaded.") : null,
+    unread ? alert(stop.state?.stopped ? "Your photo isn't loaded while everything is stopped." : "Your photo couldn't be loaded.") : null,
     h("label", { class: "profile-name" }, h("span", {}, "Name"), d.name),
     h("p", { class: "help" }, "People in projects you join see your name and photo."),
     d.error ? alert(d.error) : null,

@@ -128,6 +128,14 @@ describe("PATCH /api/account", () => {
     }
   });
 
+  it("takes words written with marks, and a word that is an emoji", async () => {
+    for (const [first_name, last_name] of [["देवी", "शर्मा"], ["Nguye\u0302\u0303n", "Va\u0306n An"], ["Ada", "🦊"]]) {
+      seen.length = 0;
+      expect((await rename(`${first_name} ${last_name}`)).status, last_name).toBe(200);
+      expect(seen[0].json).toEqual({ first_name, last_name });
+    }
+  });
+
   it("says the name was refused when Clerk won't take it", async () => {
     for (const how of [400, 422] as const) {
       clerk = how;

@@ -47,16 +47,20 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
-/// One of `people` was called `old` and is called `new` now: what they were
-/// chosen for stays theirs, each change a line in the log under their name.
-/// When someone among `people` is still called `old`, it stays as it is.
-pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, people: &[String]) -> Result<()> {
+/// Someone in `project` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each change a line in the log under their name. Their
+/// role doesn't matter: as when only that changes, a Viewer's choices are kept and
+/// count again once they may be Accountable. It is left as it was when one of
+/// `others`, the rest of the project's people, goes by either name: whose is
+/// whose couldn't be told.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    if people.iter().any(|p| is(p, old)) || !people.iter().any(|p| is(p, new)) {
+    if others.iter().any(|p| is(p, old) || is(p, new)) {
         return Ok(());
     }
+    let them = [new.to_string()];
     for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
-        set(dir, project, bead, new, new, people)?;
+        set(dir, project, bead, new, new, &them)?;
     }
     Ok(())
 }

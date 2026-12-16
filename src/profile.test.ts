@@ -7,6 +7,7 @@ vi.mock("./app", () => app);
 const { escapeProfile, openProfile, ownPhoto, profileOverlay, resetProfile } = await import("./profile");
 const { loadPerson, resetSignIn, shownName, signedInPerson, signOut } = await import("./signin");
 const { h, keepingFocus } = await import("./dom");
+const { stop } = await import("./stop");
 
 const ANA = { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null };
 type Person = typeof ANA;
@@ -39,6 +40,7 @@ beforeEach(async () => {
   app.render.mockImplementation(() =>
     keepingFocus(() => root.replaceChildren(h("div", { class: "account" }, h("button", { class: "account-row" })), ...[profileOverlay()].filter((x) => x !== null))),
   );
+  stop.state = null;
   resetSignIn();
   resetProfile();
   await loadPerson();
@@ -179,6 +181,29 @@ describe("the photo", () => {
     expect(read).not.toHaveBeenCalled();
     await choose("a picture", 50_000_000);
     expect([alerts(), read.mock.calls.length]).toEqual([[], 1]);
+  });
+
+  it("chosen over one that couldn't be loaded can be dropped without removing the one nobody saw", async () => {
+    opensPictures();
+    instead.auth_photo = () => { throw { kind: "account", message: "Your photo couldn't be loaded." }; };
+    ownPhoto();
+    await settle();
+    await open();
+    await choose("a picture");
+    expect([alerts(), buttons()]).toEqual([[], ["Change photo", "Remove photo", "Cancel", "Save"]]);
+    press("Remove photo");
+    expect([alerts(), buttons()]).toEqual([["Your photo couldn't be loaded."], ["Upload photo", "Remove photo", "Cancel", "Save"]]);
+    await save();
+    expect(edits()).toEqual([]);
+  });
+
+  it("says why it isn't loaded while everything is stopped", async () => {
+    stop.state = { stopped: true } as typeof stop.state;
+    instead.auth_photo = () => { throw { kind: "stopped", message: "Everything is stopped." }; };
+    ownPhoto();
+    await settle();
+    await open();
+    expect(alerts()).toEqual(["Your photo isn't loaded while everything is stopped."]);
   });
 
   it("can be removed, and a chosen one can be dropped before it is saved", async () => {
