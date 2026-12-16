@@ -29,7 +29,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-* and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -56,7 +56,7 @@ sign-in off.
 
 ## Identity (Clerk)
 
-Every route but the join page takes a Clerk OAuth access token, as
+Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
@@ -97,6 +97,32 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+### Shared items
+
+A shared item opens at `/s/<room>/<id>#k=<key>`. The host makes the link with a
+fresh random 16-byte id in lowercase hex and a separate random 256-bit AES-GCM key
+in base64url. The key stays in the fragment. The reader decrypts on the device and
+renders only the snapshot's `{kind, title, text}` as text. The `kind` is `message`,
+`task`, or `epic`. The snapshot sent to the relay is `sealed`: unpadded base64url of
+a fresh 12-byte nonce followed by ciphertext and its AES-GCM tag.
+
+All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
+
+| Method | Who | Result |
+|---|---|---|
+| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. |
+| PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
+| PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
+| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
+| DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
+
+For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
+and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
+route from the local Wrangler config so the loopback request keeps its own origin.
+From the repo root run
+`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
+room, checks both visibilities and revocation in Chromium, and deletes the room.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
