@@ -668,22 +668,29 @@ export function forgetThread(id: string) {
   for (const m of [chat.threads, savedCopies, held, roomCounted, reviewStatus]) m.delete(id);
 }
 
+/** Forget held review status for projects no longer in Yoke. */
+export function dropReviewStatus(keep: Set<string>) {
+  for (const id of [...reviewStatus.keys()]) if (!keep.has(id)) reviewStatus.delete(id);
+}
+
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
  *  sends the thread's cursor and gets back only the lines recorded after it. */
 /** What the backend's errors start with when replies are held for reply review. */
 export const REVIEW_PREFIX = "Reply review:";
-/** Per project: the first reason its replies are held for review, and how many are held. */
-const reviewStatus = new Map<string, { why: string; count: number }>();
+/** Per project, and per poll that reported it (each clears only its own): the first reason its
+ *  messages are held for review, and how many messages that poll held. */
+const reviewStatus = new Map<string, Map<string, { why: string; count: number }>>();
 
-/** One line saying which projects have replies held for review, apart from other notices; none
- *  for projects no longer in Yoke, whose entries are dropped. */
+/** One line saying which projects have messages held for review, apart from other notices; none
+ *  for projects no longer in Yoke. */
 export function reviewNotice(): string | null {
   const names = new Map(state.projects.map((p) => [p.id, p.name || "this project"]));
-  for (const id of [...reviewStatus.keys()]) if (!names.has(id)) reviewStatus.delete(id);
-  const held = [...reviewStatus];
+  const held = [...reviewStatus].filter(([id, by]) => names.has(id) && by.size);
   if (!held.length) return null;
-  const [id, { why, count }] = held[0]!;
-  const where = count > 1 ? `${names.get(id)}, ${count} replies` : names.get(id);
+  const [id, by] = held[0]!;
+  const why = [...by.values()][0]!.why;
+  const count = Math.max(...[...by.values()].map((s) => s.count));
+  const where = count > 1 ? `${names.get(id)}, ${count} messages` : names.get(id);
   const more = held.length - 1;
   return `${why} (${where})${more ? `, and ${more} more ${more === 1 ? "project" : "projects"}` : ""}`;
 }
@@ -704,10 +711,10 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const { agent_requests } = polled;
     const beforeReview = reviewNotice();
     const reviews = errors.filter(([, why]) => why.startsWith(REVIEW_PREFIX));
-    if (reviews.length || cmd === "chat_outbox") {
-      if (reviews.length) reviewStatus.set(id, { why: reviews[0]![1], count: reviews.length });
-      else reviewStatus.delete(id);
-    }
+    const by = reviewStatus.get(id) ?? new Map<string, { why: string; count: number }>();
+    if (reviews.length) by.set(cmd, { why: reviews[0]![1], count: reviews.length });
+    else by.delete(cmd);
+    if (by.size) reviewStatus.set(id, by); else reviewStatus.delete(id);
     const requests = isGuestIn(id) ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);

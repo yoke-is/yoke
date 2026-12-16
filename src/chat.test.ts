@@ -339,10 +339,29 @@ describe("reply review status", () => {
       (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
       chat.startPolling();
       await tick();
-      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke, 2 replies), and 1 more project`);
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke, 2 messages), and 1 more project`);
       (app.state as { projects: unknown[] }).projects = [{ id: "b", name: "Site" }];
       expect(chat.reviewNotice()).toBe(`${WAIT} (Site)`);
-      (app.state as { projects: unknown[] }).projects = [];
+      chat.dropReviewStatus(new Set(["b"]));
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      expect(chat.reviewNotice(), "a removed project's entry is gone, not just hidden").toBe(`${WAIT} (Site)`);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("a held status one poll reports stays while the other poll has none to report", async () => {
+    let fromReplies = true;
+    const { app, chat, tick } = await polled((id) => (id === "a" && fromReplies ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" && fromReplies ? [["m1", WAIT]] : [] })) as never);
+      // An open message, so the reply poll runs alongside the outbox's.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick(); await tick();
+      expect(vi.mocked(app.call).mock.calls.map(([cmd]) => cmd)).toEqual(expect.arrayContaining(["chat_poll", "chat_outbox"]));
+      expect(chat.reviewNotice(), "an outbox poll with nothing held doesn't clear what the reply poll holds").toBe(`${WAIT} (Yoke)`);
+      fromReplies = false;
+      await tick();
       expect(chat.reviewNotice()).toBeNull();
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
