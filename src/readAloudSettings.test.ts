@@ -127,20 +127,20 @@ describe("Settings > Read aloud", () => {
     voice.value = "com.apple.voice.enhanced.en-GB.Daniel";
     voice.dispatchEvent(new Event("change"));
     await settle();
-    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "voice", source: "system", agent: null, voice: "com.apple.voice.enhanced.en-GB.Daniel" } });
+    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "voice", source: "system", voice: "com.apple.voice.enhanced.en-GB.Daniel" } });
 
     const speed = s.element.querySelector<HTMLSelectElement>('select[aria-label="Default reading speed"]')!;
     expect(speed.value).toBe("1");
     speed.value = "1.25";
     speed.dispatchEvent(new Event("change"));
     await settle();
-    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "speed", agent: null, speed: 1.25 } });
+    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "speed", speed: 1.25 } });
     expect(s.element.querySelector<HTMLSelectElement>('select[aria-label="Default reading speed"]')!.value).toBe("1.25");
 
     voice.value = "";
     voice.dispatchEvent(new Event("change"));
     await settle();
-    expect(call).toHaveBeenLastCalledWith("voices_set", { change: { kind: "voice", source: "system", agent: null, voice: null } });
+    expect(call).toHaveBeenLastCalledWith("voices_set", { change: { kind: "voice", source: "system", voice: null } });
     s.dispose();
   });
 
