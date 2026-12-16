@@ -64,4 +64,7 @@ it("never cuts a snippet inside a character outside the BMP", () => {
     expect(cut.match).toBe("needle");
     expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(all)).toBe(false);
   }
+  // Nothing to mark: the start of the text, cut at a whole character too.
+  const head = snippet("🦊".repeat(80), "needle", 60).before;
+  expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(head)).toBe(false);
 });
