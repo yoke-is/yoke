@@ -672,8 +672,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
-    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click(agentsPanel(p as never).querySelector(".remote-group [role=menuitem][aria-label='Add to Projects list']"));
+    click(agentsPanel(ph as never).querySelector(".remote-switch button"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
@@ -688,10 +687,9 @@ describe("remote agents", () => {
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
       ["Rename", "Change its name in Yoke"],
-      ["Add to Projects list", "List it with your projects"],
       ["Forget", "Remove it from Yoke; imac keeps it"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Add to Projects list", "Forget"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget"]);
   });
 
   it("forgets a remote agent from its Remote row, after asking", async () => {

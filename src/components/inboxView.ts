@@ -1,0 +1,157 @@
+import { call, render, select, setMode, state } from "../app";
+import { conciergeName } from "../agentLogic";
+import { chat, savedThread, writableAgents } from "../chat";
+import { button, h } from "../dom";
+import { inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, type Inbox, type InboxItem } from "../inboxLogic";
+import { readCursors, saveCursors } from "../inboxRead";
+import { isRemoteAgent } from "../logic";
+import type { ChatEvent } from "../thread";
+import { firstLine } from "../attention";
+import { showInChat } from "./chatView";
+
+/** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
+let myName: string | null = null;
+let nameAt = 0;
+let asking = false;
+const NAME_MS = 60_000;
+function names(now: number): string[] {
+  // First on the first draw, then at most once a minute, whether the last read worked or not.
+  if (!asking && (nameAt === 0 || now - nameAt > NAME_MS)) {
+    asking = true;
+    void call<string>("host_name").then(
+      (n) => {
+        asking = false;
+        nameAt = Date.now();
+        const was = myName;
+        myName = typeof n === "string" ? n.trim() : "";
+        if (myName !== was) render();
+      },
+      // Not known yet: asked again after the same wait, not on every draw.
+      () => {
+        asking = false;
+        nameAt = Date.now();
+      },
+    );
+  }
+  return myName ? [myName] : [];
+}
+
+/** The last inbox worked out, and what it was worked out from: the sidebar and the page share it. */
+let memo: { from: string; inbox: Inbox } | null = null;
+
+/** The inbox as it stands: every project's loaded thread, against the viewer's read cursors. */
+export function currentInbox(now = Date.now()): Inbox {
+  const threads = savedThreads();
+  const projects = state.projects.filter((p) => !isRemoteAgent(p)).map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
+  let read = readCursors(chat.viewer);
+  const start = startCursors(projects, threads, read);
+  if (start) read = saveCursors(chat.viewer, start);
+  const who = names(now);
+  // A thread grows by new arrays, so its length and last key say whether it changed.
+  const from = JSON.stringify([
+    chat.viewer,
+    who,
+    read,
+    projects.map((p) => {
+      const events = threads.get(p.id) ?? [];
+      return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events)];
+    }),
+  ]);
+  if (memo?.from === from) return memo.inbox;
+  const inbox = inboxOf(projects, threads, chat.viewer, who, read);
+  memo = { from, inbox };
+  return inbox;
+}
+
+/** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
+function savedThreads(): Map<string, readonly ChatEvent[]> {
+  const out = new Map<string, readonly ChatEvent[]>();
+  for (const p of state.projects) {
+    const saved = savedThread(p.id);
+    if (saved) out.set(p.id, saved);
+  }
+  return out;
+}
+
+/** Mark each of `threads` seen to its end, never moving a cursor back. */
+function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>) {
+  const now = readCursors(chat.viewer);
+  const to: Record<string, ReturnType<typeof seenAll>> = {};
+  for (const [id, events] of threads) {
+    const next = seenAll(events);
+    if (isAhead(events, now[id], next)) to[id] = next;
+  }
+  if (Object.keys(to).length) saveCursors(chat.viewer, to);
+}
+
+/** Whether the host's name is known, so mentions of them can be found. */
+const nameKnown = () => !!myName;
+
+/** What the sidebar's Inbox row counts. */
+export function inboxBadge(): number {
+  return state.role === "guest" ? 0 : inboxCount(currentInbox());
+}
+
+/** The project on screen in Chat has been seen up to its newest message. */
+export function noteInboxSeen() {
+  if (state.role === "guest" || state.mode.kind !== "view" || state.view !== "chat" || !state.selected) return;
+  // Seen means looked at, as attention counts it: the window visible and in front.
+  if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
+  const events = savedThread(state.selected);
+  if (events) markSeen([[state.selected, events]]);
+}
+
+function open(item: InboxItem) {
+  setMode({ kind: "view" });
+  select(item.project);
+  showInChat(item.project, item.key);
+}
+
+function ago(at: number, now: number): string {
+  const m = Math.floor((now - at) / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const hrs = Math.floor(m / 60);
+  return hrs < 24 ? `${hrs} h ago` : `${Math.floor(hrs / 24)} d ago`;
+}
+
+function section(title: string, empty: string, items: InboxItem[], now: number): HTMLElement {
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, items.length ? h("span", { class: "inbox-count" }, String(items.length)) : null),
+    items.length
+      ? h("ul", { class: "inbox-items" }, ...items.map((i) => {
+          const row = button([
+            h("span", { class: "inbox-project" }, i.projectName),
+            h("span", { class: "inbox-who" }, i.who),
+            h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
+            h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
+          ], () => open(i), "inbox-item");
+          row.setAttribute("title", `Open in ${i.projectName}'s chat`);
+          return h("li", {}, row);
+        }))
+      : h("p", { class: "muted" }, empty),
+  );
+}
+
+/** Your inbox: what waits on your answer, mentions of you, and replies in your threads since you last
+ *  looked, across every project. */
+export function inboxView(): HTMLElement {
+  const now = Date.now();
+  const inbox = currentInbox(now);
+  const unread = inbox.mentions.length + inbox.replies.length;
+  const markRead = button("Mark all read", () => {
+    markSeen(savedThreads());
+    render();
+  }, "link");
+  markRead.disabled = !unread;
+  return h(
+    "main",
+    { class: "form-view inbox" },
+    h("div", { class: "inbox-head" }, h("p", { class: "muted" }, "Across every project. Questions stay until you answer them; the rest clear once you've seen them."), markRead),
+    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now),
+    section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
+    section("New in your threads", "No new replies to your messages.", inbox.replies, now),
+  );
+}
