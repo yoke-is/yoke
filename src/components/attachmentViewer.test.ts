@@ -27,7 +27,7 @@ describe("the attachment viewer", () => {
     });
     useViewerBackend(async () => ({ call: call as never, host }));
   });
-  afterEach(() => document.body.replaceChildren());
+  afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
   it("closes on Escape and gives focus back to what opened it", () => {
     const opener = document.body.appendChild(document.createElement("button"));
@@ -55,11 +55,10 @@ describe("the attachment viewer", () => {
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
-    for (const button of buttons.slice(2, 4)) {
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      expect(button.title).toContain("coming soon");
-      button.click();
-    }
+    expect(buttons[2].getAttribute("aria-disabled")).toBe("true");
+    expect(buttons[2].title).toContain("coming soon");
+    buttons[2].click();
+    expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
     for (const action of [copy, download, chat]) expect(action).not.toHaveBeenCalled();
 
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
@@ -90,10 +89,128 @@ describe("the attachment viewer", () => {
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("");
   });
 
+  const shareButton = (viewer: HTMLElement) => viewer.querySelector<HTMLButtonElement>('[aria-label="Share"]')!;
+  const shareChoice = (viewer: HTMLElement, label: string) =>
+    [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-share-options button")].find((b) => b.textContent === label)!;
+  const key = (name: string, shiftKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, shiftKey, bubbles: true }));
+
+  it("opens and dismisses the share disclosure with focus inside the viewer", () => {
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const share = shareButton(viewer);
+    expect(share.getAttribute("aria-expanded")).toBe("false");
+    share.click();
+    expect(share.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(shareChoice(viewer, "Share via macOS"));
+    key("Tab");
+    expect(document.activeElement).toBe(shareChoice(viewer, "Open X composer"));
+    key("Escape");
+    expect(share.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(share);
+    expect(viewer.isConnected).toBe(true);
+    key("Escape");
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("opens the macOS sheet with the displayed image and the Share button's bounds", async () => {
+    call.mockResolvedValue(undefined);
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    viewer.querySelector("img")!.src = page(1);
+    const share = shareButton(viewer);
+    vi.spyOn(share, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 32, 32));
+    share.click();
+    shareChoice(viewer, "Share via macOS").click();
+    await flush();
+    expect(call).toHaveBeenCalledExactlyOnceWith("share_image", {
+      picture: page(1), rect: { left: 10, top: 20, right: 42, bottom: 52 },
+    });
+    expect(share.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(share);
+  });
+
+  it("opens the browser destinations without writing the clipboard or sending the image to them", async () => {
+    call.mockResolvedValue(undefined);
+    const write = vi.spyOn(navigator.clipboard, "write");
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    for (const [label, url] of [
+      ["Open X composer", "https://x.com/intent/tweet"],
+      ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
+      ["Open Facebook", "https://www.facebook.com/"],
+    ]) {
+      shareButton(viewer).click();
+      shareChoice(viewer, label).click();
+      await flush();
+      expect(call).toHaveBeenLastCalledWith("open_url", { url });
+    }
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(write).not.toHaveBeenCalled();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Add the image to your post in Facebook.");
+  });
+
+  it("copies the currently displayed PNG for Instagram from the click, without opening a browser", async () => {
+    const item = vi.fn();
+    const NativeClipboardItem = globalThis.ClipboardItem;
+    globalThis.ClipboardItem = class { constructor(data: Record<string, Blob>) { item(data); } } as unknown as typeof ClipboardItem;
+    try {
+      const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+      const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+      viewer.querySelector("img")!.src = page(3);
+      shareButton(viewer).click();
+      shareChoice(viewer, "Copy image for Instagram").click();
+      expect(write).toHaveBeenCalledOnce();
+      expect(await item.mock.calls[0][0]["image/png"].text()).toBe("page3");
+      await flush();
+      expect(call).not.toHaveBeenCalled();
+      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied for Instagram.");
+      write.mockRejectedValueOnce(new Error("Clipboard refused"));
+      shareButton(viewer).click();
+      shareChoice(viewer, "Copy image for Instagram").click();
+      await flush();
+      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the image. Try again.");
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      globalThis.ClipboardItem = NativeClipboardItem;
+    }
+  });
+
+  it("starts the Instagram clipboard write before converting a displayed JPEG", async () => {
+    const item = vi.fn();
+    const NativeClipboardItem = globalThis.ClipboardItem;
+    globalThis.ClipboardItem = class { constructor(data: Record<string, Promise<Blob>>) { item(data); } } as unknown as typeof ClipboardItem;
+    try {
+      const viewer = openViewer({ name: "Screenshot.jpg", picture: "data:image/jpeg;base64,YWJj" })!;
+      const picture = viewer.querySelector("img")!;
+      Object.defineProperty(picture, "naturalWidth", { value: 20 });
+      Object.defineProperty(picture, "naturalHeight", { value: 10 });
+      let decoded!: () => void;
+      vi.spyOn(picture, "decode").mockReturnValue(new Promise((resolve) => { decoded = resolve; }));
+      const drawImage = vi.fn();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+      const png = new Blob(["rendered pixels"], { type: "image/png" });
+      vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(png));
+      const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async () => {
+        await item.mock.calls[0][0]["image/png"];
+      });
+
+      shareButton(viewer).click();
+      shareChoice(viewer, "Copy image for Instagram").click();
+      expect(write).toHaveBeenCalledOnce();
+      expect(drawImage).not.toHaveBeenCalled();
+      decoded();
+      expect(await item.mock.calls[0][0]["image/png"]).toBe(png);
+      expect(drawImage).toHaveBeenCalledExactlyOnceWith(picture, 0, 0);
+      await flush();
+      expect(call).not.toHaveBeenCalled();
+      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied for Instagram.");
+    } finally {
+      globalThis.ClipboardItem = NativeClipboardItem;
+    }
+  });
+
   it("shows a PDF's first page at once, then its pages from this Mac", async () => {
     const kept = "data:image/png;base64,a2VwdA==";
     openViewer({ name: "deck.pdf", picture: kept, pdf: { path: "/Users/me/deck.pdf" } });
     expect(shown()).toEqual([kept]);
+    expect(document.querySelector('[aria-label="Share"]')).toBeNull();
     await flush();
     expect(call).toHaveBeenCalledWith("pdf_pages", { path: "/Users/me/deck.pdf", from: 0, count: 4 });
     // The sharper first page takes the kept picture's place.

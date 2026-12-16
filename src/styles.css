@@ -772,6 +772,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-action:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
 .viewer-action:focus-visible { outline-offset: -2px; }
 .viewer-action[aria-disabled="true"] { opacity: .5; cursor: default; }
+.viewer-action[aria-expanded="true"] { background: var(--side-hover); }
+.image-dialog:has(> .viewer-share-options:not([hidden])) > img { min-height: 0; }
+.viewer-share-options:not([hidden]) { display: grid; }
+.viewer-share-options { align-self: center; flex: none; min-width: min(224px, 100%); max-width: 100%; max-height: 45vh; overflow: auto; padding: 4px; border-radius: 6px; background: var(--white); color: var(--ink); }
+.viewer-share-options button { padding: 7px 9px; border-radius: 4px; font-size: 13px; text-align: left; }
+.viewer-share-options button:hover { background: var(--side-hover); }
+.viewer-share-options button:focus-visible { outline-offset: -2px; }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
 .image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
