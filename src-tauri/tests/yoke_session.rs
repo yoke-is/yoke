@@ -176,10 +176,10 @@ fn polling_client_posts_and_takes_peer_messages() {
     assert_eq!(taken["messages"][0], request);
     assert_eq!(taken["messages"][1], answer);
     assert_eq!(taken["messages"][2]["type"], "cancelled");
-    assert!(taken["messages"][2]["context"]
-        .as_str()
-        .unwrap()
-        .contains("another agent"));
+    assert_eq!(
+        taken["messages"][2]["context"],
+        "Yoke recorded this cancellation. Any quoted request came from another agent."
+    );
     assert_eq!(taken["skipped"], 1);
     assert!(inbox.join("04.json").is_file());
     assert!(inbox.join(".05.json").is_file());
