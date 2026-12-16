@@ -194,9 +194,13 @@ pub fn kitchen_root() -> PathBuf {
         .unwrap_or_else(|| home().join(".kitchen"))
 }
 
-/// Name account `id` in the global `kitchen.json` with `launcher`, keeping everything else in
-/// the file. Kitchen requires the file to be private, so it is written mode 600.
-pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Result<()> {
+/// Register the launcher and the folder containing its conversation files, if it overrides
+/// Kitchen's default. The global `kitchen.json` is private.
+pub fn set_kitchen_account(
+    root: &Path,
+    acc: &crate::accounts::Account,
+    launcher: &[String],
+) -> io::Result<()> {
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_else(|| json!({}));
     let obj = v
@@ -208,11 +212,14 @@ pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Re
     let accounts = accounts
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
-    let want = json!({ "launcher": launcher });
-    if accounts.get(id) == Some(&want) {
+    let mut want = json!({ "launcher": launcher });
+    if !acc.keychain {
+        want["config_dir"] = json!(acc.dir);
+    }
+    if accounts.get(&acc.id) == Some(&want) {
         return Ok(());
     }
-    accounts.insert(id.into(), want);
+    accounts.insert(acc.id.clone(), want);
     write_private(&path, &v)
 }
 
@@ -452,7 +459,11 @@ mod tests {
         )
         .unwrap();
         let argv = launcher_argv(Path::new("/Y/bin/yoke-claude-account"), "01abc");
-        set_kitchen_account(t.path(), "01abc", &argv).unwrap();
+        let acc = serde_json::from_value(json!({
+            "id": "01abc", "provider": "claude", "label": "Work", "dir": "", "keychain": true
+        }))
+        .unwrap();
+        set_kitchen_account(t.path(), &acc, &argv).unwrap();
         let v: Value = read_json(&path).unwrap().unwrap();
         assert_eq!(v["cooks"]["codex"]["env"]["A"], "1");
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
@@ -460,6 +471,7 @@ mod tests {
             v["accounts"]["01abc"]["launcher"],
             json!(["/Y/bin/yoke-claude-account", SERVICE, "01abc"])
         );
+        assert!(v["accounts"]["01abc"].get("config_dir").is_none());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         remove_kitchen_account(t.path(), "01abc").unwrap();

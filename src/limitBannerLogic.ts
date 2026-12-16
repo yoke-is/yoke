@@ -199,7 +199,8 @@ const MOVED_FOR_SEC = 24 * 3600;
 export function movedLine(last: LastMove | null, nowSec: number): string | null {
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const why = last.at_percent ? `reached ${last.at_percent}% of its limit` : "hit its limit";
-  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
+  const agent = last.cook === "sous" ? "the lead agent" : last.cook;
+  const moved = `Yoke moved ${agent} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” ${why}.`;
   return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
 }
 
