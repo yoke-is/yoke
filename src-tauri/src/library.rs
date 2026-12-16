@@ -239,7 +239,11 @@ impl Library {
         if let Err(e) = write_json(&self.agents_path(), &agents) {
             // A stale list could name an item that has since changed hands; none is safer.
             eprintln!("yoke: couldn't write the agents' Library index: {e}");
-            let _ = fs::remove_file(self.agents_path());
+            if let Err(e) = fs::remove_file(self.agents_path()) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    eprintln!("yoke: couldn't delete the agents' stale Library index: {e}");
+                }
+            }
         }
         let files = gone
             .into_iter()
@@ -1250,15 +1254,37 @@ mod tests {
         assert_eq!(listed()[0].id, again.id);
         l.remove(&again.id, "AD", 3).unwrap();
         assert_eq!(l.agents_index(), None, "a removed item leaves the list");
-        // An older index has no recorded origin, so its items wait to be named.
+        // Restoring brings back the host's own content, so the item is listed again.
+        l.restore(&again.id, "Sam", 4).unwrap();
+        assert_eq!(listed()[0].id, again.id);
+        // An item from an older index has no recorded origin, so it waits to be named.
         let mut index: serde_json::Value =
             serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
-        index["items"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("host_added");
-        let old: Index = serde_json::from_value(index).unwrap();
-        assert!(old.items.iter().all(|i| !i.host_added));
+        for item in index["items"].as_array_mut().unwrap() {
+            if item["id"] == again.id.as_str() {
+                item.as_object_mut().unwrap().remove("host_added");
+            }
+        }
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        let unrelated = add_text(&l, "Later", "words");
+        let ids: Vec<String> = listed().into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![unrelated.id]);
+    }
+
+    #[test]
+    fn agents_get_no_list_when_it_cant_be_written() {
+        let (_d, l) = lib();
+        add_text(&l, "Brief", "the plan");
+        assert!(l.agents_index().is_some());
+        fs::remove_file(l.agents_path()).unwrap();
+        fs::create_dir_all(l.agents_path().join("in-the-way")).unwrap();
+        add_text(&l, "Notes", "more");
+        assert_eq!(l.agents_index(), None);
+        assert_eq!(
+            l.list().unwrap().len(),
+            2,
+            "the Library itself still changed"
+        );
     }
 
     #[test]
