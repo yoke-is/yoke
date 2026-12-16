@@ -1,6 +1,7 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
@@ -119,6 +120,10 @@ function draw() {
   if (soonTimer) clearTimeout(soonTimer);
   soonFrame = 0;
   soonTimer = 0;
+  // A click in progress would be lost to a redraw: it runs right after the click instead.
+  if (holdForPress(draw)) return;
+  // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
+  if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
   drewAt = performance.now();
   renderFn();
 }

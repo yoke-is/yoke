@@ -1,3 +1,4 @@
+import { installPressHold } from "./pressHold";
 import { handsOverlay, startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
@@ -272,6 +273,7 @@ function replaceSiblings(kept: HTMLElement, before: (HTMLElement | null)[], afte
 if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
+installPressHold(document);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
