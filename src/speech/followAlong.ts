@@ -129,7 +129,7 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
  *  auto too, but holds no more than it shows. */
 function viewOf(el: Element): Span {
   for (let a = el.parentElement; a; a = a.parentElement) {
-    if (a.scrollHeight > a.clientHeight && /(auto|scroll)/.test(getComputedStyle(a).overflowY)) return a.getBoundingClientRect();
+    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY) && a.scrollHeight > a.clientHeight) return a.getBoundingClientRect();
   }
   return { top: 0, bottom: window.innerHeight };
 }
