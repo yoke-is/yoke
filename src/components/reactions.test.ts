@@ -48,6 +48,16 @@ describe("reactions in the chat", () => {
     expect(app.call).toHaveBeenCalledWith("chat_react", { id: "p", target: "reply|m1|m1.md", emoji: "🎉", on: true });
   });
 
+  it("says in a toast when a reaction couldn't be saved, leaving a failed send's error", async () => {
+    app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "chat_react") throw { kind: "io", message: "disk full" }; return []; });
+    const { chat } = await import("../chat");
+    const el = await view();
+    chat.sendError.set("p", "couldn't send: offline");
+    el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .reaction-chip')!.click();
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Couldn't save your reaction: disk full"));
+    expect(chat.sendError.get("p")).toBe("couldn't send: offline");
+  });
+
   it("offers no picker on the viewer's own message", async () => {
     const el = await view();
     expect(el.querySelector('[data-msg="m1"] .reaction-add')).toBeNull();

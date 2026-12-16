@@ -1612,6 +1612,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sender_is_rejected_only_by_its_name_and_an_unread_roster_is_an_error() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let of = |name: &str| member(&rig.bridge, &source, name).unwrap();
+        assert_eq!(of("eng1"), Member::Agent);
+        assert_eq!(of(chief(&source)), Member::Agent);
+        assert_eq!(of("Dragon"), Member::Session);
+        assert_eq!(of("mallory"), Member::Stranger);
+        assert_eq!(of(""), Member::BadName);
+        assert_eq!(of("a:b"), Member::BadName);
+        // A roster that can't be read is "couldn't check", never a stranger.
+        let broken = crate::bridge::tests::Rig::with_status("not a status");
+        let source = pair(&broken);
+        assert!(member(&broken.bridge, &source, "eng1").is_err());
+    }
+
+    #[test]
     fn a_damaged_session_list_stops_sessions_but_not_the_swarms_own_agents() {
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
