@@ -883,3 +883,19 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .arci-r { background: #2f6fd6; }
 .arci-c { background: #1f7a45; }
 .arci-i { background: #e0b100; color: #2b2400; }
+
+/* Inbox: what waits on the host across every project. */
+.inbox .inbox-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.inbox .inbox-section { margin-top: 18px; }
+.inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
+.inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+.side .inbox-badge { margin-left: auto; background: var(--white); }
+.inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
+.inbox .inbox-item { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
+.inbox .inbox-item:hover, .inbox .inbox-item:focus-visible { background: var(--side); }
+.inbox .inbox-project { max-width: 140px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox .inbox-who { max-width: 110px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox .inbox-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
+@media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: 1fr auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } }
+.inbox > * { width: min(860px, 100% - 64px); margin-inline: auto; }
