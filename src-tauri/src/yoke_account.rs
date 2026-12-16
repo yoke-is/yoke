@@ -139,7 +139,7 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
             "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
         }
         (502, Some("item_shares_revoke_failed")) => {
-            "Your Memory and preview sites were deleted, but your secret links couldn't all be turned off, so your account was kept. Try again."
+            "Your Memory and preview sites were deleted, but your links to shared messages and tasks couldn't all be turned off, so your account was kept. Try again."
         }
         (502, Some("account_deletion_failed")) => {
             "Your Memory was deleted, but your sign-in account wasn't yet. Try again to finish."
@@ -240,7 +240,7 @@ mod tests {
             (
                 "502 Bad Gateway",
                 r#"{"error":"item_shares_revoke_failed"}"#,
-                "secret links couldn't all be turned off",
+                "links to shared messages and tasks couldn't all be turned off",
             ),
             (
                 "502 Bad Gateway",

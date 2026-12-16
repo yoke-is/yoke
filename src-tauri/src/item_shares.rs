@@ -323,6 +323,20 @@ impl Shares {
         Ok(())
     }
 
+    /// At launch, finish revoking the links of projects removed before. `projects` is the ids
+    /// on the project list; with no list read, nothing is revoked.
+    pub fn forget_removed(
+        &self,
+        projects: Option<&[String]>,
+        base: &str,
+        token: &Token,
+    ) -> Result<(), String> {
+        let Some(projects) = projects else {
+            return Ok(());
+        };
+        self.forget_projects(&|id| !projects.iter().any(|p| p == id), base, token)
+    }
+
     /// Revoke on the relay every link of a project that `gone` names. Each record is kept until
     /// its relay confirms, so a later launch finishes what this one couldn't.
     pub fn forget_projects(
@@ -798,8 +812,11 @@ mod tests {
             .get(PROJECT, &target, &room)
             .unwrap()
             .is_some());
+        // At the next launch: an unreadable project list revokes nothing.
+        store.forget_removed(None, &room.relay, &token).unwrap();
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
         store
-            .forget_projects(&removed, &room.relay, &token)
+            .forget_removed(Some(&["kept".to_string()]), &room.relay, &token)
             .unwrap();
         assert_eq!(incoming(&requests).lines().next(), first.lines().next());
         assert!(store.get(PROJECT, &target, &room).unwrap().is_none());

@@ -171,6 +171,8 @@ describe("DELETE /api/account", () => {
     // The deleted person's access token can still be within its lifetime.
     expect((await publish("b")).status).toBe(404);
     expect((await owned.fetch(at("b"))).status).toBe(404);
+    // A revoke from the app still gets its answer.
+    expect((await owned.fetch(at("a"), { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } })).status).toBe(204);
   });
 
   it("retries a failed purge before touching Clerk", async () => {

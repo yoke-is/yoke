@@ -395,7 +395,7 @@ export class Room extends DurableObject<RoomEnv> {
     const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
     if (read instanceof Response) return read;
     // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
-    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user || this.meta("shares_closed")) return error("not_found", 404);
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(
@@ -419,6 +419,7 @@ export class Room extends DurableObject<RoomEnv> {
       return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
     }
     if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
+    if (this.meta("shares_closed")) return error("not_found", 404);
     const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }

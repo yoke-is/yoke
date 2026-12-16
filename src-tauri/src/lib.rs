@@ -5776,15 +5776,14 @@ pub fn run() {
                     Arc::new(move |project: &str| drop(app.emit("room-changed", project))),
                     Arc::new(move |project: &str| drop(c.emit("room-canvas", project))),
                 );
-                // Finish revoking the shared links of projects removed before. Only with the
-                // project list read: one that can't be read revokes nothing.
-                if let Ok(Some(projects)) = forgetting_store.store().load_projects() {
-                    let gone = |id: &str| !projects.iter().any(|p| p.id == id);
-                    if let Err(e) =
-                        forgetting.forget_projects(&gone, &relay::base(), &relay::clerk_token())
-                    {
-                        eprintln!("yoke: revoking removed projects' shared links: {e}");
-                    }
+                // Finish revoking the shared links of projects removed before.
+                let projects = forgetting_store.store().load_projects().ok().flatten();
+                let ids: Option<Vec<String>> =
+                    projects.map(|ps| ps.into_iter().map(|p| p.id).collect());
+                if let Err(e) =
+                    forgetting.forget_removed(ids.as_deref(), &relay::base(), &relay::clerk_token())
+                {
+                    eprintln!("yoke: revoking removed projects' shared links: {e}");
                 }
             });
             Ok(())
