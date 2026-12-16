@@ -32,6 +32,11 @@ server.serve_forever()
 ''')
         self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
         self.port = self.free_port()
+        # Slots of its own: waiting for one of the Mac's while this test run holds another could deadlock.
+        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1"})
+        slots.start()
+        self.addCleanup(slots.stop)
+        os.environ.pop("YOKE_SLOT_HELD", None)
 
     @staticmethod
     def free_port():
@@ -168,7 +173,8 @@ server.serve_forever()
         self.assertEqual(self.run_check('import os,urllib.request; urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/"),timeout=2).read()'), 0)
         self.assert_server_gone()
 
-    def test_termination_of_the_wrapper_stops_its_owned_server(self):
+    def start_wrapper(self, code):
+        """Run check-ui.py itself, with a `node` that starts the stand-in server in place of Vite."""
         vite = self.repo / "node_modules/vite/bin/vite.js"
         vite.parent.mkdir(parents=True)
         vite.touch()
@@ -177,10 +183,50 @@ server.serve_forever()
         node = binary / "node"
         node.write_text(f"#!/usr/bin/env python3\nimport os,sys\nos.execv(sys.executable, [sys.executable, '-u', {str(self.server_script)!r}, sys.argv[sys.argv.index('--port')+1]])\n")
         node.chmod(0o755)
-        wrapper = subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
-                                    sys.executable, "-c", 'from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)'],
-                                   env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return subprocess.Popen([sys.executable, "-B", str(Path(ui.__file__)), "--repo", str(self.repo), "--timeout", "5", "--",
+                                 sys.executable, "-c", code],
+                                env={**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_waits_for_a_heavy_work_slot_holds_it_for_the_run_and_gives_it_back(self):
+        hold = ["bash", str(Path(ui.__file__).with_name("slot.sh")), "--hold"]
+        with subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            self.assertEqual(other.stdout.readline(), b"held\n")
+            # The check itself asks for a slot too, as one that runs `slot.sh -- node ...` does.
+            wrapper = self.start_wrapper('import os, subprocess; from pathlib import Path; '
+                                         'Path("owner").write_text(Path(os.environ["YOKE_SLOT_DIR"], "0/owner").read_text()); '
+                                         f'subprocess.run(["bash", {hold[1]!r}, "--", "touch", "nested"], check=True)')
+            try:
+                self.assertIn(b"waiting", wrapper.stderr.readline())
+                self.assertFalse((self.repo / "server.pid").exists())
+                other.stdin.close()
+                _out, error = wrapper.communicate(timeout=20)
+                self.assertEqual(wrapper.returncode, 0, error)
+                self.assertIn(f"check-ui {self.repo.resolve()}", (self.repo / "owner").read_text())
+                self.assertTrue((self.repo / "nested").exists())
+                self.assertEqual(list((self.repo / "slots").iterdir()), [])
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                wrapper.communicate(timeout=3)
+
+    def test_termination_while_waiting_for_a_slot_ends_the_wait(self):
+        hold = ["bash", str(Path(ui.__file__).with_name("slot.sh")), "--hold"]
+        with subprocess.Popen(hold, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            self.assertEqual(other.stdout.readline(), b"held\n")
+            wrapper = self.start_wrapper("raise AssertionError('must not run')")
+            try:
+                self.assertIn(b"waiting", wrapper.stderr.readline())
+                wrapper.send_signal(signal.SIGTERM)
+                wrapper.communicate(timeout=10)
+                self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM)
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                wrapper.communicate(timeout=3)
+
+    def test_termination_of_the_wrapper_stops_its_owned_server(self):
+        wrapper = self.start_wrapper('from pathlib import Path; import time; Path("ready").touch(); time.sleep(10)')
         try:
             deadline = time.monotonic() + 5
             while not (self.repo / "ready").exists() and time.monotonic() < deadline:

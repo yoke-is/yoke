@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -68,6 +69,23 @@ def browser_hint(path, env):
         return None
     return (f"playwright-core's Chromium is not installed ({path}). Headless checks that use it "
             "will fail; install it with: npx playwright-core install chromium")
+
+
+@contextlib.contextmanager
+def slot(label):
+    """Hold one of this Mac's heavy-work slots (scripts/slot.sh), waiting for one to come free."""
+    command = ["bash", str(Path(__file__).with_name("slot.sh")), "--hold", "--label", label]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        try:
+            # It prints "held" once it has a slot or has given up waiting; either way the run goes on.
+            holder.stdout.readline()
+            # A check that asks slot.sh for a slot itself uses this one, or it would wait for its own.
+            os.environ["YOKE_SLOT_HELD"] = str(holder.pid)
+            yield
+        finally:
+            # Gives the slot back, or stops waiting for one. If this process is killed instead, the
+            # holder's stdin closes, and it keeps no slot after that.
+            holder.terminate()
 
 
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None):
@@ -161,10 +179,12 @@ def main():
     if hint:
         print(hint, file=sys.stderr, flush=True)
     try:
-        if args.base:
-            return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
-                           startup_timeout=args.startup_timeout)
-        return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
+        # Taken before any deadline starts, so waiting for a slot can't time a check out.
+        with slot(f"check-ui {args.repo.resolve()}"):
+            if args.base:
+                return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                               startup_timeout=args.startup_timeout)
+            return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
