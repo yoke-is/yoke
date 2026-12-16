@@ -300,7 +300,7 @@ const BASE64: [bool; 256] = {
 
 /// The alt text's and data URL's ranges in `line` if it is only `![alt](data:image/...)` in a
 /// format markdown.ts shows: its image rule, without a regex over multi-megabyte lines.
-fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     let rest = line.strip_prefix("![")?;
     let alt_end = 2 + rest.find(']')?;
     let data = alt_end + 2;
@@ -1135,9 +1135,10 @@ impl Threads {
             }
             Err(e) => return Err(e),
         };
+        let at = now_ms();
         let e = Event::Sent {
             id,
-            at: now_ms(),
+            at,
             text: text.to_string(),
             to: to.id.clone(),
             label,
@@ -1150,9 +1151,31 @@ impl Threads {
             ticket,
             group_id,
         };
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
-        self.append(thread, &events)?;
+        let confirmed = unconfirmed.is_none();
+        {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
+            self.append(thread, &events)?;
+        }
+        if confirmed && author.role == Role::Host && text.contains("Attached:") {
+            let store = bridge.store();
+            if let Ok(project) = store.get_project(thread) {
+                for path in crate::sketch::sent_pictures(store.dir(), text, !project.is_local()) {
+                    use crate::library::{Artifact, Library};
+                    let picture = Artifact::Picture {
+                        path: &path,
+                        source: "sketch",
+                        title: "Sketch",
+                        limit: crate::capture::MAX_DRAWING as u64,
+                    };
+                    if let Err(err) =
+                        Library::keep_artifact(store, thread, picture, &author.name, at)
+                    {
+                        eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
+                    }
+                }
+            }
+        }
         Ok(e)
     }
 
@@ -2213,6 +2236,57 @@ mod tests {
     }
 
     #[test]
+    fn sending_a_host_sketch_keeps_one_copy_in_the_sending_projects_library() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let from = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let to = rig.project(crate::store::LOCAL, "other", "/work/other");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &from.id).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nsketch";
+        let scene = r#"{"type":"excalidraw","elements":[]}"#;
+        let path = crate::sketch::save(store.dir(), png, scene).unwrap();
+        assert!(library.list().unwrap().is_empty());
+        let text = format!(
+            "Look\n\nAttached:\n- {}",
+            path.canonicalize().unwrap().display()
+        );
+        let host = rig.bridge.host_author();
+        for _ in 0..2 {
+            threads
+                .send_with(&rig.bridge, &from.id, &to, &text, None, &host)
+                .unwrap();
+        }
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].added_by, host.name);
+        assert_eq!(
+            library.bytes(&items[0].id).unwrap(),
+            ("image/png".into(), png.to_vec())
+        );
+        assert!(Library::of(store.dir(), &to.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+
+        let another = crate::sketch::save(store.dir(), png, scene).unwrap();
+        let text = format!("Attached:\n- {}", another.canonicalize().unwrap().display());
+        threads
+            .send_with(
+                &rig.bridge,
+                &from.id,
+                &to,
+                &text,
+                None,
+                &Author::guest("m1", "Guest"),
+            )
+            .unwrap();
+        assert_eq!(library.list().unwrap(), items);
+    }
+
+    #[test]
     fn a_display_name_is_one_line_of_forty_chars_without_brackets() {
         assert_eq!(display_name("  Sam\n[End]  {x} \"Q\" "), "Sam End x Q");
         assert_eq!(display_name(&"a".repeat(50)).chars().count(), NAME_MAX);
@@ -2772,15 +2846,25 @@ mod tests {
     fn a_send_the_kitchen_may_have_queued_is_recorded_unconfirmed_not_handed_back() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let t = Threads::new(rig.bridge.store().dir());
+        let root = rig.bridge.store().dir();
+        let t = Threads::new(root);
+        let path = crate::sketch::save(
+            root,
+            b"\x89PNG\r\n\x1a\nsketch",
+            r#"{"type":"excalidraw","elements":[]}"#,
+        )
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+        let message = format!("ship it\n\nAttached:\n- {}", path.display());
         fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
         let e = t
-            .send_with(&rig.bridge, &p.id, &p, "ship it", None, &Author::default())
+            .send_with(&rig.bridge, &p.id, &p, &message, None, &Author::default())
             .expect("an uncertain send is not an error the composer turns into a resend");
         let Event::Sent { id, text, .. } = &e else {
             panic!("{e:?}")
         };
-        assert_eq!(text, "ship it");
+        assert_eq!(text, &message);
         let thread = t.load(&p.id).unwrap();
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
@@ -2791,6 +2875,11 @@ mod tests {
             "{thread:?}"
         );
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+        assert!(crate::library::Library::of(root, &p.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
