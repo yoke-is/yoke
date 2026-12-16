@@ -1,0 +1,164 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "seal": [
+    {
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "e1",
+      "plain": "{\"text\":\"hello\"}",
+      "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8"
+    },
+    {
+      "sender": "guest",
+      "kind": "send",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "g0123456789abcdef01234567",
+      "plain": "Café ☕ — ok",
+      "nonce": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaX",
+      "body": "g0123456789abcdef01234567.v2.gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXAY8_mk60ofKJOMF72513uqBT6pfAQP4jSTe0ID6kVbY"
+    },
+    {
+      "sender": "remote",
+      "kind": "control",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "c-1_x",
+      "plain": "",
+      "nonce": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX",
+      "body": "c-1_x.v2.wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbXTFPAqhxJLJ-wojubpKazmw"
+    },
+    {
+      "sender": "host",
+      "kind": "beads",
+      "room": "0123456789abcdef0123456789abcdef",
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "plain": "{\"beads\":[],\"omitted\":0}",
+      "nonce": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+      "body": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.v2.EBESExQVFhcYGRobHB0eHyAhIiMkJSYnX95hkzXsUvGs2X_h3_9OZXv_kovbVxCufiwezbRcfYHBglGERAdUPg"
+    }
+  ],
+  "refuse": [
+    {
+      "name": "opened as the wrong sender",
+      "sender": "guest",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open"
+    },
+    {
+      "name": "frame type changed",
+      "sender": "host",
+      "kind": "ack",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open"
+    },
+    {
+      "name": "moved to another room",
+      "sender": "host",
+      "kind": "event",
+      "room": "ffffffffffffffffffffffffffffffff",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open"
+    },
+    {
+      "name": "message id changed",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e2.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open"
+    },
+    {
+      "name": "ciphertext changed",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWiytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open"
+    },
+    {
+      "name": "wrong room key",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "open",
+      "key": "__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA"
+    },
+    {
+      "name": "roleless v1 body",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "version"
+    },
+    {
+      "name": "unknown version",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v3.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "version"
+    },
+    {
+      "name": "no id separator",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "garbage",
+      "error": "malformed"
+    },
+    {
+      "name": "id with a space",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e 1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "malformed"
+    },
+    {
+      "name": "id over 64 characters",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8",
+      "error": "malformed"
+    },
+    {
+      "name": "not base64url",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.@@@@",
+      "error": "malformed"
+    },
+    {
+      "name": "padded base64",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXrxtxFaiUWyytnOLSw_NH7wzLArpTVIyagUxyHinBCR8=",
+      "error": "malformed"
+    },
+    {
+      "name": "non-zero trailing bits",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+      "error": "malformed"
+    },
+    {
+      "name": "shorter than a nonce",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.AAAA",
+      "error": "malformed"
+    }
+  ]
+}
