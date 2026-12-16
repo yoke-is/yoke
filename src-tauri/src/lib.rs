@@ -13,6 +13,7 @@ pub mod attention;
 pub mod auth;
 mod autoscale;
 pub mod beads;
+mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod canvas;
@@ -359,6 +360,12 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A person's own blogs and their keys are on this Mac, whatever their role in a project.
+    "blog_list",
+    "blog_connect",
+    "blog_disconnect",
+    "blog_draft",
+    "blog_undo",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
@@ -5470,6 +5477,85 @@ async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::
     Ok(selection_image::capture(window, rect).await?)
 }
 
+/// The blogs connected on this Mac, without their keys.
+#[tauri::command]
+async fn blog_list(b: State<'_, Bridge>) -> R<Vec<blog_share::Blog>> {
+    blocking(&b, move |b| Ok(blog_share::list(b.store()))).await
+}
+
+/// Connect a blog through its MCP server; its key goes to the Keychain.
+#[tauri::command]
+async fn blog_connect(
+    b: State<'_, Bridge>,
+    name: String,
+    url: String,
+    key: String,
+) -> R<blog_share::Blog> {
+    blocking(&b, move |b| {
+        Ok(blog_share::connect(
+            b.store(),
+            &blog_share::Keychain,
+            &name,
+            &url,
+            &key,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Forget a blog and its key.
+#[tauri::command]
+async fn blog_disconnect(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(blog_share::disconnect(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Save a draft with the shown picture on a connected blog. Never publishes.
+#[tauri::command]
+async fn blog_draft(
+    b: State<'_, Bridge>,
+    id: String,
+    title: String,
+    html: String,
+    picture: String,
+) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::draft(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &title,
+            &html,
+            &picture,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
+/// Undo a draft Yoke saved: delete it on the blog.
+#[tauri::command]
+async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_share::Entry> {
+    blocking(&b, move |b| {
+        Ok(blog_share::undo(
+            b.store(),
+            &blog_share::Keychain,
+            &id,
+            &content,
+            limit_move::now_secs(),
+        )?)
+    })
+    .await
+}
+
 /// Present the Mac's share sheet with the image shown in this window.
 #[tauri::command]
 async fn share_image(
@@ -6272,6 +6358,11 @@ pub fn run() {
             screenshot_take,
             selection_capture,
             share_image,
+            blog_list,
+            blog_connect,
+            blog_disconnect,
+            blog_draft,
+            blog_undo,
             drawing_save,
             sketch_draft,
             page_preview_open,

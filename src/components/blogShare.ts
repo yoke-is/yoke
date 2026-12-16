@@ -1,0 +1,117 @@
+// Share > blogs: save the shown picture with a post as a draft on the person's connected blogs.
+// Ticking a blog swaps the plain caption for a rich-text editor; the social buttons keep getting
+// its words as plain text. Yoke only saves drafts: publishing stays on the blog.
+import { button, h } from "../dom";
+import { plainText, richTextHtml, textToHtml } from "../blogShareLogic";
+import type { Call } from "../settings";
+
+export interface Blog {
+  id: string;
+  name: string;
+  url: string;
+  can_undo: boolean;
+}
+
+interface Drafted {
+  content?: string;
+  preview?: string;
+  undo?: string;
+}
+
+type Run = (action: (picture: string) => Promise<string>, failure: string, keepOpen?: boolean) => Promise<void>;
+
+function format(label: string, command: string, editor: HTMLElement): HTMLButtonElement {
+  const b = button(label, () => {
+    editor.focus();
+    document.execCommand(command);
+    editor.dispatchEvent(new Event("input"));
+  }, "blog-format");
+  // Keep the selection in the editor while the button is pressed.
+  b.addEventListener("mousedown", (e) => e.preventDefault());
+  return b;
+}
+
+/** The blogs part of the Share panel. `caption` stays the source of the plain text. */
+export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElement, call: () => Promise<Call>, run: Run) {
+  const section = h("div", { class: "viewer-share-blogs" });
+  const controls: HTMLElement[] = [];
+  const title = h("input", { type: "text", maxlength: "300", "aria-label": "Post title", placeholder: "Title" });
+  const editor = h("div", { class: "blog-editor", contenteditable: "true", role: "textbox", "aria-multiline": "true", "aria-label": "Post" });
+  const tools = h("div", { class: "blog-format-bar", role: "toolbar", "aria-label": "Formatting" },
+    format("Bold", "bold", editor), format("Italic", "italic", editor), format("List", "insertUnorderedList", editor));
+  const compose = h("div", { class: "blog-compose", hidden: "" }, h("label", { class: "blog-title" }, "Title", title), tools, editor);
+  const result = h("div", { class: "blog-result", "aria-live": "polite" });
+  let boxes: { blog: Blog; box: HTMLInputElement }[] = [];
+  const picked = () => boxes.filter((b) => b.box.checked).map((b) => b.blog);
+
+  editor.addEventListener("input", () => {
+    caption.value = plainText(editor);
+    caption.dispatchEvent(new Event("input"));
+    sync();
+  });
+  title.addEventListener("input", () => sync());
+
+  const save = button("Save draft", () => void run(async (picture) => {
+    const html = richTextHtml(editor);
+    const saved: string[] = [];
+    result.replaceChildren();
+    for (const blog of picked()) {
+      const drafted = await (await call())<Drafted>("blog_draft", { id: blog.id, title: title.value, html, picture });
+      saved.push(blog.name);
+      result.append(draftRow(blog, drafted));
+    }
+    return `Draft saved on ${saved.join(" and ")}. It isn't published.`;
+  }, "Couldn't save the draft. Try again.", true));
+  save.disabled = true;
+
+  function sync() {
+    const any = picked().length > 0;
+    if (any && compose.hidden) editor.innerHTML = textToHtml(caption.value);
+    compose.hidden = !any;
+    captionField.hidden = any;
+    save.hidden = !any;
+    save.disabled = !any || !title.value.trim();
+  }
+
+  function draftRow(blog: Blog, drafted: Drafted): HTMLElement {
+    const row = h("p", {}, `Draft on ${blog.name}.`);
+    if (drafted.preview) row.append(" ", button("Open draft", () => void run(async () => {
+      await (await call())("open_url", { url: drafted.preview });
+      return "";
+    }, "Couldn't open the draft. Try again.", true)));
+    if (drafted.undo && drafted.content) {
+      const undo: HTMLButtonElement = button("Undo", () => void run(async () => {
+        await (await call())("blog_undo", { id: blog.id, content: drafted.content });
+        row.replaceChildren(`Draft on ${blog.name} deleted.`);
+        return "";
+      }, `Couldn't delete the draft on ${blog.name}. Try again.`, true));
+      row.append(" ", undo);
+    } else row.append(` Delete it on ${blog.name} if you don't want it.`);
+    return row;
+  }
+
+  async function load() {
+    let blogs: Blog[] = [];
+    try {
+      blogs = await (await call())<Blog[]>("blog_list");
+    } catch {
+      blogs = [];
+    }
+    const before = new Set(picked().map((b) => b.id));
+    boxes = blogs.map((blog) => {
+      const box = h("input", { type: "checkbox" });
+      box.checked = before.has(blog.id);
+      box.addEventListener("change", sync);
+      return { blog, box };
+    });
+    controls.splice(0, controls.length, ...boxes.map((b) => b.box), title, editor, save);
+    section.replaceChildren(
+      ...(boxes.length
+        ? [h("div", { class: "blog-picks", role: "group", "aria-label": "Blogs" }, ...boxes.map(({ blog, box }) => h("label", {}, box, `Draft on ${blog.name}`))), compose, save, result]
+        : [h("p", { class: "help" }, "Connect a blog in Settings → Blogs to save a draft there.")]),
+    );
+    sync();
+  }
+
+  return { section, controls, load };
+}
