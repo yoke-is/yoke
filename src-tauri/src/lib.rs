@@ -7309,8 +7309,7 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
 async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
     let guest = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?;
-        Ok(hands::read(b)?)
+        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
     })
     .await
 }
