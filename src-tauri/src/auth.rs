@@ -654,13 +654,20 @@ fn await_callback(
         let mut stream = Answered(stream);
         let mut line = String::new();
         {
+            // One budget for the whole request, so a slow or idle client (a browser's
+            // preconnect sends nothing) holds the loop no longer than before.
+            let until = Instant::now() + Duration::from_secs(5);
             let mut request = BufReader::new(&stream.0);
             let _ = request.read_line(&mut line);
             // Read the headers too, up to the blank line: closing with any of the request
             // still unread makes the kernel reset the connection, and the browser can lose
             // the reply.
             let mut header = String::new();
-            for _ in 0..200 {
+            while line.ends_with('\n') {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() || stream.0.set_read_timeout(Some(left)).is_err() {
+                    break;
+                }
                 header.clear();
                 match request.read_line(&mut header) {
                     Ok(n) if n > 0 && !header.trim_end().is_empty() => {}
