@@ -149,8 +149,14 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
+      - name: Preview access in local Wrangler
+        run: npm run test:preview-access
+      - name: Hosting dispatcher through local service adapter
+        run: npm run test:hosting
       - run: npm test
       - run: npm run check:bundle
+      - run: npm run check:hosting
+      - run: npm run test:hosting-setup
 
   web:
     runs-on: ubuntu-latest

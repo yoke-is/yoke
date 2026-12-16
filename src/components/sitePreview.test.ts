@@ -2,6 +2,26 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+
+it("shows real access state, emits a switch without claiming it succeeded, and opens through the backend", () => {
+  const changed = vi.fn(), open = vi.fn();
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://ydp-one.example.workers.dev", access: "permissioned" } }, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
+  expect(view.textContent).toContain("only signed-in project members");
+  const select = view.querySelector<HTMLSelectElement>('select[aria-label="Preview access"]')!;
+  select.value = "public"; select.dispatchEvent(new Event("change"));
+  expect(changed).toHaveBeenCalledWith("public");
+  expect(select.value).toBe("permissioned");
+  view.querySelector<HTMLAnchorElement>(".deploy-live")!.click();
+  expect(open).toHaveBeenCalledOnce();
+  const publicView = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn())!;
+  expect(publicView.textContent).toContain("anyone with the address");
+});
+
+it("never claims a preview is permissioned when its access could not be read", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("couldn't be read");
+  expect(view.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+});
 import { call, render } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
@@ -104,11 +124,11 @@ it("shows the Deploy pack's price before the first deploy, and why a preview is 
   expect(fresh.querySelector(".deploy-pack")!.nextElementSibling).not.toBeNull();
   const paused = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev", pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
   expect(paused.querySelector(".deploy-pack.paused")!.textContent).toContain("Paused: there weren't enough Yoke credits");
-  expect(paused.textContent).toContain("Paused at its public preview address.");
+  expect(paused.textContent).toContain("Preview paused.");
   expect(paused.textContent).not.toContain("Live at");
   // Paused by the relay's word even when this Mac's log has no live preview: the lines agree.
   const pausedHere = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
-  expect(pausedHere.textContent).toContain("Paused at its public preview address.");
+  expect(pausedHere.textContent).toContain("Preview paused.");
   expect(pausedHere.textContent).not.toContain("Publishes dist/");
   expect(paused.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
   expect(previewSection({ ...idle, value: { local: true, site: null, live: null, pack } }, vi.fn(), vi.fn())!.querySelector(".deploy-pack")).toBeNull();

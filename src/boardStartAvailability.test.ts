@@ -65,7 +65,7 @@ it("keeps the Concierge request path available even when no agent is free now", 
   expect(start.textContent).toBe("Start now");
   expect(start.disabled).toBe(false);
   start.click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith(expect.stringContaining("Start it")));
-  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Waiting for an agent assignment"));
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith(expect.stringContaining("assign an agent to it")));
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Asked the Concierge to assign an agent"));
   expect(el.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
 });
