@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
 function pick(view: HTMLElement, value: string): HTMLSelectElement {
@@ -180,6 +180,20 @@ it("stops saying who can open a preview when the read after a change fails", asy
   expect(sitePreview(p)!.textContent).toContain("Preview access couldn't be read.");
   expect(sitePreview(p)!.textContent).not.toContain("project members");
   expect([access().selectedOptions[0].textContent, access().disabled]).toEqual(["Unknown", true]);
+});
+
+it("reads who can open a preview only once every change on its way is answered, or has failed", async () => {
+  const answers: { ok: (v: null) => void; fail: (e: Error) => void }[] = [];
+  vi.mocked(call).mockImplementation(() => new Promise((ok, fail) => { answers.push({ ok, fail }); }) as never);
+  const first = setAccess("site-two-changes", "public").catch(() => "failed");
+  void setAccess("site-two-changes", "permissioned");
+  const ask = vi.fn(async () => "the setting");
+  const read = readAccess("site-two-changes", ask);
+  answers[1].ok(null);
+  await new Promise(r => setTimeout(r, 0));
+  expect(ask).not.toHaveBeenCalled();
+  answers[0].fail(new Error("offline"));
+  expect([await first, await read, ask.mock.calls.length]).toEqual(["failed", "the setting", 1]);
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {

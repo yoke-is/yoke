@@ -1,11 +1,11 @@
 import { agentRequestControls } from "./agentRequestControls";
-import { agentChatLog, agentChatMac, agentChatMacs, agentChatRuns, agentPreview, agentRunLabel, interleaveByTime, placeRuns, projectChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences, repaintAgentPills } from "./agentReference";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
-import { initBeads, render, setView, state } from "../app";
+import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
@@ -14,8 +14,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
-import { openAgentChatLog } from "./agentChatLogPanel";
+import { button, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -28,6 +27,8 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
+import { prText } from "./prPill";
+import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
@@ -185,12 +186,10 @@ export function chatView(p: Project): HTMLElement {
  *  below it any turn of `waiting` past the window: a question still waiting on the person is
  *  never left undrawn. */
 function windowed(p: Project, turns: Turn[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
-  // Agent traffic is summed only beside the turns drawn: none before Show earlier, none past later ones.
-  const since = start > 0 ? turns[start]?.at ?? -Infinity : -Infinity;
-  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts, since, Infinity);
+  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts);
   const wait = new Set(waiting);
   const beyond = turns.slice(end).filter((t) => wait.has(t.id));
-  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts, since, turns[end].at);
+  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts);
   const from = new Set(beyond.map((t) => t.id));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
@@ -198,10 +197,11 @@ function windowed(p: Project, turns: Turn[], start: number, end: number, waiting
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
-function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[], from = -Infinity, to = Infinity): Node[] {
-  const rows: { at: number; node: Node; start: boolean }[] = [];
+function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);
-  const world = worldKey(p, known, roster);
+  // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
+  const world = `${identity(chat.threads.get(p.id))} ${worldKey(p, known, roster)}`;
   // Anything else changed: every turn is drawn anew.
   const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
   const now = new Map<string, Kept>();
@@ -216,28 +216,18 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
     }
     if (key !== null) now.set(t.id, k);
     for (const replay of k.after) replay(prompts);
-    k.nodes.forEach((node, i) => {
+    for (const node of k.nodes) {
       const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
       if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
-      rows.push({ at, node, start: i === 0 });
-    });
+      rows.push({ at, node });
+    }
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const asks = agentChatLog(projectChatEvents(stored, chat.viewer, writableAgents(p)));
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
-  const withAsks = interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) as Node, start: true })));
-  // The rest shows as a row per stretch of agent traffic, so the person sees agents coordinating.
-  const runs = agentChatRuns(stored, new Set(asks.map((e) => e.id)), from, to).sort((a, b) => a.at - b.at);
-  return placeRuns(withAsks, runs).map((r) => ("count" in r ? agentRun(p, r.id, r.count) : r.node));
-}
-
-/** "Agents exchanged N messages · Open log": a stretch of agent traffic the log holds. */
-function agentRun(p: Project, id: string, count: number): HTMLElement {
-  // A redraw replaces the row; the key hands keyboard focus to the new Open log (dom.ts keepingFocus).
-  const open = focusKeyed(button("Open log", () => openAgentChatLog(p.id), "link"), `agent-run:${p.id}:${id}`);
-  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", open);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
@@ -265,12 +255,10 @@ function rosterOf(p: Project): AgentState[] {
   return status && typeof status === "object" && "agents" in status ? status.agents : [];
 }
 
-/** Everything outside a turn that its nodes are drawn from, other than agent colours. */
+/** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
   const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
-    // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
-    identity(chat.threads.get(p.id)),
     chat.viewer,
     state.role,
     state.projects,
@@ -296,35 +284,79 @@ function settled(t: Turn): boolean {
   return wait === "answered" || wait === "cancelled";
 }
 
-/** One agent line; `cache` keeps each collapsed row's element, so its open state and focus survive redraws. */
-export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>()): HTMLElement {
+/** A log row's text as elements: its pills, and a span for each stretch of text, which can then give
+ *  way to them in a narrow log. A pill for what `lead` or an earlier pill already names would only
+ *  take the text's room, so it stays text. */
+function rowText(runs: Child[], lead: Element | null): Child[] {
+  const label = (el: Element | null) => el?.querySelector(".pill-id, .pr-label")?.textContent ?? "";
+  const name = (said: string) => said.replace(/^PR\s*/i, "");
+  const seen = new Set([name(label(lead))]);
+  return runs.map((run) => {
+    if (!(run instanceof Element)) return h("span", {}, run);
+    const said = label(run);
+    if (said && seen.has(name(said))) return h("span", {}, said);
+    seen.add(name(said));
+    return run;
+  });
+}
+
+/** What the agent log's rows are drawn from besides each line itself, other than agent colours and
+ *  pull request states: a kept row has those brought up to date in place. */
+export const agentLogWorld = (p: Project): string => `${state.view} ${worldKey(p, [], rosterOf(p))}`;
+
+/** One agent line. `cache` keeps each collapsed row's element, so its open state, focus and pills
+ *  survive redraws; `fresh` draws a kept row again, because what it was drawn from changed. */
+export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>(), fresh = true): HTMLElement {
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
-  const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
+  const pill = (agent: AgentChat["from"]): Node => {
+    // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
+    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name]) : [];
+    if (live instanceof Node && !rest.length) return live;
+    return h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
+  };
   // "hired" and "clocked_out" are the stored activity names; people read "added" and "stopped".
   const direction = () => typeof e.observed === "boolean" && (e.activity === "hired" || e.activity === "clocked_out")
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
-  const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), reviewBadge(e.text), copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text)));
+  const tools = () => [copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
-      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
+      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
+      h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), reviewBadge(e.text), ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
   let row = cache.get(key);
   if (!row) {
     row = h("details", { class: "msg agent-chat", "data-msg": e.id }, h("summary"), h("div", { class: "agent-chat-body" }));
+    // A pill opens what it names; the rest of the line opens the line.
+    row.querySelector("summary")!.addEventListener("click", (ev) => { if ((ev.target as Element).closest("button, .chip")) ev.preventDefault(); }, true);
     cache.set(key, row);
+    fresh = true;
   }
   const summary = row.querySelector("summary")!;
-  summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
-    ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)), ...[reviewBadge(e.text)].filter((n): n is HTMLElement => n !== null));
+  // Closed, a line is one stop for the Tab key; opened, its pills are stops too.
+  const stops = () => { for (const b of summary.querySelectorAll("button")) b.tabIndex = row!.open ? 0 : -1; };
+  if (fresh) {
+    const { task, text: said } = logRow(e, chat.beadIds.get(p.id) ?? new Set());
+    const label = e.activity === "ticket" ? "Ticket" : e.activity === "report" ? "Report" : null;
+    const lead = task ? beadChip(task, p.id) : label ? h("span", { class: "agent-activity-label" }, label) : null;
+    summary.replaceChildren(...[
+      h("time", { class: "agent-chat-time", title: new Date(e.at).toLocaleString() }, time(e.at, "2-digit")),
+      direction(),
+      lead,
+      where && h("span", { class: "agent-chat-mac", title: where }, where),
+      h("span", { class: "agent-chat-preview" }, ...rowText(prText(said, p.id, (t) => unwrapPills(beadRuns(p, t)), call, saysPr(agentPreview(e))), lead)),
+      reviewBadge(e.text),
+    ].filter((n) => n instanceof HTMLElement));
+    stops();
+  } else repaintAgentPills(p, [summary], rosterOf(p));
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
-  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
-  row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
+  const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
+  row.ontoggle = () => { stops(); if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
 }
@@ -399,8 +431,8 @@ export function dropScrollers(keep: Set<string>) {
   for (const id of scrollers.keys()) if (!keep.has(id)) scrollers.delete(id);
 }
 
-function time(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function time(at: number, hour: "numeric" | "2-digit" = "numeric"): string {
+  return new Date(at).toLocaleTimeString([], { hour, minute: "2-digit" });
 }
 
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): DocumentFragment {
