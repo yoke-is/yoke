@@ -37,6 +37,10 @@ pub const CHANGED_SINCE: &str =
 /// Why nothing can be read or changed while the saved file isn't readable.
 pub const UNREADABLE: &str = "The saved jobs can't be read. Start over to replace them; the unreadable file is kept beside it";
 
+/// Why a message isn't sent while the saved jobs can't be read: its agent would work without
+/// the rules the owner set.
+pub const SEND_UNREADABLE: &str = "The project's jobs can't be read, so their rules can't go with this message. Open Project details → Set up jobs and start over before sending.";
+
 /// Held across each read, change and write of the file, so two edits can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -135,6 +139,17 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
         }
     }
     Ok(View { jobs, changes })
+}
+
+/// `project`'s jobs that are turned on, read afresh for each message, so a rule changed since
+/// the last one applies from the next.
+pub fn for_ticket(dir: &Path, project: &str) -> std::result::Result<BTreeMap<String, Job>, String> {
+    let mut jobs = read(dir)
+        .map_err(|_| SEND_UNREADABLE.to_string())?
+        .remove(project)
+        .unwrap_or_default();
+    jobs.retain(|_, j| j.on);
+    Ok(jobs)
 }
 
 /// What a room sends of `project`'s jobs with its agents: nothing for a project that never had a

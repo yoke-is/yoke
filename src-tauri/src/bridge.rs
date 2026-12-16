@@ -248,8 +248,11 @@ pub(crate) fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String 
 /// Who answers a project's thread. Today: always that kitchen's sous. Kept as a
 /// function so routing (e.g. "most available") can change in one place.
 pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
-    (&project.kitchen, "sous")
+    (&project.kitchen, CHIEF_OF_STAFF)
 }
+
+/// The name of every project's chief of staff in its swarm.
+pub const CHIEF_OF_STAFF: &str = "sous";
 
 type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
 
@@ -1469,7 +1472,10 @@ impl KitchenBridge {
         };
         let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
-        let scope = self.scope(project);
+        let mut scope = self.scope(project);
+        let jobs =
+            crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
+        scope.jobs = preamble::jobs_brief(&jobs, agent);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -2064,6 +2070,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         improving: me.improving,
         share: None,
         library: None,
+        jobs: None,
     }
 }
 
@@ -4253,6 +4260,96 @@ esac
                 "host {host}: {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_ticket_carries_the_rules_saved_when_it_is_sent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let send = |agent: &str| {
+            rig.bridge
+                .send_ticket_with_id(
+                    &p,
+                    agent,
+                    "hi",
+                    None,
+                    &rig.bridge.host_author(),
+                    &store::new_id(),
+                )
+                .map(|_| rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone())
+        };
+        let rule = |text: &str| crate::jobs::Rule {
+            text: text.into(),
+            ..Default::default()
+        };
+        let job = crate::jobs::Job {
+            on: true,
+            lead: Some("ash".into()),
+            rules: vec![rule("Write short headlines.")],
+            ..Default::default()
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", job.clone(), "Pat", 0).unwrap();
+        assert!(send("ash")
+            .unwrap()
+            .contains("  Its rules, version 1:\n  1. Write short headlines.\n"));
+        let saved = crate::jobs::view(&dir, &p.id).unwrap().jobs["marketing"].clone();
+        let edited = crate::jobs::Job {
+            rules: vec![crate::jobs::Rule {
+                text: "Write headlines of at most eight words.".into(),
+                ..saved.rules[0].clone()
+            }],
+            ..saved
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", edited, "Pat", 1).unwrap();
+        let body = send("ash").unwrap();
+        assert!(
+            body.contains(
+                "  Its rules, version 2:\n  1. Write headlines of at most eight words.\n"
+            ),
+            "{body}"
+        );
+        assert!(send("sous")
+            .unwrap()
+            .contains("  - Marketing: led by ash\n"));
+
+        let before = rig.calls().len();
+        fs::write(dir.join("jobs.json"), "{not json").unwrap();
+        match send("sous") {
+            Err(BridgeError::Invalid(why)) => assert_eq!(why, crate::jobs::SEND_UNREADABLE),
+            other => panic!("sent with unreadable jobs: {other:?}"),
+        }
+        assert_eq!(rig.calls().len(), before, "nothing reached the swarm");
+    }
+
+    #[test]
+    fn a_project_without_jobs_sends_the_same_ticket_as_before() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let send = |agent: &str| {
+            rig.bridge
+                .send_ticket_with_id(&p, agent, "hi", None, &rig.bridge.host_author(), "01JOBS")
+                .unwrap();
+            rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+        };
+        let none = [send("sous"), send("ash")];
+        // A job that's off here, and one that's on in another project, change nothing.
+        let job = crate::jobs::Job {
+            lead: Some("ash".into()),
+            ..Default::default()
+        };
+        crate::jobs::set(&dir, &p.id, "marketing", job.clone(), "Pat", 0).unwrap();
+        crate::jobs::set(
+            &dir,
+            "other",
+            "marketing",
+            crate::jobs::Job { on: true, ..job },
+            "Pat",
+            0,
+        )
+        .unwrap();
+        assert_eq!([send("sous"), send("ash")], none);
     }
 
     #[test]
