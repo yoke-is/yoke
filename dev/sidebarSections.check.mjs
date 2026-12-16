@@ -24,13 +24,14 @@ const read = Object.fromEntries(projects.flatMap(({ id }) => [[id, start], [`${i
 
 const measure = () => {
   const side = document.querySelector('nav.side'), box = (el) => el.getBoundingClientRect();
-  const edge = box(side), list = box(side.querySelector('.side-lists, .projects'));
+  const edge = box(side), list = box(side.querySelector('.side-lists, .projects')), projects = box(side.querySelector('.projects'));
   const inView = (el) => box(el).top >= list.top - 1 && box(el).bottom <= list.bottom + 1;
   const badges = [...side.querySelectorAll('.unread-badge')], talk = [...side.querySelectorAll('.agent-talk button')];
   return {
     outside: [...talk, ...badges].filter((el) => box(el).left < edge.left || box(el).right > edge.right).map((el) => el.textContent),
     cut: badges.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
     projectsInView: [...side.querySelectorAll('.projects > li')].filter(inView).length,
+    projectsRoom: Math.round(Math.min(list.bottom, projects.bottom) - Math.max(list.top, projects.top)),
     accountInView: box(side.querySelector('.account')).bottom <= innerHeight,
     lastAgentsInView: inView(talk.at(-1)),
     underProjects: document.elementFromPoint(list.left + 60, list.top + 12)?.closest('.proj, .agent-talk button, .side-head')?.className,
@@ -39,8 +40,9 @@ const measure = () => {
 };
 
 const browser = await chromium.launch({ headless: true });
+const failures = [];
 try {
-  for (const [width, height, room] of [[1280, 820, 8], [760, 520, 2]]) {
+  for (const [width, height] of [[1280, 820], [760, 520]]) try {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
     await page.addInitScript(({ projects, threads, read }) => {
       if (localStorage.getItem('yoke.inbox.read')) return;
@@ -54,6 +56,9 @@ try {
     await talk.locator('.unread-badge').nth(names.length - 1).waitFor({ state: 'attached' });
     await page.screenshot({ path: `${out}/${tag}-${width}-lists.png` });
     const first = await page.evaluate(measure);
+    const hidden = await page.addStyleTag({ content: '.side-group { display: none; }' });
+    const alone = await page.evaluate(measure);
+    await hidden.evaluate((style) => style.remove());
 
     // Open the longest name's agents, scroll to the last row, and let the window redraw.
     await talk.nth(1).click();
@@ -63,14 +68,14 @@ try {
     await page.waitForTimeout(300);
     await page.screenshot({ path: `${out}/${tag}-${width}-scrolled.png` });
     const scrolled = await page.evaluate(measure);
-    console.log(tag, `${width}x${height}`, JSON.stringify({ first, scrolled }));
+    console.log(tag, `${width}x${height}`, JSON.stringify({ first, alone: alone.projectsRoom, scrolled }));
 
     for (const at of [first, scrolled]) {
       assert.deepEqual(at.outside, [], 'every row and count stays inside the sidebar');
       assert.deepEqual(at.cut, [], 'every count shows whole');
       assert(at.accountInView, 'the rows below the lists stay on screen');
     }
-    assert(first.projectsInView >= room, `the projects keep their room, not ${first.projectsInView} in view`);
+    assert.equal(first.projectsRoom, alone.projectsRoom, 'projects keep the room they have without agent conversations');
     assert(scrolled.lastAgentsInView, 'a redraw keeps the reading position');
     assert.notEqual(scrolled.underProjects, 'add', 'agent rows are under their own heading, never under Projects');
     const [project, agents] = scrolled.marked;
@@ -85,7 +90,10 @@ try {
       assert(shown, 'keyboard focus never stops on a row under the heading');
     }
     await page.close();
+  } catch (e) {
+    failures.push(`${width}x${height}: ${e.message}`);
   }
+  assert.deepEqual(failures, []);
 } finally {
   await browser.close();
 }
