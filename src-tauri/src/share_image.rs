@@ -1,0 +1,154 @@
+//! Open the system share sheet for an image the person chose in this window.
+
+use crate::{bridge::BridgeError, selection_image::Rect};
+
+#[cfg(target_os = "macos")]
+pub(crate) use mac::show;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn show(
+    _window: tauri::WebviewWindow,
+    _picture: String,
+    _rect: Rect,
+) -> Result<(), BridgeError> {
+    Err(BridgeError::Failed(
+        "The Mac share sheet is unavailable on this platform.".into(),
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn image_bytes(picture: &str) -> Result<Vec<u8>, BridgeError> {
+    use base64::Engine;
+
+    fn invalid() -> BridgeError {
+        BridgeError::Invalid("This picture couldn’t be opened for sharing.".into())
+    }
+
+    fn too_large() -> BridgeError {
+        BridgeError::Invalid("This picture is too large to share.".into())
+    }
+
+    const MAX_BYTES: usize = crate::canvas::MAX_SCENE;
+    let (kind, encoded) = picture.split_once(',').ok_or_else(invalid)?;
+    if encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+        return Err(too_large());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| invalid())?;
+    if bytes.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    let matches_kind = match kind.to_ascii_lowercase().as_str() {
+        "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "data:image/jpeg;base64" => bytes.starts_with(b"\xff\xd8\xff"),
+        "data:image/gif;base64" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "data:image/webp;base64" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    };
+    if !matches_kind {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use objc2::{rc::Retained, runtime::AnyObject, AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSImage, NSSharingServicePicker};
+    use objc2_foundation::{NSArray, NSData, NSRectEdge};
+    use objc2_web_kit::WKWebView;
+    use std::cell::RefCell;
+
+    thread_local! {
+        // Keep the picker and its in-memory image alive after the Tauri callback returns.
+        static PICKER: RefCell<Option<Retained<NSSharingServicePicker>>> = const { RefCell::new(None) };
+    }
+
+    fn unavailable() -> BridgeError {
+        BridgeError::Failed("Couldn’t open the Mac share sheet. Try again.".into())
+    }
+
+    pub(crate) async fn show(
+        window: tauri::WebviewWindow,
+        picture: String,
+        rect: Rect,
+    ) -> Result<(), BridgeError> {
+        let bytes = image_bytes(&picture)?;
+        let (reply, mut result) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |platform| {
+                let shown = if let Some(main) = MainThreadMarker::new() {
+                    // Tauri hands us the invoking WKWebView on the main thread.
+                    let view: &WKWebView = unsafe { &*platform.inner().cast() };
+                    open(view, rect, &bytes, main)
+                } else {
+                    Err(unavailable())
+                };
+                let _ = reply.try_send(shown);
+            })
+            .map_err(|_| unavailable())?;
+        result.recv().await.ok_or_else(unavailable)?
+    }
+
+    fn open(
+        view: &WKWebView,
+        rect: Rect,
+        bytes: &[u8],
+        _main: MainThreadMarker,
+    ) -> Result<(), BridgeError> {
+        if view.window().is_none() {
+            return Err(unavailable());
+        }
+        let rect = crate::selection_image::clipped(rect, view.bounds(), unsafe { view.pageZoom() })
+            .ok_or_else(unavailable)?;
+        let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
+            .ok_or_else(|| {
+                BridgeError::Invalid("This picture couldn’t be opened for sharing.".into())
+            })?;
+        let items = NSArray::<AnyObject>::from_slice(&[&image]);
+        // NSImage conforms to NSPasteboardWriting, which the picker requires of image items.
+        let picker = unsafe {
+            NSSharingServicePicker::initWithItems(NSSharingServicePicker::alloc(), &items)
+        };
+        if let Some(previous) = PICKER.with(|slot| slot.replace(Some(picker.clone()))) {
+            previous.close();
+        }
+        picker.showRelativeToRect_ofView_preferredEdge(rect, view, NSRectEdge::MinY);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn shares_only_supported_image_data_urls_matching_the_payload() {
+        for (kind, bytes) in [
+            ("png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("jpeg", b"\xff\xd8\xff".as_slice()),
+            ("gif", b"GIF89a".as_slice()),
+            ("webp", b"RIFF\0\0\0\0WEBP".as_slice()),
+        ] {
+            let encoded = STANDARD.encode(bytes);
+            let picture = format!("data:image/{kind};base64,{encoded}");
+            assert_eq!(image_bytes(&picture).unwrap(), bytes);
+            assert!(image_bytes(&format!("data:image/svg+xml;base64,{encoded}")).is_err());
+        }
+        assert!(image_bytes("data:image/png;base64,R0lGODlh").is_err());
+        assert!(image_bytes("data:image/png;base64,%%").is_err());
+        assert!(image_bytes("https://example.test/picture.png").is_err());
+    }
+
+    #[test]
+    fn oversized_images_are_refused_before_base64_decoding() {
+        let over_limit = "x".repeat(crate::canvas::MAX_SCENE.div_ceil(3) * 4 + 1);
+        let picture = format!("data:image/png;base64,{over_limit}");
+        assert!(
+            matches!(image_bytes(&picture), Err(BridgeError::Invalid(reason)) if reason.contains("too large"))
+        );
+    }
+}

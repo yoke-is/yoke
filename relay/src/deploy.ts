@@ -34,6 +34,9 @@ export interface DeployEnv {
 export const DEPLOYS_PER_DAY = 20;
 export const LIVE_PREVIEWS = 10;
 export const MAX_FILES = 2000;
+/** Namespace uploads a preview may leave behind, besides the served and rollback builds, while
+ * Cloudflare can't confirm or delete them. Past this, new uploads wait for the provider. */
+export const MAX_RETAINED_UPLOADS = 4;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
 export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
@@ -302,7 +305,9 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
     await cf(env, path, { method: "PUT", body: form, signal: AbortSignal.timeout(60_000) });
     made.uncertain = false;
   } catch (error) {
-    if (error instanceof CloudflareError && error.status && error.status >= 400 && error.status < 500) made.uncertain = false;
+    // A 4xx refuses the write, except 408 and 425: those can follow a request the server read.
+    if (error instanceof CloudflareError && error.status && error.status >= 400 && error.status < 500
+      && error.status !== 408 && error.status !== 425) made.uncertain = false;
     throw error;
   }
   if (url) return url;
@@ -382,13 +387,69 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   return `https://${name}.${subdomain}.workers.dev`;
 }
 
+/** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
+ * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. `<project>` is the
+ * project's own preview, or `<project>.<product>` for a named product's. The preview is named by
+ * the caller's own id, so nobody reaches another person's. */
+async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
+  if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  const name = await scriptName(person.user, project);
+  const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
+  try {
+    // Taking someone's way in back is never held up by the allowlist, the switch or the limiter.
+    if (id) return await meter.removeLink(id) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
+    if (request.method === "GET") return json({ links: await meter.listLinks() }, 200);
+    if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
+    if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
+    if (!env.DEPLOY_LOGIN_ORIGIN) return json({ error: "access_not_configured" }, 503);
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-link:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
+    if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
+    const made = await meter.makeLink(person.user);
+    if (!made.ok) return json({ error: made.error }, made.error === "nothing_live" ? 404 : 409);
+    // In the fragment, which browsers never send, so the secret is in no request address or log.
+    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires }, 200);
+  } catch (e) {
+    console.error("preview links failed", e instanceof Error ? e.message : e);
+    return json({ error: "links_unavailable" }, 502);
+  }
+}
+
+/** GET /api/deploys lists the caller's own previews that are up, each by its id with its address and
+ * billing. The relay never has a product's name or folder, so none is listed. A Mac that closed after
+ * the relay published a first upload, before it logged it, finds that preview here. */
+async function hosted(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  try {
+    const live = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).liveDeploys();
+    // One preview whose meter can't answer is left out, not every other one with it.
+    const read = await Promise.allSettled(live.map(async (id) => {
+      const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, id)));
+      return { id, url: await meter.previewUrl(), ...await meter.status() };
+    }));
+    if (read.some((r) => r.status === "rejected")) console.error("deploy list: a preview's meter failed");
+    return json({ previews: read.flatMap((r) => r.status === "fulfilled" ? [r.value] : []) }, 200);
+  } catch (e) {
+    console.error("deploy list failed", e instanceof Error ? e.message : e);
+    return json({ error: "status_unavailable" }, 502);
+  }
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
- * /api/deploys/<project>/rollback re-points it to the upload before. */
+ * /api/deploys/<project>/rollback re-points it to the upload before. `<project>` is the project's
+ * Yoke id for the project's own preview, or `<project>.<product>` for a named product: a preview
+ * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
+  if (path === "") return hosted(request, env);
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/(?:rollback|access|grant))?$/) ?? [];
+  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
+  if (shared) return links(request, env, shared, id);
+  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
   if (action === "/access" ? !["GET", "PUT"].includes(request.method) : action ? request.method !== "POST" : !["POST", "DELETE", "GET"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
@@ -473,6 +534,20 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (storedNamespace !== (env.DEPLOY_DISPATCH_NAMESPACE ?? null)
       && (existingState === "live" || existingState === "paused" || (await meter.namespaceScripts()).length > 0)) {
       return json({ error: "take_down_before_hosting_change" }, 409);
+    }
+    if (env.DEPLOY_DISPATCH_NAMESPACE) {
+      // Before anything is charged: delete what earlier failed uploads left past their lease, and
+      // stop adding more while an outage keeps Cloudflare from confirming or deleting them. Two
+      // overlapping deploys can both pass this check; the Mac sends one at a time, so that is accepted.
+      for (const script of (await meter.namespaceLeftovers()).expired) {
+        try { await takeDown(env, script); await meter.namespaceDeleted(script); }
+        catch { console.error("leftover namespace upload cleanup failed"); }
+      }
+      const left = await meter.namespaceLeftovers();
+      if (left.expired.length + left.leased.length >= MAX_RETAINED_UPLOADS) {
+        console.error("deploy refused: too many unconfirmed namespace uploads");
+        return json({ error: "cloudflare_failed" }, 502);
+      }
     }
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);

@@ -3,6 +3,8 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
+import { admittedOwner, canAddProject, guestHere } from "./role";
+import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
@@ -25,7 +27,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return false;
+  if (!p || (guestHere() && (view === "memory" || (view === "deploy" && !admittedOwner(p.id))))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -41,7 +43,7 @@ function focusComposer(): boolean {
 /** A screenshot into the message box on screen, as its button takes one; ⌘⇧2 reaches it from any app. */
 function captureAnywhere(): boolean {
   const p = selectedProject();
-  if (!p || state.role === "guest") return false;
+  if (!p || guestHere()) return false;
   show("chat");
   void screenshot(p);
   return true;
@@ -62,7 +64,8 @@ function replacePalette(): true {
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
-  if (!p || state.role === "guest" || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (!p || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (guestHere() && (kind !== "invite" || browserGuest || !admittedOwner(p.id))) return false;
   openDialog(kind, p.id);
   return true;
 }
@@ -80,12 +83,16 @@ const ACTIONS: Record<string, () => boolean> = {
   memory: () => show("memory"),
   deploy: () => show("deploy"),
   "message-box": focusComposer,
-  "new-project": () => host({ kind: "add" }),
+  "new-project": () => {
+    if (!canAddProject()) return false;
+    setMode({ kind: "add" });
+    return true;
+  },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
+  // The visible Speak mute control owns this shortcut.
   "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".read-aloud-toggle");
+    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
     toggle?.click();
     return !!toggle;
   },
@@ -158,6 +165,8 @@ function closePanel(e: KeyboardEvent): boolean {
   }
   if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  // Escape in the drawing surface cancels the current tool or selection.
+  if ((e.target as Element | null)?.closest?.(".canvas-panel .canvas-host")) return false;
   if (closeSidePanel()) return true;
   if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });

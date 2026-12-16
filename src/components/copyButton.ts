@@ -18,7 +18,12 @@ export function copyableReply(text: string): string {
  *  the write stays part of the click that asked for it. */
 export function writeClipboard(text: string | Promise<string>): Promise<void> {
   if (typeof text === "string") return navigator.clipboard.writeText(text);
-  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) return navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    const data = text.then((t) => new Blob([t], { type: "text/plain" }));
+    // A refused or superseded write may never read the item's data.
+    void data.catch(() => {});
+    return navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+  }
   return text.then((t) => navigator.clipboard.writeText(t));
 }
 

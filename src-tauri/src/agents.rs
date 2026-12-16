@@ -1693,6 +1693,26 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_session_list_keeps_add_agent_available() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let folder = rig.dir.path().to_str().unwrap();
+        let p = rig.project(LOCAL, "chef", folder);
+        let file = rig.bridge.store().dir().join("session-members.json");
+        std::fs::write(&file, "{").unwrap();
+
+        assert_eq!(
+            hire_t(&rig, &p, "Finch", folder, "codex", None).unwrap(),
+            Hire::Hired
+        );
+        assert!(rig.calls().iter().any(|args| {
+            args.first().is_some_and(|arg| arg == "hire")
+                && args.last().is_some_and(|arg| arg == "Finch")
+        }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    }
+
+    #[test]
     fn hire_names_what_to_fix_instead_of_hiring() {
         let rig = Rig::new();
         runtimes(&rig);

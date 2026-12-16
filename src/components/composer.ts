@@ -10,12 +10,12 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
@@ -29,6 +29,9 @@ import { knownMentions, showInChat } from "./chatView";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
+import { isGuestIn, ownProjects, roleIn } from "../role";
+import { voicePrefs } from "../voicePrefs";
+import { browserGuest } from "../platform";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -38,7 +41,7 @@ interface Choice {
   bead?: string;
 }
 
-/** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
+/** Guests can pick a cook at the start of their message. The host can add recipients anywhere. */
 function choicesFor(query: string, leading: boolean): Choice[] {
   const q = query.toLowerCase();
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
@@ -47,14 +50,20 @@ function choicesFor(query: string, leading: boolean): Choice[] {
       return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
-  // This project's cooks, as its agents panel lists them.
-  const cooks = current && leading
-    ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
-    : [];
-  // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
-  if (state.role === "guest") return [...cooks, ...tasks];
+  const guest = isGuestIn(current?.id);
+  const knownCooks = !current ? [] : guest
+    ? (leading ? cookMentionables(current.id, projectCooks(current)) : [])
+    : recipientMentions(current, ownProjects(), projectCooks).filter((m) => m.cook);
+  const cooks = completions(query, knownCooks).map((c) => {
+    const here = c.project === current?.id;
+    const place = state.projects.find((p) => p.id === c.project)?.name ?? "Other project";
+    const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
+    return { insert: `@${c.handle} `, name: `@${c.handle}`, detail };
+  });
+  // Guests reach the room's own agents and tasks.
+  if (guest) return [...cooks, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
-  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
+  const remote = ownProjects().filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
   const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
@@ -110,28 +119,29 @@ function viewOnly(why: string): HTMLElement {
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
-/** Why a guest can't write here, or null when they can. Yoke refuses an ended guest's sends. */
-function guestCannotWrite(): string | null {
-  const v = state.role === "guest" ? state.joined : null;
+/** Why this Mac can't write in project `id`, which it joined, or null when it can. Yoke refuses
+ *  sends to a project that let this Mac go. */
+function cannotWriteIn(id: string): string | null {
+  const v = isGuestIn(id) ? state.joined : null;
   if (!v) return null;
-  if (v.deleted) return "The host stopped sharing this project";
+  if (v.deleted) return "The project owner stopped sharing this project";
   if (v.left_org) return "This project no longer lets your Yoke account in";
-  if (v.removed) return "The host removed you from this project";
+  if (v.removed) return "An Owner removed you from this project";
   return v.access === "viewer" ? "You can view only" : null;
 }
 
 export function composer(p: Project): HTMLElement {
-  const why = guestCannotWrite();
+  const why = cannotWriteIn(p.id);
   if (why) return viewOnly(why);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
-  syncAttachIcons(built.attach);
+  syncAttachIcons(built.attach, p);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[state.role === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
+  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -141,6 +151,8 @@ export function composer(p: Project): HTMLElement {
 
 function take(b: Built, p: Project) {
   current = p;
+  // Before the draft goes in: words put in the box can start Auto-send's countdown.
+  b.vc.controller.reloadAutoSend();
   setDraft(b, drafts.get(p.id) ?? "");
   label(b, p);
   showRef(b);
@@ -224,9 +236,9 @@ function withRef(id: string | undefined, text: string): string {
 
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
-  const hint = state.role === "guest"
-    ? (state.joined?.access === "owner" ? " — @ to ask an agent, ⌥↩ to steer an agent mid-task" : " — @ to ask an agent")
-    : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`;
+  const guest = isGuestIn(p.id);
+  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
@@ -322,6 +334,19 @@ export function addLibraryRef(p: Project, ref: string) {
   applyDraft(p, text, text.length);
 }
 
+/** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
+export function quoteLines(text: string): string {
+  return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
+}
+
+/** Quote `selected` at the end of `p`'s draft, then an empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const before = (live ? live.text.value : drafts.get(p.id) ?? "").trimEnd();
+  const text = `${before}${before ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  applyDraft(p, text, text.length);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   const live = built && current?.id === p.id ? built : null;
@@ -375,18 +400,19 @@ function setDraft(b: Built, text: string) {
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
-  const attach = attachIcons(() => shown);
+  const attach = browserGuest ? [] : attachIcons(() => shown);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
   const pasted = h("div", { class: "paste-slot" });
   const vc = createVoiceComposer({
-    tools: [...attach, terminal],
+    tools: browserGuest ? [] : [...attach, terminal],
     above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
+    prefs: voicePrefs(() => current?.id),
     // A name the sent message will show as a mention shows as one while it's written.
     marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
     // Throwing hands the words back to the composer, which shows why.
@@ -415,7 +441,8 @@ function build(): Built {
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
+        const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches);
       } catch (error) {
         failed = { error };
       }
@@ -519,8 +546,21 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  function attachImages(transfer: DataTransfer | null): boolean {
+    const p = current;
+    if (!p || p.id !== shown?.id || switching || text.disabled) return false;
+    const images = Array.from(transfer?.files ?? []).filter((file) => file.type === "image/png" || /\.png$/i.test(file.name));
+    if (!images.length) return false;
+    void attachPngFiles(p, images);
+    return true;
+  }
+
   // A long paste becomes a pill over the words instead of filling the box.
   text.addEventListener("paste", (e) => {
+    if (attachImages(e.clipboardData)) {
+      e.preventDefault();
+      return;
+    }
     // Windows and old Mac line endings, as a textarea would store them.
     const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!current || !isLongPaste(words)) return;
@@ -528,6 +568,14 @@ function build(): Built {
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
     showPastes(b);
     vc.refresh();
+  });
+  vc.el.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types.includes("Files") || text.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  vc.el.addEventListener("drop", (e) => {
+    if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
     hide();
@@ -543,7 +591,7 @@ function build(): Built {
     (e) => {
       if (e.target !== text || e.isComposing) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
-      if (e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !choices.length && !!text.value.trim();
+      if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !choices.length && !!text.value.trim();
       if (choices.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();

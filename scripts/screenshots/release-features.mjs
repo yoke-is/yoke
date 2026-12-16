@@ -131,8 +131,9 @@ async function main() {
         throw e;
       }
     };
-    for (const id of ids) {
-      const scene = SCENES[id];
+    // A redraw can replace the element a scene's frame() marked, taking the mark with it. One more
+    // try from a fresh page covers that; a control that's really missing fails both times.
+    const capture = async (id, scene, retried = false) => {
       let page;
       try {
         page = await fresh(scene.query);
@@ -152,14 +153,25 @@ async function main() {
         const y = start(box.y, box.height, height, view.height);
         const file = `${id}.png`;
         const clip = { x, y, width, height };
+        // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
+        const steps = await measured(page, scene.steps, clip);
         await page.screenshot({ path: join(out, file), clip });
-        images.push({ id, file, alt: scene.alt, steps: await measured(page, scene.steps, clip) });
+        images.push({ id, file, alt: scene.alt, steps });
       } catch (e) {
+        const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
+        const lost = !retried && marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0;
+        if (lost) {
+          console.error(`Scene ${id}: the page redrew what frame() marked; trying once more. Give this scene a stable selector instead of frame().`);
+          await page.context().close();
+          page = null;
+          return capture(id, scene, true);
+        }
         throw Error(`Scene ${id}: ${e.message}`, { cause: e });
       } finally {
         await page?.context().close();
       }
-    }
+    };
+    for (const id of ids) await capture(id, SCENES[id]);
   } finally {
     await browser.close();
   }

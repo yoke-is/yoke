@@ -58,3 +58,41 @@ it("clears only the checked project's thread-level error", async () => {
   await vi.advanceTimersByTimeAsync(4000);
   expect([...chat.pollError]).toEqual([["q", "other project still unreadable"]]);
 });
+
+it("shows a review failure and the reply without holding updates", async () => {
+  const { chat, startPolling } = await import("./chat");
+  const { updateSafety } = await import("./updateSafety");
+  const sent = { type: "sent" as const, id: "m", at: Date.now(), text: "work", to: "p", label: "AD" };
+  const reply = { type: "reply" as const, id: "m", at: Date.now(), text: "done", file: "answer", seq: null, is_final: true };
+  const why = "Reply review: Autonomy instructions could not be read.";
+  app.state.notice = "";
+  chat.threads.set("p", [sent]); chat.threads.set("q", []);
+  app.call.mockImplementation(async (cmd: string) => cmd === "chat_poll"
+    ? { events: [sent, reply], errors: [["m", why]], cursor: 1, full: true }
+    : { events: [], errors: [], cursor: 1, full: false });
+  startPolling();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(chat.threads.get("p")).toContainEqual(reply);
+  expect(app.state.notice).toBe(why);
+  expect(updateSafety().replying).toBe(false);
+});
+
+it("shows a project's activity failure from either poll until a read works, without holding updates", async () => {
+  const { chat, startPolling } = await import("./chat");
+  const { updateSafety } = await import("./updateSafety");
+  chat.threads.set("p", []); chat.threads.set("q", []);
+  const why = "Couldn't read the agents' activity on box. Yoke tries again in five minutes.";
+  let failing = true;
+  app.call.mockImplementation(async (_cmd: string, args: { id: string }) => ({
+    events: [], errors: failing && args.id === "p" ? [["activity:p", why]] : [], agent_requests: [], cursor: 1, full: false,
+  }));
+  startPolling();
+  await vi.advanceTimersByTimeAsync(15000);
+  expect([...chat.activityError]).toEqual([["p", why]]);
+  expect(chat.pollError.size).toBe(0);
+  expect(updateSafety().replying).toBe(false);
+  expect(app.render).toHaveBeenCalled();
+  failing = false;
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(chat.activityError.size).toBe(0);
+});

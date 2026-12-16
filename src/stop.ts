@@ -135,7 +135,7 @@ export function stopBar(): HTMLElement | null {
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {
     resume.setAttribute("disabled", "");
-    resume.setAttribute("title", "Waiting for every swarm to answer");
+    resume.setAttribute("title", "Waiting for Stop to finish");
   }
   const kitchens = (s.kitchens ?? []).map((k) =>
     h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),

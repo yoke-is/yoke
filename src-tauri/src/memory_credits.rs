@@ -1,6 +1,6 @@
 //! Funded Memory credentials are held only in RAM. The relay sees usage counts, never chat.
 use crate::relay::Token;
-use crate::sparkle::{Api, Followed, Http, Turn};
+use crate::sparkle::{conservative_seconds, Api, Followed, Http, LibraryApi, Turn};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -243,6 +243,26 @@ impl Api for Funded<'_> {
     }
 }
 
+impl LibraryApi for Funded<'_> {
+    fn open_library(&self) -> Result<String, String> {
+        let defined = self.http.custom_moments_if(&|| self.check())?;
+        if !crate::sparkle::missing_kinds(&defined).is_empty() {
+            return Err("Sparkle hasn't enabled the Memory classifier for this account.".into());
+        }
+        self.check()?;
+        self.http.open_library()
+    }
+
+    fn end_library(&self, id: &str) -> Result<(), String> {
+        self.check()?;
+        self.http.end_library(id)
+    }
+
+    fn allows_library(&self, seconds: u64) -> bool {
+        seconds <= self.allowance.seconds
+    }
+}
+
 /// Chat is metered at ten words per second. Treat every character as a word to reserve
 /// conservatively; settlement charges only Sparkle's authoritative measured seconds.
 fn affordable(turns: &[Turn], seconds: u64) -> usize {
@@ -250,7 +270,7 @@ fn affordable(turns: &[Turn], seconds: u64) -> usize {
     let prefix = turns
         .iter()
         .take_while(|turn| {
-            let cost = (turn.text.chars().count() as u64).div_ceil(10).max(1);
+            let cost = conservative_seconds(&turn.text);
             if cost > remaining {
                 return false;
             }

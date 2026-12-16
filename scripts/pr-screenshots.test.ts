@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { gitFixtureEnv } from "./git-fixture-env";
 
 const script = fileURLToPath(new URL("./pr-screenshots.sh", import.meta.url));
 const identity = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...identity } }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitFixtureEnv(identity) }).trim();
 
 function run(cwd: string, remote: string, ...args: string[]) {
   return runWith({}, cwd, remote, ...args);
@@ -28,15 +29,14 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
   return execFileSync("bash", [script, ...args], {
     cwd,
     encoding: "utf8",
-    env: {
-      ...process.env,
+    env: gitFixtureEnv({
       ...identity,
       PR_SCREENSHOTS_REMOTE: remote,
       PR_SCREENSHOTS_REPO: "o/r",
       FAKE_PRS: "1,2,12,34",
       ...env,
       PATH: `${ghBin}:${env.PATH ?? process.env.PATH}`,
-    },
+    }),
   });
 }
 
@@ -85,15 +85,16 @@ it("refuses a PR number that isn't a number", () => {
   expect(() => run(tmpdir(), "/nonexistent", "../x", "a.png")).toThrow(expect.objectContaining({ status: 2 }));
 });
 
-function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env = process.env) {
+function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env: NodeJS.ProcessEnv = {}) {
   const remote = join(dir, "remote.git");
   const work = join(dir, "work");
   const hooks = join(dir, "hooks");
   mkdirSync(hooks);
   // Configure hooks during init too, before the repository-local config exists.
   const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
-  execFileSync("git", [...init, "--bare", remote], { env });
-  execFileSync("git", [...init, work], { env });
+  const options = { env: gitFixtureEnv(env) };
+  execFileSync("git", [...init, "--bare", remote], options);
+  execFileSync("git", [...init, work], options);
   git(work, "config", "--local", "core.hooksPath", hooks);
   git(remote, "config", "--local", "core.hooksPath", hooks);
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
@@ -108,14 +109,42 @@ it("initializes and pushes in the fixture without running inherited hooks", () =
     writeFileSync(join(globalHooks, name), "#!/bin/sh\necho 'fixture inherited a global hook' >&2\nexit 1\n", { mode: 0o755 });
   }
   const globalConfig = join(dir, "global.gitconfig");
-  execFileSync("git", ["config", "--file", globalConfig, "core.hooksPath", globalHooks]);
+  git(dir, "config", "--file", globalConfig, "core.hooksPath", globalHooks);
+  const template = join(dir, "git-template");
+  mkdirSync(template);
+  writeFileSync(join(template, "from-config"), "fixture template");
+  git(dir, "config", "--file", globalConfig, "init.templateDir", template);
   const env = { GIT_CONFIG_GLOBAL: globalConfig };
-  const { remote, work } = emptyRemote(dir, { ...process.env, ...env });
+  const { remote, work } = emptyRemote(dir, env);
+  expect(existsSync(join(work, ".git", "from-config"))).toBe(true);
   const shot = join(dir, "shot.png");
   writeFileSync(shot, png("x"));
 
   runWith(env, work, remote, "12", shot);
   expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+});
+
+it("keeps fixture Git commands out of the inherited checkout", () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-shots-parent-"));
+  const foreign = join(root, "foreign");
+  const fixture = join(root, "fixture");
+  mkdirSync(foreign);
+  mkdirSync(fixture);
+  vi.stubEnv("GIT_DIR", join(foreign, ".git"));
+  vi.stubEnv("GIT_WORK_TREE", foreign);
+  vi.stubEnv("GIT_INDEX_FILE", join(foreign, "index"));
+  try {
+    const { remote, work } = emptyRemote(fixture);
+    const shot = join(fixture, "shot.png");
+    writeFileSync(shot, png("x"));
+    run(work, remote, "12", shot);
+    expect(git(work, "rev-parse", "--git-path", "index")).toBe(".git/index");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+    expect(readdirSync(foreign)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {

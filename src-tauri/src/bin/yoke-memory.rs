@@ -116,6 +116,7 @@ fn sample() -> Vec<Event> {
         let id = new_id();
         out.push(Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.clone(),
             at,
             text: (*said).to_string(),

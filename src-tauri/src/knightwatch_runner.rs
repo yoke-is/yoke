@@ -640,6 +640,7 @@ mod tests {
     struct Flags {
         ended: Mutex<Option<bool>>,
         cancelled: AtomicBool,
+        cancelling: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         /// When set, `cancel` waits for it, as a review slow to end does.
         slow: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
@@ -651,6 +652,9 @@ mod tests {
         }
         fn cancel(&mut self) {
             self.0.cancelled.store(true, Ordering::SeqCst);
+            if let Some(cancelling) = self.0.cancelling.lock().unwrap().take() {
+                let _ = cancelling.send(());
+            }
             let slow = self.0.slow.lock().unwrap().take();
             if let Some(slow) = slow {
                 let _ = slow.recv();
@@ -1024,6 +1028,65 @@ mod tests {
             ["#1 a", "#1 a"],
             "the cut-off review runs after Resume"
         );
+    }
+
+    #[test]
+    fn stop_reaches_later_pieces_and_the_window_while_a_review_is_ending() {
+        use std::sync::mpsc::channel;
+
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a")]);
+        let runner = Arc::new(Runner::new(dir.path()));
+        runner.tick(&m);
+        let review = Arc::clone(&m.review.lock().unwrap());
+        let (cancelling, entered) = channel();
+        let (release, hold) = channel();
+        *review.cancelling.lock().unwrap() = Some(cancelling);
+        *review.slow.lock().unwrap() = Some(hold);
+
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let cancelling_runner = Arc::clone(&runner);
+        stop.set_cleanup(move || crate::stop::Halt::halt(cancelling_runner.as_ref()));
+        let (piece, halted) = channel();
+        stop.subscribe(move |stopped| {
+            if stopped {
+                let _ = piece.send(());
+            }
+        });
+        let (window, changed) = channel();
+        let watched = Arc::clone(&review);
+        stop.watch(move || {
+            let _ = window.send(watched.cancelled.load(Ordering::SeqCst));
+        });
+
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| stop.stop("key"));
+            let started = entered.recv_timeout(Duration::from_secs(3));
+            let piece_stopped = halted.recv_timeout(Duration::from_secs(2));
+            let window_notified = changed.recv_timeout(Duration::from_secs(2));
+            let waiting = !stop.state().settled;
+            let resume_held = stop.resume(&[]).is_err();
+            drop(release);
+
+            assert!(stopping.join().unwrap().stopped);
+            assert!(started.is_ok(), "KnightWatch cancellation never started");
+            assert!(
+                piece_stopped.is_ok(),
+                "a later piece waited for KnightWatch"
+            );
+            assert_eq!(
+                window_notified,
+                Ok(false),
+                "the window waited for KnightWatch"
+            );
+            assert!(
+                waiting && resume_held,
+                "Resume must wait for the review to end"
+            );
+        });
+        assert_eq!(changed.recv_timeout(Duration::from_secs(2)), Ok(true));
+        assert!(stop.state().settled && !stop.resume(&[]).unwrap().stopped);
+        runner.quit();
     }
 
     #[test]

@@ -17,8 +17,11 @@ export interface ReplyThread {
 
 document.documentElement.style.setProperty("--reply-icon", maskUrl(Reply));
 
-/** What follows Copy: Reply, which quotes this message in yours, then the More menu. */
-export function replyActions(key: string, text: () => string | Promise<string>, thread: ReplyThread): HTMLElement[] {
+/** Reply quotes this message in yours. The Secret link sits between Reply and More. */
+export function replyActions(
+  key: string, text: () => string | Promise<string>, thread: ReplyThread,
+  { share, addToLibrary }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null } = {},
+): HTMLElement[] {
   // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
   const reply = button([], () => {
     const ref = sourceAt(thread.events(), key);
@@ -26,7 +29,7 @@ export function replyActions(key: string, text: () => string | Promise<string>, 
   }, "message-reply");
   reply.setAttribute("aria-label", "Reply");
   reply.dataset.tip = "Reply";
-  return [reply, msgMenu(text, { key, show: thread.show })];
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */

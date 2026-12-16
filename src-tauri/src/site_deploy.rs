@@ -3,12 +3,18 @@
 //! person's access token; each deploy, rollback and takedown is logged in `deploys.jsonl`, with
 //! who did it and the project's commit. Take down undoes a deploy; Roll back re-points the preview
 //! to the upload before, and rolling back again undoes that.
+//!
+//! A project has its own preview and can have named products, each a preview of its own. A
+//! preview's id is its project's, or `<project>.<key>` for a named product (`project_of`).
 use crate::relay::Token;
-use crate::store::Store;
+use crate::store::{Project, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The relay's limits: more files or bytes than this are refused there, so they're refused here first.
@@ -29,18 +35,158 @@ const CODE_MARKERS: [&str; 6] = [
     "composer.json",
 ];
 
-/// The folder whose `index.html` is the site's front page, if the project has one. A linked
-/// folder is never used: it could point anywhere on the Mac.
+fn is_code(folder: &Path) -> bool {
+    CODE_MARKERS.iter().any(|m| folder.join(m).exists())
+}
+
+/// Whether `dir` has a front page. A linked folder is never used: it could point anywhere on the
+/// Mac.
+fn is_site(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && std::fs::symlink_metadata(dir.join("index.html")).is_ok_and(|m| m.is_file())
+}
+
+/// The folder whose `index.html` is the site's front page, if the project has one.
 pub fn site_dir(folder: &Path) -> Option<PathBuf> {
-    let code = CODE_MARKERS.iter().any(|m| folder.join(m).exists());
+    let code = is_code(folder);
     SITE_DIRS
         .iter()
         .filter(|d| !(d.is_empty() && code))
         .map(|d| folder.join(d))
-        .find(|d| {
-            std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())
-                && std::fs::symlink_metadata(d.join("index.html")).is_ok_and(|m| m.is_file())
-        })
+        .find(|d| is_site(d))
+}
+
+/// The site preview `id` publishes from `folder`. A folder picked for a named product is the site
+/// itself when it can be: a built site may have a page at `/build/`, which `site_dir` would take
+/// for the whole of it.
+pub fn site_of(id: &str, folder: &Path) -> Option<PathBuf> {
+    let picked = project_of(id) != id;
+    if picked && !is_code(folder) && is_site(folder) {
+        return Some(folder.into());
+    }
+    site_dir(folder)
+}
+
+/// A named product: what the person called it, and the folder they picked for it, relative to the
+/// project's. Both stay on this Mac, in `deploys.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Named {
+    pub name: String,
+    pub folder: String,
+}
+
+/// The project a preview belongs to. Neither part of a named product's id can hold a dot.
+pub fn project_of(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
+}
+
+/// Use the relay's id rules before using an id in a request or a filesystem path.
+pub fn valid_id(id: &str) -> bool {
+    let valid = |part: &str| {
+        (1..=64).contains(&part.len())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    };
+    id.split_once('.')
+        .map_or_else(|| valid(id), |(project, key)| valid(project) && valid(key))
+}
+
+fn clean_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The id of `project`'s product called `name`. The key is a hash, so the name isn't sent, and one
+/// name is always one preview: added again after a failed upload or a takedown, it has the same
+/// address and the days already paid for.
+fn product_id(project: &str, name: &str) -> String {
+    let hash = Sha256::digest(format!("{project}\n{}", name.to_lowercase()));
+    let key: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{project}.{key}")
+}
+
+/// The most characters a product's name can have.
+const MAX_NAME: usize = 40;
+
+/// The product a person is adding to `project`, with the id its preview will have; or why it can't
+/// be added. `picked.folder` is the path they chose.
+pub fn new_product(
+    store: &Store,
+    project: &Project,
+    picked: &Named,
+) -> Result<(String, Named, PathBuf), String> {
+    let name = clean_name(&picked.name);
+    if name.is_empty() {
+        return Err("Give the product a name.".into());
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("Use a name of {MAX_NAME} characters or fewer."));
+    }
+    let id = product_id(&project.id, &name);
+    if name.to_lowercase() == clean_name(&project.name).to_lowercase() || live(store, &id).is_some()
+    {
+        return Err(format!("This project already uses the name {name}."));
+    }
+    let (folder, source) = inside(Path::new(&project.folder), &picked.folder)?;
+    Ok((id, Named { name, folder }, source))
+}
+
+/// The folder preview `id` is deployed from: its project's, or the one picked for `product`. That
+/// one is checked at every deploy, since a folder can be replaced by a link.
+pub fn source(project: &Project, id: &str, product: Option<&Named>) -> Result<PathBuf, String> {
+    let root = Path::new(&project.folder);
+    match product {
+        Some(p) => inside(root, &p.folder).map(|(_, source)| source),
+        None if project_of(id) == id => Ok(root.into()),
+        None => Err("Add this product again to deploy it.".into()),
+    }
+}
+
+/// Keep the selection relative to its project, and follow its links for the actual upload. Each
+/// directory, as picked and as resolved, must be inside the project and allowed in a bundle.
+fn inside(root: &Path, picked: &str) -> Result<(String, PathBuf), String> {
+    let outside = || "Pick a folder inside this project.".to_string();
+    let picked = root.join(picked);
+    let real_root = root.canonicalize().map_err(|_| outside())?;
+    let picked = picked
+        .strip_prefix(root)
+        .or_else(|_| picked.strip_prefix(&real_root))
+        .map_err(|_| outside())?;
+    let allowed = |part: Component<'_>| {
+        let Component::Normal(name) = part else {
+            return Err(outside());
+        };
+        let name = name.to_string_lossy();
+        if is_private(&name) || is_unlisted(&name) {
+            return Err(format!(
+                "Yoke never publishes from a folder called {name}. Pick another."
+            ));
+        }
+        Ok(())
+    };
+    let mut source = real_root.clone();
+    for part in picked.components() {
+        allowed(part)?;
+        source = source
+            .join(part.as_os_str())
+            .canonicalize()
+            .map_err(|_| outside())?;
+        for part in source
+            .strip_prefix(&real_root)
+            .map_err(|_| outside())?
+            .components()
+        {
+            allowed(part)?;
+        }
+    }
+    if source == real_root || !source.is_dir() {
+        return Err(outside());
+    }
+    let source = source.strip_prefix(&real_root).map_err(|_| outside())?;
+    Ok((
+        picked.to_str().ok_or_else(outside)?.into(),
+        root.join(source),
+    ))
 }
 
 /// Media a page shows: a file named for secrets or credentials is sent only as one of these, or
@@ -101,6 +247,16 @@ fn path_ok(p: &str) -> bool {
 /// Folders left out whole, with everything under them.
 const PRIVATE_DIRS: [&str; 4] = ["secrets", "credentials", ".ssh", ".aws"];
 
+fn is_private(dir: &str) -> bool {
+    PRIVATE_DIRS.contains(&dir.to_ascii_lowercase().as_str())
+}
+
+/// Left out without being listed: hidden files and folders other than `.well-known`, and
+/// `node_modules`.
+fn is_unlisted(name: &str) -> bool {
+    (name.starts_with('.') && name != ".well-known") || name == "node_modules"
+}
+
 /// A site's files, and the ones left out because they look private.
 #[derive(Debug, Default)]
 pub struct Bundle {
@@ -134,11 +290,8 @@ pub fn bundle(dir: &Path) -> Result<Bundle, String> {
             if kind.is_symlink() {
                 continue;
             }
-            let private_dir =
-                kind.is_dir() && PRIVATE_DIRS.contains(&name.to_ascii_lowercase().as_str());
-            if !private_dir
-                && ((name.starts_with('.') && name != ".well-known") || name == "node_modules")
-            {
+            let private_dir = kind.is_dir() && is_private(&name);
+            if !private_dir && is_unlisted(&name) {
                 continue;
             }
             if kind.is_dir() {
@@ -288,6 +441,7 @@ struct Answer {
     url: Option<String>,
     error: Option<String>,
     path: Option<String>,
+    ok: Option<bool>,
 }
 
 fn agent() -> ureq::Agent {
@@ -302,7 +456,7 @@ fn read(response: ureq::Response) -> Answer {
     serde_json::from_reader(reader).unwrap_or_default()
 }
 
-/// Deploy the site in `folder` for project `id`. `stopped` is asked again just before sending,
+/// Deploy the site in `folder` to preview `id`. `stopped` is asked again just before sending,
 /// since reading a large site takes a moment.
 pub fn deploy_at(
     base: &str,
@@ -322,8 +476,8 @@ pub fn deploy_for_room_at(
     stopped: &dyn Fn() -> bool,
     room: Option<&str>,
 ) -> Outcome {
-    let Some(dir) = site_dir(folder) else {
-        return refused(if CODE_MARKERS.iter().any(|m| folder.join(m).exists()) {
+    let Some(dir) = site_of(id, folder) else {
+        return refused(if is_code(folder) {
             "This is a code project: build it into dist, build, out or public, then deploy."
         } else {
             "No site to deploy: add an index.html, or build into dist, build, out or public."
@@ -514,13 +668,24 @@ pub fn log_access(
     to: &str,
     by: Option<String>,
 ) -> Result<(), String> {
+    append_access(
+        store,
+        &serde_json::json!({ "project": project, "at": crate::limit_move::now_secs(), "from": from, "to": to, "by": by, "undo": from }),
+    )
+}
+
+/// Every change to who can open a preview: Public or Permissioned (`log_access`), and each link
+/// made or removed (`product_links`).
+pub const ACCESS_LOG: &str = "deploy-access.jsonl";
+
+pub fn append_access(store: &Store, line: &serde_json::Value) -> Result<(), String> {
     let _guard = store.lock();
-    let mut file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(store.dir().join("deploy-access.jsonl"))
-        .map_err(|_| "Couldn't write the access log.")?;
-    writeln!(file, "{}", serde_json::json!({ "project": project, "at": crate::limit_move::now_secs(), "from": from, "to": to, "by": by, "undo": from })).map_err(|_| "Couldn't write the access log.".into())
+        .open(store.dir().join(ACCESS_LOG))
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .map_err(|_| "Couldn't write the access log.".into())
 }
 
 /// What the relay bills for a project's preview (`GET /api/deploys/<id>`): whether it is live or
@@ -561,6 +726,126 @@ pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
         .then_some(pack)
 }
 
+/// A preview the relay has for the signed-in account (`GET /api/deploys`): its id, its address when
+/// the relay recorded one, and its billing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hosted {
+    pub id: String,
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub pack: Pack,
+}
+
+/// Every preview the relay has for the signed-in account; None when it can't say (signed out,
+/// offline, a relay without the list, or an answer it doesn't recognize). Capped at 3 s like
+/// `pack_at`, which the Deploy tab also waits for.
+pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        previews: Vec<Hosted>,
+    }
+    let url = crate::ai::endpoint_for(base, "/api/deploys").ok()?;
+    let token = token().ok()?;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .redirects(0)
+        .build()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+        .ok()?;
+    let answer: Answer =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 256 * 1024)).ok()?;
+    Some(answer.previews)
+}
+
+/// `project`'s previews that are up on the relay but not live in this Mac's log: the relay
+/// published and charged a deploy, and Yoke stopped before writing its line. They keep renewing
+/// until taken down. The log isn't told apart by account, so after switching accounts a preview
+/// this Mac logged as live under the other one hides the same id here.
+pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted> {
+    hosted
+        .into_iter()
+        .filter(|h| {
+            valid_id(&h.id)
+                && project_of(&h.id) == project
+                && h.pack.is_up()
+                && live(store, &h.id).is_none()
+        })
+        .collect()
+}
+
+/// `unlisted`, with the list `read` from the relay, while no deploy or takedown of `project` holds
+/// `write`, and none starts until it's done: a deploy in flight can be up on the relay before its
+/// line is logged, and Take down would remove what is being deployed. Empty while one runs.
+pub fn unlisted_while_quiet(
+    store: &Store,
+    project: &str,
+    write: &std::sync::Mutex<()>,
+    read: impl FnOnce() -> Option<Vec<Hosted>>,
+) -> Vec<Hosted> {
+    // A deploy that panicked leaves the lock poisoned but nothing in flight.
+    let _quiet = match write.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
+}
+
+/// The previews the relay has up for the signed-in account that this Mac's log says it deployed,
+/// whose project is in none of `projects`: forgotten by a Yoke from before Forget took previews
+/// down. They renew until taken down, and no Deploy tab lists them. The account's other Macs
+/// have projects this one doesn't know, so a preview this Mac never logged isn't one.
+pub fn orphaned(store: &Store, projects: &[&str], hosted: Vec<Hosted>) -> Vec<Hosted> {
+    let logged = deployed_here(store);
+    hosted
+        .into_iter()
+        .filter(|h| {
+            valid_id(&h.id)
+                && h.pack.is_up()
+                && refuse_orphan_take_down(projects, &h.id, &logged).is_none()
+        })
+        .collect()
+}
+
+/// The previews a deploy or rollback from this Mac went through for.
+pub fn deployed_here(store: &Store) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for e in log_text(store)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter(|e| e.ok && matches!(e.action.as_str(), "deploy" | "roll_back"))
+    {
+        if !ids.contains(&e.project) {
+            ids.push(e.project);
+        }
+    }
+    ids
+}
+
+/// Why preview `id` can't be taken down as a removed project's: its project is in Yoke, or this
+/// Mac never deployed it (`logged` is `deployed_here`).
+pub fn refuse_orphan_take_down(projects: &[&str], id: &str, logged: &[String]) -> Option<String> {
+    if projects.contains(&project_of(id)) {
+        Some("This preview's project is in Yoke. Take it down from its Deploy tab.".into())
+    } else if !logged.iter().any(|l| l == id) {
+        Some(
+            "This Mac never deployed this preview. Take it down from the Mac whose project it is."
+                .into(),
+        )
+    } else {
+        None
+    }
+}
+
+/// Why a takedown pressed on a preview listed as missing from this Mac is refused: a deploy since
+/// then has logged it, and this would take down what was just deployed.
+pub fn refuse_unlisted_take_down(store: &Store, id: &str, unlisted: bool) -> Option<String> {
+    (unlisted && live(store, id).is_some())
+        .then(|| "This preview is on this Mac's list now. Refresh to see it.".into())
+}
+
 /// Take project `id`'s preview down.
 pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
@@ -574,7 +859,14 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
         .set("Authorization", &format!("Bearer {token}"))
         .call()
     {
-        Ok(_) => Outcome::TakenDown,
+        Ok(response) => {
+            let status = response.status();
+            if status == 200 && read(response).ok == Some(true) {
+                Outcome::TakenDown
+            } else {
+                refused(takedown_reason(status))
+            }
+        }
         Err(ureq::Error::Status(code, _)) => refused(takedown_reason(code)),
         Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
     }
@@ -616,18 +908,54 @@ pub fn commit_of(folder: &Path) -> Option<String> {
         .then(|| sha.to_string())
 }
 
-/// Who acted, and on which commit, for a log line.
+/// Who acted, on which commit, and what product a first deploy adds, for a log line.
 #[derive(Debug, Clone, Default)]
 pub struct Who {
     pub by: Option<String>,
     pub commit: Option<String>,
+    pub product: Option<Named>,
+}
+
+/// The same credential that is sent to the relay identifies who published the preview.
+#[derive(Default)]
+pub(crate) struct DeployAccount(Arc<OnceLock<Result<String, String>>>);
+
+impl DeployAccount {
+    pub(crate) fn token(&self) -> Token {
+        let cached = Arc::clone(&self.0);
+        Arc::new(move || {
+            cached
+                .get_or_init(|| crate::auth::access_token().map_err(|e| e.to_string()))
+                .clone()
+        })
+    }
+
+    pub(crate) fn origin<'a>(&self, relay: &'a str) -> Origin<'a> {
+        Origin {
+            relay,
+            account: self
+                .0
+                .get()
+                .and_then(|t| crate::auth::sub_claim(t.as_ref().ok()?)),
+        }
+    }
+}
+
+pub(crate) struct Origin<'a> {
+    pub relay: &'a str,
+    pub account: Option<String>,
 }
 
 /// One line of `deploys.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub at: i64,
+    /// The preview's id: its project's, or a named product's (`project_of`). An older Yoke, which
+    /// knows no products, finds no project by that id and leaves the line alone.
     pub project: String,
+    /// What a named product is called and published from; none for a project's own preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<Named>,
     /// `deploy`, `roll_back` or `take_down`.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -647,14 +975,22 @@ pub struct Entry {
     /// The project's commit when it was deployed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The relay that published this preview, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) relay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<String>,
+    /// Which address an automatic takedown removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed_url: Option<String>,
 }
 
-/// Log what was done for `project` and return the line written.
+/// Log what was done to preview `project` and return the line written.
 pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i64) -> Entry {
     log_by(store, project, action, outcome, at, &Who::default())
 }
 
-/// `log`, naming who acted and the commit.
+/// `log`, naming who acted and the commit. A product already in the log keeps its name and folder.
 pub fn log_by(
     store: &Store,
     project: &str,
@@ -663,9 +999,41 @@ pub fn log_by(
     at: i64,
     who: &Who,
 ) -> Entry {
-    let entry = Entry {
+    let entry = entry_for(store, project, action, outcome, at, who);
+    let _ = append_log(store, &entry);
+    entry
+}
+
+pub(crate) fn log_on(
+    store: &Store,
+    project: &str,
+    action: &str,
+    outcome: &Outcome,
+    at: i64,
+    who: &Who,
+    origin: Origin<'_>,
+) -> Entry {
+    let mut entry = entry_for(store, project, action, outcome, at, who);
+    if entry.ok {
+        entry.relay = Some(origin.relay.into());
+        entry.account = origin.account;
+    }
+    let _ = append_log(store, &entry);
+    entry
+}
+
+fn entry_for(
+    store: &Store,
+    project: &str,
+    action: &str,
+    outcome: &Outcome,
+    at: i64,
+    who: &Who,
+) -> Entry {
+    Entry {
         at,
         project: project.into(),
+        product: who.product.clone().or_else(|| product_of(store, project)),
         action: action.into(),
         url: match outcome {
             Outcome::Deployed { url, .. } | Outcome::RolledBack { url } => Some(url.clone()),
@@ -687,19 +1055,156 @@ pub fn log_by(
         },
         by: who.by.clone(),
         commit: who.commit.clone(),
-    };
-    let _g = store.lock();
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(store.dir().join(LOG))
-    {
-        let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
+        relay: None,
+        account: None,
+        removed_url: None,
     }
-    entry
 }
 
-/// The project's live preview: its newest successful deploy, unless a takedown came after it.
+fn append_log(store: &Store, entry: &Entry) -> io::Result<()> {
+    let _g = store.lock();
+    write_log(store, entry)
+}
+
+/// Append while holding the store lock.
+fn write_log(store: &Store, entry: &Entry) -> io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.dir().join(LOG))?;
+    writeln!(f, "{}", serde_json::to_string(entry)?)
+}
+
+/// Keep the pending intent until the result is durably recorded.
+pub(crate) fn log_forgotten(
+    store: &Store,
+    preview: &Entry,
+    relay: &str,
+    outcome: &Outcome,
+) -> io::Result<()> {
+    let mut entry = entry_for(
+        store,
+        &preview.project,
+        "take_down",
+        outcome,
+        crate::limit_move::now_secs(),
+        &Who {
+            by: preview.by.clone(),
+            commit: preview.commit.clone(),
+            product: preview.product.clone(),
+        },
+    );
+    entry.relay = Some(relay.into());
+    entry.removed_url = preview.url.clone();
+    let _g = store.lock();
+    if !entry.ok {
+        let text = read_log(store)?;
+        let repeated = text
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+            .find(|last| {
+                last.action == "take_down"
+                    && last.project == entry.project
+                    && last.removed_url == entry.removed_url
+                    && last.relay == entry.relay
+            })
+            .is_some_and(|last| !last.ok && last.reason == entry.reason);
+        if repeated {
+            return Ok(());
+        }
+    }
+    write_log(store, &entry)
+}
+
+fn read_log(store: &Store) -> io::Result<String> {
+    match std::fs::read_to_string(store.dir().join(LOG)) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The latest live record per preview address. Two accounts can deploy the same project id.
+pub(crate) fn live_previews(store: &Store) -> io::Result<Vec<Entry>> {
+    let _guard = store.lock();
+    let text = read_log(store)?;
+    let mut addresses = HashSet::new();
+    let mut taken_down = HashSet::new();
+    let mut live = Vec::new();
+    for entry in text
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+    {
+        if !entry.ok || taken_down.contains(&entry.project) {
+            continue;
+        }
+        if entry.action == "take_down" {
+            if let Some(url) = entry.removed_url {
+                addresses.insert((entry.project, url));
+            } else {
+                // Older takedowns recorded only the id.
+                taken_down.insert(entry.project);
+            }
+        } else if let Some(url) = &entry.url {
+            if addresses.insert((entry.project.clone(), url.clone())) {
+                live.push(entry);
+            }
+        }
+    }
+    Ok(live)
+}
+
+fn log_text(store: &Store) -> String {
+    std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default()
+}
+
+/// What named product `id` is called and published from, as the log last had it.
+pub fn product_of(store: &Store, id: &str) -> Option<Named> {
+    history(store, id).into_iter().next()?.product
+}
+
+/// A named product that is up, with its preview's id.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Listed {
+    pub id: String,
+    #[serde(flatten)]
+    pub product: Named,
+}
+
+/// `project`'s named products that are up, in the order they were first deployed.
+pub fn named(store: &Store, project: &str) -> Vec<Listed> {
+    let mut products: Vec<(String, Option<Named>)> = Vec::new();
+    for e in log_text(store)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter(|e| e.ok && e.project != project && project_of(&e.project) == project)
+    {
+        let product = if e.action == "take_down" {
+            None
+        } else {
+            e.product
+        };
+        if let Some((_, current)) = products.iter_mut().find(|(id, _)| *id == e.project) {
+            *current = product;
+        } else {
+            products.push((e.project, product));
+        }
+    }
+    products
+        .into_iter()
+        .filter_map(|(id, product)| {
+            Some(Listed {
+                id,
+                product: product?,
+            })
+        })
+        .collect()
+}
+
+/// The preview's address while it is up: its newest successful deploy, unless a takedown came
+/// after it.
 pub fn live(store: &Store, project: &str) -> Option<String> {
     live_deploy(store, project).and_then(|e| e.url)
 }
@@ -710,11 +1215,10 @@ pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     (last.action != "take_down").then_some(last)
 }
 
-/// Every project `deploys.jsonl` names, newest first, each once.
-pub fn logged_projects(store: &Store) -> Vec<String> {
-    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
+/// Every preview `deploys.jsonl` names, newest first, each once.
+pub fn logged_previews(store: &Store) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
-    for e in text
+    for e in log_text(store)
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
@@ -732,8 +1236,8 @@ const HISTORY: usize = 20;
 /// The project's deploys, rollbacks and takedowns that went through, newest first: at most
 /// `HISTORY`, and every line stays in `deploys.jsonl`.
 pub fn history(store: &Store, project: &str) -> Vec<Entry> {
-    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
-    text.lines()
+    log_text(store)
+        .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| e.project == project && e.ok)
@@ -752,7 +1256,7 @@ pub fn can_roll_back(store: &Store, project: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
@@ -866,7 +1370,7 @@ mod tests {
     }
 
     /// A fake relay answering each request in turn, recording its request line and body.
-    fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
+    pub(crate) fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -911,7 +1415,7 @@ mod tests {
         (base, seen)
     }
 
-    fn token() -> Token {
+    pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
     }
 
@@ -945,6 +1449,210 @@ mod tests {
                 site_dir(d.path()),
                 None,
                 "a linked site folder is never used"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picked_folder_is_the_site_itself_unless_it_is_code() {
+        let d = site(&[("index.html", "front"), ("build/index.html", "a page")]);
+        assert_eq!(site_of("p.k", d.path()), Some(d.path().into()));
+        assert_eq!(
+            site_of("p", d.path()),
+            Some(d.path().join("build")),
+            "a project's own preview still comes from its build"
+        );
+        let d = site(&[
+            ("index.html", "src"),
+            ("package.json", "{}"),
+            ("dist/index.html", "built"),
+        ]);
+        assert_eq!(site_of("p.k", d.path()), Some(d.path().join("dist")));
+        let d = site(&[("index.html", "src"), ("package.json", "{}")]);
+        assert_eq!(site_of("p.k", d.path()), None);
+    }
+
+    fn project(folder: &Path) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": "01JP", "name": "Metrics", "folder": folder,
+            "kitchen": {"host": "local", "name": "k"}
+        }))
+        .unwrap()
+    }
+
+    fn pick(name: &str, folder: &str) -> Named {
+        Named {
+            name: name.into(),
+            folder: folder.into(),
+        }
+    }
+
+    #[test]
+    fn a_name_is_always_the_same_preview_and_never_in_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let d = site(&[("docs/index.html", "x")]);
+        let add = |name: &str| new_product(&store, &project(d.path()), &pick(name, "docs"));
+        let (id, product, _) = add("  Docs   Site ").unwrap();
+        // The first 16 hex digits of SHA-256 of "01JP\ndocs site", worked out apart from this code.
+        assert_eq!(id, "01JP.786b15ecd0f3da6e");
+        assert_eq!(product, pick("Docs Site", "docs"));
+        assert_eq!(add("docs site").unwrap().0, id);
+        assert_ne!(add("Docs").unwrap().0, id);
+        assert_eq!(project_of(&id), "01JP");
+        assert_eq!(project_of("01JP"), "01JP");
+    }
+
+    #[test]
+    fn a_product_needs_a_name_not_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let d = site(&[("docs/index.html", "x")]);
+        let add = |name: &str| new_product(&store, &project(d.path()), &pick(name, "docs"));
+        assert_eq!(add(" \n ").unwrap_err(), "Give the product a name.");
+        let long = "é".repeat(MAX_NAME + 1);
+        assert_eq!(
+            add(&long).unwrap_err(),
+            "Use a name of 40 characters or fewer."
+        );
+        assert!(add(&"é".repeat(MAX_NAME)).is_ok());
+        assert_eq!(
+            add("metrics").unwrap_err(),
+            "This project already uses the name metrics."
+        );
+        let mut spaced_project = project(d.path());
+        spaced_project.name = "Build   Metrics".into();
+        assert!(new_product(&store, &spaced_project, &pick("build metrics", "docs")).is_err());
+        let (id, product, _) = add("Docs").unwrap();
+        let who = Who {
+            product: Some(product),
+            ..Who::default()
+        };
+        log_by(&store, &id, "deploy", &refused("no"), 1, &who);
+        assert!(
+            add("Docs").is_ok(),
+            "a first deploy that failed can be tried again"
+        );
+        log_by(&store, &id, "deploy", &deployed("https://d"), 2, &who);
+        assert_eq!(
+            add("DOCS").unwrap_err(),
+            "This project already uses the name DOCS."
+        );
+        log(&store, &id, "take_down", &Outcome::TakenDown, 3);
+        assert_eq!(
+            add("Docs").unwrap().0,
+            id,
+            "free again, at the same address"
+        );
+    }
+
+    #[test]
+    fn a_named_product_cannot_publish_the_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let site = site(&[("index.html", "the project")]);
+        let p = project(site.path());
+        let refusal = "Pick a folder inside this project.";
+        let add = |folder| new_product(&store, &p, &pick("Docs", folder));
+        for root in ["", ".", &p.folder] {
+            assert_eq!(add(root).unwrap_err(), refusal, "{root:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(site.path(), site.path().join("root")).unwrap();
+            assert_eq!(add("root").unwrap_err(), refusal);
+            assert_eq!(
+                source(&p, "01JP.k", Some(&pick("Docs", "root"))),
+                Err(refusal.into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_product_comes_only_from_a_public_folder_of_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let elsewhere = site(&[("index.html", "elsewhere")]);
+        let d = site(&[
+            ("docs/index.html", "x"),
+            (".hidden/site/index.html", "x"),
+            ("node_modules/pkg/index.html", "x"),
+            ("Secrets/site/index.html", "x"),
+            (".well-known/index.html", "x"),
+        ]);
+        let add = |folder: &str| new_product(&store, &project(d.path()), &pick("Docs", folder));
+        let full = |p: &Path| p.display().to_string();
+        assert_eq!(add(&full(&d.path().join("docs"))).unwrap().1.folder, "docs");
+        assert_eq!(
+            add(&full(&d.path().canonicalize().unwrap().join("docs")))
+                .unwrap()
+                .1
+                .folder,
+            "docs"
+        );
+        assert_eq!(add(".well-known").unwrap().1.folder, ".well-known");
+        let outside = "Pick a folder inside this project.";
+        let private =
+            |name: &str| format!("Yoke never publishes from a folder called {name}. Pick another.");
+        let refusals = [
+            (full(elsewhere.path()), outside.into()),
+            (full(d.path().parent().unwrap()), outside.into()),
+            ("missing".into(), outside.into()),
+            ("docs/index.html".into(), outside.into()),
+            (".hidden/site".into(), private(".hidden")),
+            ("node_modules/pkg".into(), private("node_modules")),
+            ("Secrets/site".into(), private("Secrets")),
+        ];
+        for (folder, why) in refusals {
+            assert_eq!(add(&folder).unwrap_err(), why, "{folder}");
+        }
+        #[cfg(unix)]
+        {
+            let link =
+                |to: &Path, at: &str| std::os::unix::fs::symlink(to, d.path().join(at)).unwrap();
+            link(elsewhere.path(), "out");
+            link(&d.path().join("Secrets"), "fine");
+            link(&d.path().join("docs"), ".docs");
+            link(&d.path().join("docs"), "manual");
+            assert_eq!(add("out").unwrap_err(), outside);
+            assert_eq!(add("fine/site").unwrap_err(), private("Secrets"));
+            assert_eq!(add(".docs").unwrap_err(), private(".docs"));
+            assert_eq!(
+                add("manual").unwrap().1.folder,
+                "manual",
+                "keep the selection so it can be checked on redeploy"
+            );
+            let (id, product, source) = add("manual").unwrap();
+            assert_eq!(source, d.path().join("docs"));
+            std::fs::remove_file(d.path().join("manual")).unwrap();
+            link(elsewhere.path(), "manual");
+            assert!(super::source(&project(d.path()), &id, Some(&product)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_products_folder_is_checked_again_at_each_deploy() {
+        let d = site(&[("docs/index.html", "x")]);
+        let p = project(d.path());
+        let docs = pick("Docs", "docs");
+        assert_eq!(source(&p, "01JP", None).unwrap(), d.path());
+        assert_eq!(
+            source(&p, "01JP.k", Some(&docs)).unwrap(),
+            d.path().join("docs")
+        );
+        assert_eq!(
+            source(&p, "01JP.k", None).unwrap_err(),
+            "Add this product again to deploy it.",
+            "a product the log doesn't know never publishes the project's folder"
+        );
+        #[cfg(unix)]
+        {
+            let elsewhere = site(&[("index.html", "elsewhere")]);
+            std::fs::remove_dir_all(d.path().join("docs")).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), d.path().join("docs")).unwrap();
+            assert_eq!(
+                source(&p, "01JP.k", Some(&docs)).unwrap_err(),
+                "Pick a folder inside this project."
             );
         }
     }
@@ -1266,6 +1974,17 @@ mod tests {
     }
 
     #[test]
+    fn takedown_requires_the_relays_success_receipt() {
+        for status in ["302 Found", "200 OK"] {
+            let (base, _) = relay(vec![(status, "{}")]);
+            assert!(matches!(
+                take_down_at(&base, &token(), "01PROJECT"),
+                Outcome::Refused { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn rolls_back_with_a_post_and_says_why_when_refused() {
         let (base, seen) = relay(vec![
             ("200 OK", r#"{"url":"https://a.workers.dev"}"#),
@@ -1310,6 +2029,7 @@ mod tests {
         let who = |c: &str| Who {
             by: Some("Ada Lovelace".into()),
             commit: Some(c.into()),
+            product: None,
         };
         let url = "https://a.workers.dev";
         log_by(&store, "p1", "deploy", &deployed(url), 1, &who("aaaaaaa"));
@@ -1361,6 +2081,181 @@ mod tests {
         assert!(
             !can_roll_back(&store, "p1"),
             "only uploads since the takedown count"
+        );
+    }
+
+    #[test]
+    fn finds_a_preview_the_relay_published_before_this_mac_logged_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log(&store, "p1", "deploy", &deployed("https://own"), 1);
+        // p1.a's and p1.c's first deploys went through on the relay; Yoke quit before logging them.
+        let answer = r#"{"previews":[
+            {"id":"p1","url":"https://own","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.a","url":"https://docs","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.c","url":null,"state":"paused","paid_until":null,"price_credits":5},
+            {"id":"p1.d","url":"https://gone","state":"down","paid_until":null,"price_credits":5},
+            {"id":"p10.a","url":"https://other","state":"live","paid_until":9,"price_credits":5},
+            {"id":"p1.a.b","url":"https://odd","state":"live","paid_until":9,"price_credits":5}
+        ]}"#;
+        let (base, seen) = relay(vec![("200 OK", answer)]);
+        let hosted = hosted_at(&base, &token()).unwrap();
+        assert_eq!(seen.lock().unwrap()[0].0, "GET /api/deploys HTTP/1.1");
+        let found = unlisted(&store, "p1", hosted.clone());
+        assert_eq!(
+            found.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            ["p1.a", "p1.c"]
+        );
+        assert_eq!(found[0].url.as_deref(), Some("https://docs"));
+        assert_eq!(found[1].pack.state, "paused");
+        // Adding the product again under its old name logs it, and it is listed as usual.
+        log(&store, "p1.a", "deploy", &deployed("https://docs"), 2);
+        assert_eq!(
+            unlisted(&store, "p1", hosted)
+                .iter()
+                .map(|h| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["p1.c"]
+        );
+        // A Take down pressed on the stale row of p1.a would remove the deploy just logged.
+        assert!(refuse_unlisted_take_down(&store, "p1.a", true).is_some());
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.a", false), None);
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.c", true), None);
+
+        // While p1's deploy is in flight, its preview may be up before the line is written.
+        let write = std::sync::Mutex::new(());
+        let busy = write.lock().unwrap();
+        let read = || Some(vec![found[1].clone()]);
+        assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), []);
+        drop(busy);
+        assert_eq!(
+            unlisted_while_quiet(&store, "p1", &write, || Some(vec![found[1].clone()])),
+            [found[1].clone()]
+        );
+
+        let (base, _) = relay(vec![
+            ("404 Not Found", r#"{"error":"not_found"}"#),
+            ("200 OK", r#"{"previews":"odd"}"#),
+        ]);
+        assert_eq!(hosted_at(&base, &token()), None, "a relay without the list");
+        assert_eq!(hosted_at(&base, &token()), None);
+    }
+
+    #[test]
+    fn lists_up_previews_of_projects_no_longer_in_yoke() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        for id in ["p1", "gone", "gone.a", "old"] {
+            log(&store, id, "deploy", &deployed("https://x"), 1);
+        }
+        // A refused deploy is no sign this Mac published it.
+        log(&store, "tried", "deploy", &refused("nope"), 1);
+        let hosted = |id: &str, state: &str| Hosted {
+            id: id.into(),
+            url: Some(format!("https://{id}")),
+            pack: Pack {
+                state: state.into(),
+                paid_until: None,
+                price_credits: 5,
+            },
+        };
+        let all = vec![
+            hosted("p1", "live"),
+            hosted("p1.a", "live"),
+            hosted("gone.a", "live"),
+            hosted("gone", "paused"),
+            hosted("old", "down"),
+            hosted("bad.id.x", "live"),
+            // Deployed from another Mac of the same account, whose projects this one doesn't know.
+            hosted("elsewhere", "live"),
+            hosted("tried", "live"),
+        ];
+        assert_eq!(
+            orphaned(&store, &["p1", "p2"], all)
+                .iter()
+                .map(|h| h.id.as_str())
+                .collect::<Vec<_>>(),
+            ["gone.a", "gone"]
+        );
+        let logged = deployed_here(&store);
+        assert_eq!(refuse_orphan_take_down(&["p1"], "gone.a", &logged), None);
+        assert!(refuse_orphan_take_down(&["p1"], "p1", &logged)
+            .unwrap()
+            .contains("is in Yoke"));
+        assert!(refuse_orphan_take_down(&["p1"], "elsewhere", &logged)
+            .unwrap()
+            .contains("never deployed"));
+    }
+
+    #[test]
+    fn a_products_lines_name_it_and_never_change_the_projects_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let add = |id: &str, name: &str, outcome: &Outcome, at: i64| {
+            let who = Who {
+                product: Some(pick(name, "site")),
+                ..Who::default()
+            };
+            log_by(&store, id, "deploy", outcome, at, &who)
+        };
+        let up = |id: &str, name: &str| Listed {
+            id: id.into(),
+            product: pick(name, "site"),
+        };
+        log(&store, "p1", "deploy", &deployed("https://own"), 1);
+        add("p1.b", "Blog", &refused("nope"), 2);
+        assert_eq!(
+            named(&store, "p1"),
+            [],
+            "a refused first deploy adds nothing"
+        );
+        add("p1.a", "Docs", &deployed("https://docs"), 3);
+        add("p1.b", "Blog", &deployed("https://blog"), 4);
+        add("p10.a", "Other", &deployed("https://other"), 5);
+        // Everything later names the product without being told.
+        let again = log(&store, "p1.a", "deploy", &deployed("https://docs"), 6);
+        assert_eq!(again.product, Some(pick("Docs", "site")));
+        assert_eq!(
+            named(&store, "p1"),
+            [up("p1.a", "Docs"), up("p1.b", "Blog")],
+            "oldest first, and a redeploy keeps its place"
+        );
+        assert_eq!(named(&store, "p1.a"), []);
+
+        assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
+        assert_eq!(history(&store, "p1").len(), 1);
+        assert!(!can_roll_back(&store, "p1"));
+        assert!(can_roll_back(&store, "p1.a"));
+        assert!(!can_roll_back(&store, "p1.b"));
+
+        let down = log(&store, "p1.a", "take_down", &Outcome::TakenDown, 7);
+        assert_eq!(down.product, Some(pick("Docs", "site")));
+        assert_eq!(named(&store, "p1"), [up("p1.b", "Blog")]);
+        assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
+        let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        assert!(!text.lines().next().unwrap().contains("product"));
+        assert!(text.contains(r#""product":{"name":"Docs","folder":"site"}"#));
+    }
+
+    #[test]
+    fn a_product_goes_to_its_own_address_without_its_name_or_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let d = site(&[("index.html", "the project"), ("handbook/index.html", "hi")]);
+        let p = project(d.path());
+        let (id, _, folder) = new_product(&store, &p, &pick("Field Guide", "handbook")).unwrap();
+        let (base, seen) = relay(vec![("200 OK", r#"{"url":"https://g.workers.dev"}"#)]);
+        let out = deploy_for_room_at(&base, &token(), &id, &folder, &|| false, Some("room-1"));
+        assert_eq!(out, deployed("https://g.workers.dev"));
+        let (line, body) = seen.lock().unwrap()[0].clone();
+        assert_eq!(line, format!("POST /api/deploys/{id} HTTP/1.1"));
+        let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "files": [{ "path": "/index.html", "data": "aGk=" }],
+                "room": "room-1"
+            })
         );
     }
 
