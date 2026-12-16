@@ -452,7 +452,7 @@ const sessionMembers = new Map<string, { name: string; by: string; at: number }[
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
-const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
+const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
@@ -1596,7 +1596,7 @@ mockIPC(async (cmd, args) => {
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
-      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      const { list, names } = args as { list: "consulted" | "informed"; names: import("../src/arciPeople").ArciEntry[] };
       arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
       return "Me";
     }

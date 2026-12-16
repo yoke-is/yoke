@@ -4,10 +4,34 @@
  *  task was filed from (agents cite it as msg-<id>), then the project's host. */
 
 export interface Member {
+  id?: string;
   name: string;
   admitted: boolean;
   /** The room role; a room saved before roles has none and counts as a Collaborator. */
   role?: string;
+}
+
+export type MemberNames = Readonly<Record<string, readonly string[]>>;
+
+export interface AccountableIdentity {
+  members: readonly Member[];
+  priorNames?: MemberNames;
+  hostId?: string | null;
+}
+
+function nameKey(name: string | null | undefined): string {
+  return (name ?? "").trim().toLowerCase();
+}
+
+/** Resolve a current member. Legacy names must identify exactly one person. */
+export function memberForIdentity(members: readonly Member[], name: string | null | undefined, id?: string, priorNames: MemberNames = {}): Member | undefined {
+  if (id) return members.find((m) => m.admitted && m.id === id);
+  const key = nameKey(name);
+  if (!key) return undefined;
+  const previously = (names: readonly string[] | undefined) => names?.some((n) => nameKey(n) === key);
+  const matches = members.filter((m) => m.admitted && (nameKey(m.name) === key || (m.id && previously(priorNames[m.id]))));
+  if (matches.length !== 1 || Object.entries(priorNames).some(([id, names]) => id !== matches[0].id && previously(names))) return undefined;
+  return matches[0];
 }
 
 /** The host, then each admitted Owner or Collaborator: those who may be Accountable. */
@@ -32,7 +56,9 @@ interface Task {
 }
 
 /** Who sent a chat message, by its id: a person's name, or the host. Null when it isn't a person's. */
-export type MessageAuthor = (id: string) => { name: string; host: boolean } | null;
+export type MessageAuthor = (id: string) => { name: string; host: boolean; id?: string } | null;
+
+type AccountablePerson = { name: string; from: AccountableFrom; id?: string };
 
 /** The chat messages a task cites (msg-<id> in its description), in order. */
 function sourceMessages(t: Task): string[] {
@@ -47,28 +73,42 @@ export function accountableFor(
   people: readonly string[],
   host: string,
   messageAuthor: MessageAuthor = () => null,
-): { name: string; from: AccountableFrom } {
-  const person = (n: string | null | undefined) => people.find((p) => p.toLowerCase() === (n ?? "").trim().toLowerCase());
+  identity?: AccountableIdentity,
+): AccountablePerson {
+  const owner = { name: host, ...(identity?.hostId ? { id: identity.hostId } : {}) };
+  const person = (name: string | null | undefined, id?: string) => {
+    if (id ? id === identity?.hostId : nameKey(name) && nameKey(name) === nameKey(host)) return owner;
+    if (identity) {
+      const member = memberForIdentity(identity.members, name, id, identity.priorNames);
+      if (!member || member.role === "viewer") return undefined;
+      return { name: member.name, ...(member.id ? { id: member.id } : {}) };
+    }
+    if (id) return undefined;
+    const display = people.find((p) => nameKey(p) === nameKey(name));
+    return display ? { name: display } : undefined;
+  };
   const seen = new Set<string>();
-  const of = (t: Task): { name: string; from: AccountableFrom } => {
+  const of = (t: Task): AccountablePerson => {
     seen.add(t.id);
     const pick = person(chosen[t.id]);
-    if (pick) return { name: pick, from: "chosen" };
+    if (pick) return { ...pick, from: "chosen" };
     const epic = t.parent ? byId.get(t.parent) : undefined;
     if (epic && !seen.has(epic.id)) {
       const up = of(epic);
       // An epic that only falls back to the host leaves the task its own creator or message.
       if (up.from !== "host") return { ...up, from: "epic" };
     }
-    const creator = person(t.created_by);
-    if (creator) return { name: creator, from: "creator" };
+    const recorded = t.created_by?.trim();
+    const creatorId = recorded && (recorded.startsWith("user_") || identity?.members.some((m) => m.id === recorded)) ? recorded : undefined;
+    const creator = person(recorded, creatorId);
+    if (creator) return { ...creator, from: "creator" };
     // The first cited message whose author can be Accountable.
     for (const msg of sourceMessages(t)) {
       const by = messageAuthor(msg);
-      const author = by ? (by.host ? host : person(by.name)) : undefined;
-      if (author) return { name: author, from: "message" };
+      const author = by ? (by.host ? owner : person(by.name, by.id)) : undefined;
+      if (author) return { ...author, from: "message" };
     }
-    return { name: host, from: "host" };
+    return { ...owner, from: "host" };
   };
   return of(b);
 }

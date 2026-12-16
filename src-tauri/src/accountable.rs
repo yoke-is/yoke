@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
+use crate::chat::{Author, Role};
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
 
@@ -83,23 +84,63 @@ pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
 
-/// Who is Accountable for `bead`, as the board works it out (`accountableFor` in
-/// src/accountableLogic.ts): its own pick, else its epic's person, else whoever created it, else
-/// whoever wrote the first chat message it cites (`author`, by message id), each only when they're
-/// one of `people`. None when no one is: it's the host's by default.
+pub type MemberNames = BTreeMap<String, Vec<String>>;
+
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Only fall back to a name for an older record that has no member id.
+pub fn member_for_identity<'a>(
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    name: &str,
+    id: Option<&str>,
+) -> Option<&'a Member> {
+    if let Some(id) = id.filter(|id| !id.is_empty()) {
+        return members.iter().find(|m| m.admitted && m.id == id);
+    }
+    let name = name_key(name);
+    if name.is_empty() {
+        return None;
+    }
+    let used = |names: &[String]| names.iter().any(|n| name_key(n) == name);
+    let mut matches = members.iter().filter(|m| {
+        m.admitted && (name_key(&m.name) == name || prior_names.get(&m.id).is_some_and(|n| used(n)))
+    });
+    let person = matches.next()?;
+    (matches.next().is_none()
+        && !prior_names
+            .iter()
+            .any(|(id, names)| id != &person.id && used(names)))
+    .then_some(person)
+}
+
+/// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
+/// does not identify a member to notify.
 pub fn person_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,
     chosen: &BTreeMap<String, String>,
-    people: &'a [String],
-    author: impl Fn(&str) -> Option<String>,
-) -> Option<&'a str> {
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Option<&'a Member> {
+    enum Person<'a> {
+        Host,
+        Member(&'a Member),
+    }
     static CITED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
-    let person = |name: &str| {
-        (people.iter())
-            .find(|p| p.to_lowercase() == name.trim().to_lowercase())
-            .map(String::as_str)
+    let host = name_key(host);
+    let person = |name: &str, id: Option<&str>| {
+        if id.is_none() && !host.is_empty() && name_key(name) == host {
+            return Some(Person::Host);
+        }
+        member_for_identity(members, prior_names, name, id)
+            .filter(|m| m.role != RoomRole::Viewer)
+            .map(Person::Member)
     };
     // The task, its epic, and so on up.
     let mut line = vec![bead];
@@ -109,14 +150,31 @@ pub fn person_for<'a>(
         }
         line.push(up);
     }
-    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?));
-    picked.or_else(|| {
+    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?, None));
+    let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
-            (b.created_by.as_deref().and_then(person))
-                .or_else(|| asked.find_map(|m| person(&author(&m[1])?)))
+            let creator = b.created_by.as_deref().and_then(|name| {
+                let id = name.trim();
+                let stored_id = id.starts_with("user_") || members.iter().any(|m| m.id == id);
+                person(name, stored_id.then_some(id))
+            });
+            creator.or_else(|| {
+                asked.find_map(|m| {
+                    let by = author(&m[1])?;
+                    if by.role == Role::Host {
+                        Some(Person::Host)
+                    } else {
+                        person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
+                    }
+                })
+            })
         })
-    })
+    });
+    match accountable {
+        Some(Person::Member(m)) => Some(m),
+        _ => None,
+    }
 }
 
 /// One change of who is Accountable for a task.
@@ -314,10 +372,35 @@ mod tests {
         let of = |key: &str| shared[key].clone();
         let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
         let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let host: String = serde_json::from_value(of("host")).unwrap();
         let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let mut members: Vec<Member> = (people.iter().filter(|p| **p != host))
+            .map(|p| member(p, RoomRole::Collaborator, true))
+            .collect();
+        members.push(member("Cy", RoomRole::Viewer, true));
+        let authors: HashMap<&str, Author> = (shared["messages"].as_object().unwrap().iter())
+            .map(|(id, name)| {
+                let name = name.as_str().unwrap();
+                let role = if name == host {
+                    Role::Host
+                } else {
+                    Role::Guest
+                };
+                let author = Author {
+                    name: name.into(),
+                    role,
+                    ..Default::default()
+                };
+                (id.as_str(), author)
+            })
+            .collect();
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
-        let author = |id: &str| shared["messages"][id].as_str().map(String::from);
-        let of = |b| person_for(b, &by_id, &chosen, &people, author).unwrap_or("Dan");
+        let none = MemberNames::new();
+        let author = |id: &str| authors.get(id);
+        let of = |b| {
+            person_for(b, &by_id, &chosen, &host, &members, &none, author)
+                .map_or("Dan", |m| m.name.as_str())
+        };
         let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
         assert_eq!(serde_json::json!(found), shared["accountable"]);
     }

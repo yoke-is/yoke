@@ -157,6 +157,8 @@ pub struct RoomView {
     pub cut_off: bool,
     pub hold: bool,
     pub members: Vec<Member>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub member_names: std::collections::BTreeMap<String, Vec<String>>,
     pub held: Vec<Held>,
 }
 
@@ -540,6 +542,7 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             hold: h.room.hold,
             members: h.room.members.clone(),
+            member_names: h.room.member_names.clone(),
             held: h.room.held.clone(),
         })
     }

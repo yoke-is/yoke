@@ -2813,7 +2813,7 @@ async fn arci_list_set(
     id: String,
     bead: String,
     list: String,
-    names: Vec<String>,
+    names: Vec<arci_lists::Entry>,
 ) -> R<String> {
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
