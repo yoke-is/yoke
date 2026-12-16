@@ -28,7 +28,7 @@ npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /api/deploys*, /api/mail*, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /api/deploys/*, /api/mail/*, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
 ```
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
@@ -299,7 +299,8 @@ Grant issuance shares the configured rooms limiter's per-user 10-per-minute buck
 `DEPLOY_ACCESS_SERVICE` and `DEPLOY_LOGIN_ORIGIN` are staging/production config, not credentials. No deployment or secret creation is needed to test locally: `node scripts/preview-access-local.mjs` runs the exact generated Worker in `wrangler dev` with local assets and a fake membership service, then cleans it up. Relay unit tests cover signed grants, expiry, project isolation, guest removal, block/takedown, and refusing legacy rollback versions.
 
 A person deploys a project's static site to a preview URL on the account's `workers.dev`
-subdomain. Only staging serves this route; production has no `/api/deploys` route.
+subdomain. Both relays route it; production answers `deploys_off` until `DEPLOY_ENABLED` and
+the deploy secrets are set there too.
 
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
   with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
