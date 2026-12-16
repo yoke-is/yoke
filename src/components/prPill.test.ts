@@ -8,11 +8,13 @@ const ref = { kind: "pr" as const, text: "PR #326", repo: null, number: 326 };
 it("resolves shorthand to a clickable merged pill and shares duplicate reads", async () => {
   let finish!: (value: unknown) => void;
   const request = new Promise(resolve => { finish = resolve; });
-  const invoke = vi.fn((cmd: string) => cmd === "pull_request" ? request : Promise.resolve(null));
+  const destination = { repo: "team/app", url: "https://github.com/team/app/pull/326", state: null };
+  const invoke = vi.fn((cmd: string, args?: Record<string, unknown>) =>
+    cmd !== "pull_request" ? Promise.resolve(null) : args?.destinationOnly ? Promise.resolve(destination) : request);
   const first = prPill(ref, "p", invoke as never) as HTMLButtonElement;
   const second = prPill(ref, "p", invoke as never) as HTMLButtonElement;
-  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-  expect(first.disabled).toBe(true);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  expect(first.disabled).toBe(false);
   finish({ repo: "team/app", url: "https://github.com/team/app/pull/326", state: "merged" });
   await vi.waitFor(() => expect(first.dataset.state).toBe("merged"));
   expect(second.dataset.state).toBe("merged");
@@ -30,6 +32,24 @@ it("keeps a known destination clickable when lookup fails, without guessing its 
   pill.click();
   expect(invoke).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/326" });
 });
+
+it("opens project shorthand while its state lookup is still pending", async () => {
+  const url = "https://github.com/team/app/pull/326";
+  let finish!: (value: unknown) => void;
+  const state = new Promise(resolve => { finish = resolve; });
+  const invoke = vi.fn((cmd: string, args?: Record<string, unknown>) => {
+    if (cmd !== "pull_request") return Promise.resolve(null);
+    return args?.destinationOnly ? Promise.resolve({ repo: "team/app", url, state: null }) : state;
+  });
+  const pill = prPill(ref, "p", invoke as never) as HTMLButtonElement;
+  try {
+    await vi.waitFor(() => expect(pill.disabled).toBe(false));
+    pill.click();
+    expect(invoke).toHaveBeenLastCalledWith("open_url", { url });
+  } finally {
+    finish({ repo: "team/app", url, state: null });
+  }
+});
 it("decorates prose and PR links while leaving code and unrelated links literal", async () => {
   app.call.mockResolvedValue(null);
   const host = document.createElement("div");
@@ -38,7 +58,7 @@ it("decorates prose and PR links while leaving code and unrelated links literal"
   expect(host.querySelector("code .pr-pill")).toBeNull();
   expect(host.querySelector("a .pr-pill")).toBeNull();
   expect(host.querySelector('a[data-href="https://example.com"]')?.textContent).toBe("PR #55");
-  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: null, number: 326 }));
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: null, number: 326, destinationOnly: true }));
   const spans = prText("issue #12", "p");
   expect(spans).toEqual(["issue #12"]);
 });
@@ -56,7 +76,7 @@ it("bounds distinct automatic reads to four concurrent commands", async () => {
   const info = { repo: "team/app", url: "https://github.com/team/app/pull/1", state: "merged" };
   const invoke = vi.fn(() => released ? Promise.resolve(info) : new Promise(resolve => gates.push(() => resolve(info))));
   try {
-    const pills = Array.from({length: 8}, (_, i) => prPill({ ...ref, number: i + 100 }, "p", invoke as never));
+    const pills = Array.from({length: 8}, (_, i) => prPill({ ...ref, repo: "team/app", number: i + 100 }, "p", invoke as never));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
     gates.splice(0).forEach(done => done());
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(8));
@@ -73,7 +93,7 @@ it("retries a stopped refusal on the next render instead of caching it", async (
   await vi.waitFor(() => expect(first.textContent).toContain("state unavailable"));
   const second = prPill(ref, "p", invoke as never);
   await vi.waitFor(() => expect(second.dataset.state).toBe("open"));
-  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenCalledTimes(3);
 });
 
 it("does not query the host GitHub login for guests", async () => {
@@ -84,11 +104,13 @@ it("does not query the host GitHub login for guests", async () => {
     await vi.waitFor(() => expect(pill.textContent).toContain("state unavailable"));
     expect(app.call).not.toHaveBeenCalled();
     expect(pill.dataset.href).toBe("https://github.com/team/app/pull/999");
+    pill.click();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://github.com/team/app/pull/999" }));
   } finally { app.state.role = "host"; }
 });
 it("refreshes an expired state instead of retaining it indefinitely", async () => {
   const invoke = vi.fn(async () => ({repo: "team/app", url: "https://github.com/team/app/pull/1000", state: "open"}));
-  const r = { ...ref, number: 1000 };
+  const r = { ...ref, repo: "team/app", number: 1000 };
   const first = prPill(r, "p", invoke as never);
   await vi.waitFor(() => expect(first.dataset.state).toBe("open"));
   const realNow = Date.now.bind(Date);
@@ -102,10 +124,28 @@ it("refreshes an expired state instead of retaining it indefinitely", async () =
 it("opens resolved shorthand even when GitHub cannot report a state", async () => {
   const invoke = vi.fn(async () => ({ repo: "team/app", url: "https://github.com/team/app/pull/326", state: null }));
   const pill = prPill(ref, "p", invoke as never) as HTMLButtonElement;
-  await vi.waitFor(() => expect(pill.disabled).toBe(false));
+  await vi.waitFor(() => expect(pill.textContent).toContain("state unavailable"));
+  expect(pill.disabled).toBe(false);
   expect(pill.dataset.state).toBeUndefined();
   expect(pill.title).toContain("Couldn't confirm this pull request exists");
-  expect(pill.textContent).toContain("state unavailable");
   pill.click();
   expect(invoke).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/team/app/pull/326" });
+});
+
+it("retries the state of a mounted pill after a failure", async () => {
+  vi.useFakeTimers();
+  const url = "https://github.com/team/app/pull/326";
+  const invoke = vi.fn().mockRejectedValueOnce(new Error("timeout")).mockResolvedValue({ repo: "team/app", url, state: "open" });
+  const pill = prPill({ ...ref, repo: "team/app" }, "p", invoke as never);
+  document.body.append(pill);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pill.textContent).toContain("state unavailable");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pill.dataset.state).toBe("open");
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    pill.remove();
+    vi.useRealTimers();
+  }
 });
