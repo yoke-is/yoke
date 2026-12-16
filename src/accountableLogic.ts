@@ -124,3 +124,15 @@ export function defaultLabel(a: { name: string; from: AccountableFrom }): string
   const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "host" ? "project owner" : "";
   return why ? `${a.name} (${why})` : a.name;
 }
+
+const FROM: readonly AccountableFrom[] = ["chosen", "epic", "creator", "message", "host"];
+
+/** The defaults a host's Mac sent with its tasks, for those whose default turned on a cited chat
+ *  message, by task id. One in a shape this board doesn't know is left out. */
+export function sentDefaults(sent: unknown): Record<string, { name: string; from: AccountableFrom }> {
+  if (!sent || typeof sent !== "object" || Array.isArray(sent)) return {};
+  return Object.fromEntries(Object.entries(sent).flatMap(([id, d]) => {
+    const { name, from } = (d ?? {}) as { name?: unknown; from?: unknown };
+    return typeof name === "string" && name.trim() && FROM.includes(from as AccountableFrom) ? [[id, { name, from: from as AccountableFrom }]] : [];
+  }));
+}

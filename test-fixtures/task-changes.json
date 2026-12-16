@@ -97,5 +97,12 @@
     "agents-epic": "Dan",
     "loop-a": "Ben",
     "loop-b": "Ana"
+  },
+  "defaults": {
+    "asked-in-agents-epic": { "name": "Ana", "from": "message" },
+    "asked-by-ana": { "name": "Ana", "from": "message" },
+    "asked-by-the-host": { "name": "Dan", "from": "message" },
+    "asked-by-a-viewer": { "name": "Dan", "from": "host" },
+    "asked-by-a-viewer-then-ana": { "name": "Ana", "from": "message" }
   }
 }

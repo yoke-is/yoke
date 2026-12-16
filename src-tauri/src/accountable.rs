@@ -196,6 +196,126 @@ pub fn person_for<'a>(
     }
 }
 
+/// Where a task's Accountable person comes from, as the Board names it (`AccountableFrom` in
+/// src/accountableLogic.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Chosen,
+    Epic,
+    Creator,
+    Message,
+    Host,
+}
+
+/// A task's default Accountable person, by name, and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DefaultPerson {
+    pub name: String,
+    pub from: Source,
+}
+
+/// Who would be Accountable for `bead` without its own pick, with the Board's precedence
+/// (`accountableFor` in src/accountableLogic.ts), and whether working it out read a cited
+/// message: only then can a guest's copy of the chat, which may lack it, get it wrong.
+pub fn default_for<'a>(
+    bead: &Bead,
+    by_id: &HashMap<&str, &Bead>,
+    chosen: &BTreeMap<String, String>,
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> (DefaultPerson, bool) {
+    let owner = || host.to_string();
+    let person = |name: &str, id: Option<&str>| -> Option<String> {
+        if id.is_none() && !name_key(host).is_empty() && name_key(name) == name_key(host) {
+            return Some(owner());
+        }
+        // A Viewer is never Accountable, so a name is matched among those who may be.
+        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+        member_for_identity(eligible, prior_names, name, id).map(|m| m.name.clone())
+    };
+    let asked = |id: &str| {
+        let by = author(id)?;
+        if by.role == Role::Host {
+            Some(owner())
+        } else {
+            person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
+        }
+    };
+    let walk = Walk {
+        top: &bead.id,
+        by_id,
+        chosen,
+        members,
+        person: &person,
+        asked: &asked,
+        owner: &owner,
+    };
+    let mut cites = false;
+    let found = walk.of(bead, &mut Vec::new(), &mut cites);
+    (found, cites)
+}
+
+/// What `default_for` looks a task up with.
+struct Walk<'w, 'b> {
+    top: &'w str,
+    by_id: &'w HashMap<&'b str, &'b Bead>,
+    chosen: &'w BTreeMap<String, String>,
+    members: &'w [Member],
+    person: &'w dyn Fn(&str, Option<&str>) -> Option<String>,
+    asked: &'w dyn Fn(&str) -> Option<String>,
+    owner: &'w dyn Fn() -> String,
+}
+
+impl<'b> Walk<'_, 'b> {
+    fn of(&self, t: &'b Bead, seen: &mut Vec<&'b str>, cites: &mut bool) -> DefaultPerson {
+        static CITED: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+        let at = |name: String, from| DefaultPerson { name, from };
+        seen.push(t.id.as_str());
+        let pick = if t.id == self.top {
+            ""
+        } else {
+            self.chosen.get(&t.id).map_or("", String::as_str)
+        };
+        if let Some(name) = (self.person)(pick, None) {
+            return at(name, Source::Chosen);
+        }
+        // A pick of a current name that can't say whom it means (two have it) still stands.
+        let shared = self.members.iter().find(|m| {
+            m.admitted
+                && m.role != RoomRole::Viewer
+                && !name_key(pick).is_empty()
+                && name_key(&m.name) == name_key(pick)
+        });
+        if let Some(m) = shared {
+            return at(m.name.clone(), Source::Chosen);
+        }
+        let epic = (t.parent.as_deref()).and_then(|id| self.by_id.get(id).copied());
+        if let Some(epic) = epic.filter(|e| !seen.contains(&e.id.as_str())) {
+            let up = self.of(epic, seen, cites);
+            // An epic that only falls back to the host leaves the task its own creator or message.
+            if up.from != Source::Host {
+                return at(up.name, Source::Epic);
+            }
+        }
+        // bd records the creator by name (its --actor), never by sign-in id.
+        if let Some(name) = t.created_by.as_deref().and_then(|n| (self.person)(n, None)) {
+            return at(name, Source::Creator);
+        }
+        // The first cited message whose author can be Accountable.
+        for m in CITED.captures_iter(&t.description) {
+            *cites = true;
+            if let Some(name) = (self.asked)(&m[1]) {
+                return at(name, Source::Message);
+            }
+        }
+        at((self.owner)(), Source::Host)
+    }
+}
+
 /// One change of who is Accountable for a task.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -422,6 +542,49 @@ mod tests {
         };
         let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
         assert_eq!(serde_json::json!(found), shared["accountable"]);
+    }
+
+    #[test]
+    fn a_default_that_turns_on_a_cited_message_is_the_boards() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let of = |key: &str| shared[key].clone();
+        let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
+        let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let host: String = serde_json::from_value(of("host")).unwrap();
+        let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let mut members: Vec<Member> = (people.iter().filter(|p| **p != host))
+            .map(|p| member(p, RoomRole::Collaborator, true))
+            .collect();
+        members.push(member("Cy", RoomRole::Viewer, true));
+        let authors: HashMap<&str, Author> = (shared["messages"].as_object().unwrap().iter())
+            .map(|(id, name)| {
+                let name = name.as_str().unwrap();
+                let role = if name == host {
+                    Role::Host
+                } else {
+                    Role::Guest
+                };
+                let author = Author {
+                    name: name.into(),
+                    role,
+                    ..Default::default()
+                };
+                (id.as_str(), author)
+            })
+            .collect();
+        let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let none = MemberNames::new();
+        let found: BTreeMap<_, _> = tasks
+            .iter()
+            .filter_map(|b| {
+                let (d, cites) = default_for(b, &by_id, &chosen, &host, &members, &none, |id| {
+                    authors.get(id)
+                });
+                cites.then(|| (b.id.clone(), d))
+            })
+            .collect();
+        assert_eq!(serde_json::json!(found), shared["defaults"]);
     }
 
     #[test]

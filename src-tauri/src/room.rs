@@ -2603,16 +2603,20 @@ impl HostRoom {
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.
     pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
-        self.snapshot_with(kind, value, None)
+        self.snapshot_with(kind, value, None, None)
     }
 
     /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
-    /// `{host, people, chosen}`, `people` being who may be Accountable by the host's record.
+    /// `{host, people, chosen, defaults}`, `people` being who may be Accountable by the host's
+    /// record. `defaults` holds, for each task whose default turns on a chat message it cites,
+    /// that default as the host's Mac works it out from `events`: a guest's copy of the chat may
+    /// lack the message or read its author differently.
     fn snapshot_with(
         &mut self,
         kind: &str,
         value: &serde_json::Value,
         accountable: Option<&(String, BTreeMap<String, String>)>,
+        events: Option<&[Event]>,
     ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
@@ -2621,11 +2625,33 @@ impl HostRoom {
             let latest = &self.room.changes.latest;
             let changes = serde_json::json!(latest);
             let ids = bead_ids(value);
-            let extra = accountable.map(|(host, chosen)| {
+            let extra = accountable.map(|(host, all)| {
                 let people = crate::accountable::people(host, &self.room.members);
-                let chosen: BTreeMap<_, _> =
-                    chosen.iter().filter(|(b, _)| ids.contains(*b)).collect();
-                serde_json::json!({ "host": host, "people": people, "chosen": chosen })
+                let chosen: BTreeMap<_, _> = all.iter().filter(|(b, _)| ids.contains(*b)).collect();
+                let mut a = serde_json::json!({ "host": host, "people": people, "chosen": chosen });
+                let defaults = events.map_or_else(BTreeMap::new, |events| {
+                    let beads: Vec<crate::beads::Bead> =
+                        Vec::deserialize(value).unwrap_or_default();
+                    let by_id = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+                    (beads.iter())
+                        .filter_map(|b| {
+                            let (found, cites) = crate::accountable::default_for(
+                                b,
+                                &by_id,
+                                all,
+                                host,
+                                &self.room.members,
+                                &self.room.member_names,
+                                |id| crate::task_changes::message_author(events, id),
+                            );
+                            cites.then(|| (b.id.clone(), found))
+                        })
+                        .collect()
+                });
+                if !defaults.is_empty() {
+                    a["defaults"] = serde_json::json!(defaults);
+                }
+                a
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
             let mut v = fit_beads_within(value, reserve + changes.to_string().len() + 20);
@@ -2635,8 +2661,10 @@ impl HostRoom {
                 v["changes"] = changes;
             }
             if let Some(mut a) = extra {
-                if let Some(chosen) = a["chosen"].as_object_mut() {
-                    chosen.retain(|b, _| kept.contains(b));
+                for key in ["chosen", "defaults"] {
+                    if let Some(of) = a.get_mut(key).and_then(|v| v.as_object_mut()) {
+                        of.retain(|b, _| kept.contains(b));
+                    }
                 }
                 v["accountable"] = a;
             }
@@ -2687,7 +2715,7 @@ impl HostRoom {
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
             }
-            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref()));
+            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref(), g.events.as_deref()));
         }
         out
     }
