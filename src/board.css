@@ -323,7 +323,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .task-risk[data-risk="high"] { --field-border: #d65e00; }
 .board-view .task-risk[data-risk="very-high"] { --field-border: var(--bad, #a61b1b); }
 .board-view .drawer dd.worker { display: flex; flex-wrap: wrap; gap: 4px; }
-.board-view .drawer select.task-agent { border-radius: var(--radius-chip); }
+.board-view .drawer select.task-agent-pick { border-radius: var(--radius-chip); }
 .board-view .drawer :is(.task-assignee, .unblock-actions) button { white-space: nowrap; }
 
 /* The standalone drawer and Canvas overlay the current view. Uncovered controls stay usable. */
