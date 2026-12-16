@@ -12,7 +12,7 @@ const SYNTHESIS_END_GRACE: Duration = Duration::from_millis(250);
 /// Outputs one utterance may move to after its device goes away (headphones unplugged, say).
 const MAX_REOPENS: usize = 3;
 /// Core Audio names the new default output shortly after the old one disappears.
-const REOPEN_DELAY: Duration = Duration::from_millis(200);
+const REOPEN_DELAY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
 const OUTPUT_LOST: &str = "The audio output stopped. Try Listen again.";
 
 type Events = mpsc::Sender<(Instant, SynthEvent)>;
@@ -218,32 +218,40 @@ impl Output {
             }
         };
         let (events, receiver) = mpsc::channel();
-        let (lost, gone) = mpsc::channel();
-        let mut stream = match open(events.clone(), lost.clone()) {
+        // Each stream reports its loss on its own channel, so a late report from a stream
+        // already replaced is dropped with it.
+        let mut open_one = || {
+            let (lost, gone) = mpsc::channel();
+            open(events.clone(), lost).map(|stream| (stream, gone))
+        };
+        let mut current = match open_one() {
             Ok(stream) => Some(stream),
             Err(message) => return fail(message),
         };
         let mut reopens = 0;
         let mut pending = VecDeque::new();
         while !self.stopped.load(Ordering::Acquire) {
-            if gone.try_recv().is_ok() {
-                stream = None;
-                while gone.try_recv().is_ok() {}
-                if reopens == MAX_REOPENS {
-                    fail(OUTPUT_LOST.into());
-                    break;
-                }
-                reopens += 1;
-                std::thread::sleep(REOPEN_DELAY);
-                if self.stopped.load(Ordering::Acquire) {
-                    break;
-                }
-                match open(events.clone(), lost.clone()) {
-                    Ok(next) => stream = Some(next),
-                    Err(message) => {
-                        fail(message);
-                        break;
+            if current
+                .as_ref()
+                .is_some_and(|(_, gone)| gone.try_recv().is_ok())
+            {
+                current = None;
+                let mut error = OUTPUT_LOST.to_string();
+                while reopens < MAX_REOPENS && self.wait(REOPEN_DELAY) {
+                    reopens += 1;
+                    match open_one() {
+                        Ok(next) => {
+                            current = Some(next);
+                            break;
+                        }
+                        Err(message) => error = message,
                     }
+                }
+                if current.is_none() {
+                    if !self.stopped.load(Ordering::Acquire) {
+                        fail(error);
+                    }
+                    break;
                 }
             }
             pending.extend(receiver.try_iter());
@@ -258,7 +266,19 @@ impl Output {
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        drop(stream);
+        drop(current);
+    }
+
+    /// Waits `delay` unless stopped first; true when the wait ran its course.
+    fn wait(&self, delay: Duration) -> bool {
+        let end = Instant::now() + delay;
+        while Instant::now() < end {
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(4).min(end - Instant::now()));
+        }
+        !self.stopped.load(Ordering::Acquire)
     }
 
     fn open(&self, events: Events, lost: mpsc::Sender<()>) -> Result<cpal::Stream, String> {
@@ -465,8 +485,9 @@ mod tests {
     }
 
     /// Drives an output whose fake device is lost `losses` times; the last opened device
-    /// finishes the utterance. `missing` makes reopening find no output.
-    fn device_changes(losses: usize, missing: bool) -> (Vec<String>, usize) {
+    /// finishes the utterance. `missing` makes every reopen find no output, and `stale` has
+    /// each replaced stream report its loss again after the next one opens.
+    fn device_changes(losses: usize, missing: bool, stale: bool) -> (Vec<String>, usize) {
         let output = Output {
             state: Arc::new(Mutex::new(Render::new(1.0))),
             stopped: Arc::new(AtomicBool::new(false)),
@@ -481,16 +502,23 @@ mod tests {
             })
         });
         let mut opens = 0;
+        let mut replaced: Vec<mpsc::Sender<()>> = Vec::new();
         output.drive(sink, |events: Events, lost: mpsc::Sender<()>| {
             opens += 1;
             if opens > 1 && missing {
                 return Err("No audio output found. Choose one in System Settings > Sound.".into());
+            }
+            if stale {
+                for old in &replaced {
+                    let _ = old.send(());
+                }
             }
             if opens <= losses {
                 lost.send(()).unwrap();
             } else {
                 events.send((Instant::now(), SynthEvent::Done)).unwrap();
             }
+            replaced.push(lost);
             Ok(())
         });
         let seen = seen.lock().unwrap().clone();
@@ -499,13 +527,24 @@ mod tests {
 
     #[test]
     fn a_lost_output_moves_to_the_new_default_and_the_reply_goes_on() {
-        assert_eq!(device_changes(1, false), (vec!["done".to_string()], 2));
+        assert_eq!(
+            device_changes(1, false, false),
+            (vec!["done".to_string()], 2)
+        );
+    }
+
+    #[test]
+    fn a_late_loss_report_from_a_replaced_output_is_ignored() {
+        assert_eq!(
+            device_changes(1, false, true),
+            (vec!["done".to_string()], 2)
+        );
     }
 
     #[test]
     fn with_no_output_left_the_reply_says_so_once() {
-        let (seen, opens) = device_changes(1, true);
-        assert_eq!(opens, 2);
+        let (seen, opens) = device_changes(1, true, false);
+        assert_eq!(opens, MAX_REOPENS + 1);
         assert_eq!(
             seen,
             ["No audio output found. Choose one in System Settings > Sound."]
@@ -514,7 +553,7 @@ mod tests {
 
     #[test]
     fn an_output_that_keeps_failing_stops_after_a_few_moves() {
-        let (seen, opens) = device_changes(MAX_REOPENS + 5, false);
+        let (seen, opens) = device_changes(MAX_REOPENS + 5, false, false);
         assert_eq!(opens, MAX_REOPENS + 1);
         assert_eq!(seen, [OUTPUT_LOST]);
     }
