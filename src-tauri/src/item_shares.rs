@@ -187,6 +187,15 @@ impl Shares {
             if let Some(link) = shares[at].view() {
                 return Ok(link);
             }
+            let pending = &shares[at];
+            if matches!(pending.publication, Publication::Pending { .. })
+                && (pending.visibility != visibility
+                    || pending.digest != fingerprint(&snapshot_bytes(target, snapshot)?))
+            {
+                // The earlier POST may have landed with what the host no longer asks for.
+                shares[at].publication = Publication::Revoking;
+                self.save(&shares)?;
+            }
             if matches!(shares[at].publication, Publication::Revoking) {
                 // Finish an earlier explicit revoke before a new link can be made.
                 self.finish_revoke(&mut shares, at, api)?;
@@ -654,7 +663,7 @@ mod tests {
             .create(
                 PROJECT,
                 &target,
-                &changed,
+                &selected,
                 Visibility::Anyone,
                 &room,
                 &api,
@@ -713,6 +722,52 @@ mod tests {
         let second_delete = incoming(&requests);
         assert_eq!(first_delete.lines().next(), second_delete.lines().next());
         assert_eq!(log(dir.path()).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_retry_with_another_visibility_or_text_revokes_the_unconfirmed_create_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(4, |at, _| match at {
+            0 | 1 => reply("503 Service Unavailable", "{}"),
+            2 => reply("204 No Content", ""),
+            _ => reply("201 Created", ""),
+        });
+        let (target, anyone_text) = item(Kind::Task, CONTENT);
+        let (_, members_text) = item(Kind::Task, "text the host chose to share later");
+        let store = Shares::new(dir.path().into());
+        let create = |snapshot: &Snapshot, visibility| {
+            store.create(PROJECT, &target, snapshot, visibility, &room, &api, &|| {
+                true
+            })
+        };
+        assert!(create(&anyone_text, Visibility::Anyone).is_err());
+        let first = incoming(&requests);
+        let first_id = first.lines().next().unwrap().to_string();
+        // The earlier POST may have landed: it is taken down before anything else is sent.
+        assert!(create(&members_text, Visibility::Members).is_err());
+        let revoke = incoming(&requests);
+        assert!(revoke.starts_with("DELETE "));
+        assert_eq!(
+            revoke.lines().next().unwrap().replacen("DELETE", "POST", 1),
+            first_id
+        );
+        let link = create(&members_text, Visibility::Members).unwrap();
+        assert!(incoming(&requests).starts_with("DELETE "));
+        let post = incoming(&requests);
+        assert!(post.starts_with("POST "));
+        assert_ne!(post.lines().next().unwrap(), first_id);
+        assert_eq!(body(&post)["visibility"], "members");
+        assert!(link.visibility == Visibility::Members);
+        assert_eq!(
+            decrypt(&link, body(&post)["sealed"].as_str().unwrap()),
+            serde_json::to_value(&members_text).unwrap()
+        );
+        // The same request again is the same link: nothing more is sent.
+        assert_eq!(
+            create(&members_text, Visibility::Members).unwrap().url,
+            link.url
+        );
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]
