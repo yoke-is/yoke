@@ -768,11 +768,32 @@ pub fn for_agents(s: &Snapshot) -> String {
     serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
 }
 
+/// How old `~/.yoke/presence.json` may be before agents stop trusting it: Yoke rewrites it every
+/// `AGENT_REFRESH`, so an older one means Yoke quit, the Mac slept, everything is stopped or the
+/// writes are failing, and agents take it as Here.
+pub const AGENT_STALE_SECS: u64 = 120;
+
+/// `json` (`for_agents`) with when it was written, epoch seconds, as `"at"`.
+pub fn stamped(json: &str, at_secs: u64) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("at".into(), at_secs.into());
+    }
+    v.to_string()
+}
+
+/// What an agent runs to learn Here or Away: it prints `away` only for a presence file that says
+/// so and was written within `AGENT_STALE_SECS`, and `here` for anything else (missing,
+/// unreadable, unknown or stale), so a stale Away never makes an agent count on an iMessage copy.
+pub const AGENT_READ: &str = r#"jq -rn --argjson now "$(date +%s)" 'input | if (.mode == "here" or .mode == "away") and (.at | type) == "number" and $now - .at <= 120 then .mode else "here" end' ~/.yoke/presence.json 2>/dev/null || echo here"#;
+
 /// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
 /// one asleep Mac doesn't cost an SSH timeout every tick.
 pub const AGENT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
-/// How often an unchanged presence file is written again, in case something removed or changed it.
-pub const AGENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
+/// How often an unchanged presence file is written again: its `"at"` is the heartbeat agents
+/// check against `AGENT_STALE_SECS`, so a live Yoke never looks stale (with one failed write and
+/// its `AGENT_RETRY` still inside the window).
+pub const AGENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// Keeps each agent Mac's presence file in step with Here/Away, writing only what changed.
 #[derive(Default)]
@@ -936,6 +957,74 @@ mod tests {
             .filter(|(_, r)| r.is_err())
             .map(|(h, _)| h)
             .collect()
+    }
+
+    #[test]
+    fn a_live_yoke_never_looks_stale_even_after_one_failed_write() {
+        assert!(
+            AGENT_REFRESH + AGENT_RETRY + TICK_EVERY
+                < std::time::Duration::from_secs(AGENT_STALE_SECS)
+        );
+        assert!(
+            AGENT_READ.contains(&format!("<= {AGENT_STALE_SECS} ")),
+            "{AGENT_READ}"
+        );
+    }
+
+    #[test]
+    fn what_is_written_carries_when_it_was_written() {
+        let json = for_agents(&snapshot(&Saved::new(0), false));
+        assert_eq!(
+            stamped(&json, 1_700_000_000),
+            r#"{"at":1700000000,"automatic":false,"mode":"here"}"#
+        );
+    }
+
+    /// What `AGENT_READ` prints with `file` (or none) as `~/.yoke/presence.json`.
+    fn agent_reads(file: Option<String>) -> String {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(text) = file {
+            std::fs::create_dir_all(home.path().join(".yoke")).unwrap();
+            std::fs::write(home.path().join(".yoke/presence.json"), text).unwrap();
+        }
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(AGENT_READ)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn an_agent_reads_away_only_from_a_fresh_file_and_here_from_anything_else() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let away = |at: u64| Some(format!(r#"{{"at":{at},"automatic":false,"mode":"away"}}"#));
+        assert_eq!(agent_reads(away(now)), "away");
+        assert_eq!(agent_reads(away(now - 60)), "away");
+        // Stale: Yoke quit, the Mac slept, everything is stopped or the writes failed.
+        assert_eq!(agent_reads(away(now - AGENT_STALE_SECS - 30)), "here");
+        // Missing, unknown, no time, or not JSON at all.
+        assert_eq!(agent_reads(None), "here");
+        assert_eq!(
+            agent_reads(Some(r#"{"mode":"away","automatic":false}"#.into())),
+            "here"
+        );
+        assert_eq!(
+            agent_reads(Some(format!(r#"{{"at":{now},"mode":"gone"}}"#))),
+            "here"
+        );
+        assert_eq!(agent_reads(Some("not json".into())), "here");
+        assert_eq!(agent_reads(Some(String::new())), "here");
+        assert_eq!(
+            agent_reads(Some(format!(
+                r#"{{"at":{now},"automatic":true,"mode":"here"}}"#
+            ))),
+            "here"
+        );
     }
 
     #[test]
