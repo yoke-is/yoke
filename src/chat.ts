@@ -6,6 +6,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
+import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -26,7 +27,7 @@ export const chat = {
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
   threads: new Map<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
-  /** Why a message's replies couldn't be checked on the last poll, by message id. */
+  /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
   sendError: new Map<string, string>(),
   bots: NO_BOTS as BotSettings,
@@ -44,6 +45,11 @@ export const chat = {
   filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
+  /** Each project's beads' Responsible owners (bd assignee), for an ask's work state. */
+  beadOwners: new Map<string, Map<string, string>>(),
+  /** Each project's cited messages with the tasks their work is: a filed task itself, a filed
+   *  epic's tasks (and the epic, when it has none or is held itself), for an ask's work state. */
+  workFor: new Map<string, Map<string, string[]>>(),
   /** How many tasks each project's board shows as blocked, for the Board icon's badge. */
   blocked: new Map<string, number>(),
   /** Each project's open beads labelled needs-you, and its in-progress tasks, for its status light. */
@@ -70,6 +76,16 @@ const STATUS_MS = 20_000;
 const polling = new Set<string>();
 /** Each thread's backend copy as of the cursor its last poll returned. */
 const held = new Map<string, Held>();
+
+/** Who sent message `id` in the project's thread, when a person did: a message or a steer. Lines
+ *  to Plow agents don't count: the Concierge's own handoffs are recorded the same way. Null when
+ *  it isn't there. */
+export function messageAuthor(projectId: string, id: string): { name: string; host: boolean } | null {
+  const e = chat.threads.get(projectId)?.find((x) => x.id === id);
+  if (!e || (e.type !== "sent" && e.type !== "steered")) return null;
+  const author = e.author ?? HOST;
+  return { name: author.name, host: author.role === "host" };
+}
 
 /** Each project's latest backend copy of its thread, before lines only shown are merged in. */
 const savedCopies = new Map<string, ChatEvent[]>();
@@ -149,7 +165,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
-    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
+    for (const m of [chat.beadClaims, chat.beadOwners, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
     if (had) render();
   } finally {
     loadingBeads.delete(projectId);
@@ -174,6 +190,11 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
+  // A blank assignee is nobody, as on the Board.
+  const owners = new Map(beads.flatMap((b) => (b.assignee?.trim() ? [[b.id, b.assignee.trim()] as const] : [])));
+  const oldOwners = chat.beadOwners.get(projectId);
+  const work = workOf(beads, filed, columns);
+  const oldWork = chat.workFor.get(projectId);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
@@ -190,6 +211,10 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     [...filed].every(([m, ids]) => oldFiled.get(m)?.join() === ids.join()) &&
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
+    oldOwners?.size === owners.size &&
+    [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
+    oldWork?.size === work.size &&
+    [...work].every(([m, ids]) => oldWork.get(m)?.join() === ids.join()) &&
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
     oldSizes?.size === sizes.size &&
@@ -202,6 +227,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.beadColumns.set(projectId, columns);
   chat.filedFor.set(projectId, filed);
   chat.beadClaims.set(projectId, claims);
+  chat.beadOwners.set(projectId, owners);
+  chat.workFor.set(projectId, work);
   chat.beadNeedsYou.set(projectId, needs);
   chat.beadPriority.set(projectId, priority);
   chat.beadSizes.set(projectId, sizes);
@@ -590,7 +617,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     let errorsChanged = beforeNotice !== state.notice;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
-      const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));
+      const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
@@ -632,7 +659,7 @@ export function inWindow(t: Turn): boolean {
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
-    for (const id of chat.threads.keys()) if (open(id).length || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+    for (const id of chat.threads.keys()) if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");

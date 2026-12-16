@@ -20,6 +20,7 @@ pub mod canvas_room;
 pub mod capacity;
 pub mod capture;
 pub mod chat;
+pub mod claude_pointer;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -188,6 +189,8 @@ const HOST_ONLY: &[&str] = &[
     "kitchens_overview",
     "team_offer",
     "give_own_team",
+    "claude_pointer_offer",
+    "point_claude_md",
     "last_project_action",
     "team_shared_choice",
     "undo_project_action",
@@ -288,6 +291,8 @@ const HOST_ONLY: &[&str] = &[
     "set_ai_enabled",
     // Read-aloud spends the signed-in person's credits.
     "tts_charge",
+    "tts_natural",
+    "tts_natural_preference",
     "tts_voices",
     "tts_speak",
     "tts_preview",
@@ -1581,6 +1586,18 @@ async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
 #[tauri::command]
 async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
     blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
+}
+
+/// Whether project `id`'s folder has AGENTS.md and no CLAUDE.md, so Claude agents miss it.
+#[tauri::command]
+async fn claude_pointer_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(claude_pointer::offer(b, &id)?)).await
+}
+
+/// Write a one-line CLAUDE.md pointing at project `id`'s AGENTS.md; the logged action, for Undo.
+#[tauri::command]
+async fn point_claude_md(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(claude_pointer::point(b, &id)?)).await
 }
 
 /// The latest action on project `id` that can still be undone.
@@ -4880,6 +4897,8 @@ pub fn run() {
             worker_folders,
             team_offer,
             give_own_team,
+            claude_pointer_offer,
+            point_claude_md,
             last_project_action,
             team_shared_choice,
             undo_project_action,
@@ -5572,7 +5591,7 @@ mod tests {
 
     #[test]
     fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
-        for cmd in ["tts_charge", "tts_speak"] {
+        for cmd in ["tts_charge", "tts_speak", "tts_natural"] {
             assert_eq!(
                 super::stopped_refusal(true, cmd).unwrap().message,
                 "Everything is stopped. Resume to read a reply aloud."
@@ -5609,6 +5628,8 @@ mod tests {
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
+        assert!(!guest_may("tts_natural"));
+        assert!(!guest_may("tts_natural_preference"));
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));

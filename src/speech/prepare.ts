@@ -5,6 +5,8 @@
 // Offsets are UTF-16 code units, the unit both JavaScript strings and macOS speech
 // (NSRange) count in, so a range a voice reports can be used as is.
 
+import { redactSecrets } from "../secretRedaction";
+
 /** A position in the reply's DOM: a text node and an offset in it. */
 export type DomPoint = { node: Text; offset: number };
 
@@ -14,7 +16,7 @@ export type DomPoint = { node: Text; offset: number };
  *  from..to. Characters in no piece (separators added between list items) map to nothing. */
 export type Piece = { start: number; end: number; from: DomPoint; to: DomPoint; exact: boolean };
 
-export type SpokenParagraph = { text: string; pieces: Piece[] };
+export type SpokenParagraph = { text: string; pieces: Piece[]; naturalText?: string };
 
 /** The most characters in one paragraph; longer ones are split at sentence ends. */
 export const MAX_PARAGRAPH = 800;
@@ -181,13 +183,20 @@ export function prepareSpeech(root: Element, max = MAX_PARAGRAPH): SpokenParagra
   reader.close();
   const out: SpokenParagraph[] = [];
   for (const block of reader.blocks) {
+    // Mask complete tokens before splitting. Padding keeps the provider's UTF-16 ranges usable
+    // with the original DOM map, including after an oversized token crosses a paragraph cut.
+    const safe = redactSecrets(block.text, (word) => "redacted".padEnd(word.length));
     for (let from = 0; from < block.text.length;) {
       const end = cut(block.text, from, max);
       let a = from;
       let b = end;
       while (a < b && block.text[a] === " ") a++;
       while (b > a && block.text[b - 1] === " ") b--;
-      if (b > a) out.push({ text: block.text.slice(a, b), pieces: pieces(block.src.slice(a, b)) });
+      if (b > a) {
+        const paragraph = { text: block.text.slice(a, b), pieces: pieces(block.src.slice(a, b)) };
+        const naturalText = safe.slice(a, b);
+        out.push(naturalText === paragraph.text ? paragraph : { ...paragraph, naturalText });
+      }
       from = end;
     }
   }

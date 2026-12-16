@@ -5,8 +5,9 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Inbox, Library, Plus } from "lucide";
-import { inboxBadge } from "./inboxView";
+import { Inbox, Library, MessagesSquare, Plus } from "lucide";
+import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
+import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
@@ -34,7 +35,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("title", light.why);
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
-      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => select(p.id)), "proj");
+      const unread = unreadCount(p.id, "chat");
+      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => select(p.id)), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -65,6 +67,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
+    agentConversations(navigate),
     h("div", { class: "grow" }),
     inboxRow(navigate),
     libraryRow(navigate),
@@ -106,6 +109,34 @@ function inboxRow(navigate: Navigate): HTMLElement | null {
   const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
+}
+
+/** A small count of what's unread, or nothing at none. */
+function unreadBadge(n: number, what: string): HTMLElement | null {
+  if (!n) return null;
+  return h("span", { class: "unread-badge", "aria-label": `${n} ${what}`, title: `${n} ${what}` }, n > 99 ? "99+" : String(n));
+}
+
+/** Each project whose agents talk to each other, with how much of it is unread; a row opens that
+ *  project's agent-to-agent chat log. Grouped apart from the projects' own chats. */
+function agentConversations(navigate: Navigate): HTMLElement | null {
+  // A guest's one room is its chat; the agents are the host's.
+  if (state.role === "guest") return null;
+  const rows = state.projects.filter((p) => !isRemoteAgent(p) && hasAgentTalk(p.id));
+  if (!rows.length) return null;
+  return h(
+    "section",
+    { class: "side-group", "aria-label": "Agent conversations" },
+    h("div", { class: "side-head" }, h("h2", {}, "Agent conversations")),
+    h("ul", { class: "agent-talk" }, ...rows.map((p) => {
+      const row = button([icon(MessagesSquare), h("span", { class: "name" }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
+        select(p.id);
+        openAgentChatLog(p.id);
+      }), "add");
+      if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
+      return h("li", {}, withContext(row, controlContext(`Show what ${p.name}'s agents said to each other`, p)));
+    })),
+  );
 }
 
 function initial(name: string): string {
