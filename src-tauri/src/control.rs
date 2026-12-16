@@ -682,6 +682,11 @@ impl Control {
                 else {
                     return refuse("No such card on that board.");
                 };
+                if to == "in_progress" {
+                    if let Some(why) = crate::beads::start_refusal(&card) {
+                        return refuse(&why);
+                    }
+                }
                 let r = host.move_card(&project, &bead, &to);
                 if r.is_ok() {
                     self.note = Some(serde_json::json!({
@@ -3185,6 +3190,27 @@ mod tests {
             true
         );
         assert!(!kinds(&out).contains(&"notify"));
+    }
+
+    #[test]
+    fn the_phone_cant_move_a_task_nobody_holds_to_in_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-1", "title": "Ship", "status": "open", "issue_type": "task", "labels": []},
+            {"id": "yoke-2", "title": "Held", "status": "open", "issue_type": "task", "assignee": "eng1", "labels": []}
+        ]);
+        let start = |b: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": "in_progress"});
+        let out = c.on_frame(cmd(&c, 1, "s1", start("yoke-1")), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(
+            ack["error"].as_str().unwrap().contains("Responsible"),
+            "{ack}"
+        );
+        let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
     }
 
     #[test]

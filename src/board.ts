@@ -35,6 +35,8 @@ import {
   newestComments,
   moveComment,
   moveTicket,
+  assignTicket,
+  startRefusal,
   moveTo,
   epicRankOrder,
   isNoBeads,
@@ -486,8 +488,14 @@ class Board {
     const from = columnOf(b, byId);
     if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
-    if (columnOf({ ...b, status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
+    // Nobody Responsible is checked below, so it's ignored here (a stand-in owner).
+    if (columnOf({ ...b, assignee: b.assignee?.trim() || "someone", status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
+      return false;
+    }
+    const refusal = to === "in_progress" ? startRefusal(b) : null;
+    if (refusal) {
+      this.toast(`Can't move ${b.id} to In progress: ${refusal}`);
       return false;
     }
     const before = b.status;
@@ -1335,22 +1343,29 @@ class Board {
     return this.startRow(b);
   }
 
-  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  /** A task nobody holds can't go In progress, so Start now asks the Concierge to assign an
+   *  agent; the task moves once someone is Responsible for it. */
   private startRow(b: Bead): Node {
-    const waiting = b.status === "in_progress";
-    const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
-    if (waiting && !this.room) return h("span", { class: "muted" }, why);
+    const asked = this.starting.has(b.id);
+    if (asked && !this.room) return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it.");
+    const why = this.room ? "Only the host can start this task." : "";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
-    start.disabled = !!why || this.starting.has(b.id);
+    start.disabled = !!why;
     start.addEventListener("click", async () => {
       if (this.starting.has(b.id)) return;
-      this.starting.add(b.id);
-      start.disabled = true;
-      try {
-        if (!(await this.move(b, "in_progress"))) this.starting.delete(b.id);
-      } finally {
+      const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
+      if (columnOf(b, byId) === "blocked") {
+        this.toast(`Can't start ${b.id}: ${blockedWhy(b, byId)}.`);
         this.render();
+        return;
       }
+      this.starting.add(b.id);
+      this.render();
+      if (!(await this.tell(assignTicket(b)))) {
+        this.starting.delete(b.id);
+        this.toast("Couldn't ask the Concierge to assign an agent.");
+      }
+      this.render();
     });
     return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
   }

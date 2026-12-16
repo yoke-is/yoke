@@ -64,8 +64,15 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   if (b.status === "blocked" || needsYou(b) || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
     return "blocked";
   }
-  if (b.status === "in_progress") return "in_progress";
+  // A task nobody is Responsible for waits in Backlog, whatever bd's status says.
+  if (b.status === "in_progress") return startRefusal(b) ? "backlog" : "in_progress";
   return "backlog";
+}
+
+/** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
+ *  epic's status comes from its tasks. The same rule refuses the write in the backend. */
+export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string | null {
+  return b.issue_type !== "epic" && !b.assignee?.trim() ? "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." : null;
 }
 
 /** One-line reason a blocked card is blocked. */
@@ -511,6 +518,11 @@ export function moveTicket(b: Bead, to: Column, reason = ""): string {
     done: "It's closed. Tell whichever agent holds it to stop.",
   };
   return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
+}
+
+/** The Concierge's ticket when the host presses Start now on a task nobody holds yet. */
+export function assignTicket(b: Bead): string {
+  return `Start ${name(b)}: assign an agent to it. It stays in Backlog until someone is Responsible for it.`;
 }
 
 /** The bead comment a move leaves. */
