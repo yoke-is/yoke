@@ -50,7 +50,7 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
       if (!stopped) show(JSON.stringify(macs), macs.map(line));
     } catch {
       // No old rows under a failed read: they may no longer be true.
-      if (!stopped) show("failed", [h("li", { class: "muted" }, "Couldn't check the other Macs")]);
+      if (!stopped) show("failed", [h("li", { class: "muted", role: "status" }, "Couldn't check the other Macs")]);
     } finally {
       reading = false;
     }
