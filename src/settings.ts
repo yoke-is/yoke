@@ -1,16 +1,18 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { capacitySection } from "./capacity";
+import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
-import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
@@ -49,6 +51,9 @@ interface SettingsData {
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
+  /** Each autonomy level's agent instructions. */
+  autonomy_instructions?: LevelInstructions[];
+  autonomy_instructions_error?: string | null;
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
@@ -82,6 +87,7 @@ let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
+let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -201,6 +207,9 @@ export function settingsView(call: Call): HTMLElement {
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call);
+  stopMacs?.();
+  const macs = macsSection(call);
+  stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, () => state.projects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
@@ -221,6 +230,36 @@ export function settingsView(call: Call): HTMLElement {
   const autonomyDescription = h("p", { class: "help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
+  const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
+  const levelInstructionsLabel = h("span", {});
+  const levelInstructionsNote = h("p", { class: "help" });
+  // Unsaved edits per level, so moving the slider away and back keeps them.
+  let instructionDrafts: InstructionDrafts = {};
+  const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
+  // The shown level's instructions as loaded; none when they couldn't be read.
+  const shownSaved = () => data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+  const drawInstructions = () => {
+    const profile = shownLevel(), levels = data?.autonomy_instructions ?? [];
+    const saved = shownSaved();
+    levelInstructionsLabel.textContent = `Agent instructions at ${profile.name}`;
+    levelInstructions.setAttribute("aria-label", `Agent instructions at ${profile.name}`);
+    levelInstructions.value = shownInstructions(levels, instructionDrafts, profile.code);
+    levelInstructions.disabled = risksSaving || !saved;
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+    levelInstructionsNote.textContent = data?.autonomy_instructions_error
+      ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds; it follows a changed threshold once you save. It opens every message to an agent while this level is saved; edit it to use your own.");
+  };
+  levelInstructions.addEventListener("input", () => {
+    instructionDrafts = { ...instructionDrafts, [shownLevel().code]: levelInstructions.value };
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+  });
+  const useDefault = btn("Use Yoke's wording", () => {
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    if (!saved) return;
+    instructionDrafts = { ...instructionDrafts, [saved.level]: saved.default };
+    drawInstructions();
+  }, "autonomy-instructions-default");
   let autonomyLoaded = false;
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
@@ -232,6 +271,7 @@ export function settingsView(call: Call): HTMLElement {
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
+    drawInstructions();
   };
   autonomySlider.addEventListener("input", () => {
     const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
@@ -244,19 +284,38 @@ export function settingsView(call: Call): HTMLElement {
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
     for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
     const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
+    // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
+    const pending = AUTONOMY_LEVELS.flatMap(p => {
+      const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
+      return text === null ? [] : [{ level: p.code, text }];
+    });
     setRiskSaving(true);
-    try { await save(() => call("set_risk_levels", { definitions }), "Saved autonomy."); }
+    try {
+      await save(async () => {
+        await call("set_risk_levels", { definitions });
+        for (const one of pending) {
+          await call("set_autonomy_instructions", one);
+          const { [one.level]: _, ...rest } = instructionDrafts;
+          instructionDrafts = rest;
+        }
+        instructionDrafts = {};
+      }, "Saved autonomy.", drawInstructions);
+    }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
+    h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
+    levelInstructionsNote,
+    h("div", { class: "row" }, useDefault),
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
@@ -479,6 +538,7 @@ export function settingsView(call: Call): HTMLElement {
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       capacity,
+      autoscaleSection(call),
       yourVoice,
       h(
         "section",
@@ -561,6 +621,7 @@ export function settingsView(call: Call): HTMLElement {
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. It never cuts off an agent that's working: it waits until the agent is idle with nothing queued. A new agent may take its place under a new name, without the old one's conversation. Agents already paused on a limit move at any setting."),
       ),
+      macs.element,
       h(
         "section",
         {},
@@ -596,6 +657,8 @@ export function settingsView(call: Call): HTMLElement {
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
+  stopMacs?.();
+  stopMacs = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

@@ -22,7 +22,7 @@ const EXPECT_CHARS: usize = 40;
 /// Longest `--expect` text taken from a prompt's screen.
 const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
-const MAX_LINE: usize = 500;
+pub(crate) const MAX_LINE: usize = 500;
 
 /// Project id → cook name → display name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -236,7 +236,7 @@ const SIGNED_OUT: i32 = 12;
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
-const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
@@ -691,6 +691,41 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The hint Claude Code and Codex both show on their working line while a turn runs.
+const INTERRUPT_HINT: &str = "esc to interrupt";
+
+/// Whether the screen shows an agent in the middle of a turn: its working line, among the last
+/// lines (above the input box and footer), offers Escape. Older output that merely quotes the
+/// hint scrolls above them.
+pub fn mid_turn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .any(|l| l.contains(INTERRUPT_HINT))
+}
+
+/// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
+/// the working line's interrupt hint is on screen, so an agent whose turn already ended gets
+/// no key.
+pub fn press_escape(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={INTERRUPT_HINT}"),
+            "--",
+            cook,
+            "Escape",
+        ],
+    )?;
+    Ok(())
+}
+
 /// What runs `cook` (`claude`, `codex`), if its kitchen says.
 fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
     agents.iter().find(|a| a.name == cook)?.backend.clone()
@@ -1091,6 +1126,34 @@ mod tests {
         assert!(load_aliases(&again).unwrap().projects.is_empty());
         assert!(set_alias(&again, "p1", "bad name", "x").is_err());
         assert!(set_alias(&again, "p1", "eng1", &"x".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn mid_turn_reads_each_backends_working_line_above_its_input_and_footer() {
+        let screen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Claude Code: working line, a two-line input box with a queued message, footer.
+        assert!(mid_turn(&screen(&[
+            "● Editing src/api.rs",
+            "✻ Working… (12s · ↓ 1.2k tokens · esc to interrupt)",
+            "",
+            "  ⎿ queued: also run the tests",
+            "╭──────────────────────────────╮",
+            "│ > and the docs               │",
+            "│   too                        │",
+            "╰──────────────────────────────╯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            "  ? for shortcuts",
+            "  k/eng1 | eng | t1",
+        ])));
+        // Codex.
+        assert!(mid_turn(&screen(&[
+            "• Running cargo test",
+            "Working (3s • esc to interrupt)",
+            "",
+            "› Ask Codex to do anything",
+            "  ⏎ send   ⌃J newline   ⌃T transcript",
+        ])));
+        assert!(!mid_turn(&screen(&["✻ Done.", "> ", "? for shortcuts"])));
     }
 
     #[test]

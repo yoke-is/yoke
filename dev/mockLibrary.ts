@@ -39,17 +39,21 @@ function silentWav(): string {
   return btoa(String.fromCharCode(...b));
 }
 
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string }): unknown {
+/** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; guest: { name: string; access: string } | null }): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
+  const g = opts.guest;
+  if (g && (cmd === "library_remove" || cmd === "library_restore")) throw { kind: "invalid", message: "Only the host can take items out of the Library." };
+  if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: "AD", added_at: Date.now() };
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now() };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
@@ -62,6 +66,14 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
         const size = Math.floor(((n.data ?? "").length * 3) / 4);
         s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: itemId }, data: n.data };
       }
+      shelf.push(s);
+      return s.item;
+    }
+    // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
+    case "library_add_attachment": {
+      const name = String(a.path).split("/").pop() || "file";
+      const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now() }, data };
       shelf.push(s);
       return s.item;
     }

@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, focusAfterRemove, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -456,11 +456,16 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
-    // Opening or downloading redraws the Library; the keys hand focus to the new buttons.
-    i.file ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
-    i.file ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
-    iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove"),
+    // Open and Download act on the host's Mac (host-only commands): a guest previews instead.
+    // Each redraws the Library; the keys hand focus to the new buttons.
+    i.file && state.role === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
+    i.file && state.role === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
+    rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
+}
+
+function rights() {
+  return libraryRights(state.role, state.joined?.access);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -502,7 +507,7 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
 function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url
     ? button(i.title, () => openLink(i.url!), "lib-name link")
-    : i.file
+    : i.file && state.role === "host"
       ? focusKeyed(button(i.title, () => void openItem(p, i), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
@@ -543,10 +548,11 @@ export function libraryView(p: Project): HTMLElement {
   }
   const all = Array.isArray(s.items) ? s.items : [];
   const shown = matching(all, f.search.value);
+  const may = rights();
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
   else if (!Array.isArray(s.items)) body = h("div", { class: "lib-note" }, h("p", {}, `Couldn't read the Library: ${s.items.message}`), button("Try again", () => void load(p), "lib-btn"));
-  else if (!all.length) body = h("p", { class: "lib-note" }, "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here.");
+  else if (!all.length) body = h("p", { class: "lib-note" }, may.add ? "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here." : "Nothing here yet.");
   else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
   const last = undoable(s.removed, Date.now()).at(-1)?.item;
@@ -568,21 +574,28 @@ export function libraryView(p: Project): HTMLElement {
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
-    adderBar(p, s),
-    adderPanel(p, s),
+    may.add ? adderBar(p, s) : null,
+    may.add ? adderPanel(p, s) : null,
+    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,
   );
   main.addEventListener("dragover", (ev) => {
-    if (ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
+    if (may.add && ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
   });
   main.addEventListener("drop", (ev) => {
-    if (!ev.dataTransfer?.files.length) return;
+    if (!may.add || !ev.dataTransfer?.files.length) return;
     ev.preventDefault();
     void addFiles(p, ev.dataTransfer.files);
   });
   return main;
+}
+
+/** An item kept from the chat: shown at the top of the project's Library if it's loaded. */
+export function keptInLibrary(project: string, item: LibraryItem) {
+  const s = shelves.get(project);
+  if (s && Array.isArray(s.items)) s.items = [item, ...s.items.filter((i) => i.id !== item.id)];
 }
 
 const requested = new Set<string>();

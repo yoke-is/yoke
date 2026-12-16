@@ -1,4 +1,6 @@
 import importlib.util
+import contextlib
+import io
 import os
 from pathlib import Path
 import socket
@@ -84,6 +86,15 @@ server.serve_forever()
         self.assertEqual(result, 0)
         self.assert_server_gone()
 
+    def test_missing_vite_names_dependency_install_without_starting_children(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), patch.object(ui.subprocess, "Popen") as spawn:
+            result = ui.check(self.repo, [sys.executable, "-c", "raise AssertionError('must not run')"])
+        self.assertEqual(result, 1)
+        self.assertIn("node_modules", error.getvalue())
+        self.assertIn("npm ci", error.getvalue())
+        spawn.assert_not_called()
+
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
@@ -158,6 +169,9 @@ server.serve_forever()
         self.assert_server_gone()
 
     def test_termination_of_the_wrapper_stops_its_owned_server(self):
+        vite = self.repo / "node_modules/vite/bin/vite.js"
+        vite.parent.mkdir(parents=True)
+        vite.touch()
         binary = self.repo / "bin"
         binary.mkdir()
         node = binary / "node"

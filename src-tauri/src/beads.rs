@@ -6,6 +6,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::said::{self, Said};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dep {
@@ -44,6 +45,9 @@ pub struct Bead {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// Who created it, as bd recorded them: a person or an agent.
+    #[serde(default)]
+    pub created_by: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -98,6 +102,23 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     Ok(list_since(b, project, None)?.1.unwrap_or_default())
 }
 
+/// The tracker decides readiness, including deferrals and dependency state.
+pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    parse_list(&bd(
+        b,
+        project,
+        &[
+            "ready",
+            "--json",
+            "--unassigned",
+            "--exclude-label",
+            "retro",
+            "--limit",
+            "0",
+        ],
+    )?)
+}
+
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
@@ -133,7 +154,7 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -251,11 +272,11 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
     check_bead_id(id)?;
-    let bead = parse_list(&bd(b, project, &["show", id, "--json"])?)?
+    let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-    let comments = parse_comments(&bd(b, project, &["comments", id, "--json"])?)?;
+    let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
 
@@ -481,9 +502,29 @@ pub enum Write {
     },
 }
 
+/// Why `bead` may not go In progress: a task needs someone Responsible for it (its
+/// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
+/// tasks.
+pub fn start_refusal(bead: &Bead) -> Option<String> {
+    let nobody = bead.assignee.as_deref().is_none_or(|a| a.trim().is_empty());
+    (bead.issue_type != "epic" && nobody).then(|| {
+        "Nobody is Responsible for this task yet. Pick who has it before it goes In progress."
+            .to_string()
+    })
+}
+
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
+    if matches!(w, Write::Status { status } if status == "in_progress") {
+        let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+        if let Some(why) = start_refusal(&bead) {
+            return Err(BridgeError::Refused(why));
+        }
+    }
     for args in commands {
         bd(
             b,
@@ -573,18 +614,32 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// How long a read of the tracker may take. On a loaded Mac, with bd syncing in the
+/// background, a list or show that will succeed can take well over `CALL_TIMEOUT`; the Board
+/// and an open task keep showing their last good copy while it runs.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
+
 fn bd(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, CALL_TIMEOUT)
+}
+
+/// `bd`, for a read that only looks: it may run up to `READ_TIMEOUT`.
+fn bd_read(b: &KitchenBridge, project: &Project, args: &[&str]) -> Result<String> {
+    bd_within(b, project, args, READ_TIMEOUT)
+}
+
+fn bd_within(
+    b: &KitchenBridge,
+    project: &Project,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String> {
     if project.folder.is_empty() {
         return Err(BridgeError::Invalid("project has no folder yet".into()));
     }
     let mut argv = vec!["bd".to_string()];
     argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(
-        &project.kitchen.host,
-        Some(&project.folder),
-        &argv,
-        CALL_TIMEOUT,
-    )?;
+    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?;
     if !out.success() {
         let msg = if out.stderr.trim().is_empty() {
             out.stdout.trim()
@@ -700,6 +755,70 @@ mod tests {
             "id": id, "status": status, "issue_type": "task"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_task_with_someone_responsible_may_go_in_progress() {
+        let held = |who: &str| Bead {
+            assignee: Some(who.into()),
+            ..task("a", "open")
+        };
+        assert!(start_refusal(&task("a", "open")).is_some());
+        assert!(
+            start_refusal(&held("  ")).is_some(),
+            "a blank assignee is nobody"
+        );
+        assert_eq!(start_refusal(&held("cl-1")), None);
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "open")
+        };
+        assert_eq!(
+            start_refusal(&epic),
+            None,
+            "an epic's status comes from its tasks"
+        );
+    }
+
+    #[test]
+    fn moving_a_task_nobody_holds_to_in_progress_is_refused_before_bd_writes() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let show = rig.dir.path().join("show.json");
+        let start = Write::Status {
+            status: "in_progress".into(),
+        };
+        let updates = || rig.calls().iter().filter(|c| c[0] == "update").count();
+
+        std::fs::write(
+            &show,
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task"}]"#,
+        )
+        .unwrap();
+        let refused = write(&rig.bridge, &p, "r-1", &start, "Pat");
+        assert!(
+            matches!(&refused, Err(BridgeError::Refused(why)) if why.contains("Responsible")),
+            "{refused:?}"
+        );
+        assert_eq!(updates(), 0);
+
+        std::fs::write(
+            &show,
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"cl-1"}]"#,
+        )
+        .unwrap();
+        write(&rig.bridge, &p, "r-1", &start, "Pat").unwrap();
+        assert_eq!(updates(), 1);
+
+        // Other moves don't ask who holds the task.
+        std::fs::remove_file(&show).unwrap();
+        let back = Write::Status {
+            status: "open".into(),
+        };
+        write(&rig.bridge, &p, "r-1", &back, "Pat").unwrap();
+        assert_eq!(updates(), 2);
     }
 
     #[test]

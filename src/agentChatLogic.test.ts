@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, agentChatRuns, agentRunLabel, interleaveByTime, placeRuns, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -12,6 +12,44 @@ const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: n
 const here = new Set(["AD", "Cook A", "Cook B"]);
 
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
+
+describe("agent chat summary rows", () => {
+  const line = (id: string, at: number): AgentChat => ({ ...agent, id, at });
+  it("sums each run of hidden agent lines, ended by a human-facing event or a line kept in the chat", () => {
+    const events: ChatEvent[] = [line("x1", 1), line("x2", 2), sent, line("x3", 5), line("ask", 6), line("x4", 7), line("x5", 8)];
+    expect(agentChatRuns(events, new Set(["a", "ask"]))).toEqual([
+      { id: "x1", at: 1, count: 2 },
+      { id: "x3", at: 5, count: 1 },
+      { id: "x4", at: 7, count: 2 },
+    ]);
+  });
+  it("counts only lines within the span of the turns drawn, and no roster changes", () => {
+    const events: ChatEvent[] = [line("old", 1), sent, line("x1", 5), { ...line("hire", 6), activity: "hired" }, line("x2", 7), line("late", 20)];
+    expect(agentChatRuns(events, new Set(), 4, 10)).toEqual([{ id: "x1", at: 5, count: 2 }]);
+    expect(agentChatRuns([{ ...line("hire", 6), activity: "hired" }], new Set())).toEqual([]);
+  });
+  it("has no row without agent lines, or when every one is shown", () => {
+    expect(agentChatRuns([sent, reply], new Set())).toEqual([]);
+    expect(agentChatRuns([line("x", 1)], new Set(["x"]))).toEqual([]);
+  });
+  it("puts a summary at a turn boundary, never between a message and its reply, and merges rows that meet", () => {
+    const rows = [
+      { at: 1, start: true, id: "q1" },
+      { at: 5, start: false, id: "q1#0" },
+      { at: 3, start: true, id: "q2" },
+      { at: 9, start: true, id: "post" },
+    ];
+    const placed = placeRuns(rows, [{ id: "r1", at: 2, count: 1 }, { id: "r2", at: 4, count: 2 }, { id: "r3", at: 10, count: 1 }]);
+    expect(placed.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q1", "q1#0", "r1x1", "q2", "r2x2", "post", "r3x1"]);
+    // Two stretches split only by a reply drawn elsewhere read as one row.
+    const merged = placeRuns([{ at: 1, start: true, id: "q" }, { at: 3, start: false, id: "q#0" }], [{ id: "a", at: 2, count: 1 }, { id: "b", at: 4, count: 1 }]);
+    expect(merged.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q", "q#0", "ax2"]);
+  });
+  it("counts in words a person reads", () => {
+    expect(agentRunLabel(1)).toBe("Agents exchanged 1 message");
+    expect(agentRunLabel(3)).toBe("Agents exchanged 3 messages");
+  });
+});
 
 describe("agent chat visibility", () => {
   it("keeps every human-facing event in the project chat, and both agent directions in the log, oldest first", () => {
@@ -95,6 +133,57 @@ it("lets a message to the Concierge answer a question from an agent the viewer c
   // A message to an agent here answers only that agent, not the ones no one can write to.
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
   expect(projectChatEvents([retired, remote, askA, toA], HOST, here)).toEqual([retired, remote, toA]);
+});
+
+describe("Yoke's note that a message wasn't picked up", () => {
+  const MARK = "<!-- yoke:needs-answer -->";
+  const mine: ChatEvent = { type: "sent", id: "m1", at: 1, to: "p", label: "AP", text: "Fix the login page" };
+  const toA: ChatEvent = { ...mine, label: "Cook A", cook: "Cook A" };
+  const asked: ChatEvent = { ...agent, id: "m1", from: { name: "AD", project: "p" }, to: { name: "Cook A", project: "p" }, text: "@Cook-A Review the relay", file: "ask.md" };
+  const note: ChatEvent = { type: "agent_chat", id: "not-picked-up-m1", at: 5, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text: `${MARK}\nNot picked up: AP isn't working on your message.` };
+  const shown = async (events: ChatEvent[]) => {
+    const { waitingOnYou } = await import("./thread");
+    const visible = projectChatEvents(events, HOST, here).includes(note);
+    expect(waitingOnYou(events, HOST, here)).toBe(visible ? 1 : 0);
+    return visible;
+  };
+
+  it("needs the person until its message is answered, cancelled or picked up", async () => {
+    const answer: ChatEvent = { type: "reply", id: "m1", at: 6, file: "m1.md", seq: null, is_final: true, text: "Done" };
+    const progress: ChatEvent = { ...answer, file: "m1.1.md", seq: 1, is_final: false, text: "On it" };
+    const pickedUp: ChatEvent = { ...note, id: "picked-up-m1", at: 6, text: "AP has now picked up your message." };
+    expect(await shown([mine, note])).toBe(true);
+    for (const after of [answer, progress, pickedUp, { type: "cancelled", id: "m1", at: 6 } as const]) expect(await shown([mine, note, after])).toBe(false);
+    // News of another message says nothing about this one.
+    expect(await shown([mine, note, { ...answer, id: "m2" }, { type: "cancelled", id: "m3", at: 7 }])).toBe(true);
+    // Nor does an answer that came before it.
+    expect(await shown([mine, progress, note])).toBe(true);
+  });
+
+  it("closes the same way for an agent's request", async () => {
+    const back: ChatEvent = { ...agent, id: "r1", from: { name: "Cook A", project: "p" }, to: { name: "AD", project: "p" }, reply_to: "m1", file: "m1.1.md", is_final: false, text: "Looking" };
+    expect(await shown([asked, note])).toBe(true);
+    expect(await shown([asked, note, back])).toBe(false);
+  });
+
+  it("is answered by writing to the same agent again or the Concierge, and not by writing to another", async () => {
+    const again = (cook: string): ChatEvent => ({ type: "sent", id: "m9", at: 9, to: "p", label: cook, cook, text: "Please fix the login page" });
+    for (const about of [mine, toA, asked]) expect(await shown([about, note, { ...mine, id: "m9", at: 9 }])).toBe(false);
+    for (const about of [toA, asked]) {
+      expect(await shown([about, note, again("Cook B")])).toBe(true);
+      expect(await shown([about, note, again("Cook A")])).toBe(false);
+      expect(await shown([about, again("Cook A"), note])).toBe(true);
+    }
+  });
+
+  it("leaves an agent's own question open when that agent says more on the same request", async () => {
+    const { pickupDoubted, waitingOnYou } = await import("./thread");
+    const from = { name: "Cook A", project: "p" };
+    const question: ChatEvent = { ...agent, id: "q1", from, reply_to: "m1", file: "m1.1.md", is_final: false, text: `${MARK}\nMay I change the schema?` };
+    const more: ChatEvent = { ...question, id: "q2", file: "m1.2.md", text: "Meanwhile, the tests pass." };
+    expect(waitingOnYou([asked, question, more], HOST, here)).toBe(1);
+    expect(pickupDoubted([asked, question], "m1")).toBe(false);
+  });
 });
 
 describe("interleaveByTime", () => {

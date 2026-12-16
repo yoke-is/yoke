@@ -135,6 +135,15 @@ describe("noteBeads", () => {
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
+
+  it("keeps an epic's own column, which an agent's mark reads; its tasks colour its pill", async () => {
+    const { chat, noteBeads } = await import("./chat");
+    const b = (id: string, over: object) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    // An agent working on the epic isn't shown as held because one of its tasks is.
+    noteBeads("ec", [b("e", { issue_type: "epic", status: "in_progress" }), b("e.1", { parent: "e", status: "blocked" })]);
+    expect(chat.beadColumns.get("ec")?.get("e")).toBe("in_progress");
+    expect(chat.beadMarks.get("ec")?.get("e")?.words).toBe("Epic, 1 blocked");
+  });
 });
 
 describe("sendMessage", () => {
@@ -168,5 +177,45 @@ describe("sendMessage", () => {
     await sendMessage(p as never, "👍", "quoted", false);
     expect(sent).toEqual([["hp", "👍"]]);
     app.call.mockReset();
+  });
+});
+
+describe("reply review status", () => {
+  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+    vi.resetModules(); vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "review-project" }];
+      app.state.notice = "";
+      let held = true;
+      vi.mocked(app.call).mockImplementation((async () => ({ events: [], cursor: 0, full: true, errors: held ? [["review-project", "Reply review: waiting for its reviewer"]] : [] })) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(app.state.notice).toBe("Reply review: waiting for its reviewer");
+      held = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(app.state.notice).toBe("");
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+});
+
+describe("messageAuthor", () => {
+  it("names a person's message author, the host's as the host, and nothing for anything else", async () => {
+    const { chat, messageAuthor } = await import("./chat");
+    chat.threads.set("ma", [
+      { type: "sent", id: "m-host", at: 1, text: "hi", to: "ma", label: "Concierge" },
+      { type: "sent", id: "m-ana", at: 2, text: "hi", to: "ma", label: "Concierge", author: { id: "a", name: "Ana", role: "guest" } },
+      { type: "posted", id: "m-post", at: 3, file: "x.md", text: "from the Concierge" },
+      { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
+      { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
+    ]);
+    expect(messageAuthor("ma", "m-steer")).toEqual({ name: "Ben", host: false });
+    expect(messageAuthor("ma", "m-bot")).toBeNull();
+    expect(messageAuthor("ma", "m-host")).toEqual({ name: "", host: true });
+    expect(messageAuthor("ma", "m-ana")).toEqual({ name: "Ana", host: false });
+    expect(messageAuthor("ma", "m-post")).toBeNull();
+    expect(messageAuthor("ma", "nope")).toBeNull();
+    expect(messageAuthor("other", "m-ana")).toBeNull();
   });
 });
