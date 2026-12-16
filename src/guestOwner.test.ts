@@ -153,6 +153,94 @@ describe("an Owner guest's people", () => {
     });
   });
 
+  describe("in the app's webview, which refuses a clipboard write that starts after an await", () => {
+    const click = (el: HTMLElement, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    // A clipboard like WebKit's: only a write started inside the click counts.
+    const webkit = () => {
+      const written: string[] = [];
+      let inClick = false;
+      const write = vi.fn(async (items: { text: Promise<Blob> }[]) => {
+        if (!inClick) throw new DOMException("not allowed", "NotAllowedError");
+        written.push(await (await items[0].text).text());
+      });
+      const writeText = vi.fn(async (t: string) => {
+        if (!inClick) throw new DOMException("not allowed", "NotAllowedError");
+        written.push(t);
+      });
+      vi.stubGlobal("ClipboardItem", class {
+        text: Promise<Blob>;
+        constructor(parts: Record<string, Promise<Blob>>) {
+          this.text = parts["text/plain"];
+        }
+      });
+      vi.stubGlobal("navigator", { clipboard: { write, writeText } });
+      return {
+        written,
+        clickIn(el: HTMLElement, text: string) {
+          inClick = true;
+          click(el, text);
+          inClick = false;
+        },
+      };
+    };
+    const later = () => {
+      let answer!: (v: unknown) => void;
+      app.call.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      return (v: unknown) => answer(v);
+    };
+
+    it("Copy invite link starts the write in the click and copies the link once the host answers", async () => {
+      const cb = webkit();
+      const answer = later();
+      cb.clickIn(ownerPeople(yoke, "m1"), "Copy invite link");
+      answer("https://relay/join/r#k=K&i=I&n=Yoke");
+      await settle();
+      await settle();
+      expect(cb.written).toEqual(["https://relay/join/r#k=K&i=I&n=Yoke"]);
+      expect(ownerPeople(yoke, "m1").textContent).toContain("Invite link copied.");
+    });
+
+    it("Create link starts the write in the click and copies the new link once the host answers", async () => {
+      const cb = webkit();
+      app.call.mockResolvedValueOnce([]);
+      click(ownerLinks(yoke), "See secret links");
+      await settle();
+      const answer = later();
+      cb.clickIn(ownerLinks(yoke), "Create Owner link");
+      answer([{ id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke", created: 1, joined: null }]);
+      await settle();
+      await settle();
+      expect(cb.written).toEqual(["https://relay/join/r#k=K&i=O&n=Yoke"]);
+      expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
+    });
+
+    it("says plainly when the copy still fails, with no raw error, and shows the one-time invite link", async () => {
+      vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new DOMException("not allowed", "NotAllowedError")) } });
+      app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+      click(ownerPeople(yoke, "m1"), "Copy invite link");
+      await settle();
+      await settle();
+      const text = ownerPeople(yoke, "m1").textContent ?? "";
+      expect(text).not.toContain("NotAllowedError");
+      expect(text).not.toContain("not allowed");
+      expect(text).toContain("Couldn't copy the invite link");
+      expect(text).toContain("https://relay/join/r#k=K&i=I&n=Yoke");
+    });
+
+    it("a failed ask still says why, and leaves the clipboard alone", async () => {
+      const cb = webkit();
+      app.call.mockResolvedValueOnce([]);
+      click(ownerLinks(yoke), "See secret links");
+      await settle();
+      app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
+      cb.clickIn(ownerLinks(yoke), "Create Owner link");
+      await settle();
+      await settle();
+      expect(cb.written).toEqual([]);
+      expect(ownerLinks(yoke).textContent).toContain("didn't answer");
+    });
+  });
+
   it("keeps each project's people and links to that project, for an Owner guest in two", async () => {
     const writeText = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText } });

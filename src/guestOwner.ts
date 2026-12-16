@@ -3,6 +3,7 @@
 // own sign-in.
 
 import { call, render } from "./app";
+import { clipboardSlot } from "./clipboardSlot";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { ROLES, type Member, type RoomRole } from "./room";
@@ -63,11 +64,32 @@ async function ask(room: string, f: (s: Sharing) => Promise<void>, about: "peopl
   }
 }
 
+/** Runs `make` for a link the host's app answers with, copying it through a clipboard write that
+ *  starts in the click; a failed ask drops the write, so nothing is copied. */
+async function copied<T>(make: () => Promise<T>, url: (v: T) => string | undefined): Promise<{ value: T; copied: boolean }> {
+  const slot = clipboardSlot();
+  let value: T;
+  try {
+    value = await make();
+  } catch (e) {
+    slot.fail(e);
+    throw e;
+  }
+  const u = url(value);
+  if (!u) {
+    slot.fail(new Error("no link"));
+    return { value, copied: false };
+  }
+  return { value, copied: await slot.give(u) };
+}
+
 const invite = (at: At) =>
   ask(at.room, async (s) => {
     const role = s.role;
-    await navigator.clipboard.writeText(await call<string>("guest_invite", { name: at.name, role }));
-    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
+    const { value: link, copied: ok } = await copied(() => call<string>("guest_invite", { name: at.name, role }), (l) => l);
+    s.note = ok
+      ? `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`
+      : `Couldn't copy the invite link. Select it and copy it: ${link}. They join as ${label(role)}. Works once, within 7 days.`;
   });
 
 const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
@@ -123,17 +145,19 @@ const listLinks = (at: At) =>
 
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
-    s.links = await call<LinkView[]>("guest_link", { name: at.name, role: r });
-    const l = linkFor(s.links, r);
-    if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
-    await navigator.clipboard.writeText(l.url);
-    s.linkNote = `${label(r)} link copied. Anyone who opens it joins as ${label(r)} at once, until it's revoked.`;
+    const { value: links, copied: ok } = await copied(() => call<LinkView[]>("guest_link", { name: at.name, role: r }), (ls) => linkFor(ls, r)?.url);
+    s.links = links;
+    if (!linkFor(links, r)) throw new Error("The host's Yoke didn't make the link; try again.");
+    s.linkNote = ok
+      ? `${label(r)} link copied. Anyone who opens it joins as ${label(r)} at once, until it's revoked.`
+      : `${label(r)} link made, but it couldn't be copied. Press Copy ${label(r)} link.`;
   });
 
 const copyLink = (at: At, l: LinkView) =>
   linkAsk(at, async (s) => {
-    await navigator.clipboard.writeText(l.url);
-    s.linkNote = `${label(l.role)} link copied.`;
+    // Straight from the click: the write starts before anything is awaited.
+    const ok = await navigator.clipboard.writeText(l.url).then(() => true, () => false);
+    s.linkNote = ok ? `${label(l.role)} link copied.` : `Couldn't copy the ${label(l.role)} link; try again.`;
   });
 
 const revokeLink = (at: At, l: LinkView) =>
