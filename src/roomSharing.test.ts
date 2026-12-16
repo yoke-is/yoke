@@ -345,13 +345,46 @@ describe("copying a secret link", () => {
     await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
     openCard("Owner");
     expect(inCard("Owner", "Owner")!.getAttribute("aria-expanded")).toBe("true");
-    inCard("Owner", "Copy Owner secret link")!.click();
-    expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
-    await vi.waitFor(() => expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied"));
-    app.render();
-    expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
-    await vi.waitFor(() => expect(inCard("Owner", "Copy Owner secret link")).toBeDefined(), { timeout: COPIED_MS + 1000 });
-    expect(card("Owner").querySelector(".share-copied")).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      inCard("Owner", "Copy Owner secret link")!.click();
+      expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
+      // The dialog redraws often: the check is kept outside the card.
+      document.body.replaceChildren(roomFacts(project("copy-icon")));
+      expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
+      vi.advanceTimersByTime(COPIED_MS - 1);
+      expect(card("Owner").querySelector(".share-copied")).not.toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(card("Owner").querySelector(".share-copied")).toBeNull();
+      expect(inCard("Owner", "Copy Owner secret link")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a copy that works clears an earlier Couldn't copy", async () => {
+    const clip = clipboard();
+    clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
+    app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    mount(project("copy-twice"));
+    await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+    openCard("Owner");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      inCard("Owner", "Copy Owner secret link")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy");
+      inCard("Owner", "Copy Owner secret link")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(card("Owner").querySelector(".share-copied")).not.toBeNull();
+      expect(document.querySelector(".room-note")).toBeNull();
+      vi.advanceTimersByTime(COPIED_MS);
+      expect(card("Owner").querySelector(".share-copied")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a refused write after Create falls back to a plain write, and says so when that fails too", async () => {

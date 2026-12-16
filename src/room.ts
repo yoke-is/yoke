@@ -168,7 +168,9 @@ export const COPIED_MS = 2000;
 /** The role whose link was just copied, per project, until COPIED_MS passes. */
 const copied = new Map<string, RoomRole>();
 const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const COPY_FAILED = "Couldn't copy. Select the link and copy it.";
 function showCopied(p: Project, role: RoomRole) {
+  if (notes.get(p.id) === COPY_FAILED) notes.delete(p.id);
   copied.set(p.id, role);
   clearTimeout(copiedTimers.get(p.id));
   copiedTimers.set(
@@ -182,7 +184,7 @@ function showCopied(p: Project, role: RoomRole) {
   render();
 }
 function copyFailed(p: Project) {
-  notes.set(p.id, "Couldn't copy. Select the link and copy it.");
+  notes.set(p.id, COPY_FAILED);
   render();
 }
 
@@ -229,10 +231,9 @@ function clipboardSlot() {
       const slot = written;
       written = null;
       fill?.(text);
-      // No slot, or one refused (or gone stale): a plain write, which may work outside WebKit.
-      return (slot ?? Promise.reject())
-        .catch(() => writeNow(text))
-        .then(() => true, () => false);
+      // No slot, or one refused (or gone stale): a plain write. It comes after an await, so
+      // WebKit usually refuses it too; it helps other browsers.
+      return (slot ? slot.catch(() => writeNow(text)) : writeNow(text)).then(() => true, () => false);
     },
     fail(e: unknown) {
       clearTimeout(stale);
