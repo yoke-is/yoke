@@ -633,9 +633,9 @@ impl HostRoom {
     }
 
     /// A guest's ask for the room key. It counts only with a MAC under the token of one of this
-    /// room's outstanding invites, which the relay never sees, and only from a member the host
-    /// hasn't admitted; it pins that key and uses up the token. The key goes to it when the host
-    /// admits them, and again (to that same key) if they ask later.
+    /// room's outstanding invites, which the relay never sees; it pins that key and uses up the
+    /// token. The key goes to it when the host admits them (at once, if they already have), and
+    /// again (to that same key) if they ask later.
     fn on_key_ask(&mut self, member: &str, ask: ([u8; 32], [u8; 32])) -> Vec<Frame> {
         let room = self.room.room.clone();
         let admitted = self.member(member).is_some_and(|m| m.admitted);
@@ -651,10 +651,6 @@ impl HostRoom {
             }
             return Vec::new();
         }
-        if admitted {
-            eprintln!("yoke: refused a key ask from room member {member:?}, already let in");
-            return Vec::new();
-        }
         let proved = self.room.key_tokens.iter().find_map(|(id, token)| {
             (self.room.invites.contains(id) && crate::keywrap::ask_from(token, &ask, &room, member))
                 .then(|| id.clone())
@@ -667,7 +663,12 @@ impl HostRoom {
         self.room
             .key_asks
             .insert(member.to_string(), KeyAsk { pk, token });
-        Vec::new()
+        // Admitted before their ask came (they were offline, or the host was quick).
+        if admitted {
+            self.key_for(member).into_iter().collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// A single-use invite's link, after the relay made the invite `id` with `secret`: the room
@@ -1765,6 +1766,7 @@ impl HostRoom {
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
+        self.room.key_asks.remove(member);
         self.persist();
         Ok(())
     }

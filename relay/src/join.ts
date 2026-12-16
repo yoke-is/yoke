@@ -1,5 +1,5 @@
-// The invite page at /join/<roomId>. The room key and invite secret ride in the
-// URL fragment, which browsers never send to a server. The page reads it once,
+// The invite page at /join/<roomId>. The invite secret, and the room key (or, in a
+// single-use invite, a one-time token in its place), ride in the URL fragment, which browsers never send to a server. The page reads it once,
 // clears it from the address bar and history, and hands it to the app. It loads
 // no analytics or other outside script, and its CSP forbids any network request.
 
@@ -17,7 +17,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   var path = w.location.pathname;
   if (w.location.hash) w.history.replaceState(null, "", path);
   var room = (path.match(/^\/join\/([0-9a-f]{32})\/?$/) || [])[1];
-  var ok = !!room && /(^|&)k=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
+  var ok = !!room && /(^|&)[kw]=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
   var d = w.document;
   var download = d.getElementById("download")!;
   if (!ok) {
