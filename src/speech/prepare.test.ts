@@ -158,6 +158,18 @@ describe("prepareSpeech", () => {
     expect(p.text).toBe(text);
   });
 
+  it("keeps an apostrophe and a root slash inside an address out of the text sent", () => {
+    const el = reply(`<p>See <span class="code-chip"><code>example.com/O'Connor?code=1234</code></span>, 'example.com/x?code=1' and myapp.vercel.app/?code=1234.</p>`);
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("See link to example.com, 'link to example.com' and link to myapp.vercel.app.");
+    expect(p.naturalText ?? p.text).not.toContain("1234");
+  });
+
+  it("reads link words naming another site than the link opens as 'a link'", () => {
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://other.org/x">example.com</a></p>`));
+    expect(p.text).toBe("a link");
+  });
+
   it("reads an uppercase HTTPS address in plain text as its host", () => {
     const [p] = prepareSpeech(reply("<p>Open HTTPS://Example.com/private?code=1234 today.</p>"));
     expect(p.text).toBe("Open link to example.com today.");
