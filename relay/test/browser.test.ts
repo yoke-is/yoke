@@ -17,13 +17,16 @@ for (const origin of origins) it(`limits browser preflight to the four guest rou
     expect(r.headers.get("vary")).toContain("Origin");
   }
 });
+/** Each route's answer to a request with no sign-in, in this fixture with no rooms. */
+const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404 };
 it("adds CORS to actual responses, including authentication failures", async () => {
   for (const [path, method] of routes) {
     const plain = await SELF.fetch(`https://relay.test${path}`, { method });
     const r = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: origins[0] } });
     expect(r.headers.get("access-control-allow-origin")).toBe(origins[0]);
     if (path === "/api/health") expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2 });
-    expect(r.status).toBe(path === "/api/health" ? 200 : path === "/api/account" ? 401 : plain.status);
+    expect(r.status).toBe(plain.status);
+    expect(`${path} ${r.status}`).toBe(`${path} ${statuses[path]}`);
   }
 });
 it("never grants CORS to lookalikes, http, null or absent origins", async () => {
