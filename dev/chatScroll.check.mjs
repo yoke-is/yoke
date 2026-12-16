@@ -4,19 +4,11 @@
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/chatScroll.check.mjs [OUT_DIR]
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { ID, PNG, seedThread, record as recordIn } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? null;
-const ID = '01SEEDLOCAL';
-const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-// A long thread: 150 answered questions with two-paragraph answers, and four still waiting for
-// their answer, which arrives (and is read aloud) during the check.
-const seeded = [
-  ...Array.from({ length: 150 }, (_, i) => [
-    { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-    { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.` },
-  ]).flat(),
-  ...['wait1', 'wait2', 'wait3', 'wait4'].map((id, i) => ({ type: 'sent', id, at: 3_000 + i, to: ID, label: 'Concierge', text: `Still waiting ${i}` })),
-];
+// Four questions wait for their answer, which arrives (and is read aloud) during the check.
+const WAITING = ['wait1', 'wait2', 'wait3', 'wait4'];
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const failures = [];
@@ -27,17 +19,19 @@ try {
   await page.route("**/dev/voice-events.json*", route => route.fulfill({ contentType: "application/javascript", body: "export default [];" }));
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(([key, events]) => {
-    if (sessionStorage.getItem('seeded')) return;
-    sessionStorage.setItem('seeded', '1');
-    // The waiting questions are recent, so the app polls for their answers.
-    localStorage.setItem(key, JSON.stringify(events.map((e) => (e.id.startsWith('wait') ? { ...e, at: Date.now() } : e))));
-  }, [`yoke-mock-thread-${ID}`, seeded]);
+  await seedThread(page, WAITING);
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&voice&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.locator('.thread [data-msg="wait3"]').waitFor({ state: 'attached' });
 
-  const place = () => page.evaluate(() => { const t = document.querySelector('.thread'); return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight) }; });
+  // Where the reader is: the scroll position, and the top visible message (by its text, since a
+  // late note renumbers its turn's replies) with its offset from the view's top.
+  const place = () => page.evaluate(() => {
+    const t = document.querySelector('.thread');
+    const box = t.getBoundingClientRect();
+    const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top + 1);
+    return { top: Math.round(t.scrollTop), fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, text: m?.textContent.slice(0, 160), offset: m && Math.round(m.getBoundingClientRect().top - box.top) };
+  });
   /** Wait until the thread's size, position and content have been still for 400ms. */
   const settled = async (at) => {
     await page.evaluate(() => delete window.__threadSettle);
@@ -49,9 +43,10 @@ try {
       return performance.now() - s.at >= 400;
     }, null, { polling: 'raf', timeout: 20_000 }).catch((e) => { throw new Error(`${at}: the thread kept changing for 20s`, { cause: e }); });
   };
+  const shown = ({ top, fromEnd, msg, offset }) => JSON.stringify({ top, fromEnd, msg, offset });
   const polls = () => page.evaluate(() => (window.__chatBytes ?? []).filter((c) => c.cmd === 'chat_poll').length);
   const afterPolls = async (n) => { const from = await polls(); await page.waitForFunction(([from, n]) => (window.__chatBytes ?? []).filter((c) => c.cmd === 'chat_poll').length >= from + n, [from, n]); };
-  const record = (event) => page.evaluate(async ([id, event]) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event }); }, [ID, event]);
+  const record = (event) => recordIn(page, event);
   const scrollTo = async (fromEnd, at) => {
     await page.evaluate((up) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - up; }, fromEnd);
     await settled(at);
@@ -83,8 +78,8 @@ try {
       await run();
       await settled(at);
       const after = await place();
-      console.log(`${at}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
-      if (after.top !== before.top) failures.push(`${at}: moved from ${before.top} to ${after.top}`);
+      console.log(`${at}: ${shown(before)} -> ${shown(after)}`);
+      if (after.text !== before.text || Math.abs(after.offset - before.offset) > 1) failures.push(`${at}: the view moved from ${before.msg} at ${before.offset}px to ${after.msg} at ${after.offset}px`);
     }
   }
   // At the end, new turns and a reading are followed.
@@ -94,7 +89,7 @@ try {
     await run();
     await settled(at);
     const after = await place();
-    console.log(`${at}: -> ${JSON.stringify(after)}`);
+    console.log(`${at}: -> ${shown(after)}`);
     if (after.fromEnd > 1) failures.push(`${at}: left ${after.fromEnd}px from the end`);
   }
   {
