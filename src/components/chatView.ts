@@ -8,8 +8,10 @@ import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
-import { beadIdsIn } from "../boardLogic";
+import { beadIdsIn, pillDot, type Column } from "../boardLogic";
+import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { markIcon } from "./beadMark";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
@@ -56,6 +58,9 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { agentVoice } from "../voices";
+
+/** Which board column's colour each work state's mark takes. */
+const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", claimed: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -472,6 +477,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
     f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
+  }
+  // How far the ask has got, from the tasks filed for it; a reply alone never says done.
+  const work = filed.length ? workLine(filed, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to)) : null;
+  if (work) {
+    const column = WORK_COLUMN[work.state];
+    const needs = work.words.endsWith("needs you");
+    const mark = { epic: false, color: pillDot(column, needs), words: work.words };
+    f.append(h("div", { class: `working note work-state ws-${work.state}`, title: work.why }, markIcon(mark, column), work.words));
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
