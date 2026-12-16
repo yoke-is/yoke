@@ -566,9 +566,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
-    // A new invite at the same role moves nothing, but the host's invite history names who came
-    // through which invite, so it is told which (its open Share dialog reads the invites again).
-    // Only a move or a changed profile repeats their admission, as before: the host acts on it.
+    // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
+    // the host gets a member frame naming that invite: a host that shows an invite history can
+    // read the invites again on it. Only a move or a changed profile repeats their admission, as
+    // before: the host acts on that.
     if (moved || changed || was?.invite !== invite.id) {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }) });
       await this.schedule();
