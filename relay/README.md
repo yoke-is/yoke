@@ -28,7 +28,7 @@ npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
+                                       # /signed-in*, /auth-logo.svg, /api/deploys*, /api/mail*, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
 ```
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),

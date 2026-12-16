@@ -36,6 +36,10 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/signed-in",
     "https://yoke.is/signed-in?code=x",
     "https://yoke.is/auth-logo.svg",
+    "https://yoke.is/api/deploys",
+    "https://yoke.is/api/deploys/proj_1/rollback",
+    "https://yoke.is/api/mail",
+    "https://yoke.is/api/mail/device_1",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });
