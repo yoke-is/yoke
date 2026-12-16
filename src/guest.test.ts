@@ -135,9 +135,10 @@ describe("an invite link Yoke was opened with", () => {
     const { takeJoinLink } = await import("./guest");
     app.state.role = "fresh";
     app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
     await takeJoinLink();
-    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "log_ui"]);
     const form = welcome(() => {});
     expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
   });
@@ -146,6 +147,7 @@ describe("an invite link Yoke was opened with", () => {
     const { takeJoinLink } = await import("./guest");
     Object.assign(app.state, { role: "fresh", relayUp: false });
     app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
     await takeJoinLink();
     const waiting = welcome(() => {});
@@ -167,6 +169,7 @@ describe("an invite link Yoke was opened with", () => {
     welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = "typed";
     app.state.role = "guest";
     app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
     await takeJoinLink();
     expect(document.querySelector(".toast")?.textContent).toContain("Leave this project before joining another");
@@ -214,6 +217,25 @@ describe("an invite link Yoke was opened with", () => {
     expect(other.textContent).toContain("Join from another Mac, or from another user account on this one.");
     expect([...other.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open in browser");
     vi.useRealTimers();
+  });
+
+  it("logs the room and what it did with the link, never the key, secret or token", async () => {
+    const { takeJoinLink } = await import("./guest");
+    const room = "0123456789abcdef0123456789abcdef";
+    const logged = [];
+    for (const role of ["fresh", "host", "guest"]) {
+      app.state.role = role;
+      app.call.mockReset();
+      app.call.mockResolvedValue(undefined);
+      app.call.mockResolvedValueOnce(`yoke://join/${room}#i=secret&w=token&k=key`);
+      await takeJoinLink();
+      logged.push(...app.call.mock.calls.filter((c) => c[0] === "log_ui").map((c) => c[1].line));
+    }
+    expect(logged).toEqual([
+      "invite link for room 01234567: put in the Join form",
+      "invite link for room 01234567: refused, this Yoke hosts projects",
+      "invite link for room 01234567: refused, this Yoke is already a guest",
+    ]);
   });
 
   it("does nothing when Yoke wasn't opened with one", async () => {
