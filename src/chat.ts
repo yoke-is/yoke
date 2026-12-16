@@ -19,7 +19,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { HOST, eventKey, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, splitMentions, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -281,15 +281,17 @@ export async function loadThreads(projects: Project[]) {
 /**
  * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
  * staff). `context` (a selection's block) goes ahead of the text. With `help` false, an open Help
- * conversation doesn't take the text (a reaction is for the Concierge, whatever was asked last).
+ * conversation doesn't take the text. The composer passes its authored text before adding pasted
+ * material and other context, so only the mentions the person wrote choose recipients.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true): Promise<boolean> {
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
-  if (help) text = continueHelp(text, threadTurns(p.id));
+  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const cooks = projectCooks(p);
   // A guest writes in the room's own project: to one of its agents by name, else to its
   // Concierge. Other projects and Plow chats are the host's.
   if (state.role === "guest") {
+    text = helpText;
     const g = route(text, p, [p], NO_BOTS, cooks);
     if (g.kind !== "cook") return sendTo(p, p.id, text, context);
     if (saysSomething(g.body)) return sendTo(p, p.id, text, context, g.cook);
@@ -297,14 +299,31 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  let t = route(text, p, state.projects, chat.bots, cooks);
-  if (t.kind === "setup") {
+  const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
+  const impliedHelp = helpText !== text && !splitMentions(recipientText, recipientMentions(p, state.projects, projectCooks)).some((run) => run.mention);
+  if (explicitHelp || impliedHelp) return sendTo(p, p.id, helpText, context);
+  const select = () => {
+    const targets = routes(recipientText, p, state.projects, chat.bots, projectCooks);
+    // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
+    return targets[0].kind === "bot" || targets[0].kind === "setup"
+      ? [route(text, p, state.projects, chat.bots, cooks)]
+      : targets;
+  };
+  let targets = select();
+  if (targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
     await loadBots();
-    t = route(text, p, state.projects, chat.bots, cooks);
+    targets = select();
   }
+  const recipients = targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook");
+  if (recipients.length > 1) return sendGroup(p, recipients, text, context);
+  const [t] = targets;
   if (t.kind === "kitchen") return sendTo(p, t.project, text, context);
-  if (t.kind === "cook" && saysSomething(t.body)) return sendTo(p, t.project, text, context, t.cook);
+  if (t.kind === "cook") {
+    const leading = leadingMention(text);
+    const body = leading?.[1].toLowerCase() === t.cook.toLowerCase() ? text.slice(leading[0].length) : text;
+    if (saysSomething(body)) return sendTo(p, t.project, text, context, t.cook);
+  }
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agent in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
@@ -542,16 +561,48 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
   }
 }
 
+type SwarmRecipient = Extract<Target, { kind: "kitchen" | "cook" }>;
+
+async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string, context?: string): Promise<boolean> {
+  chat.sendError.delete(p.id);
+  const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const message = await withSavedKeys(p, text);
+  const failures: string[] = [];
+  // Record the sends in mention order. Each has its own ticket and awaits its own reply.
+  for (const recipient of recipients) {
+    const cook = recipient.kind === "cook" ? recipient.cook : undefined;
+    try {
+      await deliver(p, recipient.project, message, { context, cook, groupId });
+    } catch (error) {
+      const reason = (error as UiError | null)?.message;
+      failures.push(`Couldn't send to ${recipient.label}${reason ? `: ${reason}` : "."}`);
+    }
+  }
+  if (failures.length) {
+    chat.sendError.set(p.id, failures.join("\n"));
+    render();
+  }
+  // A partially delivered draft has been sent. Restoring it would invite duplicate tickets.
+  return failures.length < recipients.length;
+}
+
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string }) {
+  const { context, cook, steer, groupId } = options;
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}) });
+  // A guest's message waits in the room's outbox until the host has it.
+  if (e) {
+    // A poll may already have read the delivery before its command returned.
+    const current = chat.threads.get(p.id) ?? [];
+    if (!current.some((item) => item.type === e.type && item.id === e.id)) chat.threads.set(p.id, [...current, e]);
+  } else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
+  render();
+  if (to !== p.id) refreshProject(to);
+}
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    text = await withSavedKeys(p, text);
-    const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}) });
-    // A guest's message waits in the room's outbox until the host has it.
-    if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
-    else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
-    render();
-    if (to !== p.id) refreshProject(to);
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer });
     return true;
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);

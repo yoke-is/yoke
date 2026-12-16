@@ -74,6 +74,29 @@ it("reaches back to an old message shown from elsewhere", async () => {
   expect(view.querySelector(".chat-later")?.textContent).toBe(`Show ${CHAT_PAGE} later (${500 - CHAT_PAGE} more)`);
 });
 
+it("keeps grouped recipients together at the page edge and follows each recipient's links", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, CHAT_PAGE, showInChat, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  const shared = { type: "sent" as const, at: 0, text: "Review the handoff", to: "w", group_id: "handoff" };
+  const first = { ...shared, id: "handoff-first", label: "Build", cook: "build" };
+  const second = { ...shared, id: "handoff-second", label: "Review", cook: "review" };
+  const reply = { type: "reply" as const, id: second.id, at: 2, file: "review.md", seq: null, is_final: true, text: "The handoff is ready." };
+  chat.threads.set("w", [first, second, reply, ...thread(CHAT_PAGE - 1)]);
+  const atEdge = chatView(p as never);
+  expect(atEdge.querySelector('.msg.me[data-msg="handoff-first"]')).not.toBeNull();
+  expect(atEdge.querySelector('.msg.me[data-msg="handoff-second"]')).toBeNull();
+  expect(atEdge.querySelector('[data-msg="handoff-second#0"]')).not.toBeNull();
+  expect(atEdge.querySelector(".chat-earlier")).toBeNull();
+
+  chat.threads.set("w", [first, second, reply, ...thread(500)]);
+  chatView(p as never);
+  showInChat("w", second.id);
+  expect(chatView(p as never).querySelector('[data-msg="handoff-first"].shown')).not.toBeNull();
+  showInChat("w", `${second.id}#0`);
+  expect(chatView(p as never).querySelector('[data-msg="handoff-second#0"].shown')).not.toBeNull();
+});
+
 it("grows a window around an old message downward, and returns to the newest when the person sends", async () => {
   const { chat } = await import("../chat");
   const { chatView, showInChat, dropScrollers, CHAT_PAGE } = await import("./chatView");

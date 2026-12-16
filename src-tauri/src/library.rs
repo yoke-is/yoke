@@ -1225,6 +1225,7 @@ mod tests {
                 role,
             },
             ticket: None,
+            group_id: None,
         }
     }
 

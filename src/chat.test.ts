@@ -147,6 +147,57 @@ describe("noteBeads", () => {
 });
 
 describe("sendMessage", () => {
+  const fanHome = { id: "fan-home", name: "Alpha", folder: "/alpha", kitchen: { host: "local", name: "alpha" }, chief: "AP" };
+  const fanRemote = { id: "fan-remote", name: "Beta", folder: "/beta", kitchen: { host: "worker", name: "beta" }, chief: "Mira" };
+  const setupFanout = () => Object.assign(app.state, {
+    role: "host", projects: [fanHome, fanRemote],
+    status: new Map([
+      [fanHome.id, { agents: [{ name: "dragon", role: "eng" }] }],
+      [fanRemote.id, { agents: [{ name: "ph-1", role: "eng" }] }],
+    ]),
+  });
+
+  it("queues one separately identifiable send for each of three mentioned agents", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    const text = "@AP are you there? @Dragon, can you check? @ph-1 take a look. Thanks @ap.";
+    const sent: { to: string; cook?: string; groupId?: string; text: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      sent.push(a);
+      const event = { type: "sent" as const, id: `fan-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
+      // The poll can pick up the persisted event before the command returns.
+      if (sent.length === 1) chat.threads.set(fanHome.id, [event]);
+      return event;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, text)).toBe(true);
+      expect(sent.map(({ to, cook }) => [to, cook])).toEqual([[fanHome.id, undefined], [fanHome.id, "dragon"], [fanRemote.id, "ph-1"]]);
+      expect(sent.map((a) => a.text)).toEqual([text, text, text]);
+      expect(sent[0].groupId).toEqual(expect.any(String));
+      expect(sent.map((a) => a.groupId)).toEqual([sent[0].groupId, sent[0].groupId, sent[0].groupId]);
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-1", "fan-2", "fan-3"]);
+    } finally { app.call.mockReset(); }
+  });
+
+  it("keeps the successful send and names the failed recipient even if the next send succeeds", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      if (a.cook === "dragon") throw { message: "Agent unavailable." };
+      return { type: "sent", id: "fan-ap", at: 1, text: a.text, to: a.to, label: "AP", group_id: a.groupId };
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-ap"]);
+      expect(chat.sendError.get(fanHome.id)).toContain("dragon");
+      expect(chat.sendError.get(fanHome.id)).toContain("Agent unavailable.");
+    } finally { app.call.mockReset(); }
+  });
+
   it("spells a saved memory's compact id as its key in what the agents get", async () => {
     const { sendMessage } = await import("./chat");
     const { memoryId } = await import("./memoryIdLogic");
@@ -162,6 +213,31 @@ describe("sendMessage", () => {
     await sendMessage(p as never, `Please follow ${compact}.`);
     expect(sent).toEqual(["Please follow mem-site-matches-app."]);
     app.call.mockReset();
+  });
+
+  it("honors explicit recipients while Help is open, and leaves a plain follow-up with Help", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    const help = { type: "bot" as const, id: "fan-help", at: 1, alias: "help", role: "me" as const, from: "", text: "@help" };
+    const sent: { to: string; cook?: string; text: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      sent.push(a);
+      return { type: "sent", id: `help-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
+    });
+    try {
+      chat.threads.set(fanHome.id, [help]);
+      const addressed = "Could @AP and @Dragon check this?";
+      expect(await sendMessage(fanHome as never, addressed)).toBe(true);
+      expect(sent.map(({ to, cook, text }) => [to, cook, text])).toEqual([[fanHome.id, undefined, addressed], [fanHome.id, "dragon", addressed]]);
+      chat.threads.set(fanHome.id, [help]);
+      await sendMessage(fanHome as never, "Where are my settings?");
+      await sendMessage(fanHome as never, "@help How do I add @Dragon?");
+      expect(sent.slice(2).map(({ to, cook, text }) => [to, cook, text])).toEqual([
+        [fanHome.id, undefined, "@help Where are my settings?"],
+        [fanHome.id, undefined, "@help How do I add @Dragon?"],
+      ]);
+    } finally { app.call.mockReset(); }
   });
 
   it("can send to the Concierge while a Help conversation is open", async () => {
@@ -190,13 +266,14 @@ describe("sendMessage", () => {
       if (cmd === "chat_send") sent.push([a!.to, a!.text, a!.cook ?? null]);
       return null;
     });
-    for (const text of ["@app make it blue", "make it blue", "@BE hi", "@grok hi", "thanks @app"]) await sendMessage(room as never, text);
+    for (const text of ["@app make it blue", "make it blue", "@BE hi", "@grok hi", "thanks @app", "@app and @AD check this"]) await sendMessage(room as never, text);
     expect(sent).toEqual([
       ["rm", "@app make it blue", "app"],
       ["rm", "make it blue", null],
       ["rm", "@BE hi", null],
       ["rm", "@grok hi", null],
       ["rm", "thanks @app", null],
+      ["rm", "@app and @AD check this", "app"],
     ]);
     app.call.mockReset();
     Object.assign(app.state, { role: "host" });
