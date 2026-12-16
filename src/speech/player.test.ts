@@ -329,3 +329,14 @@ it("mutes the current reply without another charge and keeps word progress", asy
   expect(meter.asked).toHaveLength(1);
   player.stop();
 });
+
+it("keeps the last word offset across rapid Mac mute reversals", async () => {
+  const speaker = fakeSpeaker(), meter = fakeMeter();
+  const player = createPlayer({ speaker, meter });
+  await player.play("a", reply("<p>First second third.</p>"));
+  speaker.word(6, 6);
+  player.setMuted(true);
+  player.setMuted(false);
+  expect(speaker.spoken.map(u => u.text)).toEqual(["First second third.", "second third.", "second third."]);
+  expect(meter.asked).toHaveLength(1);
+});

@@ -1732,3 +1732,25 @@ describe("read-aloud capture pause", () => {
     c.destroy();
   });
 });
+
+it("commits the stopped capture before allowing automatic reply playback", async () => {
+  const { c, fb } = await setup("speak");
+  fb.emit({ type: "speaking", speaking: true });
+  fb.emit({ type: "interim", text: "My trailing words." });
+  let ready = false;
+  const pending = c.prepareAutomaticReply().then(ok => { ready = ok; });
+  await flush();
+  expect(fb.calls.at(-1)).toBe("stop");
+  expect(ready).toBe(false);
+  fb.emit({ type: "partial", text: "My trailing words." });
+  fb.emit({ type: "final", text: "My trailing words." });
+  await pending;
+  expect(ready).toBe(true);
+  expect(c.view().draft).toBe("My trailing words.");
+  c.setPlayback(true);
+  fb.emit({ type: "partial", text: "An echoed reply." });
+  expect(c.view().draft).toBe("My trailing words.");
+  c.setPlayback(false); c.releaseAutomaticReply(); await flush();
+  expect(c.view().listening).toBe(true);
+  c.destroy();
+});

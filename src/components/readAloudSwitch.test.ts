@@ -326,3 +326,112 @@ it("loads the saved voice and speed before Speak reads its first paragraph", asy
   await vi.waitFor(() => expect(spoken()).toHaveLength(1));
   expect(spoken()[0]).toMatchObject({ voice: "dan", rate: 1.5 });
 });
+
+it("meters an unknown balance returned by the native offline status", async () => {
+  status = { ...ON, active: false, balance_units: 0 };
+  const mod = await load();
+  (await import("../speech/playback")).setSpeakMode(true);
+  status = { ...ON, active: false, balance_units: null, problem: "offline" };
+  mod.readNewReply("p:offline", Date.now() + 1, "offline", () => body("Still authorize this reply."));
+  await flush();
+  expect(cmds()).toContain("tts_charge");
+  expect(spoken().map(x => x.text)).toEqual(["Still authorize this reply."]);
+  expect(document.querySelector(".speak-refusal")?.textContent ?? "").not.toContain("no credits");
+});
+
+it("removes a queued reply when manual Listen starts charging it", async () => {
+  const mod = await load();
+  (await import("../speech/playback")).setSpeakMode(true);
+  for (const id of ["first", "second", "third"]) mod.readNewReply(`p:${id}`, Date.now() + 1, id, () => body(id));
+  await flush();
+  await (await import("./listenButton")).shared().play("second", body("second"));
+  await flush();
+  finish(spoken().at(-1)!.id); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["first", "second", "third"]);
+  expect(cmds().filter(x => x === "tts_charge")).toHaveLength(3);
+});
+
+it("redacts credentials in automatic Mac speech", async () => {
+  const mod = await load();
+  (await import("../speech/playback")).setSpeakMode(true);
+  const fake = "ghp_" + "SYNTHETIC_TOKEN_ONLY_".repeat(3);
+  const original = body(`Before ${fake} and after.`);
+  mod.readNewReply("p:secret", Date.now() + 1, "secret", () => original);
+  await flush();
+  expect(spoken()).toHaveLength(1);
+  expect(spoken()[0].text).not.toMatch(/ghp_|SYNTHETIC|TOKEN_ONLY/);
+  expect(spoken()[0].text).toHaveLength(original.textContent!.length);
+  expect(original.textContent).toContain(fake);
+});
+
+it("cancels owned automatic authorization when its composer loses eligibility", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  let eligible = true, release!: (r: unknown) => void;
+  charge = new Promise(resolve => { release = resolve; });
+  const source = {};
+  playback.setSpeakPolicy(source, { eligible: () => eligible, prepare: async () => true, release: () => {} });
+  playback.setSpeakMode(true, source);
+  mod.readNewReply("p:pending", Date.now() + 1, "pending", () => body("Private pending reply."));
+  await flush(); expect(cmds()).toContain("tts_charge");
+  eligible = false; playback.setSpeakPolicy(source, { eligible: () => eligible, prepare: async () => true, release: () => {} });
+  release({ status: "ok", balance_units: 1 }); await flush();
+  expect(spoken()).toEqual([]);
+  playback.setSpeakMode(false, source);
+});
+
+it("keeps Escape blocked across focus loss and recovery without reselecting Speak", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  let eligible = true;
+  const source = {}, policy = { eligible: () => eligible, prepare: async () => true, release: () => {} };
+  playback.setSpeakPolicy(source, policy); playback.setSpeakMode(true, source);
+  mod.readNewReply("p:before", Date.now() + 1, "before", () => body("Before Escape.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  eligible = false; playback.setSpeakPolicy(source, policy);
+  eligible = true; playback.setSpeakPolicy(source, policy);
+  mod.readNewReply("p:after", Date.now() + 2, "after", () => body("After refocus.")); await flush();
+  expect(spoken()).toHaveLength(1);
+  playback.setSpeakMode(false, source);
+});
+
+it("keeps historical refusal visible while Natural authorization is pending", async () => {
+  const mod = await load(true), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "first", () => body("First refused attempt."));
+  await flush();
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt:");
+  const original = app.call.getMockImplementation()!;
+  let release!: (r: unknown) => void;
+  app.call.mockImplementation(cmd => cmd === "tts_natural" ? new Promise(resolve => { release = resolve; }) : original(cmd));
+  const { shared } = await import("./listenButton");
+  await shared().play("manual", body("Second attempt.")); await flush();
+  expect(shared().state.status).toBe("charging");
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt:");
+  release({ status: "no_credits" }); await flush();
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt:");
+});
+
+it("rechecks a cached zero on a later reply after the first zero refusal", async () => {
+  status = { ...ON, active: false, balance_units: 0 };
+  const mod = await load();
+  (await import("../speech/playback")).setSpeakMode(true);
+  mod.readNewReply("p:empty", Date.now() + 1, "empty", () => body("No credits yet.")); await flush();
+  expect(spoken()).toEqual([]);
+  status = ON;
+  mod.readNewReply("p:refilled", Date.now() + 2, "refilled", () => body("Credits arrived.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["Credits arrived."]);
+});
+
+it("cancels its own pending playback even if another Speak composer remains eligible", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  let own = true, release!: (r: unknown) => void;
+  charge = new Promise(resolve => { release = resolve; });
+  const first = {}, second = {};
+  const policy = { eligible: () => own, prepare: async () => true, release: () => {} };
+  playback.setSpeakPolicy(first, policy); playback.setSpeakMode(true, first);
+  playback.setSpeakPolicy(second, { eligible: () => true, prepare: async () => true, release: () => {} }); playback.setSpeakMode(true, second);
+  mod.readNewReply("p:owned", Date.now() + 1, "owned", () => body("Owned private reply.")); await flush();
+  own = false; playback.setSpeakPolicy(first, policy);
+  release({ status: "ok", balance_units: 1 }); await flush();
+  expect(spoken()).toEqual([]);
+  playback.setSpeakMode(false, first); playback.setSpeakMode(false, second);
+});

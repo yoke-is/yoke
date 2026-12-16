@@ -68,3 +68,36 @@ it("uses the latest mute while awaiting fallback authorization", async () => {
   expect(x.mac.speak).toHaveBeenCalledWith(expect.objectContaining({ muted: true }), expect.anything());
   expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
 });
+
+it("keeps Natural pending until synthesis authorizes and audio starts", async () => {
+  const x = setup();
+  let release!: (r: unknown) => void;
+  const original = x.call.getMockImplementation()!;
+  x.call.mockImplementation((cmd) => cmd === "tts_natural" ? new Promise(resolve => { release = resolve; }) : original(cmd));
+  await x.player.play("reply", x.body);
+  expect(x.player.state.status).toBe("charging");
+  release({ status: "no_credits" });
+  await vi.waitFor(() => expect(x.player.state.status).toBe("refused"));
+  expect(x.clips).toHaveLength(0);
+});
+
+it("keeps fallback pending until its Mac charge succeeds", async () => {
+  let release!: (r: MeterReply) => void;
+  const x = setup("fallback", () => new Promise(resolve => { release = resolve; }));
+  await x.player.play("reply", x.body);
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  expect(x.player.state.status).toBe("charging");
+  release({ ok: true });
+  await vi.waitFor(() => expect(x.player.state.status).toBe("playing"));
+});
+
+it("keeps automatic redaction when Natural falls back to Mac", async () => {
+  const x = setup("paid_fallback");
+  const fake = "ghp_" + "SYNTHETIC_TOKEN_ONLY_".repeat(3);
+  x.body.innerHTML = `<p>Before ${fake} and after.</p>`;
+  await x.player.play("reply", x.body, { redact: true });
+  await vi.waitFor(() => expect(x.mac.speak).toHaveBeenCalledOnce());
+  const utterance = vi.mocked(x.mac.speak).mock.calls[0][0];
+  expect(utterance.text).not.toMatch(/ghp_|SYNTHETIC|TOKEN_ONLY/);
+  expect(utterance.text).toHaveLength(x.body.textContent!.length);
+});

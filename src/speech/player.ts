@@ -34,7 +34,7 @@ export const NOTICES: Record<MeterReason | "failed", string> = {
 export type Voice = { voice: string | null; rate: number };
 /** `voice` is read before each paragraph, so a voice or speed changed mid-reply applies from the
  *  next one. Without it, the speaker's default voice at normal speed. */
-export type PlayOptions = { voice?: () => Voice; knownNoCredits?: boolean; muted?: boolean };
+export type PlayOptions = { voice?: () => Voice; knownNoCredits?: boolean; muted?: boolean; redact?: boolean };
 const DEFAULT_VOICE = (): Voice => ({ voice: null, rate: 1 });
 
 export type Player = {
@@ -58,6 +58,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
   let generation = 0;
   const listeners = new Set<(s: PlayerState) => void>();
   let liveVoice = DEFAULT_VOICE;
+  let resumeOffset = 0;
   const set = (next: PlayerState) => {
     state = next;
     for (const fn of [...listeners]) fn(state);
@@ -78,7 +79,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       set(IDLE);
       return;
     }
-    set({ ...state, status: "playing", paragraph: index, word: null });
+    resumeOffset = offset;
+    set({ ...state, status: speaker.waitsForStart ? "charging" : "playing", paragraph: index, word: null });
     const fail = () => {
       if (gen !== generation) return;
       generation++;
@@ -86,6 +88,9 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       set({ ...state, status: "error", word: null, notice: NOTICES.failed });
     };
     const on: SpeakHandlers = {
+      started: () => {
+        if (gen === generation && state.paragraph === index) set({ ...state, status: "playing" });
+      },
       word: (start, len) => {
         if (gen === generation && state.paragraph === index) set({ ...state, word: { start: offset + start, len } });
       },
@@ -121,7 +126,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     async play(key, body, options = {}) {
       halt();
       const gen = generation;
-      const paragraphs = prepareSpeech(body);
+      const paragraphs = prepareSpeech(body).map(p => options.redact ? { ...p, text: p.naturalText ?? p.text } : p);
       if (!paragraphs.length) {
         set(IDLE);
         return;
@@ -148,9 +153,10 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     },
     setMuted(muted) {
       if (!!state.muted === muted) return;
-      const from = Math.max(0, Math.min(state.paragraphs[state.paragraph]?.text.length ?? 0, state.word?.start ?? 0));
+      const from = Math.max(0, Math.min(state.paragraphs[state.paragraph]?.text.length ?? 0, state.word?.start ?? resumeOffset));
       set({ ...state, muted });
-      if (state.status === "playing" && !speaker.setMuted?.(muted)) speakFrom(++generation, state.paragraph, liveVoice, from);
+      const inPlace = (state.status === "playing" || state.status === "charging") && speaker.setMuted?.(muted);
+      if (state.status === "playing" && !inPlace) speakFrom(++generation, state.paragraph, liveVoice, from);
     },
     stop() {
       const reading = state.status === "playing" || state.status === "charging";

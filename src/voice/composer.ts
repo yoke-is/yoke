@@ -10,7 +10,7 @@ import "./voice.css";
 import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -224,6 +224,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   });
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
+  const speakPolicy = {
+    eligible: () => root.isConnected && onScreen() && controller.canStartAutomaticReply(),
+    prepare: () => controller.prepareAutomaticReply(),
+    release: () => controller.releaseAutomaticReply(),
+  };
   activeControllers.add(controller);
   const unplayback = onSpeechOutput(state => {
     output = state;
@@ -234,7 +239,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const unstop = onStop(() => controller.setMode("send"));
 
   function publishSpeakMode(v: VoiceView) {
-    setSpeakMode(v.mode === "speak" && v.available === true && !v.background && root.isConnected && onScreen(), controller);
+    setSpeakPolicy(controller, speakPolicy);
+    setSpeakMode(v.mode === "speak", controller);
   }
   const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });
@@ -412,6 +418,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       replyNotice.destroy();
       attachment.disconnect();
       setSpeakMode(false, controller);
+      setSpeakPolicy(controller, null);
       activeControllers.delete(controller);
       shortcutRoots.delete(root);
       controller.destroy();
