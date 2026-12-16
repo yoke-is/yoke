@@ -197,6 +197,21 @@ describe("the photo", () => {
     expect(edits()).toEqual([]);
   });
 
+  it("chosen while the saved one is still loading can be dropped without removing that one", async () => {
+    opensPictures();
+    let arrive!: (src: string) => void;
+    instead.auth_photo = () => new Promise((r) => (arrive = r as typeof arrive));
+    await open();
+    await choose("a picture");
+    press("Remove photo");
+    expect(buttons()).toEqual(["Upload photo", "Cancel", "Save"]);
+    await save();
+    expect(edits()).toEqual([]);
+    arrive("data:old");
+    await settle();
+    expect(ownPhoto()).toBe("data:old");
+  });
+
   it("says why it isn't loaded while everything is stopped", async () => {
     stop.state = { stopped: true } as typeof stop.state;
     instead.auth_photo = () => { throw { kind: "stopped", message: "Everything is stopped." }; };
