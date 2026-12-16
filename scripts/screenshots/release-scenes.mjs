@@ -287,7 +287,6 @@ export const SCENES = {
   },
   shipped: {
     alt: 'Shipped: what each project has deployed, with a picture of each',
-    query: 'silent=1&update=none',
     steps: [
       { text: 'Each tile is something one of your projects has deployed, with a picture of it.', at: '.shipped-tile img.shipped-thumb' },
       { text: 'Open one to see its details and go to it.', at: '.shipped-tile .shipped-open' },
