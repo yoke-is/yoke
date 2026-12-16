@@ -1,7 +1,7 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { span, spendWindow, type AccountView, type Window } from "./accounts";
+import { span, spendWindow, usagePercent, type AccountView, type Window } from "./accounts";
 import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
@@ -9,7 +9,7 @@ export type LimitLevel = "info" | "warn" | "danger";
 export interface LimitBanner {
   level: LimitLevel;
   text: string;
-  /** The account limit-paused agents are moving to; set only when Yoke can move them there. */
+  /** The destination offered by Move paused agents. */
   moveTo?: string;
 }
 
@@ -45,9 +45,7 @@ function levelOf(pct: number): LimitLevel | null {
 
 function usageLine(a: AccountView, w: Window): string {
   const label = a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
-  // Rounding up could say 90% while the watcher is still waiting to reach 90%.
-  const pct = Math.min(100, Math.floor(w.used_percent));
-  return `${label} is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+  return `${label} is at ${usagePercent(w.used_percent)}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
 }
 
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
@@ -71,7 +69,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // The chip keeps the highest severity even when the actionable hand-off advice is for Claude.
   const banner = { level: top.level, text, count, reset };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
-  if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts.", action: "Nothing." };
+  if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
   if (switchAt === null) return banner;
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
@@ -82,28 +80,26 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const account = mixed ? "Claude account" : "account";
   const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
+  const condition = switchAt ? "as they become idle" : "if they pause on a limit";
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";
-    const condition = switchAt ? "as they become idle" : "if they pause on a limit";
     const plan = `${move} eligible ${agent} to “${target.label}” ${condition}.`;
-    return { ...banner, room, plan, action: "Nothing." };
+    return { ...banner, room, plan };
   }
   if (unread) {
     const attempt = timing ? `${timing}try` : "Try";
-    const eligible = switchAt ? "eligible idle" : "eligible limit-paused";
-    const plan = `${attempt} “${unread.label}” for ${eligible} ${agent}. Its usage is unknown.`;
-    return { ...banner, plan, action: "Nothing." };
+    const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
+    return { ...banner, plan };
   }
   return { ...banner, room: "No other Claude account has room", plan: `Keep ${agent} on their current accounts.`, action: "Add another Claude account." };
 }
 
 /** What a screen reader is told: the banner without its countdown, which changes every minute and
  * isn't news on its own. */
-export function announcement(b: LimitBanner | UsageLimitBanner | null): string {
+export function announcement(b: UsageLimitBanner | null): string {
   if (!b) return "";
-  if (!("plan" in b)) return b.text;
-  return [b.text, b.room && `${b.room}.`, b.plan, b.action === "Nothing." ? undefined : b.action].filter(Boolean).join(" ");
+  return [b.text, b.room && `${b.room}.`, b.plan && `What Yoke will do. ${b.plan}`, b.action && `What you can do. ${b.action}`].filter(Boolean).join(" ");
 }
 
 /** Where agents could go instead of `a`: a same-kind signed-in account with room, one whose
@@ -182,7 +178,7 @@ function loginName(c: PausedCook): string {
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
-export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = []): LimitBanner | null {
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false): LimitBanner | null {
   const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
   const c = hit[0];
@@ -197,18 +193,26 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (!a) return { level: "danger", text: `${head}${others}` };
   const full = new Set(hit.map(keyOf));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
-  const targets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
-  const to = targets?.known[0] ?? targets?.unread;
-  if (to) {
-    const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
-    // The watcher moves only Claude agents it isn't holding; when none is left, only the button moves them.
-    const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
-    const next = waits
-      ? `Yoke won't move them on its own after a failed move or a Move back: press Move paused agents to move them to “${to.label}”.`
-      : `Yoke is moving its agents to “${to.label}”, one at a time.`;
-    return { level: "danger", text: `${head}${others} ${next}`, moveTo: to.label };
-  }
-  return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}` };
+  const manualTargets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
+  const manual = manualTargets?.known[0] ?? manualTargets?.unread;
+  if (!manual) return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, full)}` };
+  if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.` };
+
+  const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
+  const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
+  // The button ignores the proactive threshold. Off still lets the watcher move paused agents.
+  const automaticTargets = !waits && switchAt !== null
+    ? moveTargets(accounts, a, nowSec, full, Math.min(switchAt || 80, 80))
+    : undefined;
+  const automatic = automaticTargets?.known[0] ?? automaticTargets?.unread;
+  const press = `Press Move paused agents to move them to “${manual.label}”.`;
+  let next = press;
+  if (waits) next = `Yoke won't move them on its own after a failed move or a Move back: press Move paused agents to move them to “${manual.label}”.`;
+  else if (automatic) {
+    next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
+    if (automatic.id !== manual.id) next += ` ${press}`;
+  } else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
+  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label };
 }
 
 /** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */

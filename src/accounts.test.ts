@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, asksTrust, meterHint, meterSource, span, spendLine, windowLine, type AccountView } from "./accounts";
+import { accountsSection, asksTrust, beginAccountsRead, meterHint, meterSource, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -19,7 +19,7 @@ const base: AccountView = {
 describe("meter captions", () => {
   it("shows the monthly spend cap's use, unknown after a failed ask, and nothing with no cap", () => {
     const a = { spend: { used_percent: 84.6, as_of: 0 } } as AccountView;
-    expect(spendLine(a)).toBe("Monthly spend: 85% used");
+    expect(spendLine(a)).toBe("Monthly spend: 84% used");
     expect(spendLine({ spend: { used_percent: null, as_of: 0 } } as AccountView)).toBe("Monthly spend: unknown");
     expect(spendLine({ spend: null } as AccountView)).toBeNull();
     expect(spendLine({} as AccountView)).toBeNull();
@@ -29,7 +29,13 @@ describe("meter captions", () => {
     expect(span(125 * 60)).toBe("2h 5m");
     expect(span(3 * 86400 + 4 * 3600)).toBe("3d 4h");
     expect(windowLine({ name: "5h", used_percent: 23.4, resets_at: 1000 + 7500 }, 1000)).toBe("5h: 23% used, resets in 2h 5m");
+    expect(windowLine({ name: "5h", used_percent: 89.9, resets_at: 2000 }, 1000)).toBe("5h: 89% used, resets in 17m");
+    expect(windowLine({ name: "5h", used_percent: 104, resets_at: 2000 }, 1000)).toBe("5h: 100% used, resets in 17m");
     expect(windowLine({ name: "7d", used_percent: 90, resets_at: 999 }, 1000)).toBe("7d: reset since the last report");
+  });
+
+  it("clamps invalid usage before displaying the percentage", () => {
+    expect([-0.1, NaN, Infinity, -Infinity, 89.9, 104].map(usagePercent)).toEqual([0, 0, 0, 0, 89, 100]);
   });
 
   it("says why there is no meter", () => {
@@ -46,17 +52,61 @@ describe("meter captions", () => {
 });
 
 describe("accountsSection", () => {
+  it("publishes the initial accounts and the list read after a successful change", async () => {
+    const work = { ...base, id: "w", label: "Work", dir: "/a/w" };
+    let list = [base, work];
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "account_remove") list = [base];
+      if (cmd === "accounts_list") return list;
+      return undefined;
+    });
+    const onRead = vi.fn();
+    const beforeInitial = beginAccountsRead();
+    const el = accountsSection(call as never, () => 1_000_000, onRead);
+    await vi.waitFor(() => expect(onRead).toHaveBeenNthCalledWith(1, [base, work], beforeInitial + 1));
+    const bannerRead = beginAccountsRead();
+    const remove = [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!;
+    remove.click();
+    await vi.waitFor(() => expect(onRead).toHaveBeenNthCalledWith(2, [base], bannerRead + 1));
+    expect(call.mock.calls).toEqual([["accounts_list"], ["account_remove", { id: "w" }], ["accounts_list"]]);
+  });
+
+  it("ignores an older settings read that finishes after a newer one", async () => {
+    const work = { ...base, id: "w", label: "Work", dir: "/a/w", tap: false };
+    const pending: ((accounts: AccountView[]) => void)[] = [];
+    let reads = 0;
+    const call = vi.fn((cmd: string) => {
+      if (cmd !== "accounts_list") return undefined;
+      if (reads++ === 0) return [work];
+      return new Promise<AccountView[]>((resolve) => pending.push(resolve));
+    });
+    const onRead = vi.fn();
+    const el = accountsSection(call as never, () => 1_000_000, onRead);
+    await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+    const meter = [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
+    meter.click();
+    meter.click();
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    const updated = { ...work, tap: true };
+    pending[1]([updated]);
+    await vi.waitFor(() => expect(onRead).toHaveBeenNthCalledWith(2, [updated], expect.any(Number)));
+    pending[0]([work]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onRead).toHaveBeenCalledTimes(2);
+    expect(el.textContent).not.toContain("Meter sessions outside swarms");
+  });
+
   it("renders each account's meter, warning and actions from accounts_list", async () => {
     const list: AccountView[] = [
-      { ...base, meter: { windows: [{ name: "5h", used_percent: 40, resets_at: 2_000 }], plan: null, as_of: 900, source: "status line" } },
+      { ...base, meter: { windows: [{ name: "5h", used_percent: 89.9, resets_at: 2_000 }], plan: null, as_of: 900, source: "status line" } },
       { ...base, id: "w", label: "Work", dir: "/a/w", tap: false, warning: "This folder now logs in as x@y.z, not me@example.com." },
     ];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
     const el = accountsSection(call, () => 1_000_000);
     await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
     const [mine, work] = [...el.querySelectorAll(".account")];
-    expect(mine.querySelector("[role=meter]")?.getAttribute("aria-valuenow")).toBe("40");
-    expect(mine.textContent).toContain("5h: 40% used, resets in 17m");
+    expect(mine.querySelector("[role=meter]")?.getAttribute("aria-valuenow")).toBe("89");
+    expect(mine.textContent).toContain("5h: 89% used, resets in 17m");
     expect(mine.textContent).toContain("As of 2m ago");
     expect(mine.textContent).not.toContain("Remove");
     expect(work.querySelector(".warn")?.textContent).toContain("x@y.z");
@@ -180,7 +230,8 @@ describe("accountsSection", () => {
   it("holds a refresh back while a press is down, and shows it after the click", async () => {
     const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
-    const el = accountsSection(call, () => 1_000_000);
+    const onRead = vi.fn();
+    const el = accountsSection(call, () => 1_000_000, onRead);
     document.body.append(el);
     await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
     const meter = [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
@@ -193,9 +244,14 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(loads()).toBe(3));
     await new Promise((r) => setTimeout(r, 0));
     expect(rename.isConnected).toBe(true);
+    expect(onRead).toHaveBeenCalledTimes(2);
     window.dispatchEvent(new Event("pointerup"));
     expect(rename.isConnected).toBe(true);
+    rename.click();
+    expect(onRead).toHaveBeenCalledTimes(2);
+    el.querySelector<HTMLInputElement>("input.rename")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await vi.waitFor(() => expect(rename.isConnected).toBe(false));
+    await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(3));
     el.remove();
   });
 
