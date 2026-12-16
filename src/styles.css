@@ -328,6 +328,12 @@ input, select { font: inherit; color: inherit; }
 .rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
+/* Where the reader was before a message they sent took them to the end. Gray, unlike the
+   current prompt's amber mark; it fades out on its own (duration and delay set inline). */
+.rail-back { position: absolute; right: 8px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(50%, -50%); cursor: pointer; display: grid; place-items: center; animation-name: rail-back-fade; animation-timing-function: ease-in; animation-fill-mode: forwards; }
+.rail-back::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #b4b1aa; box-shadow: 0 0 0 1.5px var(--faint); }
+.rail-back:focus-visible { outline: 2px solid var(--faint); outline-offset: 0; }
+@keyframes rail-back-fade { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .rail-line i { transition: none; }
 }
