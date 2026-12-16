@@ -62,8 +62,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         const drafted = await (await call())<Drafted>("blog_draft", { id: blog.id, title: title.value, html, picture });
         savedAs.set(blog.id, now);
         saved.push(blog.name);
-        // One line per blog: a new draft there replaces the line about its last one.
-        result.querySelector(`[data-blog="${CSS.escape(blog.id)}"]`)?.remove();
+        // A line about a deleted draft gives way; one about a draft still there keeps its Undo.
+        result.querySelector(`[data-blog="${CSS.escape(blog.id)}"][data-deleted]`)?.remove();
         result.append(draftRow(blog, drafted));
       }
     } finally {
@@ -103,6 +103,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         savedAs.delete(blog.id);
         sync();
         row.replaceChildren(`Draft on ${blog.name} deleted.`);
+        row.dataset.deleted = "";
         return "";
       }, `Couldn't delete the draft on ${blog.name}. Try again.`, true));
       row.append(" ", undo);
