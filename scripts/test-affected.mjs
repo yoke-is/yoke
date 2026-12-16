@@ -1,4 +1,4 @@
-// Runs the tests your change can break, instead of every test:
+// Runs the tests that use what you changed, instead of every test:
 //
 //   npm run test:affected                  for what changed since origin/main, committed or not
 //   npm run test:affected -- --list        name the tests without running them
@@ -72,7 +72,7 @@ function usesIn(files, read) {
   return { users, modules };
 }
 
-/** The tests that the files in `changed` can break, and the changed files no test was found for. */
+/** The tests that use the files in `changed`, and the changed files no test was found for. */
 export function pick(files, read, changed) {
   const { users, modules } = usesIn(files, read);
   const reach = (from) => {
@@ -90,7 +90,7 @@ export function pick(files, read, changed) {
   // These are compiled only into the voice build, so the usual one would pass without testing them.
   const voice = new Set([...read(`${RUST}lib.rs`).matchAll(/#\[cfg\(feature = "voice"\)\]\s*(?:pub )?mod (\w+);/g)].map((m) => m[1]));
   const changedHere = new Set(changed.map(moduleOf));
-  const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || u.startsWith("rust:"));
+  const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || u.startsWith("rust:"));
   return {
     ui: changed.some(runsAllUi) ? "all" : tests(isUiTest),
     shell: tests(isShellTest),
@@ -98,7 +98,7 @@ export function pick(files, read, changed) {
     voice: rust.filter((m) => voice.has(m) && changedHere.has(`rust:${m}`)),
     voiceLeftToCi: rust.filter((m) => voice.has(m) && !changedHere.has(`rust:${m}`)),
     binaries: changed.some(isBinary),
-    relay: changed.some(isRelay),
+    relay: [...reached].some(isRelay),
     phone: changed.some(isPhone),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
   };
@@ -147,14 +147,14 @@ function main() {
   const ui = here(picked.ui), shell = here(picked.shell);
 
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
-  console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that can break:`);
+  console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
   say("UI test files", ui, here(files.filter(isUiTest)).length);
   say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
   say("Script tests", shell, here(files.filter(isShellTest)).length);
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
   const left = [...picked.voiceLeftToCi.map((m) => `${m} (needs the voice build)`), ...(picked.phone ? ["src-tauri-ios (needs the phone page built)"] : [])];
-  if (left.length) console.log(`Can break, but left to CI: ${left.join(", ")}`);
+  if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
   console.log("The rest is left to CI.");
   if (values.list) return 0;
