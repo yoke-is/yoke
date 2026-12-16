@@ -70,6 +70,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -219,6 +220,9 @@ const HOST_ONLY: &[&str] = &[
     "bot_send",
     "bot_poll",
     "set_agent_alias",
+    "session_members",
+    "session_connect",
+    "session_disconnect",
     "agent_peek",
     "agent_brief",
     "agent_type",
@@ -1062,6 +1066,9 @@ async fn remove_project(
             });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
+            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
+        }
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
@@ -3718,6 +3725,41 @@ async fn set_agent_alias(
     .await
 }
 
+/// The sessions from outside the swarm that are connected to a project.
+#[tauri::command]
+async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
+}
+
+/// Connect the session `name` to a project, as the host. Returns the project's sessions.
+#[tauri::command]
+async fn session_connect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        session_members::connect(b, &project, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
+/// Disconnect the session `name` from a project, as the host. Returns the ones left.
+#[tauri::command]
+async fn session_disconnect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        session_members::disconnect(b.store(), &id, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
 /// A cook's screen: `kitchen peek` (`full`: with its scrollback).
 #[tauri::command]
 async fn agent_peek(
@@ -5128,6 +5170,9 @@ pub fn run() {
             bot_poll,
             agent_aliases,
             set_agent_alias,
+            session_members,
+            session_connect,
+            session_disconnect,
             agent_peek,
             agent_brief,
             agent_type,
