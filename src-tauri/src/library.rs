@@ -26,8 +26,12 @@ pub const REF_TEXT_MAX: usize = 16 * 1024;
 /// as paths, so naming many items can't outgrow a command line.
 pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
-/// The most items [`Library::agents_brief`] lists.
+/// The most items [`Library::agents_brief`] lists, and the most bytes its lines take: it rides
+/// on every message to the project's agents.
 pub const BRIEF_MAX: usize = 50;
+pub const BRIEF_BYTES: usize = 12 * 1024;
+/// The most of a link's address the brief shows; the item itself keeps all of it.
+const BRIEF_URL: usize = 160;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -176,9 +180,10 @@ impl Library {
 
     /// What the project's agents on this Mac are told the Library holds, read from the committed
     /// index when a message is sent: the live items the host added ([`Item::host_added`]), newest
-    /// first and at most [`BRIEF_MAX`], each by id, title and kind with a link's address or its
-    /// file's name, and never an excerpt or who added it, so nothing a room guest wrote is in it.
-    /// A link that may carry a credential is left out. None when there is no such item.
+    /// first, at most [`BRIEF_MAX`] and [`BRIEF_BYTES`], each by id, title and kind with a link's
+    /// address (its start, when long) or its file's name, and never an excerpt or who added it,
+    /// so nothing a room guest wrote is in it. A link that may carry a credential is left out.
+    /// None when there is no such item.
     pub fn agents_brief(&self) -> Option<String> {
         let items = self.list().ok()?;
         let mine: Vec<&Item> = items
@@ -188,13 +193,15 @@ impl Library {
         if mine.is_empty() {
             return None;
         }
-        let mut out = format!(
-            "Their files are in {}.",
-            quoted(&self.files().display().to_string())
-        );
-        for item in mine.iter().take(BRIEF_MAX) {
+        let mut lines = String::new();
+        let mut listed = 0;
+        let mut files = false;
+        for item in &mine {
             let what = match item.kind {
-                Kind::Url => format!("link {}", one_line(item.url.as_deref().unwrap_or(""))),
+                Kind::Url => format!(
+                    "link {}",
+                    clip(&one_line(item.url.as_deref().unwrap_or("")), BRIEF_URL)
+                ),
                 Kind::Text => "pasted text".into(),
                 Kind::File => format!("file ({})", one_line(&item.mime)),
                 Kind::Audio => "voice recording".into(),
@@ -204,16 +211,31 @@ impl Library {
                 .as_deref()
                 .map(|f| format!(", file {}", quoted(f)))
                 .unwrap_or_default();
-            out.push_str(&format!(
+            let line = format!(
                 "\n  - lib-{}: {}, {what}{file}",
                 item.id,
                 quoted(&item.title)
-            ));
+            );
+            if listed == BRIEF_MAX || lines.len() + line.len() > BRIEF_BYTES {
+                break;
+            }
+            files |= item.file.is_some();
+            lines.push_str(&line);
+            listed += 1;
         }
-        if mine.len() > BRIEF_MAX {
+        let mut out = if files {
+            format!(
+                "Their files are in {}.",
+                quoted(&self.files().display().to_string())
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&lines);
+        if mine.len() > listed {
             out.push_str(&format!(
                 "\n  {} older items aren't listed; a message can name them.",
-                mine.len() - BRIEF_MAX
+                mine.len() - listed
             ));
         }
         Some(out)
@@ -1318,6 +1340,34 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_brief_stays_within_its_byte_budget() {
+        let (_d, l) = lib();
+        let long = format!("https://example.com/{}", "a".repeat(MAX_URL - 30));
+        for n in 0..BRIEF_MAX {
+            l.add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    title: "t".repeat(TITLE),
+                    url: Some(format!("{long}{n}")),
+                    ..Default::default()
+                },
+                "AD",
+                n as u64,
+            )
+            .unwrap();
+        }
+        let brief = l.agents_brief().unwrap();
+        assert!(brief.len() <= BRIEF_BYTES + 100, "{}", brief.len());
+        let listed = brief.matches("\n  - lib-").count();
+        assert!(listed > 0 && listed < BRIEF_MAX, "{listed}");
+        assert!(brief.ends_with(&format!(
+            "{} older items aren't listed; a message can name them.",
+            BRIEF_MAX - listed
+        )));
+        assert!(!brief.contains(&long), "a long address goes as its start");
+    }
+
+    #[test]
     fn agents_are_told_of_the_newest_items_and_how_many_older_ones_there_are() {
         let (_d, l) = lib();
         let mut last = None;
@@ -1337,13 +1387,13 @@ mod tests {
         }
         let brief = l.agents_brief().unwrap();
         assert_eq!(brief.matches("\n  - lib-").count(), BRIEF_MAX);
-        assert!(brief.contains(&last.unwrap().id), "newest first");
         assert!(
-            !brief
-                .lines()
-                .any(|l| l.ends_with("link https://example.com/0")),
-            "{brief}"
+            brief.starts_with(&format!("\n  - lib-{}: ", last.unwrap().id)),
+            "newest first, and no files folder for links alone: {brief}"
         );
+        for oldest in ["link https://example.com/0", "link https://example.com/1"] {
+            assert!(!brief.lines().any(|l| l.ends_with(oldest)), "{brief}");
+        }
         assert!(brief.ends_with("2 older items aren't listed; a message can name them."));
     }
 
