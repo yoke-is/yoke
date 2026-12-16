@@ -87,6 +87,8 @@ export interface Frame {
   /** Where their photo is; absent when they have none. */
   photo?: string;
   role?: RoomRole;
+  /** On a `member` frame for someone who just redeemed one: the invite they came through. */
+  invite?: string;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
   /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
@@ -377,12 +379,12 @@ export class Room extends DurableObject<RoomEnv> {
           used: r.used === 1,
           joined: r.joined,
         }));
-      // Which invite each member last joined through, for the host's invite history. Ids only:
-      // the host names them from its own member list.
+      // Which invite each current member last joined through, for the host's invite history. Ids
+      // only: the host names them from its own member list. Someone who left or was removed is
+      // no longer a member, so no longer listed.
       const people = this.sql
         .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
-        .toArray()
-        .map(({ id, invite }) => ({ id, invite }));
+        .toArray();
       return json({ invites, people });
     }
     if (pathname === "/invite-email" && method === "POST") {
@@ -565,9 +567,10 @@ export class Room extends DurableObject<RoomEnv> {
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
     // A new invite at the same role moves nothing, but the host's invite history names who came
-    // through which invite, so it is told.
+    // through which invite, so it is told which. Only a move repeats their admission: the host
+    // acts on it.
     if (moved || changed || was?.invite !== invite.id) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }) });
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
