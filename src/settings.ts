@@ -4,7 +4,7 @@ import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
-import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
@@ -49,6 +49,9 @@ interface SettingsData {
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
+  /** Each autonomy level's agent instructions. */
+  autonomy_instructions?: LevelInstructions[];
+  autonomy_instructions_error?: string | null;
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
@@ -221,6 +224,34 @@ export function settingsView(call: Call): HTMLElement {
   const autonomyDescription = h("p", { class: "help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
+  const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
+  const levelInstructionsLabel = h("span", {});
+  const levelInstructionsNote = h("p", { class: "help" });
+  // Unsaved edits per level, so moving the slider away and back keeps them.
+  let instructionDrafts: InstructionDrafts = {};
+  const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
+  const drawInstructions = () => {
+    const profile = shownLevel(), levels = data?.autonomy_instructions ?? [];
+    const saved = levels.find(l => l.level === profile.code);
+    levelInstructionsLabel.textContent = `Agent instructions at ${profile.name}`;
+    levelInstructions.setAttribute("aria-label", `Agent instructions at ${profile.name}`);
+    levelInstructions.value = shownInstructions(levels, instructionDrafts, profile.code);
+    levelInstructions.disabled = !saved;
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+    levelInstructionsNote.textContent = data?.autonomy_instructions_error
+      ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds. It opens every message to an agent while this level is saved; edit it to use your own.");
+  };
+  levelInstructions.addEventListener("input", () => {
+    instructionDrafts = { ...instructionDrafts, [shownLevel().code]: levelInstructions.value };
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+  });
+  const useDefault = btn("Use Yoke's wording", () => {
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    if (!saved) return;
+    instructionDrafts = { ...instructionDrafts, [saved.level]: saved.default };
+    drawInstructions();
+  }, "autonomy-instructions-default");
   let autonomyLoaded = false;
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
@@ -232,6 +263,7 @@ export function settingsView(call: Call): HTMLElement {
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
+    drawInstructions();
   };
   autonomySlider.addEventListener("input", () => {
     const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
@@ -249,14 +281,24 @@ export function settingsView(call: Call): HTMLElement {
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
     const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
+    const level = AUTONOMY_LEVELS[Number(autonomySlider.value)].code;
+    const text = instructionsToSave(data.autonomy_instructions ?? [], instructionDrafts, level);
     setRiskSaving(true);
-    try { await save(() => call("set_risk_levels", { definitions }), "Saved autonomy."); }
+    try {
+      await save(async () => {
+        await call("set_risk_levels", { definitions });
+        if (text !== null) await call("set_autonomy_instructions", { level, text });
+      }, "Saved autonomy.", () => { instructionDrafts = {}; drawInstructions(); });
+    }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
+    h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
+    levelInstructionsNote,
+    h("div", { class: "row" }, useDefault),
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),

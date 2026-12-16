@@ -134,6 +134,7 @@ const HOST_ONLY: &[&str] = &[
     "capacity_estimate",
     "set_allocation",
     "set_risk_levels",
+    "set_autonomy_instructions",
     "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -2138,6 +2139,9 @@ struct SettingsView {
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
+    /// Each autonomy level's agent instructions; empty when they couldn't be read.
+    autonomy_instructions: Vec<risk::LevelInstructions>,
+    autonomy_instructions_error: Option<String>,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -2167,6 +2171,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         let switch_at = c.switch_at().unwrap_or(0);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
+        let (autonomy_instructions, autonomy_instructions_error) =
+            match risk::instructions_for_settings(b.store().dir(), &risk_levels) {
+                Ok(levels) => (levels, None),
+                Err(_) => (Vec::new(), Some("Saved autonomy instructions could not be read. Fix or remove autonomy-instructions.json in Yoke's folder; agents' messages wait until then.".to_string())),
+            };
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
@@ -2175,6 +2184,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
+            autonomy_instructions,
+            autonomy_instructions_error,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
@@ -2222,6 +2233,20 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 #[tauri::command]
 async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
     blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+/// Saves the host's wording for one autonomy level's agent instructions; empty text goes back
+/// to the generated default.
+#[tauri::command]
+async fn set_autonomy_instructions(
+    b: State<'_, Bridge>,
+    level: risk::Autonomy,
+    text: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(risk::save_instructions(b.store().dir(), level, &text)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4457,6 +4482,7 @@ pub fn run() {
             voices_set,
             set_guidelines,
             set_risk_levels,
+            set_autonomy_instructions,
             knightwatch_settings,
             set_knightwatch_mode,
             knightwatch_setup,
