@@ -166,7 +166,7 @@ refuses it. Alerts for one room replace each other on the phone
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
-| `send` | guest, not a Viewer | host only | yes |
+| `send` | guest; a Viewer only to ask for the room key | host only | yes |
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
@@ -203,8 +203,15 @@ holds them) and receives nothing else; on admit it gets a second `hello` with
 `{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"|"viewer"}`;
 a held member may have at most 20 `send` frames waiting.
 
-Roles: the relay can't read sealed frames, so it holds a Viewer to `presence` and
-`yjs` (a Viewer's app asks for canvases over `yjs`), and the host's app, which
+A single-use invite's link carries no room key, so its guest asks the host for it
+in a `send` frame whose body isn't sealed: `keyask.k1.<public key>.<MAC>`
+(`src-tauri/src/keywrap.rs`). A Viewer may send one too, and it must have exactly
+that shape. The relay takes at most 20 a day from one member, counted apart from
+their messages, and answers `held_full` past that. The host's app answers with an
+`ack` frame that only that guest can open.
+
+Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
+`yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
 Collaborator deletes. An Owner guest may do everything a guest can.
