@@ -372,6 +372,16 @@ describe("toolbar", () => {
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
+  it("leaves Build unpressed on a guest's Library page", async () => {
+    app.state.role = "guest";
+    app.state.view = "library";
+    try {
+      const { toolbar } = await import("./toolbar");
+      const tabs = [...toolbar().querySelectorAll(".view-toggle button")];
+      expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "false"]]);
+    } finally { app.state.view = "chat"; }
+  });
+
   it("hides Chat and Board off Build, and Build goes back to the last of them shown", async () => {
     const { toolbar } = await import("./toolbar");
     try {
