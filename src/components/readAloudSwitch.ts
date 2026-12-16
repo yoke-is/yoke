@@ -1,10 +1,10 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
 import { onSpeakMode, repliesMuted } from "../speech/playback";
-import { state } from "../app";
+import { setMode, state } from "../app";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
-import { toast } from "./toast";
+import { button, h } from "../dom";
 import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
 
 /** Replies that finished before this time are not new. */
@@ -25,10 +25,12 @@ let before: Set<string> | null = null;
 let onScreenSince = 0;
 let checkingBalance = false;
 let subscribed = false;
+let notice: { el: HTMLElement; fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 const automatic = () => speakMode && !blockedByStop && !blockedByAi;
 onSpeakMode(active => {
   speakMode = active;
+  if (!active) say(null);
   queue.length = 0;
   if (active && state.role !== "guest") { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
 });
@@ -41,9 +43,16 @@ function clearQueued() {
 
 /** The player announces its own refusal; status refusals need both visible and spoken text. */
 function say(text: string | null, spoken = false) {
+  notice?.el.remove();
+  notice = null;
   if (!text) return;
   if (!spoken) announce(text);
-  toast(text, { silent: true });
+  const settings = text === AI_OFF_NOTICE || text === NO_CREDITS_NOTICE
+    ? button("Open Settings", () => { say(null); setMode({ kind: "settings" }); }) : null;
+  const el = h("div", { class: "toast speak-refusal", role: "region", "aria-label": "Reply audio paused" },
+    h("span", {}, text), settings, button("Dismiss", () => say(null)));
+  document.body.append(el);
+  notice = { el, fromStatus: !spoken };
 }
 
 /** Why automatic replies cannot start, or null when they can. */
@@ -115,6 +124,8 @@ function watch() {
       blockedByAi = true;
       clearQueued();
       say(refusal(s));
+    } else if (notice?.fromStatus && s && !refusal(s)) {
+      say(null);
     }
   });
 }
