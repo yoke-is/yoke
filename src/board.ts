@@ -517,7 +517,10 @@ class Board {
     if (Array.isArray(changes)) this.accountableChanges.set(id, changes);
     else if (!Array.isArray(this.accountableChanges.get(id))) this.accountableChanges.set(id, "failed");
     else return;
-    if (this.detail?.id === id && this.detail.data && !("kind" in this.detail.data)) this.render();
+    // Only the log changes: replace it alone, so focus and a half-written comment stay put.
+    const data = this.detail?.id === id ? this.detail.data : null;
+    const shown = this.el.querySelector(".drawer .task-audit");
+    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(id, splitComments(data.comments, this.roster()).notes));
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
@@ -1591,7 +1594,12 @@ class Board {
     const comments = this.taskSection(`Comments (${people.length})`, this.commentBox(b), ...newestComments(people).map((c) =>
       h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
     ));
-    const changes = this.accountableChanges.get(b.id);
+    return [comments, this.auditSection(b.id, notes)];
+  }
+
+  /** The audit log of `id`: its agents' notes and Accountable changes, closed until opened. */
+  private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
+    const changes = this.accountableChanges.get(id);
     const entries = auditLog(notes, Array.isArray(changes) ? changes : []);
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
@@ -1604,7 +1612,7 @@ class Board {
         : changes === undefined ? null : h("p", { class: "muted" }, "Nothing logged yet."));
     log.open = this.auditOpen;
     log.addEventListener("toggle", () => { if (log.isConnected) this.auditOpen = log.open; });
-    return [comments, log];
+    return log;
   }
 
   /** A part of the task page under its heading, always shown. */
