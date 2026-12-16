@@ -329,6 +329,7 @@ pub trait Sous {
         _name: &str,
         _by: &str,
         _people: &[String],
+        _expect: Option<&str>,
     ) -> Result<(Option<String>, Option<String>), String> {
         Err("The host's Yoke can't change who is Accountable".into())
     }
@@ -420,6 +421,9 @@ pub enum OwnerAsk {
     Accountable {
         bead: String,
         name: String,
+        /// Undo's: change it only if the task's choice is still this ("" for the default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
     },
 }
 
@@ -442,8 +446,11 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
+    /// The host's Accountable picks after a change, as a host from before `AccountableChange`
+    /// answers; read, never sent.
+    Accountable(BTreeMap<String, String>),
     /// The task's Accountable choice before and after the change: the same when nothing changed.
-    Accountable {
+    AccountableChange {
         bead: String,
         before: Option<String>,
         after: Option<String>,
@@ -992,18 +999,18 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(NOT_A_TASK.into()))
                 }
-                OwnerAsk::Accountable { bead, name } => {
+                OwnerAsk::Accountable { bead, name, expect } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
                     let host = sous.host_name();
                     let people = crate::accountable::people(&host, &self.room.members);
-                    let done = sous.set_accountable(bead, name, by, &people);
+                    let done = sous.set_accountable(bead, name, by, &people, expect.as_deref());
                     // Sent again at the next round even if its hash matches the last one sent:
                     // the asker's window shows its own change until then, and a change back
                     // since must still reach it.
                     if done.is_ok() {
                         self.room.snapshots.remove("beads");
                     }
-                    let done = done.map(|(before, after)| Answer::Accountable {
+                    let done = done.map(|(before, after)| Answer::AccountableChange {
                         bead: bead.clone(),
                         before,
                         after,
@@ -2261,6 +2268,7 @@ impl Sous for AppSous<'_> {
         name: &str,
         by: &str,
         people: &[String],
+        expect: Option<&str>,
     ) -> Result<(Option<String>, Option<String>), String> {
         crate::accountable::set(
             self.bridge.store().dir(),
@@ -2269,6 +2277,7 @@ impl Sous for AppSous<'_> {
             name,
             by,
             people,
+            expect,
         )
         .map_err(|e| e.to_string())
     }
@@ -2555,9 +2564,11 @@ pub(crate) mod tests {
             name: &str,
             by: &str,
             people: &[String],
+            expect: Option<&str>,
         ) -> Result<(Option<String>, Option<String>), String> {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
-            crate::accountable::set(&dir, "P", bead, name, by, people).map_err(|e| e.to_string())
+            crate::accountable::set(&dir, "P", bead, name, by, people, expect)
+                .map_err(|e| e.to_string())
         }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered

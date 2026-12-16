@@ -2228,14 +2228,17 @@ async fn accountable_set(
     id: String,
     bead: String,
     name: String,
+    expect: Option<String>,
 ) -> R<serde_json::Value> {
-    // Whether it changed, and who it was before, so Undo is offered only for a real change and
-    // puts back what was there rather than what the window last showed.
-    let answer = |(before, after): (Option<String>, Option<String>)| serde_json::json!({ "changed": before != after, "before": before.unwrap_or_default() });
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&bead, &name)).map(answer)
+            from_room(g.set_accountable(&bead, &name, expect.as_deref())).map(|done| {
+                done.map_or_else(
+                    || serde_json::json!({ "changed": true }),
+                    accountable_answer,
+                )
+            })
         })
         .await;
     }
@@ -2244,16 +2247,23 @@ async fn accountable_set(
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
-        Ok(answer(accountable::set(
+        Ok(accountable_answer(accountable::set(
             b.store().dir(),
             &id,
             &bead,
             &name,
             &host,
             &people,
+            expect.as_deref(),
         )?))
     })
     .await
+}
+
+/// What a window is told of a change of who is Accountable: whether it changed, and who it was
+/// before, so Undo is offered only for a real change and puts back what was there.
+fn accountable_answer((before, after): (Option<String>, Option<String>)) -> serde_json::Value {
+    serde_json::json!({ "changed": before != after, "before": before.unwrap_or_default() })
 }
 
 /// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
@@ -5848,6 +5858,23 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn a_window_is_told_whether_its_accountable_pick_changed_and_who_it_was() {
+        let (ana, sam) = (Some("Ana".to_string()), Some("Sam".to_string()));
+        assert_eq!(
+            super::accountable_answer((ana.clone(), sam)),
+            serde_json::json!({ "changed": true, "before": "Ana" })
+        );
+        assert_eq!(
+            super::accountable_answer((ana.clone(), ana)),
+            serde_json::json!({ "changed": false, "before": "Ana" })
+        );
+        assert_eq!(
+            super::accountable_answer((None, Some("Ana".into()))),
+            serde_json::json!({ "changed": true, "before": "" })
+        );
     }
 
     #[test]
