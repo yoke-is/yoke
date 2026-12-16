@@ -58,7 +58,7 @@ import { connectionsRunning } from "../stopSignal";
 import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
-import { agentVoice } from "../voices";
+import { readAloudVoice } from "../voices";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -463,12 +463,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), reviewBadge(r.text), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), reviewBadge(r.text), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
-    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)));
+    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
