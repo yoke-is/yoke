@@ -33,7 +33,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
-.window { --bar-h: 52px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
+.window { --bar-h: 52px; --sub-bar-h: 37px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
 .window.no-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
 /* Drag handles on the panes' inner edges; a thin line shows on hover and while dragging. */
 .pane-handle { position: absolute; top: 0; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; }
@@ -169,6 +169,8 @@ input, select { font: inherit; color: inherit; }
 /* A view's own bar under the app bar (Build's Chat | Board, Memory's History filters): one slim row
    whose controls are all the select's height. */
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
+/* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
+.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); }
 .sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 /* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
 .sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
@@ -463,6 +465,12 @@ button.link { text-decoration: underline; font-weight: 500; }
     var(--white);
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
+/* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
+   on across the panel; it stays put while the list scrolls under it. */
+.panel > h2:first-child {
+  position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h); display: flex; align-items: center;
+  margin: -18px -16px 12px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: var(--white);
+}
 /* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
 .window.side-open { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
 /* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
@@ -848,3 +856,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .shipped-soon { color: var(--muted); font-size: 12px; }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
+
+/* ARCI letters in chat ([A] [R] [C] [I]): a small square per role, before an @mention. The
+   colours are DROdio's Slack habit, kept in DESIGN.md's exception; each letter meets 4.5:1. */
+.arci { display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; margin: 0 2px; border-radius: 3px; font-size: 0.8em; font-weight: 700; line-height: 1; color: #ffffff; vertical-align: 0.05em; }
+.arci-a { background: #7c4dcc; }
+.arci-r { background: #2f6fd6; }
+.arci-c { background: #1f7a45; }
+.arci-i { background: #e0b100; color: #2b2400; }

@@ -8,14 +8,14 @@ import assert from 'node:assert/strict';
 const out = process.argv[2] ?? null;
 const ID = '01SEEDLOCAL';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-// A long thread: 150 answered questions with two-paragraph answers, and two still waiting for
+// A long thread: 150 answered questions with two-paragraph answers, and four still waiting for
 // their answer, which arrives (and is read aloud) during the check.
 const seeded = [
   ...Array.from({ length: 150 }, (_, i) => [
     { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
     { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.` },
   ]).flat(),
-  ...['wait1', 'wait2', 'wait3'].map((id, i) => ({ type: 'sent', id, at: 3_000 + i, to: ID, label: 'Concierge', text: `Still waiting ${i}` })),
+  ...['wait1', 'wait2', 'wait3', 'wait4'].map((id, i) => ({ type: 'sent', id, at: 3_000 + i, to: ID, label: 'Concierge', text: `Still waiting ${i}` })),
 ];
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -108,6 +108,36 @@ try {
     console.log(`${at}: the paragraph being read is in view: ${seen}`);
     if (!seen) failures.push(`${at}: the reading wasn't followed`);
   }
+  // The browser delivers the scroll event on a later frame. Draw several chunks of
+  // a live reply between moving the viewport and that event.
+  await scrollTo(0, 'before the next progress update');
+  const duringReply = await page.evaluate(async (id) => {
+    const { chat } = await import('/src/chat.ts');
+    const { render } = await import('/src/app.ts');
+    const t = document.querySelector('.thread');
+    t.scrollTop -= 30;
+    const before = t.scrollTop;
+    for (let seq = 1; seq <= 3; seq++) {
+      chat.threads.set(id, [...chat.threads.get(id), {
+        type: 'reply', id: 'wait4', at: Date.now(), file: `wait4.progress-${seq}.md`,
+        seq, is_final: false, text: `Streaming progress ${seq}`,
+      }]);
+      render();
+      await Promise.resolve();
+    }
+    return { before, after: t.scrollTop, text: t.textContent.includes('Streaming progress 3') };
+  }, ID);
+  console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
+  assert.equal(duringReply.text, true);
+  assert.equal(duringReply.after, duringReply.before, 'keeps the scroll done before the next scroll event');
+  await record({
+    type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
+    text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),
+  });
+  await page.getByText('Final streaming answer, paragraph 12.', { exact: true }).waitFor({ state: 'attached' });
+  await settled('after the final reply');
+  assert.equal((await place()).top, duringReply.before);
+  assert.ok((await place()).fromEnd > 1);
   if (out) await page.locator('.thread').screenshot({ path: `${out}/chat-scroll.png` });
   assert.deepEqual(errors, []);
 } finally {
