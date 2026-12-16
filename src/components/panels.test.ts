@@ -848,9 +848,23 @@ describe("sidebar", () => {
     click((await side()).querySelector(".trash"));
     expect(app.removeProject).not.toHaveBeenCalled();
     const el = await side();
-    expect(el.querySelector(".ask-del")!.textContent).toContain("Forget Yoke?");
-    click([...el.querySelectorAll(".ask-del button")].find((b) => b.textContent === "Forget")!);
+    const ask = el.querySelector(".ask-del")!;
+    expect(ask.textContent).toContain("Forget Yoke?");
+    expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
+    expect(ask.textContent).toContain("retries on launch or sign-in");
+    click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
     expect(app.removeProject).toHaveBeenCalledWith(p);
+  });
+
+  it("doesn't show the preview warning for a project on another Mac", async () => {
+    const project = { ...p, kitchen: { ...p.kitchen, host: "other-mac" } };
+    app.state.projects = [project];
+    click((await side()).querySelector(".trash"));
+    const ask = (await side()).querySelector(".ask-del")!;
+    expect(ask.textContent).not.toContain("takes down");
+    expect(app.removeProject).not.toHaveBeenCalled();
+    click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
+    expect(app.removeProject).toHaveBeenCalledWith(project);
   });
 });
 

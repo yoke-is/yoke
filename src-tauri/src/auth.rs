@@ -566,11 +566,12 @@ const ORG_NAME_CHARS: usize = 100;
 /// How long the chip's org name may hold up reading who is signed in.
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The org the person picked on Clerk's consent screen, from the access token's claims.
-fn sub_claim(jwt: &str) -> Option<String> {
+/// The subject claimed by the access token; the relay still verifies the token.
+pub(crate) fn sub_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("sub")?.as_str().map(String::from)
 }
 
+/// The org the person picked on Clerk's consent screen, from the access token's claims.
 fn org_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("org_id")?.as_str().map(String::from)
 }

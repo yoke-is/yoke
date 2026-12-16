@@ -58,6 +58,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+mod preview_cleanup;
 pub mod product_links;
 pub mod products;
 pub mod pull_requests;
@@ -778,8 +779,14 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
-    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
+async fn auth_sign_in(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    prepare_organization: Option<bool>,
+) -> R<auth::Person> {
+    let person = on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await?;
+    preview_cleanup::start(Arc::clone(b.inner()), Arc::clone(s.inner()));
+    Ok(person)
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -1134,11 +1141,16 @@ async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project>
 async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        b.store().remove_project(&id)?;
+        b.store()
+            .remove_project_with_preview_cleanup(&id, &relay::base())?;
+        preview_cleanup::start(bridge, stop);
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
         memory_store::forget_everywhere(b.store().dir(), &id);
@@ -1284,6 +1296,7 @@ async fn site_deploy(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
         let p = preview_project(b.store(), &id)?;
         let write = b.preview_write(&p.id);
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
@@ -1315,10 +1328,12 @@ async fn site_deploy(
                 (id, product, source)
             }
         };
+        let relay = relay::base();
+        let account = site_deploy::DeployAccount::default();
         let outcome = match source {
             Ok(folder) => site_deploy::deploy_for_room_at(
-                &relay::base(),
-                &relay::clerk_token(),
+                &relay,
+                &account.token(),
                 &id,
                 &folder,
                 &|| stop.is_stopped(),
@@ -1331,13 +1346,14 @@ async fn site_deploy(
             commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
             product,
         };
-        let entry = site_deploy::log_by(
+        let entry = site_deploy::log_on(
             b.store(),
             &id,
             "deploy",
             &outcome,
             limit_move::now_secs(),
             &who,
+            account.origin(&relay),
         );
         screenshot(b.store(), &entry, &stop);
         Ok(entry)
@@ -1454,24 +1470,28 @@ async fn site_roll_back(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
         let project = preview_project(b.store(), &id)?;
         let write = b.preview_write(&project.id);
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
             return Err(err);
         }
-        let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
+        let relay = relay::base();
+        let account = site_deploy::DeployAccount::default();
+        let outcome = site_deploy::roll_back_at(&relay, &account.token(), &id);
         let who = site_deploy::Who {
             by: deployer(),
             ..Default::default()
         };
-        let entry = site_deploy::log_by(
+        let entry = site_deploy::log_on(
             b.store(),
             &id,
             "roll_back",
             &outcome,
             limit_move::now_secs(),
             &who,
+            account.origin(&relay),
         );
         screenshot(b.store(), &entry, &stop);
         Ok(entry)
@@ -1686,6 +1706,7 @@ async fn site_take_down(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
         let project = preview_project(b.store(), &id)?;
         let write = b.preview_write(&project.id);
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
@@ -5164,6 +5185,16 @@ pub fn run() {
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    let cleanup_bridge = Arc::clone(&bridge);
+    let cleanup_stop = Arc::downgrade(&stop);
+    stop.subscribe(move |stopped| {
+        if !stopped {
+            if let Some(stop) = cleanup_stop.upgrade() {
+                preview_cleanup::start(Arc::clone(&cleanup_bridge), stop);
+            }
+        }
+    });
+    preview_cleanup::start(Arc::clone(&bridge), Arc::clone(&stop));
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
     // Moves one agent paused on a usage limit per tick to another account of the same person.
