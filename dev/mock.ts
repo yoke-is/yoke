@@ -1795,11 +1795,6 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
-    // `?nocapacity`: the estimate can't tell, so the person types the total.
-    case "capacity_estimate":
-      return params.has("nocapacity")
-        ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
-        : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
