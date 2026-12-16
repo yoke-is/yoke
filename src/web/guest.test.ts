@@ -62,6 +62,11 @@ it('authenticates with since, resends held messages after Admit, and applies the
   const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack: { status: 'sent' } })));
   await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 }); expect((await store.rooms('A'))[0].outbox![0].ack?.status).toBe('sent'); g.stop();
 });
+it('sends a single-use invite to the Mac app, instead of calling its link damaged', () => {
+  const link = `${relay}/join/${room}#i=abc&w=${encode(key)}`;
+  expect(() => parseLink(link, relay, [relay])).toThrow('This invite opens only in Yoke for Mac. Paste the link there.');
+});
+
 it('passes over the room key the host hands to someone whose link had none', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const socket = { send: () => {}, close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;

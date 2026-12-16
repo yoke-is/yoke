@@ -22,6 +22,8 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[])
   const room = /^join\/([a-fA-F0-9]{32})\/*$/.exec(path)?.[1].toLowerCase();
   if (!room) throw bad();
   const key = field('k'), secret = field('i');
+  // A single-use invite carries no room key, and only the Mac app can ask the host for it.
+  if (!key && parseKey(field('w'))) throw new Error('This invite opens only in Yoke for Mac. Paste the link there.');
   if (!parseKey(key) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
   return { room, relay, key, secret };
 }
