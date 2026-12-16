@@ -154,8 +154,9 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     expect(section.querySelector("h3")?.textContent).toBe("Needs you");
     expect(section.textContent).toContain("approve the staging deploy.");
-    // It sits above the description.
-    expect(section.compareDocumentPosition(drawer(el)!.querySelector(".desc")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(drawer(el)!.querySelector(".drawer-head")!.nextElementSibling).toBe(section);
+    expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix"]);
+    expect(section.textContent).toContain("What you can do");
     const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
     box.value = "half-typed";
     box.dispatchEvent(new Event("input"));
@@ -174,10 +175,28 @@ describe("the host's card panel and moves", () => {
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
     expect(section.classList.contains("needs-you")).toBe(true);
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
-    expect(section.querySelector(".why")).toBeNull();
+    expect(section.querySelector(".why")?.textContent).toBe("No blocker details yet.");
     expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock .approve")).toBeNull());
+    expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("approve the staging deploy.");
+  });
+
+  it("shows a structured Needs-you note and puts the approval under what you can do", async () => {
+    const { el, comments } = setup("open", { labels: ["needs-you"] });
+    comments.push({ author: "ops", text: "Unblock:\nThe blocker: Staging still uses yesterday's build.\nProposed fix: Deploy the tested build.\nWhat you can do: Approve the staging deploy.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    const section = drawer(el)!.querySelector<HTMLElement>(".unblock.needs-you")!;
+    expect(section.querySelector(".why")?.textContent).toBe("Staging still uses yesterday's build.");
+    expect(section.querySelector(".proposal")?.textContent).toBe("Deploy the tested build.");
+    expect(section.querySelector(".how")?.textContent).toBe("Approve the staging deploy.");
+    expect(section.querySelector(".needs-you-action .approve")?.textContent).toBe("Approve");
+    comments.push({ author: "ops", text: "Approved. Go ahead.", created_at: null });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".needs-you-action .approve")).toBeNull());
+    expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("Approve the staging deploy.");
   });
 
   it("draws code in the description, the Needs you box and comments as chat does: a code chip with a copy button", async () => {
@@ -204,7 +223,10 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
-    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 P1,");
+    const section = drawer(el)!.querySelector(".unblock")!;
+    expect(section.textContent).toContain("Finish task-5si.7 P1,");
+    expect(section.classList.contains("needs-you")).toBe(false);
+    expect(drawer(el)!.querySelector(".task-assignee")!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
@@ -316,7 +338,7 @@ it("focuses the current loading or error status without re-fetching from the hea
   document.body.replaceChildren();
 });
 
-it("shows every part of the task open: the assignee row right under the title, then Details, Description and Comments", async () => {
+it("shows every part of the task open: Needs you under the title, then the assignee, details and comments", async () => {
   const { el, comments } = setup("blocked", { labels: ["needs-you", "size:S"], description: "Keep this exact description." });
   comments.push({ author: "ops", text: "Unblock: approve only the staging deploy.", created_at: null });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
@@ -327,15 +349,18 @@ it("shows every part of the task open: the assignee row right under the title, t
   const title = panel.querySelector(".title-edit")!;
   const head = panel.querySelector(".drawer-head")!;
   expect(head.contains(title)).toBe(true);
+  const needsYou = panel.querySelector(".unblock.needs-you")!;
   const assignee = panel.querySelector(".task-assignee")!;
-  expect(head.compareDocumentPosition(assignee) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(head.nextElementSibling).toBe(needsYou);
+  expect(needsYou.nextElementSibling).toBe(assignee);
   expect(assignee.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
   expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
   expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
   expect(panel.querySelector('[data-task-section="comments"] .comment-box')).not.toBeNull();
   expect(panel.querySelector('[data-task-section="comments"]')!.textContent).toContain("Unblock: approve only the staging deploy.");
-  expect(panel.querySelector(".how")!.textContent).toBe("Next: approve only the staging deploy.");
+  expect(needsYou.querySelector(".proposal")!.textContent).toBe("approve only the staging deploy.");
+  expect(needsYou.querySelector(".needs-you-action .approve")!.textContent).toBe("Approve");
 });
 
 it("keeps a comment draft through a comment refresh", async () => {
