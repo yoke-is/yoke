@@ -19,6 +19,7 @@ mod agent;
 mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
+pub(crate) use pickup::phone_text;
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
 /// disambiguate Macs.
