@@ -1652,14 +1652,26 @@ impl Guest {
             .ok_or_else(|| "joined, but the room isn't open".into())
     }
 
-    /// Leave: stop the connection and forget the room (its key).
+    /// Leave: stop the connection, forget the room (its key), and tell the room, unless
+    /// everything is stopped. The room is forgotten here whether or not the relay hears.
     pub fn leave(&self) -> Result<(), String> {
+        self.leave_with(crate::relay::clerk_token())
+    }
+
+    fn leave_with(&self, token: crate::relay::Token) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
-            room.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .close()
-                .map_err(|e| e.to_string())?;
+            let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
+            r.close().map_err(|e| e.to_string())?;
+            if !self.halted.load(Ordering::SeqCst) {
+                let (relay, id) = (r.j.relay.clone(), r.j.room.clone());
+                // one-shot: one request to the relay, ended by its 15 s timeout.
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::relay::leave_room(&relay, &token, &id) {
+                        eprintln!("yoke: telling the room we left: {e}");
+                    }
+                });
+            }
         }
         match std::fs::remove_file(self.dir.join(FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -2752,7 +2764,10 @@ mod tests {
         v["items"][0]["size"] = crate::library_room::GUEST_ADD_MAX_BYTES.into();
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
         let err = library_round(&mut h, &mut g, &collab, add(), b"more").unwrap_err();
-        assert!(err.starts_with("The Library is full for guests"), "{err}");
+        assert!(
+            err.starts_with("The Library is full for invited people"),
+            "{err}"
+        );
         let get = || Ask::Get {
             item: v["items"][0]["id"].as_str().unwrap().into(),
         };
@@ -4106,6 +4121,20 @@ mod tests {
     }
 
     #[test]
+    fn leaving_tells_the_room_as_the_signed_in_guest() {
+        let (base, t) = http_once(204, "");
+        let tok: crate::relay::Token = Arc::new(|| Ok("guest-tok".into()));
+        let got = crate::relay::leave_room(&base, &tok, ROOM);
+        let req = t.join().unwrap();
+        assert_eq!(got, Ok(()));
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+    }
+
+    #[test]
     fn a_room_is_created_for_the_signed_in_org() {
         let (base, t) = http_once(
             201,
@@ -4123,6 +4152,26 @@ mod tests {
         t.join().unwrap();
         assert_eq!(err, crate::relay::NOT_MEMBER);
         assert!(!err.contains("team"), "{err}");
+    }
+
+    #[test]
+    fn leave_tells_the_room_and_forgets_it_even_when_the_relay_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(500, r#"{"error":"down"}"#);
+        room.j.relay = base;
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        let req = t.join().unwrap();
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+        assert!(g.view().is_none());
+        assert!(!d.path().join("guest").join(FILE).exists());
     }
 
     #[test]

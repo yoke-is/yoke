@@ -86,6 +86,8 @@ export interface Frame {
   role?: RoomRole;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
+  /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
+  left?: true;
 }
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
@@ -295,6 +297,7 @@ export class Room extends DurableObject<RoomEnv> {
       return this.accept();
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
+    if (pathname === "/leave" && method === "POST") return this.leave(request);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -521,6 +524,24 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
+  }
+
+  /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
+   *  and the host is told. An admitted member's leave changes nothing here: the host removes them.
+   *  Clerk isn't asked, so leaving works while it is down. */
+  private async leave(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    const member = token.user;
+    if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
+    this.sql.exec("DELETE FROM people WHERE id = ?", member);
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    for (const ws of this.ctx.getWebSockets()) {
+      if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
+    }
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+    await this.schedule();
+    return new Response(null, { status: 204 });
   }
 
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */

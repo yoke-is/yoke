@@ -93,6 +93,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online, role}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
+| `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
@@ -199,7 +200,10 @@ as waiting, and they wait for the host's Admit again. A role that goes down keep
 admit. A member added through a reusable link is admitted already, whatever their role
 was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
 a guest still waiting for Admit who opens a reusable link is admitted then, gets the
-second `hello` and the backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
+second `hello` and the backlog, and the host gets the frame again. When a guest still
+waiting for Admit leaves (`POST /leave`), the host gets
+`{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"user_2abcDEF","left":true}`,
+with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host

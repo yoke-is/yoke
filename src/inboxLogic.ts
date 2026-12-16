@@ -120,7 +120,7 @@ export function inboxOf(
     const who = (e: ChatEvent): string | null => {
       switch (e.type) {
         case "sent":
-          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Guest" : "Host");
+          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Invited person" : "Host");
         case "reply":
           return sentTo.get(e.id) ?? p.concierge;
         case "posted":
