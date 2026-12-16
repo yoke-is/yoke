@@ -397,8 +397,7 @@ function build(): Built {
       // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
       // A leading agent's name still says who it's for, so the references go after it.
       const lead = references.length ? leadingMention(text) : null;
-      const separator = lead && text.slice(lead[0].length).match(/^[.,:;!?]*(?=\s|$)/);
-      const split = lead && separator && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length + separator[0].length : 0;
+      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
       const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
       const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };

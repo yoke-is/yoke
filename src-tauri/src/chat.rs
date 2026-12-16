@@ -1084,17 +1084,12 @@ impl Threads {
             }
             // The words stay in the thread, so nobody is invited to send them a second time.
             Err(BridgeError::Unconfirmed(detail)) => {
-                let diagnostic = if author.role == Role::Guest {
-                    eprintln!("yoke: room message was unconfirmed: {detail}");
-                    String::new()
-                } else {
-                    format!(" ({detail})")
-                };
+                eprintln!("yoke: message to {label} was unconfirmed: {detail}");
                 Some(Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
                     file: format!("send-unconfirmed-{id}.md"),
-                    text: format!("Yoke couldn't confirm that {label} got this message{diagnostic}. It may have arrived: check before sending it again."),
+                    text: unconfirmed_note(&label),
                 })
             }
             Err(e) => return Err(e),
@@ -1903,6 +1898,10 @@ fn cook_label(bridge: &KitchenBridge, to: &Project, cook: &str) -> Result<String
         .unwrap_or_else(|| cook.to_string()))
 }
 
+pub(crate) fn unconfirmed_note(label: &str) -> String {
+    format!("Yoke couldn't confirm that {label} got this message. It may have arrived: check before sending it again.")
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2589,7 +2588,7 @@ mod tests {
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
                     && text.contains("couldn't confirm")
-                    && text.contains("supervisor response uses kitchen format version 8")
+                    && !text.contains("supervisor response uses kitchen format")
                     && text.contains("before sending it again")),
             "{thread:?}"
         );
