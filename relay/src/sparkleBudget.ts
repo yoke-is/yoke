@@ -19,12 +19,15 @@ export class SparkleBudget {
   }
   private async send(suffix: string, method: string, body?: unknown, operation?: string, missingOk = false) {
     const response = await fetch(`${this.member}${suffix}`, {
-      method, redirect: "error", signal: AbortSignal.timeout(4_000),
+      method, redirect: "manual", signal: AbortSignal.timeout(4_000),
       headers: { "X-API-Key": this.env.SPARKLE_PARTNER_KEY!, "content-type": "application/json",
         ...(operation ? { "Idempotency-Key": operation } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (!response.ok && !(missingOk && response.status === 404)) throw new Error("memory_unavailable");
+    if (!response.ok && !(missingOk && response.status === 404)) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error("memory_unavailable");
+    }
     return response;
   }
   async cap(seconds: number): Promise<number> {
