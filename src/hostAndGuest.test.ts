@@ -264,13 +264,23 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
 
   it("stays in the project opened while it was still leaving the other", async () => {
     const app = await import("./app");
+    const cleanup = vi.spyOn(await import("./components/libraryView"), "forgetLibrary").mockImplementationOnce(() => {
+      throw new Error("Library cleanup failed");
+    });
     more.push({ ...own, id: "buoy", name: "Buoy" });
-    await app.loadProjects();
-    await open("Rocket");
-    press("main", "Leave project…");
-    press("main", "Leave project");
-    row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
-    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
-    expect(texts(".app-bar h1")).toEqual(["Harbor"]);
+    try {
+      await app.loadProjects();
+      await open("Rocket");
+      press("main", "Leave project…");
+      press("main", "Leave project");
+      row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
+      await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
+      expect(texts(".app-bar h1")).toEqual(["Harbor"]);
+      expect(cleanup).toHaveBeenCalledWith(ROOM);
+    } finally {
+      cleanup.mockRestore();
+      more.pop();
+      await app.loadProjects();
+    }
   });
 });

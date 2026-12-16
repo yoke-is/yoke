@@ -445,8 +445,8 @@ fn host_only_refusal(
 ) -> Option<UiError> {
     let theirs = || match args {
         tauri::ipc::InvokeBody::Json(v) => g.names_joined(v),
-        // No command here takes bytes, which wouldn't say whose project they are for.
-        tauri::ipc::InvokeBody::Raw(_) => true,
+        // Without a project in the request, a host with a joined room can't identify the target.
+        tauri::ipc::InvokeBody::Raw(_) => !g.hosts(""),
     };
     (!guest_may(cmd) && (g.mode() != guest::Mode::Host || theirs())).then(|| UiError {
         kind: "host_only".into(),
@@ -6293,6 +6293,8 @@ mod tests {
             "remove_project",
             "deploy_inspect",
             "chat_interrupt",
+            "chat_agent_action",
+            "library_make_memories",
             "bd_init",
         ] {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
@@ -6315,6 +6317,10 @@ mod tests {
             (raw("deploy_inspect"), raw("chat_history")),
             (no.clone(), None)
         );
+        let only_host = tempfile::tempdir().unwrap();
+        std::fs::write(only_host.path().join("projects.json"), "[]").unwrap();
+        let only_host = crate::guest::Guest::new(only_host.path().to_path_buf());
+        assert!(super::host_only_refusal(&only_host, "deploy_inspect", &bytes).is_none());
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);
@@ -6348,14 +6354,23 @@ mod tests {
 
     #[test]
     fn every_command_that_takes_a_project_asks_what_this_mac_is_in_it() {
+        // Checks direct role queries in command bodies. Helpers have their own behavioral tests.
         let mut projects = 0;
         for cmd in include_str!("lib.rs").split("#[tauri::command]\n").skip(1) {
             let cmd = &cmd[cmd.find("fn ").unwrap() + 3..cmd.find("\n}\n").unwrap()];
             let (signature, body) = cmd.split_once("{\n").unwrap();
-            if signature.contains(" id: String") {
+            if signature.split(['(', ',']).map(str::trim_start).any(|p| {
+                ["id: ", "project_id: ", "project: ", "room: "]
+                    .into_iter()
+                    .any(|prefix| {
+                        p.strip_prefix(prefix).is_some_and(|ty| {
+                            ty.starts_with("String") || ty.starts_with("Option<String>")
+                        })
+                    })
+            }) {
                 projects += 1;
                 assert!(
-                    !body.contains(".mode()"),
+                    !["g.mode()", "guest.mode()"].into_iter().any(|query| body.contains(query)),
                     "{} asks what this Mac is, which says nothing of a project it joined: ask g.hosts(&id) or g.mode_in(&id)",
                     signature.split('(').next().unwrap()
                 );
