@@ -15,7 +15,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const shot = (view) => page.screenshot({ path: `${out}/guest-layout-${name}-${viewport.width}-${view}.png` });
       await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none&filed=1`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-      const message = page.getByText('Make the board load faster on big projects');
+      const message = page.locator('.thread .msg[data-msg]').first();
       await message.waitFor({ state: 'attached' });
       const chat = page.locator('main.chat');
       const composer = page.getByRole('textbox', { name: 'Message', exact: true });
@@ -63,7 +63,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         const log = page.getByRole('complementary', { name: logName });
         assert.equal(await width(log), viewport.width);
         await projectsToggle.click();
-        assert.equal(await log.count(), 0);
+        assert.equal(await page.locator('aside[data-panel="agent-chat-log"]').isVisible(), false);
         await page.keyboard.press('Escape');
         await log.waitFor();
         await log.getByRole('button', { name: `Close ${logName}` }).click();
@@ -78,10 +78,14 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await side.locator('button.account-row').click();
       await page.getByRole('menuitem', { name: 'Sign out' }).click();
       await side.getByRole('button', { name: 'Sign up / Sign in' }).waitFor();
-      if (phone) await projectsToggle.click();
-
-      await page.getByRole('button', { name: /^Board/ }).first().click();
-      await page.locator('main.board').waitFor();
+      if (phone) {
+        await side.getByRole('button', { name: /^Search/ }).click();
+        await page.getByRole('combobox', { name: 'Search commands' }).fill('Open Board');
+        await page.getByRole('option', { name: /^Open Board/ }).click();
+      } else {
+        await page.getByRole('button', { name: /^Board/ }).first().click();
+      }
+      await page.locator('main.board').waitFor({ timeout: 5000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
       await shot('board');
       console.log(`${name} ${viewport.width}×${viewport.height}: chat, composer, projects, sign-out, agents and board passed`);

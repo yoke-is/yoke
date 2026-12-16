@@ -77,6 +77,10 @@ let renderFn: () => void = () => {};
 export function onRender(fn: () => void) {
   renderFn = fn;
 }
+let beforeNavigate: () => void = () => {};
+export function onNavigate(fn: () => void) {
+  beforeNavigate = fn;
+}
 let soonFrame = 0;
 let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let drewAt = -Infinity;
@@ -139,12 +143,14 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
 }
 
 export function setMode(mode: Mode) {
+  beforeNavigate();
   state.mode = mode;
   if (mode.kind !== "view") state.notice = null;
   render();
 }
 
 export function setView(view: View) {
+  beforeNavigate();
   // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
   const build = [view, state.view].find((v) => v === "chat" || v === "board");
   if (build) localStorage.setItem("yoke.build", build);
@@ -260,6 +266,7 @@ export async function refreshProject(id: string) {
 }
 
 export function select(id: string) {
+  beforeNavigate();
   state.selected = id;
   state.mode = { kind: "view" };
   state.notice = null;
