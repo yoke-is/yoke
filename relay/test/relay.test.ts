@@ -1,6 +1,7 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import keyAsk from "../../test-fixtures/key-ask.json";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
@@ -1036,6 +1037,43 @@ describe("sockets", () => {
     cc.send({ type: "send", body: "hi" });
     expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
     await host.quiet();
+  });
+
+  it("a Viewer, let in or not, may ask the host for the room key, and send nothing else that way", async () => {
+    const r = await createRoom();
+    const waiting = await guest(r, { name: "Vi", access: "viewer", admit: false });
+    const inside = await guest(r, { name: "Val", access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 3);
+    for (const v of [waiting, inside]) {
+      const vc = await authed(r.room, v.token);
+      vc.send({ type: "send", body: keyAsk.body });
+      expect(await host.next()).toMatchObject({ type: "send", from: v.member, body: keyAsk.body });
+      for (const body of ["hi", "keyask.k1.hi", `${keyAsk.body} hi`, `hi ${keyAsk.body}`, `${keyAsk.body}\nhi`]) {
+        vc.send({ type: "send", body });
+        expect(await vc.next(), body).toEqual({ v: 1, type: "error", error: "viewer" });
+      }
+    }
+    await host.quiet();
+  });
+
+  it(`takes ${HELD_MAX} key asks a day from one member, apart from what else they send`, async () => {
+    const r = await createRoom();
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const cc = await authed(r.room, c.token);
+    const ask = { type: "send", body: keyAsk.body };
+    const heard = async (n: number, body: string) => {
+      for (let i = 0; i < n; i++) expect((await host.next()).body).toBe(body);
+    };
+    // Someone who wrote a lot today, and joined again: their ask still goes.
+    for (let i = 0; i <= HELD_MAX; i++) cc.send({ type: "send", body: "hi" });
+    await heard(HELD_MAX + 1, "hi");
+    for (let i = 0; i < HELD_MAX; i++) cc.send(ask);
+    await heard(HELD_MAX, keyAsk.body);
+    cc.send(ask);
+    expect(await cc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+    cc.send({ type: "send", body: "hi" });
+    await heard(1, "hi");
   });
 
   it("a guest whose role changes while connected is told at once and held to it", async () => {
@@ -2267,5 +2305,34 @@ describe("room quota", () => {
     expect(tables).toEqual([]);
     // A plain request still gets a 404.
     expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
+  });
+});
+
+describe("a 4 MB request body", () => {
+  const huge = JSON.stringify({ name: "x".repeat(4 * 1024 * 1024) });
+  const post = (path: string, tok: string, method = "POST") =>
+    SELF.fetch(BASE + path, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "cf-connecting-ip": `203.0.113.${++ip % 250}` }, body: huge });
+
+  it("is refused as too large on every small JSON route, before any of it is used", async () => {
+    const r = await createRoom();
+    const control = await createControlRoom();
+    const g = await token(seat(r.org, "Gil"));
+    for (const [path, tok] of [
+      ["/api/rooms", r.hostToken],
+      [`/api/rooms/${r.room}/invites`, r.hostToken],
+      [`/api/rooms/${r.room}/redeem`, g],
+      [`/api/rooms/${control.room}/devices`, control.hostToken],
+      ["/api/speech/charge", g],
+      ["/api/memory/authorize", g],
+      ["/api/mail/macs", g],
+      ["/api/mail/grants", g],
+    ] as const) {
+      const res = await post(path, tok);
+      expect(`${path} ${res.status}`).toBe(`${path} 413`);
+      expect(await res.json()).toEqual({ error: "body_too_large" });
+    }
+    // Nothing was made from it: the room still has no invites.
+    const invites = await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken });
+    expect(((await invites.json()) as Msg).invites ?? []).toEqual([]);
   });
 });

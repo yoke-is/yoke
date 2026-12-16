@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
+import { jsonWithin } from "./body";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -45,8 +46,11 @@ export const MAX_BODY = 256 * 1024;
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
 /** When Clerk can't be reached, how soon an open socket's membership is asked again. */
 export const RETRY_MS = 30 * 1000;
-/** Stored `send` frames a member may have waiting before the host admits them. */
+/** Stored `send` frames a member may have waiting before the host admits them, and key asks at any time. */
 export const HELD_MAX = 20;
+/** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
+ *  exact shape, so a Viewer, who may send nothing else this way, has nowhere to put words. */
+const KEY_ASK = /^keyask\.k1\.[\w-]{43}\.[\w-]{43}$/;
 /** The `from` of frames the relay itself writes. No client can send these. */
 export const RELAY = "relay";
 /** Push devices a control room keeps. */
@@ -323,7 +327,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const body = await request.json<{ role?: unknown; reusable?: unknown }>().catch(() => null);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
       if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const reusable = body?.reusable === undefined ? false : body.reusable;
@@ -409,7 +415,9 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private async redeem(request: Request): Promise<Response> {
-    const body = await request.json<{ invite?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ invite?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
     const hash = await sha256(body.invite);
     const invite = this.sql
@@ -506,7 +514,9 @@ export class Room extends DurableObject<RoomEnv> {
   private async devices(request: Request, pathname: string): Promise<Response> {
     const method = request.method;
     if (pathname === "/devices" && method === "POST") {
-      const b = await request.json<{ token?: unknown; name?: unknown; env?: unknown }>().catch(() => null);
+      const readB = await jsonWithin<{ token?: unknown; name?: unknown; env?: unknown }>(request);
+      if (readB instanceof Response) return readB;
+      const b = readB.body;
       if (typeof b?.token !== "string" || !/^[0-9a-f]{64,200}$/.test(b.token)) return error("bad_token", 400);
       if (b.env !== "sandbox" && b.env !== "production") return error("bad_env", 400);
       if (typeof b.name !== "string") return error("bad_name", 400);
@@ -699,17 +709,21 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
-    // A Viewer may still send `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
-    if (att.access === "viewer" && type === "send") return this.reject(ws, "viewer");
+    const keyAsk = type === "send" && KEY_ASK.test(msg.body);
+    // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
+    // `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
+    if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    if (att.role === "guest" && !att.admitted) {
-      if (type !== "send") return this.reject(ws, "not_admitted");
+    if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
+    if (att.role === "guest" && (!att.admitted || keyAsk)) {
+      // Key asks count only against each other: someone who wrote a lot today can still join again.
       const held = this.sql
         .exec<{ n: number }>(
-          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND json_extract(frame, '$.body') LIKE ?",
           att.member,
           Date.now() - BACKLOG_MS,
+          keyAsk ? "keyask.%" : "%",
         )
         .one().n;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");

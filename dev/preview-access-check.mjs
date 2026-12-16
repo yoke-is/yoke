@@ -26,11 +26,20 @@ try {
   const select = page.getByLabel("Preview access");
   assert.equal(await select.inputValue(), "permissioned");
   await page.screenshot({ path: out + "/permissioned.png", fullPage: true });
+  await select.focus();
   await select.selectOption("public");
+  const ask = page.locator(".deploy-preview .ask-public");
+  await ask.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel");
+  await page.screenshot({ path: out + "/ask.png", fullPage: true });
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await select.inputValue(), "permissioned");
+  await select.selectOption("public");
+  await ask.getByRole("button", { name: "Make public" }).click();
   await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("anyone with the address"));
   assert.equal(await select.inputValue(), "public");
   await page.screenshot({ path: out + "/public.png", fullPage: true });
   await select.selectOption("permissioned");
   await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members"));
-  console.log("PASS mock Deploy tab: Permissioned → Public → Permissioned; screenshots " + out);
+  console.log("PASS mock Deploy tab: Permissioned → asked → Public → Permissioned; screenshots " + out);
 } finally { await browser.close(); }

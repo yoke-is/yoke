@@ -60,7 +60,7 @@ let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {
   fields ??= {
-    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" }),
+    link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#…" }),
   };
   return fields.link;
 }

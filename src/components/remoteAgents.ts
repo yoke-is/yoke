@@ -11,6 +11,8 @@ import { ensureBeadIds } from "../chat";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { hasAgentTalk } from "./inboxView";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
@@ -28,7 +30,9 @@ export function remoteGroup(here: Project, agentRow: AgentRowOf): HTMLElement | 
   if (!remote.length) return null;
   const ul = h("ul", { class: "agents remote" });
   for (const r of remote) ul.append(remoteRow(r), remoteCooks(r, agentRow));
-  return h("section", { class: "remote-group" }, h("h2", {}, "Remote"), ul);
+  // Each keeps its own log, so each with one has a button, named for its Mac.
+  const logs = remote.filter((r) => hasAgentTalk(r.id)).map((r) => agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`));
+  return h("section", { class: "remote-group" }, h("div", { class: "panel-head" }, h("h2", {}, "Remote"), ...logs), ul);
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
