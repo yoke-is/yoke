@@ -1,0 +1,43 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Bead } from "./boardLogic";
+
+const state = { role: "host", projects: [{ id: "p", name: "Proj" }] };
+const call = vi.fn();
+const tellAboutTask = vi.fn();
+vi.mock("./app", () => ({ state, call: (...a: unknown[]) => call(...a) }));
+vi.mock("./attention", () => ({ tellAboutTask: (...a: unknown[]) => tellAboutTask(...a) }));
+
+const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Ship it", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, created_by: "cl-106", ...over });
+
+beforeEach(() => {
+  call.mockReset();
+  tellAboutTask.mockReset();
+  state.role = "host";
+  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? null : {}));
+});
+
+it("tells the host once when a task they're Accountable for finishes, however often the list is read", async () => {
+  const { tellArci } = await import("./arciTell");
+  const before = [bead({})];
+  const after = [bead({ status: "closed", closed_at: "c1" })];
+  await tellArci("p", before, after);
+  await tellArci("p", before, after);
+  expect(tellAboutTask).toHaveBeenCalledTimes(1);
+  expect(tellAboutTask).toHaveBeenCalledWith("p", "Done: Ship it · Proj", "You're Accountable for it.");
+});
+
+it("says nothing when someone else is Accountable and the host isn't Informed", async () => {
+  const { tellArci } = await import("./arciTell");
+  call.mockImplementation(async (cmd: string) =>
+    cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t2: "Ana" } : {});
+  await tellArci("p", [bead({ id: "t2" })], [bead({ id: "t2", status: "blocked", updated_at: "u9" })]);
+  expect(tellAboutTask).not.toHaveBeenCalled();
+});
+
+it("a guest's Mac tells no one and reads nothing", async () => {
+  const { tellArci } = await import("./arciTell");
+  state.role = "guest";
+  await tellArci("p", [bead({ id: "t3" })], [bead({ id: "t3", status: "closed", closed_at: "c3" })]);
+  expect(call).not.toHaveBeenCalled();
+  expect(tellAboutTask).not.toHaveBeenCalled();
+});
