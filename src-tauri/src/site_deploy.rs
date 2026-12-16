@@ -798,7 +798,7 @@ pub fn unlisted_while_quiet(
 /// down. They renew until taken down, and no Deploy tab lists them. The account's other Macs
 /// have projects this one doesn't know, so a preview this Mac never logged isn't one.
 pub fn orphaned(store: &Store, projects: &[&str], hosted: Vec<Hosted>) -> Vec<Hosted> {
-    let logged = logged_previews(store);
+    let logged = deployed_here(store);
     hosted
         .into_iter()
         .filter(|h| {
@@ -809,8 +809,20 @@ pub fn orphaned(store: &Store, projects: &[&str], hosted: Vec<Hosted>) -> Vec<Ho
         .collect()
 }
 
+/// The previews a deploy or rollback from this Mac went through for.
+pub fn deployed_here(store: &Store) -> Vec<String> {
+    logged_previews(store)
+        .into_iter()
+        .filter(|id| {
+            history(store, id)
+                .iter()
+                .any(|e| matches!(e.action.as_str(), "deploy" | "roll_back"))
+        })
+        .collect()
+}
+
 /// Why preview `id` can't be taken down as a removed project's: its project is in Yoke, or this
-/// Mac never deployed it (`logged` is `logged_previews`).
+/// Mac never deployed it (`logged` is `deployed_here`).
 pub fn refuse_orphan_take_down(projects: &[&str], id: &str, logged: &[String]) -> Option<String> {
     if projects.contains(&project_of(id)) {
         Some("This preview's project is in Yoke. Take it down from its Deploy tab.".into())
@@ -2133,6 +2145,8 @@ pub(crate) mod tests {
         for id in ["p1", "gone", "gone.a", "old"] {
             log(&store, id, "deploy", &deployed("https://x"), 1);
         }
+        // A refused deploy is no sign this Mac published it.
+        log(&store, "tried", "deploy", &refused("nope"), 1);
         let hosted = |id: &str, state: &str| Hosted {
             id: id.into(),
             url: Some(format!("https://{id}")),
@@ -2151,6 +2165,7 @@ pub(crate) mod tests {
             hosted("bad.id.x", "live"),
             // Deployed from another Mac of the same account, whose projects this one doesn't know.
             hosted("elsewhere", "live"),
+            hosted("tried", "live"),
         ];
         assert_eq!(
             orphaned(&store, &["p1", "p2"], all)
@@ -2159,7 +2174,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             ["gone.a", "gone"]
         );
-        let logged = logged_previews(&store);
+        let logged = deployed_here(&store);
         assert_eq!(refuse_orphan_take_down(&["p1"], "gone.a", &logged), None);
         assert!(refuse_orphan_take_down(&["p1"], "p1", &logged)
             .unwrap()

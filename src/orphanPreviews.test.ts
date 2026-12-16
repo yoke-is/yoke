@@ -30,7 +30,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   await tick();
   const rows = () => [...el.querySelectorAll("li")];
   expect(rows().map((r) => r.querySelector("a, span")!.textContent)).toEqual(["gone--ydp-a.example.test", "Address not recorded"]);
-  expect(rows()[1]!.textContent).toContain("Paused: its address shows a paused page until you take it down.");
+  expect(rows()[1]!.textContent).toContain("Paused: there weren't enough Yoke credits for its next 30 days, so its address shows a paused page until you take it down.");
   rows()[0]!.querySelector("a")!.click();
   expect(call).toHaveBeenCalledWith("open_url", { url: left[0]!.url });
   const down = () => rows()[0]!.querySelector<HTMLButtonElement>("button")!;
