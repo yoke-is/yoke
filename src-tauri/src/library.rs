@@ -363,14 +363,49 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, false)
+        self.add_item(new, by, now, false, &|| Ok(true))
     }
 
+    /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
+    /// is written before the index lock, which Forget's deletion shares, so the commit checks
+    /// again under it: a late add can't bring back a forgotten project's Library.
+    pub fn add_for(
+        store: &Store,
+        project: &str,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let still = || in_yoke(store, project);
+        Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
+    }
+
+    /// `add_for`, for an item an invited person added from a room.
+    pub(crate) fn add_from_room_for(
+        store_dir: &Path,
+        project: &str,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let store = Store::new(store_dir.to_path_buf());
+        let still = || in_yoke(&store, project);
+        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, true)
+        self.add_item(new, by, now, true, &|| Ok(true))
     }
 
-    fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
+    fn add_item(
+        &self,
+        new: NewItem,
+        by: &str,
+        now: u64,
+        from_room: bool,
+        still: &dyn Fn() -> io::Result<bool>,
+    ) -> io::Result<Item> {
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
@@ -437,6 +472,17 @@ impl Library {
         };
         self.write_item_file(&mut item, &bytes)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let staged = item.file.as_deref().and_then(|f| self.file_path(f));
+        if !still().inspect_err(|_| self.drop_file(&item))? || staged.is_some_and(|p| !p.exists()) {
+            self.drop_file(&item);
+            // Only empty folders this add made go; a Library still in use keeps its own.
+            let _ = fs::remove_dir(self.files());
+            let _ = fs::remove_dir(&self.dir);
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "This project is no longer in Yoke.",
+            ));
+        }
         let index = self.read().inspect_err(|_| self.drop_file(&item))?;
         self.write_added(index, item, false)
     }
@@ -561,6 +607,48 @@ impl Library {
             mime,
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         })
+    }
+
+    /// Draw a small picture of the saved file on this Mac, without reading the whole file into
+    /// the window. The index lock isn't held while macOS draws it.
+    pub fn preview(&self, id: &str, requested: bool, give_up: &dyn Fn() -> bool) -> Option<String> {
+        let (item, path) = self.stored(id).ok()?;
+        // An upload from the room must not make the host decode a file just by viewing the list.
+        if give_up() || item.kind != Kind::File || !(item.host_added || requested) {
+            return None;
+        }
+        let ext = match item.mime.as_str() {
+            "application/pdf" => "pdf",
+            "image/png" => "png",
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "image/avif" => "avif",
+            "image/bmp" | "image/x-ms-bmp" => "bmp",
+            "image/heic" | "image/heif" => "heic",
+            "image/tiff" | "image/tif" => "tiff",
+            "" | "application/octet-stream" => path.extension()?.to_str()?,
+            _ => return None,
+        };
+        let source = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        let saved = source.metadata().ok()?;
+        if !saved.is_file() || !(1..=MAX_BYTES as u64).contains(&saved.len()) {
+            return None;
+        }
+        let ext = if ext.eq_ignore_ascii_case("heif") {
+            "heic"
+        } else {
+            ext
+        };
+        let preview = crate::capture::library_preview(source, ext, give_up)?;
+        // Undo retains a removed file, but a removed item should no longer have a preview.
+        let (current, _) = self.stored(id).ok()?;
+        (current.file == item.file && (current.host_added || requested) && !give_up())
+            .then_some(preview)
     }
 
     /// An item's media type and saved bytes.
@@ -1139,6 +1227,15 @@ fn quoted(s: &str) -> String {
 
 fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
+}
+
+/// Whether `project` is still in Yoke: Forget removes it before deleting its Library.
+fn in_yoke(store: &Store, project: &str) -> io::Result<bool> {
+    match store.get_project(project) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Deletes a removed project's Library, its files included. A project with none is fine.
@@ -2505,6 +2602,48 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_add_caught_by_forget_cannot_bring_the_library_back() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let library = Library::of(store.dir(), &project.id).unwrap();
+        let file = || NewItem {
+            kind: Some(Kind::File),
+            title: "notes.txt".into(),
+            mime: "text/plain".into(),
+            data: Some(base64::engine::general_purpose::STANDARD.encode("notes")),
+            ..NewItem::default()
+        };
+        Library::add_for(store, &project.id, file(), "Ada", 1).unwrap();
+        assert_eq!(library.list().unwrap().len(), 1);
+
+        // The add writes its file, then waits for the index lock that Forget holds.
+        let forget = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::scope(|scope| {
+            let add = scope.spawn(|| Library::add_for(store, &project.id, file(), "Ada", 2));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fs::read_dir(library.files()).map_or(0, |d| d.count()) < 2 {
+                assert!(
+                    !add.is_finished() && std::time::Instant::now() < deadline,
+                    "the add never wrote its file"
+                );
+                std::thread::yield_now();
+            }
+            store.remove_project(&project.id).unwrap();
+            fs::remove_dir_all(&library.dir).unwrap();
+            drop(forget);
+            let refused = add.join().unwrap().unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+        });
+        assert!(!library.dir.exists(), "no items.json or files come back");
+
+        // Nor does an add that starts after Forget, from this Mac or from a room.
+        assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
+        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
+        assert!(!library.dir.exists());
+    }
+
+    #[test]
     fn each_edits_old_words_are_kept_and_counted_through_a_remove_and_restore() {
         let (_dir, l) = lib();
         let new = NewItem {
@@ -2697,6 +2836,87 @@ mod tests {
         assert_eq!(c.mime, "image/png");
         assert_eq!(c.data, b64(&[137, 80, 78, 71]));
         assert!(l.content("../items").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_renders_a_saved_pdf_and_an_image_with_a_different_suffix() {
+        let (_dir, l) = lib();
+        let pdf = test_pdf_with_pages(&["q 1 0 0 rg 10 10 100 40 re f Q".into()]);
+        let document = add_file(&l, "report.pdf", "application/pdf", &pdf);
+        let png = base64::engine::general_purpose::STANDARD.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        ).unwrap();
+        let image = add_file(&l, "image.bin", "image/png", &png);
+
+        let png_bytes = |item: &Item| {
+            let preview = l.preview(&item.id, false, &|| false).expect("PNG preview");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(preview.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            bytes
+        };
+        let pdf = png_bytes(&document);
+        let width = u32::from_be_bytes(pdf[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(pdf[20..24].try_into().unwrap());
+        assert!((1..=640).contains(&width) && (1..width).contains(&height));
+        assert_eq!(l.stored(&image.id).unwrap().1.extension().unwrap(), "bin");
+        let bytes = png_bytes(&image);
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        assert!((1..=640).contains(&width));
+        assert_eq!(&bytes[16..20], &bytes[20..24]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_skips_unsupported_corrupt_oversized_and_linked_files() {
+        let (dir, l) = lib();
+        let text = add_file(&l, "notes.txt", "text/plain", b"a text file");
+        let damaged = add_file(&l, "damaged.pdf", "application/pdf", b"not a PDF");
+        for id in [text.id.as_str(), damaged.id.as_str(), "../items"] {
+            assert_eq!(l.preview(id, false, &|| false), None);
+        }
+
+        let valid = test_pdf_with_pages(&["q 0 1 0 rg 0 0 100 100 re f Q".into()]);
+        let pdf = add_file(&l, "report.pdf", "application/pdf", &valid);
+        assert!(l.preview(&pdf.id, false, &|| false).is_some());
+        let (_, path) = l.stored(&pdf.id).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_BYTES as u64 + 1)
+            .unwrap();
+        assert_eq!(l.preview(&pdf.id, false, &|| false), None);
+
+        fs::remove_file(&path).unwrap();
+        let elsewhere = dir.path().join("external.pdf");
+        fs::write(&elsewhere, valid).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert_eq!(l.preview(&pdf.id, false, &|| false), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_preview_only_decodes_a_room_file_when_requested() {
+        let (_dir, l) = lib();
+        let pdf = test_pdf_with_pages(&["q 0 1 0 rg 0 0 100 100 re f Q".into()]);
+        let item = l
+            .add_from_room(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "report.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(b64(&pdf)),
+                    ..Default::default()
+                },
+                "Sam",
+                1,
+            )
+            .unwrap();
+        assert!(l.preview(&item.id, false, &|| false).is_none());
+        assert!(l.preview(&item.id, true, &|| false).is_some());
     }
 
     #[test]

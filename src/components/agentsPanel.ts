@@ -148,9 +148,12 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
   // inside a ring that empties over the delay. A row that shows work now shows no countdown.
-  const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
+  const idle = host && a.state === "idle" && !hasWork(a) && !a.blocked;
+  const left = idle ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
+  const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
@@ -162,7 +165,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
         [
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+          keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
           menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
           menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),

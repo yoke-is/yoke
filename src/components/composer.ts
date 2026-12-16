@@ -15,7 +15,7 @@ import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
@@ -322,6 +322,19 @@ export function addLibraryRef(p: Project, ref: string) {
   applyDraft(p, text, text.length);
 }
 
+/** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
+export function quoteLines(text: string): string {
+  return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
+}
+
+/** Quote `selected` at the end of `p`'s draft, then an empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const before = (live ? live.text.value : drafts.get(p.id) ?? "").trimEnd();
+  const text = `${before}${before ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  applyDraft(p, text, text.length);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   const live = built && current?.id === p.id ? built : null;
@@ -416,7 +429,8 @@ function build(): Built {
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, outgoing.sent.flatMap((f) => (f.sketch ? [f.sketch] : [])));
+        const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches);
       } catch (error) {
         failed = { error };
       }
@@ -520,8 +534,21 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  function attachImages(transfer: DataTransfer | null): boolean {
+    const p = current;
+    if (!p || p.id !== shown?.id || switching || text.disabled) return false;
+    const images = Array.from(transfer?.files ?? []).filter((file) => file.type === "image/png" || /\.png$/i.test(file.name));
+    if (!images.length) return false;
+    void attachPngFiles(p, images);
+    return true;
+  }
+
   // A long paste becomes a pill over the words instead of filling the box.
   text.addEventListener("paste", (e) => {
+    if (attachImages(e.clipboardData)) {
+      e.preventDefault();
+      return;
+    }
     // Windows and old Mac line endings, as a textarea would store them.
     const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!current || !isLongPaste(words)) return;
@@ -529,6 +556,14 @@ function build(): Built {
     pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
     showPastes(b);
     vc.refresh();
+  });
+  vc.el.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types.includes("Files") || text.disabled) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  vc.el.addEventListener("drop", (e) => {
+    if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
     hide();

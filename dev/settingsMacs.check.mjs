@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/settingsMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -15,7 +16,7 @@ try {
   // ⌘⇧S no longer opens a Swarms page.
   await page.keyboard.press('Meta+Shift+KeyS');
   assert.equal(await page.locator('.swarms, .swarms-breadcrumb').count(), 0);
-  await page.keyboard.press('Meta+Comma');
+  await openSettings(page);
   const macs = page.locator('section.macs-section');
   await macs.locator('.macs li').first().waitFor();
   await macs.scrollIntoViewIfNeeded();

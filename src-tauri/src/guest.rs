@@ -3148,6 +3148,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let viewer = role(RoomRole::Viewer);
         h.admit("m1", &sous, &viewer).1.unwrap();
+        crate::store::keep_test_project(&d.path().join("host"), "P");
         let lib = Library::of(&d.path().join("host"), "P").unwrap();
         let kept = lib
             .add(
@@ -4207,6 +4208,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// A room a live-relay test made on a real relay. Dropping it deletes the room, whether the
+    /// test passed or panicked, and checks the host no longer owns it. A cleanup that fails
+    /// fails a passing test; after a panic it only says so, keeping the test's own failure.
+    struct LiveRoom {
+        base: String,
+        token: crate::relay::Token,
+        id: String,
+    }
+
+    impl Drop for LiveRoom {
+        fn drop(&mut self) {
+            let left = crate::relay::delete_room(&self.base, &self.token, &self.id)
+                .and_then(|()| crate::relay::owned_rooms(&self.base, &self.token))
+                .map(|o| o.rooms.iter().any(|r| r.room == self.id));
+            let problem = match left {
+                Ok(false) => {
+                    eprintln!(
+                        "yoke: deleted the test room {}; the host no longer owns it",
+                        self.id
+                    );
+                    return;
+                }
+                Ok(true) => format!(
+                    "the test room {} is still the host's after deleting it",
+                    self.id
+                ),
+                Err(e) => format!("couldn't delete the test room {}: {e}", self.id),
+            };
+            if std::thread::panicking() {
+                eprintln!("yoke: {problem}");
+            } else {
+                panic!("{problem}");
+            }
+        }
+    }
+
     /// The real host and guest connections through a running relay, signed in as two people
     /// (the guest needn't be in the host's organization: the room is shared as the app shares
     /// a project), e.g.
@@ -4233,6 +4270,11 @@ pub(crate) mod tests {
         );
         let d = tempfile::tempdir().unwrap();
         let (room_id, org) = relay::share_project(&base, &host_token, asked.as_deref()).unwrap();
+        let _cleanup = LiveRoom {
+            base: base.clone(),
+            token: host_token.clone(),
+            id: room_id.clone(),
+        };
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();

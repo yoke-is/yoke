@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GuestView } from "../app";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 let bots: Record<string, string> = {};
@@ -69,7 +70,7 @@ const app = {
   removeProject: vi.fn(),
   refreshProject: vi.fn(async () => {}),
   selectedProject: () => p,
-  state: { role: "host", relayUp: true, projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
+  state: { role: "host", relayUp: true, joined: null as GuestView | null, projects: [p], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null, beads: new Map() },
 };
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
@@ -92,7 +93,7 @@ beforeEach(() => {
   modelOffer = null;
   vi.resetModules();
   vi.clearAllMocks();
-  Object.assign(app.state, { role: "host", relayUp: true, view: "chat", mode: { kind: "view" } });
+  Object.assign(app.state, { role: "host", relayUp: true, joined: null, view: "chat", mode: { kind: "view" } });
   app.render.mockImplementation(() => {});
   bots = {};
   aliasFails = "";
@@ -1252,6 +1253,33 @@ describe("toolbar", () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
     expect([withText(bar, "Invite people"), withText(bar, "Add agent")]).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    ["owner", true, false, true], ["collaborator", true, false, false], ["viewer", true, false, false],
+    ["owner", false, false, false], ["owner", true, true, false],
+  ] as const)("draws joined controls for %s (admitted %s, removed %s)", async (access, admitted, removed, owner) => {
+    app.state.role = "guest";
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    const { toolbar } = await import("./toolbar");
+    const { sidebar } = await import("./sidebar");
+    const bar = toolbar();
+    for (const label of ["Deploy", "Shipped", "Invite people", "Add agent", "Here", "Away"]) {
+      expect(!!byLabel(bar, label), label).toBe(owner);
+    }
+    const add = byLabel(sidebar(), "Add project");
+    expect(!!add).toBe(owner);
+    if (!owner) return;
+    add.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+    expect((byLabel(bar, "Add agent") as HTMLButtonElement).disabled).toBe(true);
+    expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
+    byLabel(bar, "Invite people").click();
+    const dialog = (await import("./dialogs")).dialogOverlay()!;
+    expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
+    expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
+    app.state.joined.access = "collaborator";
+    expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
 });
 

@@ -1054,6 +1054,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("product_link_make", "add people to a product"),
     ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
+    ("orphan_previews", "check for previews of removed projects"),
+    ("orphan_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
     ("starter_ci_close", "close a pull request"),
@@ -1076,6 +1078,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    // Draws a card thumbnail with sips.
+    ("library_preview", "draw Library previews"),
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
