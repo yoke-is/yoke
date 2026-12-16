@@ -124,8 +124,9 @@ export function installDragToChat(): void {
     if (!project || state.view !== "chat" || !origin?.closest(".msg[data-msg]")) return null;
     // Loaded when used: the composer brings the whole chat with it.
     return () => {
-      if (selectedProject()?.id !== project.id) return;
-      void import("../components/composer").then(({ replyQuoting }) => replyQuoting(project, text));
+      void import("../components/composer").then(({ replyQuoting }) => {
+        if (selectedProject()?.id === project.id) replyQuoting(project, text);
+      }, () => {});
     };
   });
 
