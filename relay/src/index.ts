@@ -117,6 +117,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
 }
 
 import { previewAccess, previewLogin } from "./deployAccess";
+import { verifyHostingCheck } from "./hostingCheck";
 
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -125,7 +126,7 @@ export default {
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
     if (preview) {
-      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal") return json({ error: "not_found" }, 404);
+      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);

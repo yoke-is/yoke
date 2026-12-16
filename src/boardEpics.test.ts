@@ -290,7 +290,7 @@ describe("epic rank", () => {
     failOn = "e-a=2";
     pick("e-b", 0);
     pick("e-c", 0);
-    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change epic-a"));
     await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
     expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
     expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);
