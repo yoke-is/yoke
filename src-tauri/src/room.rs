@@ -1020,7 +1020,11 @@ impl HostRoom {
                         },
                         // An older guest reads only the picks, and only those for shared tasks go.
                         None => {
-                            let mut chosen = sous.accountable().map(|(_, c)| c).unwrap_or_default();
+                            // Unreadable, only this task's: that guest takes the map as every pick.
+                            let mut chosen =
+                                sous.accountable().map(|(_, c)| c).unwrap_or_else(|| {
+                                    after.iter().map(|a| (bead.clone(), a.clone())).collect()
+                                });
                             let shared = self.beads.as_ref();
                             chosen.retain(|b, _| shared.is_some_and(|s| s.contains(b)));
                             Answer::Accountable(chosen)

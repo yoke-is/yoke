@@ -403,6 +403,26 @@ const LIBRARY_OFFLINE: &str =
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+/// What a guest does when its Accountable change is refused with `error`: a host from before
+/// the "still what this window showed" check refuses the field it doesn't know.
+#[derive(Debug, PartialEq)]
+enum OldHost {
+    /// Not that refusal: say it as it is.
+    No,
+    /// An Undo isn't sent unchecked: it could take away a change made since.
+    Undo,
+    /// A plain change is asked again the way that host knows.
+    AskPlain,
+}
+
+fn old_host_retry(error: &str, checked: bool, undo: bool) -> OldHost {
+    match (error == HOST_TOO_OLD && checked, undo) {
+        (false, _) => OldHost::No,
+        (true, true) => OldHost::Undo,
+        (true, false) => OldHost::AskPlain,
+    }
+}
+
 /// Why a guest's Undo of who is Accountable isn't sent to a host that can't check it first.
 const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
@@ -1777,13 +1797,15 @@ impl Guest {
             expect: expect.map(str::to_string),
         };
         let answer = match self.ask_host(ask(expect), ASK_WAIT) {
-            Err(e) if e == HOST_TOO_OLD && expect.is_some() && undo => {
-                return Err(ACCOUNTABLE_UNDO_OLD_HOST.into())
-            }
-            Err(e) if e == HOST_TOO_OLD && expect.is_some() => {
-                self.ask_host(ask(None), ASK_WAIT)?
-            }
-            other => other?,
+            Err(e) => match old_host_retry(&e, expect.is_some(), undo) {
+                OldHost::No => return Err(e),
+                OldHost::Undo => return Err(ACCOUNTABLE_UNDO_OLD_HOST.into()),
+                OldHost::AskPlain if self.halted.load(Ordering::SeqCst) => {
+                    return Err(ACCOUNTABLE_STOPPED.into())
+                }
+                OldHost::AskPlain => self.ask_host(ask(None), ASK_WAIT)?,
+            },
+            Ok(a) => a,
         };
         match answer {
             Answer::AccountableChange {
@@ -3999,6 +4021,19 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    #[test]
+    fn against_a_host_before_the_check_a_plain_change_is_asked_again_but_an_undo_is_not() {
+        use super::{old_host_retry, OldHost, HOST_TOO_OLD};
+        assert_eq!(old_host_retry(HOST_TOO_OLD, true, false), OldHost::AskPlain);
+        assert_eq!(old_host_retry(HOST_TOO_OLD, true, true), OldHost::Undo);
+        // Already asked the old way, or refused for another reason: nothing is asked again.
+        assert_eq!(old_host_retry(HOST_TOO_OLD, false, false), OldHost::No);
+        assert_eq!(
+            old_host_retry("They aren't in this project.", true, false),
+            OldHost::No
+        );
     }
 
     #[test]
