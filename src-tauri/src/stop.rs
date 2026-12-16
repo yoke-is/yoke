@@ -1076,6 +1076,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    // Draws a card thumbnail with sips.
     ("library_preview", "draw Library previews"),
     ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),

@@ -54,8 +54,11 @@ const previews = new Map<string, HTMLElement>();
 /** Host thumbnails kept in this window, including misses and shared in-flight reads. */
 const thumbnails = new Map<string, string | null | Promise<string | null>>();
 const THUMBNAILS_KEPT = 48;
-const thumbnailTargets = new WeakMap<Element, () => void>();
+const THUMBNAIL_CACHE_CHARS = 8 * 1024 * 1024;
+const thumbnailTargets = new WeakMap<Element, () => Promise<void>>();
+const visibleThumbnails = new Set<Element>();
 let thumbnailObserver: IntersectionObserver | undefined;
+let readingThumbnail = false;
 /** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
 let focused: { project: string; item: string; scrolled: boolean } | null = null;
 let memoryAvailability: { project: string; allowed: boolean } | null = null;
@@ -539,6 +542,7 @@ async function saveTake(p: Project) {
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
   thumbnailObserver?.disconnect();
+  visibleThumbnails.clear();
   micTurn++;
   focused = null;
   memoryAvailability = null;
@@ -777,7 +781,7 @@ function thumbnailKey(project: string, i: LibraryItem): string {
   return `${project}/${i.id}/${i.file}/${i.size}`;
 }
 
-async function readThumbnail(p: Project, i: LibraryItem): Promise<string | null> {
+async function readThumbnail(p: Project, i: LibraryItem, requested: boolean): Promise<string | null> {
   const key = thumbnailKey(p.id, i);
   const known = thumbnails.get(key);
   if (known !== undefined) {
@@ -786,8 +790,8 @@ async function readThumbnail(p: Project, i: LibraryItem): Promise<string | null>
     thumbnails.set(key, known);
     return known;
   }
-  const request = call<string | null>("library_preview", { id: p.id, item: i.id }).catch(() => {
-    // A stopped or interrupted read should be tried again on a later visit.
+  const request = call<string | null>("library_preview", { id: p.id, item: i.id, requested }).catch(() => {
+    // The core returns null when a preview is unavailable. IPC failures can be temporary.
     if (thumbnails.get(key) === request) thumbnails.delete(key);
     return null;
   });
@@ -795,9 +799,12 @@ async function readThumbnail(p: Project, i: LibraryItem): Promise<string | null>
   const picture = await request;
   if (thumbnails.get(key) === request) {
     thumbnails.set(key, picture);
+    let chars = [...thumbnails.values()].reduce<number>((total, value) => total + (typeof value === "string" ? value.length : 0), 0);
     for (const [old, value] of thumbnails) {
-      if (thumbnails.size <= THUMBNAILS_KEPT) break;
-      if (!(value instanceof Promise)) thumbnails.delete(old);
+      if (thumbnails.size <= THUMBNAILS_KEPT && chars <= THUMBNAIL_CACHE_CHARS) break;
+      if (value instanceof Promise) continue;
+      thumbnails.delete(old);
+      chars -= value?.length ?? 0;
     }
   }
   return picture;
@@ -807,11 +814,29 @@ function iconPreview(i: LibraryItem, thumbnail = false): HTMLElement {
   return h("div", { class: thumbnail ? "lib-preview none thumbnail" : "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
 }
 
+/** Read one newly visible card at a time. A redraw or leaving the Library drops the queue. */
+async function readVisibleThumbnails(observer: IntersectionObserver) {
+  if (readingThumbnail) return;
+  readingThumbnail = true;
+  try {
+    for (const target of visibleThumbnails) {
+      visibleThumbnails.delete(target);
+      observer.unobserve(target);
+      const show = thumbnailTargets.get(target);
+      thumbnailTargets.delete(target);
+      if (target.isConnected) await show?.();
+    }
+  } finally {
+    readingThumbnail = false;
+  }
+}
+
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLElement {
   const box = iconPreview(i, true);
-  if (!(i.size > 0 && i.size <= MAX_BYTES) || typeof IntersectionObserver === "undefined") return box;
-  const show = async () => {
-    const picture = await readThumbnail(p, i);
+  if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
+  const key = thumbnailKey(p.id, i);
+  const show = async (requested = false) => {
+    const picture = await readThumbnail(p, i, requested);
     if (!picture?.startsWith("data:image/png;base64,") || !box.isConnected) return;
     const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
     try { await img.decode(); } catch { return; }
@@ -819,16 +844,30 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
     box.classList.replace("none", "image");
     box.replaceChildren(img);
   };
+  if (thumbnails.has(key)) {
+    if (thumbnails.get(key) !== null) void show();
+    return box;
+  }
+  if (!i.host_added) {
+    const load = button("Preview", async () => {
+      load.disabled = true;
+      await show(true);
+      if (thumbnails.get(key) === null) load.remove();
+      else load.disabled = false;
+    }, "lib-add");
+    load.setAttribute("aria-label", `Preview ${i.title}`);
+    box.append(load);
+    return box;
+  }
+  if (typeof IntersectionObserver === "undefined") return box;
   thumbnailObserver ??= new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {
-      if (!isIntersecting) continue;
-      observer.unobserve(target);
-      const read = thumbnailTargets.get(target);
-      thumbnailTargets.delete(target);
-      if (target.isConnected) read?.();
+      if (isIntersecting && target.isConnected) visibleThumbnails.add(target);
+      else visibleThumbnails.delete(target);
     }
+    void readVisibleThumbnails(observer);
   });
-  thumbnailTargets.set(box, () => void show());
+  thumbnailTargets.set(box, show);
   thumbnailObserver.observe(box);
   return box;
 }
@@ -890,6 +929,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
 
 export function libraryView(p: Project): HTMLElement {
   thumbnailObserver?.disconnect();
+  visibleThumbnails.clear();
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();

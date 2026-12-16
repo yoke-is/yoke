@@ -15,6 +15,8 @@ export interface LibraryItem {
   url?: string;
   /** The content's file name in the project's Library folder; absent for a link. */
   file?: string;
+  /** Recorded on this Mac and never changed over the room. Older items may omit it. */
+  host_added?: boolean;
   added_by: string;
   added_at: number;
 }
