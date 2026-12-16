@@ -341,16 +341,37 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
   return waitingAsks(events, viewer, reachable).length;
 }
 
+/** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
+const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
+
+/** Whether Yoke's last word on message `id` is that its agent hasn't picked it up, or may not have. */
+export function pickupDoubted(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e): e is AgentChat => yokeLineOn(e) === id).at(-1);
+  return !!last && needsAnswer(last.text);
+}
+
+/** The agent message `id` went to, or CONCIERGE. */
+function sentTo(events: ChatEvent[], id: string): string {
+  for (const e of events) {
+    if (e.id === id && e.type === "sent") return e.cook ?? CONCIERGE;
+    if (e.id === id && e.type === "agent_chat") return e.to.name;
+  }
+  return CONCIERGE;
+}
+
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
  * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
- * project, is answered by the viewer's next message to no agent instead.
+ * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
+ * message wasn't picked up, which also closes once that message is answered, cancelled or picked
+ * up, or the viewer writes to its agent again.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
+  const movedOn = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -362,12 +383,16 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
       continue;
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
-    if (open && "text" in e && needsAnswer(e.text)) asks.push(e);
+    const about = yokeLineOn(e);
+    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
+    if (open && "text" in e && needsAnswer(e.text) && !moot()) asks.push(e);
+    if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
+    else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
 }
 
-/** Stands for the project's Concierge in askersWaiting. */
+/** Stands for the project's Concierge in askersWaiting and sentTo. */
 export const CONCIERGE = "";
 
 /**
