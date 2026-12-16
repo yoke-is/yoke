@@ -26,6 +26,7 @@ export function joinPage(w: JoinWindow): void {
   d.getElementById("mac")!.href = "yoke://join/" + room + "#" + frag;
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
+  // Other relays keep their existing Mac path until the browser explicitly trusts them.
   var app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : relay === "https://yoke.is" ? "https://app.yoke.is" : "";
   var open = d.getElementById("open")!;
   open.hidden = !app;
@@ -82,6 +83,7 @@ const html = `<!DOCTYPE html>
   main { max-width: 34rem; margin: 12vh auto; padding: 0 1.5rem; }
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
+  a.button[hidden] { display: none; }
   a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
   .lede { font-size: 1.1rem; margin: 0 0 .6rem; color: #6b6b66; }
   .project { display: flex; align-items: center; gap: .75rem; font-size: 1.8rem; font-weight: 600; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
