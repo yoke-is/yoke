@@ -2265,10 +2265,15 @@ struct SparkleView {
 async fn autoscale_state(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.state().map_err(|e| BridgeError::Failed(e).into())
+    let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let state = r.state().map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(
+            state,
+            autoscale::pause(s.is_stopped(), b.store().dir()),
+        ))
     })
     .await
 }
@@ -2288,11 +2293,16 @@ async fn autoscale_kept(
 async fn autoscale_set(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
     enabled: bool,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.set(enabled).map_err(|e| BridgeError::Failed(e).into())
+    let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let state = r.set(enabled).map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(
+            state,
+            autoscale::pause(s.is_stopped(), b.store().dir()),
+        ))
     })
     .await
 }
