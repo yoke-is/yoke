@@ -431,6 +431,25 @@ export class VoiceController {
     void this.doSend();
   }
 
+  private preparingReply = false;
+  canStartAutomaticReply(): boolean {
+    return !this.destroyed && this.s.mode === "speak" && this.s.available === true && !this.s.background && this.o.inFront();
+  }
+  /** Close capture and accept its final segment before reply audio can produce an echo. */
+  async prepareAutomaticReply(): Promise<boolean> {
+    if (!this.canStartAutomaticReply()) return false;
+    this.preparingReply = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.command = null;
+    await this.syncMic();
+    if (this.pendingFinal) { await this.pendingFinal; this.pendingFinal = null; }
+    return this.canStartAutomaticReply();
+  }
+  releaseAutomaticReply(): void {
+    this.preparingReply = false;
+    void this.syncMic();
+  }
+
   private suppressPlayback = false;
   private stopForPlayback = false;
   private resumeAfterPlayback = false;
@@ -785,7 +804,7 @@ export class VoiceController {
   }
 
   private wantMic(): boolean {
-    if (this.destroyed || !this.s.available || this.s.micFailed || this.s.outputPlaying) return false;
+    if (this.destroyed || !this.s.available || this.s.micFailed || this.s.outputPlaying || this.preparingReply) return false;
     if (this.s.mode === "speak") return !this.s.muted && !this.s.background;
     if (this.s.mode === "ptt") return this.s.pttHeld;
     return false;

@@ -9,6 +9,8 @@ export type Utterance = { text: string; naturalText?: string; voice: string | nu
 
 /** Word offsets are UTF-16 units into the utterance's text, as `prepareSpeech` counts them. */
 export type SpeakHandlers = {
+  /** Authorization and any asynchronous setup have completed. */
+  started?(): void;
   word(start: number, len: number): void;
   done(): void;
   error(message: string): void;
@@ -19,6 +21,8 @@ export interface Speaker {
   id: string;
   /** How its speech is paid for; the player charges through its meter either way. */
   billing: "free" | "credits";
+  /** Reports started after asynchronous synthesis or fallback authorization. */
+  waitsForStart?: boolean;
   /** Start speaking `u`, replacing anything this speaker is saying. */
   speak(u: Utterance, on: SpeakHandlers): void;
   /** Stop at once; the stopped utterance reports nothing more. */

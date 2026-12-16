@@ -177,12 +177,13 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
+    const fromSpeak = speakModeActive();
     void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: speakModeActive() && repliesMuted() });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: fromSpeak && repliesMuted() });
       })
       .finally(() => pending.delete(key));
   });

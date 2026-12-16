@@ -1,5 +1,5 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { onSpeakMode, repliesMuted, setReplyAudioNotice } from "../speech/playback";
+import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
 import { setMode, state } from "../app";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
@@ -16,6 +16,8 @@ const queue: Item[] = [];
  *  reading is still the player's. */
 let mine: string | null = null;
 let reading = false;
+let preparing = false;
+let lease: { eligible(): boolean; release(): void } | null = null;
 /** The chat being drawn and the replies in it, and the replies in its previous draw when it was
  *  already on screen then: a reply is live only if it is new since that draw. */
 let drawn: { project: string; ids: Set<string> } | null = null;
@@ -26,12 +28,22 @@ let checkingBalance = false;
 let subscribed = false;
 let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
-const automatic = () => speakMode && !blockedByStop && !blockedByAi;
+const automatic = () => speakMode && automaticReplyAllowed() && !blockedByStop &&
+  (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
 onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
   if (active && state.role !== "guest") { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+});
+
+onSpeakEligibility(active => {
+  if (!active) queue.length = 0;
+  // A private reply still awaiting authorization must never begin after focus or route loss.
+  if (mine && shared().state.key === mine && shared().state.status === "charging" && (!active || (lease && !lease.eligible()))) {
+    reading = false;
+    shared().stop();
+  }
 });
 
 function clearQueued() {
@@ -57,13 +69,13 @@ function say(text: string | null, spoken = false) {
 function refusal(s: AiStatus | null | undefined): string | null {
   if (!s) return CREDITS_UNREADABLE_NOTICE;
   if (!s.enabled) return AI_OFF_NOTICE;
-  return s.active ? null : NO_CREDITS_NOTICE;
+  return s.balance_units === 0 ? NO_CREDITS_NOTICE : null;
 }
 
 const busy = () => ["playing", "charging"].includes(shared().state.status);
 
 async function next() {
-  if (!automatic() || checkingBalance || busy()) return;
+  if (!automatic() || checkingBalance || preparing || busy()) return;
   while (queue.length) {
     const item = queue[0];
     if (aiStatusNow()?.balance_units === 0) {
@@ -77,12 +89,18 @@ async function next() {
       // A route change can discard the queued reply during the balance check.
       if (queue[0] !== item) continue;
     }
+    preparing = true;
+    let ready: { eligible(): boolean; release(): void } | null;
+    try { ready = await prepareAutomaticReply(); } finally { preparing = false; }
+    if (!ready) return;
+    if (!automatic() || queue[0] !== item || busy()) { ready.release(); return; }
     queue.shift();
     const root = item.body();
-    if (!root) continue;
+    if (!root) { ready.release(); continue; }
+    lease = ready;
     mine = item.key;
     reading = true;
-    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0, muted: speakMode && repliesMuted() });
+    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0, muted: speakMode && repliesMuted(), redact: true });
     return;
   }
 }
@@ -91,6 +109,13 @@ function watch() {
   if (subscribed) return;
   subscribed = true;
   shared().subscribe((s) => {
+    if (s.status === "charging") {
+      // Manual Listen owns this reply now, including while authorization is pending.
+      for (let i = queue.length - 1; i >= 0; i--) if (queue[i].key === s.key) queue.splice(i, 1);
+    }
+    if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) {
+      lease?.release(); lease = null;
+    }
     const was = reading;
     if (s.status === "playing" && notice && !notice.fromStatus) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.

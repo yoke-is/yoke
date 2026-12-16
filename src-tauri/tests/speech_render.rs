@@ -20,7 +20,7 @@ mod mac {
 
     type Seen = Arc<Mutex<Vec<SynthEvent>>>;
 
-    fn start(synth: &AvSynth, voice: Option<&str>) -> Seen {
+    fn start(synth: &AvSynth, voice: Option<&str>, volume: f32) -> Seen {
         let seen: Seen = Arc::default();
         let s = Arc::clone(&seen);
         let sink: Sink = Arc::new(move |e| s.lock().unwrap().push(e));
@@ -29,7 +29,7 @@ mod mac {
                 text: TEXT.into(),
                 voice: voice.map(str::to_string),
                 av_rate: 0.66,
-                volume: 1.0,
+                volume,
             },
             sink,
         );
@@ -50,7 +50,7 @@ mod mac {
     }
 
     fn render(synth: &AvSynth, voice: Option<&str>) -> Vec<SynthEvent> {
-        wait_done(&start(synth, voice))
+        wait_done(&start(synth, voice, 1.0))
     }
 
     fn expected() -> Vec<SynthEvent> {
@@ -80,6 +80,13 @@ mod mac {
         let got = render(&synth, None);
         ok &= check("one_word_event_per_word", got == expected(), &got);
 
+        let muted = wait_done(&start(&synth, None, 0.0));
+        ok &= check(
+            "muted_word_events_match_audible",
+            muted == expected(),
+            &muted,
+        );
+
         let got = render(&synth, Some("is.yoke.no-such-voice"));
         ok &= check(
             "missing_voice_falls_back_to_default",
@@ -88,9 +95,9 @@ mod mac {
         );
 
         // A stop between two utterances silences the first and leaves the second whole.
-        let first = start(&synth, None);
+        let first = start(&synth, None, 1.0);
         synth.stop();
-        let second = wait_done(&start(&synth, None));
+        let second = wait_done(&start(&synth, None, 1.0));
         let first = first.lock().unwrap().clone();
         ok &= check(
             "stop_then_speak_keeps_the_new_utterance",

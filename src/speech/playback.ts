@@ -46,11 +46,45 @@ export function setSpeakMode(active: boolean, source: object = DEFAULT_SOURCE) {
   if (active) speakSources.add(source); else speakSources.delete(source);
   const next = speakSources.size > 0;
   if (before !== next) for (const fn of [...modeListeners]) fn(next);
+  publishEligibility();
 }
 export const speakModeActive = () => speakSources.size > 0;
 export function onSpeakMode(fn: (active: boolean) => void): () => void {
   modeListeners.add(fn); fn(speakSources.size > 0); return () => void modeListeners.delete(fn);
 }
+
+/** Selection survives focus changes; only the owning controller decides whether it can start. */
+export type SpeakPolicy = { eligible(): boolean; prepare(): Promise<boolean>; release(): void };
+const speakPolicies = new Map<object, SpeakPolicy>();
+const eligibilityListeners = new Set<(eligible: boolean) => void>();
+let eligible = false;
+export const automaticReplyAllowed = () => [...speakSources].some(source => speakPolicies.get(source)?.eligible() ?? true);
+function publishEligibility() {
+  const next = automaticReplyAllowed();
+  eligible = next;
+  for (const fn of [...eligibilityListeners]) fn(next);
+}
+export function setSpeakPolicy(source: object, policy: SpeakPolicy | null) {
+  if (policy) speakPolicies.set(source, policy); else speakPolicies.delete(source);
+  publishEligibility();
+}
+export function onSpeakEligibility(fn: (eligible: boolean) => void) {
+  eligibilityListeners.add(fn); fn(eligible);
+  return () => void eligibilityListeners.delete(fn);
+}
+export async function prepareAutomaticReply(): Promise<{ eligible(): boolean; release(): void } | null> {
+  const source = [...speakSources].find(source => speakPolicies.get(source)?.eligible() ?? true);
+  if (!source) return null;
+  const policy = speakPolicies.get(source);
+  if (!policy) return { eligible: () => speakSources.has(source), release() {} };
+  if (await policy.prepare() && speakSources.has(source) && policy.eligible()) return {
+    eligible: () => speakSources.has(source) && policy.eligible(),
+    release: () => policy.release(),
+  };
+  policy.release();
+  return null;
+}
+
 export const repliesMuted = () => muted;
 export function setRepliesMuted(next: boolean) {
   muted = next;

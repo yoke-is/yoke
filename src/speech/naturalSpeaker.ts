@@ -59,7 +59,7 @@ function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: Speak
     signal.addEventListener("abort", finish, { once: true });
     if (signal.aborted) return finish();
     void audio.play().then(() => {
-      if (!closed) highlight();
+      if (!closed) { handlers.started?.(); highlight(); }
     }, fail);
   });
 }
@@ -92,9 +92,13 @@ export function readAloudSpeakers(
   const speaker: Speaker = {
     id: mac.id,
     billing: "credits",
+    waitsForStart: true,
     speak(utterance, handlers) {
       const current = playback;
-      if (!current || current.fallback) return mac.speak(utterance, handlers);
+      if (!current || current.fallback) {
+        handlers.started?.();
+        return mac.speak(utterance, handlers);
+      }
       muted = !!utterance.muted;
       active?.abort();
       const controller = new AbortController();
@@ -126,6 +130,7 @@ export function readAloudSpeakers(
             announced = true;
             showFallback();
           }
+          handlers.started?.();
           mac.speak({ ...utterance, muted }, handlers);
           return;
         }

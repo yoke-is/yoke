@@ -556,7 +556,7 @@ it("does not mark the Speak microphone live during reply playback", async () => 
 it("updates the Speak source when an initialized composer attaches or detaches", async () => {
   vi.resetModules();
   const { createVoiceComposer } = await import("./composer"), playback = await import("../speech/playback");
-  const seen: boolean[] = []; const un = playback.onSpeakMode(on => seen.push(on));
+  const seen: boolean[] = []; const un = playback.onSpeakEligibility(on => seen.push(on));
   const vc = createVoiceComposer({ send() {}, prefs: { get: key => key === "yoke.voice.mode" ? "speak" : null, set() {} }, backend: {
     status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
     prepare: async () => {}, start: async () => "Microphone", stop: async () => "", openSettings: async () => {}, onEvent: async () => () => {},
