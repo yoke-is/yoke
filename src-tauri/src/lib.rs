@@ -2117,13 +2117,15 @@ async fn chat_outbox(
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
     blocking(&b, move |b| {
-        t.poll_remote_activity(b, &id, stop.is_stopped());
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        Ok(
-            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-                .refer_images(&id),
-        )
+        let polled = t
+            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+            .refer_images(&id);
+        // After the outbox, so a slow Mac never holds up a delivery; what it adds arrives with
+        // the next poll.
+        t.poll_remote_activity(b, &id, stop.is_stopped());
+        Ok(polled)
     })
     .await
 }
