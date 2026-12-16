@@ -131,6 +131,14 @@ export function recordingTitle(at: Date): string {
   return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
 
+/** What someone may do in a project's Library: the host everything; a guest as their role
+ *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
+ *  The host's app checks the role again on every guest add. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
+  if (role === "host") return { add: true, remove: true };
+  return { add: access === "owner" || access === "collaborator", remove: false };
+}
+
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
  *  the one before when it was last; null when it was the only one (or isn't shown). */
 export function focusAfterRemove(shown: string[], removed: string): string | null {

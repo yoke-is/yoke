@@ -184,7 +184,8 @@ YOKE_AGENT_JSON
   an agent in this project. Duplicate Concierge names require a unique project
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
-  this project's chat; check Show agent chats to see them. Replies use the
+  this project's Agent-to-agent chat log, and the project chat shows a
+  summary row for them. Replies use the
   normal reply files and appear here on subsequent polls. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
@@ -1598,6 +1599,16 @@ kitchen() {{ {ticket}; }}",
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    #[test]
+    fn agents_are_told_where_to_read_here_or_away() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        assert!(
+            t.contains("read ~/.yoke/presence.json on your machine"),
+            "{t}"
+        );
+        assert!(t.contains("\"here\" when only Yoke reaches them"), "{t}");
     }
 
     #[test]

@@ -236,7 +236,7 @@ const SIGNED_OUT: i32 = 12;
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
-const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
