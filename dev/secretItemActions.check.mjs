@@ -45,7 +45,6 @@ try {
   await page.evaluate(async (project) => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     const { openSecretShare } = await import('/src/components/secretShare.ts');
-    const { render } = await import('/src/app.ts');
     const targets = [];
     let publications = 0;
     const unavailable = async () => {
@@ -62,7 +61,6 @@ try {
         });
       },
     });
-    render();
   }, project);
 
   const dialog = page.getByRole('dialog', { name: 'Share a secret link', exact: true });

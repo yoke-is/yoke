@@ -414,9 +414,10 @@ input, select { font: inherit; color: inherit; }
 .msg.me .bubble > :is(.copy, .message-reply, .message-secret-link, .msg-menu) { position: absolute; top: -9px; }
 .msg.me .bubble > :is(.copy, .message-reply, .message-secret-link), .msg.me .bubble .msg-menu > summary { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
 .msg.me .bubble > .msg-menu { right: -9px; }
-.msg.me .bubble > :is(.message-reply, .message-secret-link):nth-last-child(2) { right: 18px; }
-.msg.me .bubble > :is(.copy, .message-reply):nth-last-child(3) { right: 45px; }
-.msg.me .bubble > .copy:nth-last-child(4) { right: 72px; }
+.msg.me .bubble > .message-secret-link { right: 18px; }
+.msg.me .bubble > .message-reply { right: calc(18px + var(--share-gap, 0px)); }
+.msg.me .bubble > .copy { right: calc(45px + var(--share-gap, 0px)); }
+.msg.me .bubble:has(> .message-secret-link) { --share-gap: 27px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
 .toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }

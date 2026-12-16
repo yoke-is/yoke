@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
 
-vi.mock("../app", () => ({ state: { role: "host" } }));
+vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host" } }));
 
 it("opens only the selected item when its host publisher is available", async () => {
-  const { state } = await import("../app");
+  const { render, state } = await import("../app");
   const { registerSecretItemPublisher, secretLinkButton } = await import("./secretLinkButton");
   const item = { kind: "task" as const, id: "task", title: "Task", text: "Selected task\n\n![Sketch](data:image/png;base64,QUFB)" };
   const read = vi.fn(() => item);
@@ -14,6 +14,7 @@ it("opens only the selected item when its host publisher is available", async ()
   let allowed = true;
   const open = vi.fn();
   registerSecretItemPublisher({ canShare: (project) => allowed && project === "project", open });
+  expect(render).toHaveBeenCalledOnce();
   expect(secretLinkButton("another-project", read)).toBeNull();
   const control = secretLinkButton("project", read)!;
   expect(control.getAttribute("aria-label")).toBe("Secret link");
