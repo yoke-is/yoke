@@ -1,6 +1,6 @@
 //! Which saved account each cook was hired on, kept in Yoke's `hired-on.json`.
-//! Kitchen doesn't report a cook's account, so Yoke records it when Add agent
-//! hires a cook on one. A cook not listed runs on its kitchen's usual login.
+//! Yoke records a cook's account when Add agent hires it. Kitchen reports the
+//! effective lead account itself when it supports targeted cutover.
 
 use crate::bridge::{KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
@@ -61,7 +61,10 @@ pub fn stamp(store: &Store, project: &str, st: &mut KitchenStatus) -> Result<()>
     let all = load(store)?;
     let cooks = all.get(project);
     for a in &mut st.agents {
-        a.account = cooks.and_then(|c| c.get(&a.name)).cloned();
+        a.account = match a.lead_cutover() {
+            Some(lead) => lead.account.clone(),
+            None => cooks.and_then(|c| c.get(&a.name)).cloned(),
+        };
     }
     Ok(())
 }

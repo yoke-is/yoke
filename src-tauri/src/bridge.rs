@@ -135,10 +135,32 @@ pub struct AgentState {
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owners::OwnerView>,
-    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
-    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    /// The effective account filled by `hired_on::stamp`; none for the usual login.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Present only when Kitchen supports an in-place lead account cutover.
+    #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
+    pub(crate) lead_cutover: Option<LeadCutover>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct LeadCutover {
+    pub(crate) account: Option<String>,
+    pub(crate) moving: bool,
+}
+
+fn lead_cutover_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<LeadCutover>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
+impl AgentState {
+    pub(crate) fn lead_cutover(&self) -> Option<&LeadCutover> {
+        self.lead_cutover
+            .as_ref()
+            .filter(|_| self.name == "sous" && self.role == "sous")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2536,7 +2558,13 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"].as_str().map(str::to_string);
+            let account =
+                if a["name"] == "sous" && a["role"] == "sous" && a["lead_cutover"].is_object() {
+                    &a["lead_cutover"]["account"]
+                } else {
+                    &a["account"]
+                };
+            let account = account.as_str().map(str::to_string);
             (account, a["rate_limits"].clone())
         })
         .collect()
