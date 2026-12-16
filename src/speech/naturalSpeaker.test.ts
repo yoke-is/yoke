@@ -143,6 +143,7 @@ it("feeds the waveform with levels measured from the delivered clip, also while 
   frame();
   expect(x.player.state.level?.value).toBeCloseTo(0.2);
   expect(audio.muted).toBe(true);
+  expect(decode).toHaveBeenCalledOnce();
   expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
 });
 
