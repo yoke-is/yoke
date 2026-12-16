@@ -131,12 +131,14 @@ async function main() {
         throw e;
       }
     };
-    for (const id of ids) {
-      const scene = SCENES[id];
-      let page;
+    // A redraw can replace the element a scene's frame() marked, taking the mark with it. One more
+    // try from a fresh page covers that; a control that's really missing fails both times.
+    const capture = async (id, scene, retried = false) => {
+      let page, marked = false;
       try {
         page = await fresh(scene.query);
         const { selector, pad = 16 } = await scene.run({ page });
+        marked = (await page.locator('[data-release-frame]').count()) > 0;
         await ready(page, selector, scene.steps);
         const target = page.locator(selector).first();
         await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
@@ -152,14 +154,24 @@ async function main() {
         const y = start(box.y, box.height, height, view.height);
         const file = `${id}.png`;
         const clip = { x, y, width, height };
+        // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
+        const steps = await measured(page, scene.steps, clip);
         await page.screenshot({ path: join(out, file), clip });
-        images.push({ id, file, alt: scene.alt, steps: await measured(page, scene.steps, clip) });
+        images.push({ id, file, alt: scene.alt, steps });
       } catch (e) {
+        const lost = !retried && marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0;
+        if (lost) {
+          console.error(`Scene ${id}: the page redrew what the scene marked; trying once more`);
+          await page.context().close();
+          page = null;
+          return capture(id, scene, true);
+        }
         throw Error(`Scene ${id}: ${e.message}`, { cause: e });
       } finally {
         await page?.context().close();
       }
-    }
+    };
+    for (const id of ids) await capture(id, SCENES[id]);
   } finally {
     await browser.close();
   }

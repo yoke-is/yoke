@@ -234,12 +234,12 @@ export const SCENES = {
   'go-back': {
     alt: 'The keyboard shortcuts list, with Back on ⌘←',
     steps: [
-      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '[data-release-frame]' },
+      // The sheet is drawn again on every redraw of the app, so the row is found by its text, not a mark.
+      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '.shortcut-sheet dt:text-is("Back")' },
       { text: 'Press ⌘/ any time to see every shortcut.', at: '.shortcut-sheet h2' },
     ],
     run: async ({ page }) => {
       await page.keyboard.press('Meta+/');
-      await frame(page.locator('.shortcut-sheet').getByText('Back', { exact: true }));
       return { selector: '.shortcut-sheet' };
     },
   },
