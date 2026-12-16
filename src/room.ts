@@ -46,6 +46,16 @@ export interface RoomView {
 
 /** Each project's room; null when it has none. */
 const rooms = new Map<string, RoomView | null>();
+/** Record a project's room. When it has none (closed, or sharing stopped in Settings), what was
+ *  read of the old one goes too, and reads still out for it are discarded: a room made later
+ *  starts empty. */
+function setRoom(id: string, view: RoomView | null) {
+  rooms.set(id, view);
+  if (view) return;
+  edited(id);
+  for (const m of [links, linkErrors, history, historyErrors]) m.delete(id);
+  openCards.delete(id);
+}
 const notes = new Map<string, string>();
 type RoomAction = () => Promise<RoomView | null | void>;
 const retries = new Map<string, RoomAction>();
@@ -76,7 +86,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
   unreadable.delete(p.id);
   try {
     const v = await f();
-    if (v !== undefined) rooms.set(p.id, v);
+    if (v !== undefined) setRoom(p.id, v);
   } catch (e) {
     if (retry && signInAgain(e, sharing(p), retry, true)) {
       render();
@@ -86,7 +96,7 @@ async function run(p: Project, f: RoomAction, retry?: () => void) {
     if ((e as UiError).kind === "sharing_throttled") retries.set(p.id, f);
     if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
     // Part of it may have happened (an admit whose message failed): show the room as it is.
-    rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
+    setRoom(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
   }
   // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
   failedReads.delete(p.id);
@@ -100,7 +110,7 @@ async function load(id: string) {
   if (loading.has(id)) return;
   loading.add(id);
   try {
-    rooms.set(id, await call<RoomView | null>("room_view", { id }));
+    setRoom(id, await call<RoomView | null>("room_view", { id }));
     readRecovered(id);
   } catch (e) {
     readFailed(id, e);
@@ -176,12 +186,13 @@ const historyOpen = new Set<string>();
 async function loadHistory(p: Project) {
   if (loadingHistory.has(p.id)) return void staleHistory.add(p.id);
   loadingHistory.add(p.id);
+  const at = linkEdits.get(p.id) ?? 0;
   try {
     const got = await call<InviteView[] | null>("room_invites", { id: p.id });
-    history.set(p.id, Array.isArray(got) ? got : []);
+    if ((linkEdits.get(p.id) ?? 0) === at) history.set(p.id, Array.isArray(got) ? got : []);
     historyErrors.delete(p.id);
   } catch (e) {
-    historyErrors.set(p.id, (e as UiError).message);
+    if ((linkEdits.get(p.id) ?? 0) === at) historyErrors.set(p.id, (e as UiError).message);
   } finally {
     loadingHistory.delete(p.id);
   }
@@ -191,20 +202,24 @@ async function loadHistory(p: Project) {
 
 /** Every invite the project has made: who made it, its role, whether it is open, used, expired
  *  or revoked, and who joined through it. Folded until the host opens it. */
-function inviteHistory(p: Project): HTMLElement | null {
+function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | null {
   const all = history.get(p.id);
   const error = historyErrors.get(p.id);
   if (!all?.length && !error) return null;
-  const row = (v: InviteView) =>
-    h(
+  const row = (v: InviteView) => {
+    // Named, and admitted or not, as the room is now: someone since removed isn't listed.
+    const people = members.filter((m) => v.people.includes(m.id));
+    const made = inviteMade(v);
+    return h(
       "li",
       { class: `share-invite ${v.status}` },
       h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v))),
-      h("div", { class: "share-joined" }, inviteMade(v)),
-      v.people.length
-        ? h("ul", { class: "share-invite-people" }, ...v.people.map((x) => h("li", {}, h("span", { class: "share-person-name" }, x.name), h("span", { class: "share-person-role" }, personOutcome(x)))))
-        : h("div", { class: "share-joined" }, v.status === "active" ? "No one has joined through it yet" : "No one joined through it"),
+      made ? h("div", { class: "share-joined" }, made) : null,
+      people.length
+        ? h("ul", { class: "share-invite-people" }, ...people.map((m) => h("li", {}, h("span", { class: "share-person-name" }, m.name), h("span", { class: "share-person-role" }, personOutcome(m)))))
+        : null,
     );
+  };
   const fold = h(
     "details",
     { class: "share-card share-history" },
@@ -464,7 +479,7 @@ export async function prepareInvite(p: Project) {
   try {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
-      if (!rooms.has(p.id)) rooms.set(p.id, view);
+      if (!rooms.has(p.id)) setRoom(p.id, view);
       readRecovered(p.id);
     }
   } catch (e) {
@@ -582,7 +597,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
           ),
         )
       : null,
-    inviteHistory(p),
+    inviteHistory(p, r.members),
     // A room from before Hold left the dialog keeps holding until the host stops it here.
     r.hold ? h("div", { class: "room-note" }, "Guest messages wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
     ...r.held.map((x) =>
@@ -629,7 +644,7 @@ async function peek(id: string) {
   try {
     const view = await call<RoomView | null>("room_view", { id });
     // A read that finished meanwhile is as new or newer: keep it.
-    if (!rooms.has(id)) rooms.set(id, view);
+    if (!rooms.has(id)) setRoom(id, view);
     peekFailed.delete(id);
   } catch (e) {
     // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.

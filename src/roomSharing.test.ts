@@ -486,12 +486,13 @@ describe("copying a secret link", () => {
 it("lists every invite with who made it, where it stands and who joined, and reads it again after a revoke", async () => {
   const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
   let revoked = false;
+  let room = { ...openRoom, members: [{ id: "user_bo", name: "Bo", admitted: true }, { id: "user_cy", name: "Cy", admitted: false }] };
   const history = () => [
-    { id: "l-owner", role: "owner", reusable: true, created: dec(14), expires: null, status: revoked ? "revoked" : "active", revoked: revoked ? dec(15) : null, by: "Ana", revoked_by: null, people: [{ name: "Bo", admitted: true }, { name: "Cy", admitted: false }] },
+    { id: "l-owner", role: "owner", reusable: true, created: dec(14), expires: null, status: revoked ? "revoked" : "active", revoked: revoked ? dec(15) : null, by: { kind: "owner", name: "Ana" }, revoked_by: revoked ? { kind: "you" } : null, people: ["user_bo", "user_cy", "user_gone"] },
     { id: "once", role: "viewer", reusable: false, created: dec(10), expires: dec(17), status: "expired", revoked: null, by: null, revoked_by: null, people: [] },
   ];
   app.call.mockImplementation(async (cmd: string) => {
-    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_view" || cmd === "room_act") return room;
     if (cmd === "room_links") return revoked ? [] : [link("owner", 2)];
     if (cmd === "room_invites") return history();
     if (cmd === "room_link_revoke") return void (revoked = true);
@@ -507,11 +508,11 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   const rows = () => [...document.querySelectorAll(".share-invite")].map((r) => r.textContent);
   expect(rows()).toEqual([
     "Owner secret linkOpen · never expiresMade by Ana · Dec 14BoIn the projectCyWaiting for Admit",
-    "Viewer single-use inviteExpired Dec 17Made by you · Dec 10No one joined through it",
+    "Viewer single-use inviteExpired Dec 17Made Dec 10",
   ]);
   openCard("Owner");
   inCard("Owner", "Revoke")!.click();
-  await vi.waitFor(() => expect(rows()[0]).toContain("Revoked Dec 15"));
+  await vi.waitFor(() => expect(rows()[0]).toContain("Revoked Dec 15 by you"));
   // Unfolded stays unfolded across the redraw.
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
@@ -539,4 +540,34 @@ it("reads the history again when it changed during a read, and says so when it c
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(false);
   expect(document.querySelector(".share-history .room-note")?.textContent).toContain("Sharing is busy right now.");
+});
+
+it("shows each person as the room has them now, and forgets the history when the room goes", async () => {
+  const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  let room: typeof openRoom | null = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: false }] as never[] };
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return room;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_invites") return [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: { kind: "you" }, revoked_by: null, people: ["user_cy"] }];
+    return null;
+  });
+  const p = project("sharing-history-live");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyWaiting for Admit"));
+  // Admitted: the room's view changes, and the history follows it without another read.
+  room = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: true }] as never[] };
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("CyIn the project"));
+  // Sharing stopped, then shared again: the new room's history is still being read, and
+  // nothing of the old room's shows meanwhile.
+  const old = [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: { kind: "you" }, revoked_by: null, people: [] }];
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_invites" ? old : cmd === "room_links" ? [] : null));
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(find("Invite someone to this project")).toBeDefined());
+  app.call.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_invites" ? new Promise(() => {}) : null,
+  );
+  find("Invite someone to this project")!.click();
+  await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+  expect(document.querySelector(".share-history")).toBeNull();
 });
