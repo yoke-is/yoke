@@ -371,7 +371,8 @@ export const SCENES = {
       await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
       await model.selectOption('opus');
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
-      return { selector: await frame(dialog) };
+      // The dialog redraws as the choices load, so frame it by role rather than marking it.
+      return { selector: '[role="dialog"]', pad: 0 };
     },
   },
   'account-usage': {
