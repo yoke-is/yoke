@@ -52,7 +52,7 @@ it("routes project, agent, setting and action results through existing navigatio
   openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
 });
 it("notifies the caller before opening a result, and leaves it alone on Escape", () => {
-  const beforeActivate = vi.fn(() => expect(app.setView).not.toHaveBeenCalled());
+  const beforeActivate = vi.fn();
   openCommandPalette(beforeActivate);
   key("Escape");
   expect(beforeActivate).not.toHaveBeenCalled();
@@ -62,6 +62,7 @@ it("notifies the caller before opening a result, and leaves it alone on Escape",
   key("Enter");
   expect(beforeActivate).toHaveBeenCalledOnce();
   expect(app.setView).toHaveBeenCalledWith("board");
+  expect(beforeActivate.mock.invocationCallOrder[0]).toBeLessThan(app.setView.mock.invocationCallOrder[0]);
 });
 it("leaves Settings before opening a dialog, since Settings hides the dialog layer", () => {
   for (const [query, kind] of [["add agent", "bots"], ["invite", "invite"]]) {

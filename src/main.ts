@@ -49,6 +49,7 @@ const root = document.getElementById("app")!;
 const compactWidth = window.matchMedia?.("(max-width: 720px)");
 type GuestPane = "projects" | "agents";
 let guestPane: GuestPane | null = null;
+let guestRoute: string | null = null;
 const guestPaneButtons = new Map<GuestPane, HTMLButtonElement>();
 let inSettings = false;
 let settingsMain: HTMLElement | null = null;
@@ -58,7 +59,13 @@ function focusGuestPane(pane: GuestPane) {
 }
 
 function dismissGuestProjects() {
-  if (guestPane === "projects") guestPane = null;
+  if (guestPane !== "projects") return;
+  guestPane = null;
+  // Let the destination render first. A command that stays on this screen still closes Projects.
+  queueMicrotask(() => {
+    const toggle = guestPaneButtons.get("projects");
+    if (!guestPane && toggle?.isConnected && toggle.getAttribute("aria-expanded") === "true") render();
+  });
 }
 
 function guestPaneButton(pane: GuestPane, target: HTMLElement) {
@@ -174,8 +181,13 @@ function draw(top: HTMLElement[]) {
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
   const compact = state.role === "guest" && compactWidth?.matches === true;
+  const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
+  // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
+  if (guestPane === "projects" && guestRoute !== route) guestPane = null;
+  guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
+    // Project and Library navigation render synchronously before focus returns to the header.
     go();
     focusGuestPane("projects");
   }, dismissGuestProjects) : sidebar();
