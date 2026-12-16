@@ -968,7 +968,8 @@ mockIPC(async (cmd, args) => {
     case "pull_request": {
       const number = Number(a.number);
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
-      return { repo, url: `https://github.com/${repo}/pull/${number}`, state: number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed" };
+      const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.

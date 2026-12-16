@@ -2024,6 +2024,7 @@ async fn pull_request(
     id: Option<String>,
     repo: Option<String>,
     number: u64,
+    destination_only: Option<bool>,
 ) -> R<pull_requests::PullRequest> {
     blocking(&b, move |b| {
         Ok(pull_requests::read(
@@ -2031,6 +2032,7 @@ async fn pull_request(
             id.as_deref(),
             repo.as_deref(),
             number,
+            destination_only.unwrap_or_default(),
         )?)
     })
     .await
