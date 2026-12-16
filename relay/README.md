@@ -211,9 +211,10 @@ a held member may have at most 20 `send` frames waiting.
 A single-use invite's link carries no room key, so its guest asks the host for it
 in a `send` frame whose body isn't sealed: `keyask.k1.<public key>.<MAC>`
 (`src-tauri/src/keywrap.rs`). A Viewer may send one too, and it must have exactly
-that shape. The relay takes at most 20 a day from one member, counted apart from
-their messages, and answers `held_full` past that. The host's app answers with an
-`ack` frame that only that guest can open. Both go in the backlog like any other frame.
+that shape. The relay takes at most 20 a day from one member and answers
+`held_full` past that; they count apart from messages, a waiting guest's included.
+The host's app answers with an `ack` frame that only that guest can open. Both go
+in the backlog like any other frame.
 
 Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
 `yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which

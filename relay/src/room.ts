@@ -718,13 +718,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
-      // Key asks count only against each other: someone who wrote a lot today can still join again.
+      // Key asks and messages each have their own count: someone who wrote a lot today can still join
+      // again, and the asks a waiting guest's reconnects send don't use up their messages.
       const held = this.sql
         .exec<{ n: number }>(
-          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND json_extract(frame, '$.body') LIKE ?",
+          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND (json_extract(frame, '$.body') GLOB 'keyask.*') = ?",
           att.member,
           Date.now() - BACKLOG_MS,
-          keyAsk ? "keyask.%" : "%",
+          keyAsk ? 1 : 0,
         )
         .one().n;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");
