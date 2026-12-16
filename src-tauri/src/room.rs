@@ -322,14 +322,14 @@ pub trait Sous {
         String::new()
     }
     /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
-    /// against `people`. The picks after it.
+    /// against `people`. The task's choice before and after it.
     fn set_accountable(
         &self,
         _bead: &str,
         _name: &str,
         _by: &str,
         _people: &[String],
-    ) -> Result<BTreeMap<String, String>, String> {
+    ) -> Result<(Option<String>, Option<String>), String> {
         Err("The host's Yoke can't change who is Accountable".into())
     }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
@@ -442,8 +442,12 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
-    /// The host's Accountable picks (bead id → person) after the change.
-    Accountable(BTreeMap<String, String>),
+    /// The task's Accountable choice before and after the change: the same when nothing changed.
+    Accountable {
+        bead: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -992,11 +996,19 @@ impl HostRoom {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
                     let host = sous.host_name();
                     let people = crate::accountable::people(&host, &self.room.members);
-                    (
-                        Vec::new(),
-                        sous.set_accountable(bead, name, by, &people)
-                            .map(Answer::Accountable),
-                    )
+                    let done = sous.set_accountable(bead, name, by, &people);
+                    // Sent again at the next round even if its hash matches the last one sent:
+                    // the asker's window shows its own change until then, and a change back
+                    // since must still reach it.
+                    if done.is_ok() {
+                        self.room.snapshots.remove("beads");
+                    }
+                    let done = done.map(|(before, after)| Answer::Accountable {
+                        bead: bead.clone(),
+                        before,
+                        after,
+                    });
+                    (Vec::new(), done)
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -2249,11 +2261,16 @@ impl Sous for AppSous<'_> {
         name: &str,
         by: &str,
         people: &[String],
-    ) -> Result<BTreeMap<String, String>, String> {
-        let dir = self.bridge.store().dir();
-        crate::accountable::set(dir, &self.project, bead, name, by, people)
-            .and_then(|()| crate::accountable::list(dir, &self.project))
-            .map_err(|e| e.to_string())
+    ) -> Result<(Option<String>, Option<String>), String> {
+        crate::accountable::set(
+            self.bridge.store().dir(),
+            &self.project,
+            bead,
+            name,
+            by,
+            people,
+        )
+        .map_err(|e| e.to_string())
     }
     fn send_to(
         &self,
@@ -2538,11 +2555,9 @@ pub(crate) mod tests {
             name: &str,
             by: &str,
             people: &[String],
-        ) -> Result<BTreeMap<String, String>, String> {
+        ) -> Result<(Option<String>, Option<String>), String> {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
-            crate::accountable::set(&dir, "P", bead, name, by, people)
-                .map_err(|e| e.to_string())?;
-            Ok(crate::accountable::list(&dir, "P").unwrap())
+            crate::accountable::set(&dir, "P", bead, name, by, people).map_err(|e| e.to_string())
         }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered

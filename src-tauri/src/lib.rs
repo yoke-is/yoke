@@ -2228,11 +2228,14 @@ async fn accountable_set(
     id: String,
     bead: String,
     name: String,
-) -> R<String> {
+) -> R<serde_json::Value> {
+    // Whether it changed, and who it was before, so Undo is offered only for a real change and
+    // puts back what was there rather than what the window last showed.
+    let answer = |(before, after): (Option<String>, Option<String>)| serde_json::json!({ "changed": before != after, "before": before.unwrap_or_default() });
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+            from_room(g.set_accountable(&bead, &name)).map(answer)
         })
         .await;
     }
@@ -2241,8 +2244,14 @@ async fn accountable_set(
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
-        accountable::set(b.store().dir(), &id, &bead, &name, &host, &people)?;
-        Ok(host)
+        Ok(answer(accountable::set(
+            b.store().dir(),
+            &id,
+            &bead,
+            &name,
+            &host,
+            &people,
+        )?))
     })
     .await
 }
