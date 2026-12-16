@@ -4602,7 +4602,7 @@ pub fn run() {
                 hosts.iter().copied(),
                 std::time::Instant::now,
                 go,
-                |h, j| b.publish_presence(h, &presence::stamped(j, chat::now_ms() / 1000)),
+                |h, j| b.publish_presence(h, j),
             );
             // Logged once until that Mac's error changes, it is written again or it leaves the
             // projects, not on every retry.
