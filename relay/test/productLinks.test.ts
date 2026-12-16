@@ -38,7 +38,7 @@ async function mac(method: string, path = "", body?: unknown, as = owner): Promi
   if (text !== undefined) headers["content-length"] = String(text.length);
   return ask(new Request(`${RELAY}/api/deploys/site${path}`, { method, headers, ...(text === undefined ? {} : { body: text }) }));
 }
-const deploy = (room?: string) => mac("POST", "", { files: [{ path: "/index.html", data: btoa("<h1>hi</h1>") }], ...(room ? { room } : {}) });
+const deploy = (room?: string, product = "") => mac("POST", product, { files: [{ path: "/index.html", data: btoa("<h1>hi</h1>") }], ...(room ? { room } : {}) });
 const list = async () => (await (await mac("GET", "/links")).json<{ links: Row[] }>()).links;
 async function addLink(): Promise<{ id: string; secret: string }> {
   const answer = await mac("POST", "/links");
@@ -54,12 +54,12 @@ const edit = (change: (link: Stored) => Stored) => runInDurableObject(meter(), a
 });
 
 /** One person's browser: all it carries between requests for the product is the product's cookie. */
-function browser(user: string) {
+function browser(user: string, product = name) {
   let cookie = "";
-  const at = (path: string) => handle(new Request(`https://site--${name}--staging.yoke-site.com${path}`, { headers: cookie ? { cookie } : {} }), hosting,
+  const at = (path: string) => handle(new Request(`https://site--${product}--staging.yoke-site.com${path}`, { headers: cookie ? { cookie } : {} }), hosting,
     ((request: Request) => worker.fetch(request, settings)) as typeof fetch);
   const file = async () => (await at("/app.js")).status;
-  const grant = async (link?: string) => ask(new Request(`${RELAY}/api/preview-grants/${name}`, {
+  const grant = async (link?: string) => ask(new Request(`${RELAY}/api/preview-grants/${product}`, {
     method: "POST", headers: { authorization: `Bearer ${await token(user, { azp: RELAY, sid: "sess_preview" }, "JWT")}` },
     ...(link === undefined ? {} : { body: JSON.stringify({ link }) }),
   }));
@@ -140,6 +140,22 @@ describe("a link for one person", () => {
     const both = await Promise.all(["user_ada", "user_sam"].map((user) => browser(user).open(secret)));
     expect(both.sort()).toEqual([200, 403]);
     expect(await browser("user_eve").open(secret)).toBe(403);
+  });
+
+  it("opens the one product it was made for, when its project has several", async () => {
+    const docs = await scriptName(owner, "site.docs");
+    expect((await deploy(undefined, ".docs")).status).toBe(200);
+    const { id, url } = await (await mac("POST", ".docs/links")).json<{ id: string; url: string }>();
+    const [page, secret] = url.split("#link=");
+    expect(page).toBe(`${RELAY}/preview/${docs}`);
+    const ada = browser("user_ada", docs);
+    expect(await browser("user_ada").open(secret)).toBe(403);
+    expect(await ada.open(secret)).toBe(200);
+    expect(await browser("user_ada").open()).toBe(403);
+    expect(await list()).toEqual([]);
+    expect(await (await mac("GET", ".docs/links")).json()).toMatchObject({ links: [{ id, used: expect.any(Number) }] });
+    expect((await mac("DELETE", `.docs/links/${id}`)).status).toBe(200);
+    expect(await ada.file()).toBe(403);
   });
 
   it("refuses a used, expired, removed or made-up link, or another product's, with one and the same answer", async () => {
@@ -289,6 +305,7 @@ describe("a link for one person", () => {
     }
     expect((await ask(new Request(`${RELAY}/api/deploys/site/links`))).status).toBe(401);
     expect((await ask(new Request(`${RELAY}/api/deploys/site/links/${id}`, { method: "DELETE" }))).status).toBe(401);
+    for (const path of ["./links", ".docs.v2/links"]) expect((await mac("GET", path)).status).toBe(404);
     expect((await mac("PUT", "/links")).status).toBe(405);
     expect((await mac("GET", `/links/${id}`)).status).toBe(405);
     expect(await list()).toEqual([{ id, made: expect.any(Number), expires: null, used: expect.any(Number) }]);

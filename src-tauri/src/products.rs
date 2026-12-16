@@ -20,7 +20,8 @@ pub struct Product {
     pub name: String,
     pub url: String,
     /// Who can open it, as the relay answers: `public` (anyone with the address) or `private`
-    /// (signed-in project members); None when it can't say.
+    /// (signed-in project members, and whoever used one of its `product_links`); None when it
+    /// can't say.
     pub visibility: Option<&'static str>,
     /// Whether that can be changed now: the preview is live and has a sign-in gate.
     pub can_switch: bool,

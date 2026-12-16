@@ -30,6 +30,7 @@ async function shown(p: unknown, products: Product[] | Error) {
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "products") { if (products instanceof Error) throw products; return products; }
     if (cmd === "product_thumbnail") return "data:image/png;base64,AAAA";
+    if (cmd === "product_links") return [];
     return null;
   });
   const draw = () => drawn(() => shippedView(p as never));
@@ -76,6 +77,7 @@ it("shows who can open a product as the relay answers, and what can't be switche
     const { main } = await shown(project(), [product(is)]);
     expect(sides(".shipped-tile")).toEqual(buttons);
     main.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+    await flush();
     expect(sides(".side-panel")).toEqual(buttons);
     expect(document.querySelector(".shipped-access")!.textContent).toBe(access);
     expect(document.querySelector(".shipped-hint")?.textContent ?? "").toBe(hint);

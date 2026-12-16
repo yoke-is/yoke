@@ -148,8 +148,9 @@ function highlight(current: Palette) {
 }
 function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
-  closeCommandPalette(false);
   const t = entry.target;
+  // A dialog opened from here gives focus back, when it closes, to where the palette would have.
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
