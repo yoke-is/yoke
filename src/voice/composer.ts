@@ -14,6 +14,15 @@ import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDis
 import { bindPushToTalk } from "./pushToTalk";
 
 const activeControllers = new Set<VoiceController>();
+const shortcutRoots = new Set<HTMLElement>();
+function visibleForReturn(root: HTMLElement): boolean {
+  if (!root.isConnected) return false;
+  for (let node: Element | null = root; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (node.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+  }
+  return true;
+}
 export const voiceBlocksRestart = () => [...activeControllers].some(controller => controller.blocksRestart());
 
 export interface VoiceComposerOptions {
@@ -80,6 +89,8 @@ const localPrefs: Prefs = {
 
 export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const root = el("div", "vc");
+  shortcutRoots.add(root);
+  root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); });
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -311,10 +322,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const e = event as KeyboardEvent;
     if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || disabled || !root.isConnected || !onScreen() || !barState(controller.view()).sendNow) return;
     const target = e.target instanceof Element ? e.target : null;
-    const owner = target?.closest(".vc");
-    if (owner && owner !== root) return;
-    const control = target?.closest("input, textarea, select, button, [contenteditable=true]");
-    if (control && control !== text && !modeBtns.includes(control as HTMLButtonElement)) return;
+    const modeButton = modeBtns.includes(target as HTMLButtonElement);
+    const page = !target || target === document.body || target === document.documentElement || target === root;
+    if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (!modeButton && [...shortcutRoots].filter(visibleForReturn).at(-1) !== root) return;
     e.preventDefault();
     controller.sendNow();
   };
@@ -363,6 +374,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
       activeControllers.delete(controller);
+      shortcutRoots.delete(root);
       controller.destroy();
       root.remove();
     },
