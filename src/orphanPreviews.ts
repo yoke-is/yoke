@@ -48,7 +48,7 @@ export function orphanPreviews(call: Call): HTMLElement {
     down.setAttribute("aria-label", `Take down ${address}`);
     down.addEventListener("click", () => void takeDown(o));
     // A removed project has no Deploy tab to deploy again from.
-    const pack = o.state === "paused" ? "Paused: its address shows a paused page until you take it down." : packLine(o, true).text;
+    const pack = o.state === "paused" ? "Paused: there weren't enough Yoke credits for its next 30 days, so its address shows a paused page until you take it down." : packLine(o, true).text;
     return h("li", {}, link, h("p", { class: "help" }, pack), down, o.error ? h("p", { role: "alert" }, o.error) : null);
   };
   const run = async () => {

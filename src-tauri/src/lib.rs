@@ -1958,7 +1958,7 @@ async fn orphan_take_down(
         }
         let projects = b.store().load_projects()?.unwrap_or_default();
         let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
-        let logged = site_deploy::logged_previews(b.store());
+        let logged = site_deploy::deployed_here(b.store());
         if let Some(message) = site_deploy::refuse_orphan_take_down(&ids, &id, &logged) {
             return Err(invalid(&message));
         }
