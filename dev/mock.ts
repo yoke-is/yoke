@@ -13,6 +13,7 @@ import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
 import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
+import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -23,6 +24,8 @@ import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
+// `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
+if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 /** Each project's secret links, as `room_links` lists them. */
@@ -1044,11 +1047,12 @@ mockIPC(async (cmd, args) => {
       if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
-        if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can steer an agent. Your message can go to the Concierge instead." };
+        // An Owner guest's steer goes through the host's app, which refuses anyone else.
+        if (params.get("mode") === "guest" && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
-        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS") };
+        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
         return s;
       }
@@ -1580,8 +1584,10 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "capacity_estimate":
-      if (params.has("capacity-unavailable")) return { agents: 0, complete: false, hosts: [{ host: "local", agents: null }, { host: "offline.local", agents: null }] };
-      return { agents: 12, complete: false, hosts: [{ host: "local", agents: 8 }, { host: "studio.local", agents: 4 }, { host: "offline.local", agents: null }] };
+      if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
+      // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
+      if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
+      return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
