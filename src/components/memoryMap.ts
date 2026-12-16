@@ -16,12 +16,12 @@ export function disposeMemoryMap() {
 }
 const groupIcon: Record<string, Icon> = { rules: ShieldCheck, decisions: Gavel, preferences: SlidersHorizontal, people: Users, work: SquareCheckBig, knowledge: MemoryIcon };
 const glyph = (n: Thought): Icon => n.kind === "group" ? groupIcon[n.group!] ?? MemoryIcon : n.kind === "project" ? Network : n.kind === "person" ? Users : n.kind === "chat" ? MessageSquare : n.kind === "epic" ? Layers : n.kind === "task" || n.kind === "action" ? SquareCheckBig : n.kind === "decision" ? Gavel : MemoryIcon;
-const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in chat` : n.kind === "chat" ? "Source message" : n.kind;
+const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in ${n.item.libraryItem ? "the Library" : "chat"}` : n.kind === "chat" ? "Source message" : n.kind;
 
 /** The map around the open thought; anything but the whole project also opens its detail in a
  *  closable side panel, which returns the map to the whole project. `editor` gives a thought
  *  open for editing its form, shown in the panel in place of the read-only detail. */
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null, prose: (text: string) => Child[] = (t) => [t]): HTMLElement {
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null, prose: (text: string) => Child[] = (t) => [t], librarySource?: (id: string) => HTMLElement | null): HTMLElement {
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
@@ -82,7 +82,10 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
       detail.append(h("div", { class: "mem-thought-route" }, route));
     }
-    if (focus.item && !graph.edges.some((edge) => edge.to === focus.id && edge.kind === "source")) {
+    if (focus.item?.libraryItem) {
+      const source = librarySource?.(focus.item.libraryItem);
+      if (source) detail.append(h("div", { class: "mem-thought-route" }, source));
+    } else if (focus.item && !graph.edges.some((edge) => edge.to === focus.id && edge.kind === "source")) {
       detail.append(h("p", { class: "mem-map-empty" }, focus.item.message || focus.item.turnIds?.length ? "Source message unavailable" : "No source message recorded"));
     }
   }

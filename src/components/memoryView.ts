@@ -416,7 +416,12 @@ export function memoryView(p: Project): HTMLElement {
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node), (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null, (text) => (state.role === "guest" ? [text] : libraryRuns(p.id, text))), history);
+  const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
+    (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
+    (text) => state.role === "guest" ? [text] : libraryRuns(p.id, text),
+    (id) => state.role === "guest" ? null : libraryPill(p.id, id),
+  );
+  const body = h("div", { class: "mem-body" }, map, history);
   return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
@@ -637,6 +642,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
+    ...(it.libraryItem && state.role !== "guest" ? [libraryPill(project, it.libraryItem)] : []),
     ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];
