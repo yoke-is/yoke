@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { changesBetween, hostHears, noticeFor } from "./arciNotice";
+import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice";
 
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
 
@@ -42,8 +42,26 @@ describe("hostHears", () => {
   });
 });
 
-it("the notice names the change and why the host hears it", () => {
+it("the notice names the change and why the host hears it, and several changes share one", () => {
   const c = { id: "t", title: "Ship it", to: "done" as const, key: "k" };
-  expect(noticeFor(c, "accountable")).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
-  expect(noticeFor({ ...c, to: "blocked" }, "informed")).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([])).toBeNull();
+  expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
+  expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
+    .toEqual({ title: "2 tasks changed", body: "Done: Ship it\nBlocked: Test it" });
+});
+
+describe("informedNote", () => {
+  it("says the host is told only when they are Accountable or Informed", () => {
+    expect(informedNote("DROdio", "DROdio", [])).toBe("You're told here when it's blocked or done.");
+    expect(informedNote("DROdio", "Ana", ["drodio"])).toBe("You're told here when it's blocked or done. Ana isn't told yet: Yoke tells only this Mac's person for now.");
+  });
+
+  it("names everyone else who should be told and isn't, once each", () => {
+    expect(informedNote("DROdio", "Ana", ["cl-106", "ana", "Ben"])).toBe("Ana, cl-106 and Ben aren't told yet: Yoke tells only this Mac's person for now.");
+  });
+
+  it("says nothing when there is no one", () => {
+    expect(informedNote("", "", [])).toBeNull();
+  });
 });

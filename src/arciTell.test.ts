@@ -26,6 +26,13 @@ it("tells the host once when a task they're Accountable for finishes, however of
   expect(tellAboutTask).toHaveBeenCalledWith("p", "Done: Ship it · Proj", "You're Accountable for it.");
 });
 
+it("several changes in one read make one notice, so none replaces another", async () => {
+  const { tellArci } = await import("./arciTell");
+  await tellArci("p", [bead({ id: "m1" }), bead({ id: "m2", title: "Test it" })], [bead({ id: "m1", status: "closed", closed_at: "x" }), bead({ id: "m2", title: "Test it", status: "blocked", updated_at: "u5" })]);
+  expect(tellAboutTask).toHaveBeenCalledTimes(1);
+  expect(tellAboutTask).toHaveBeenCalledWith("p", "2 tasks changed · Proj", "Done: Ship it\nBlocked: Test it");
+});
+
 it("says nothing when someone else is Accountable and the host isn't Informed", async () => {
   const { tellArci } = await import("./arciTell");
   call.mockImplementation(async (cmd: string) =>

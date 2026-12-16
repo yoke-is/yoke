@@ -11,6 +11,9 @@ const told = new Set<string>();
  *  they're Accountable for one or on its Informed list. Guests' Macs tell no one. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[]) {
   if (state.role === "guest") return;
+  // Only tasks still listed can change again; the rest are forgotten so the set stays small.
+  const listed = new Set(after.map((b) => b.id));
+  for (const k of told) if (k.startsWith(`${projectId}|`) && !listed.has(k.slice(projectId.length + 1).split("|")[0])) told.delete(k);
   const changes = changesBetween(before, after).filter((c) => !told.has(`${projectId}|${c.key}`));
   if (!changes.length) return;
   for (const c of changes) told.add(`${projectId}|${c.key}`);
@@ -22,12 +25,14 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
   ]);
   const byId = new Map(after.map((b) => [b.id, b]));
   const members = Array.isArray(room?.members) ? room.members : [];
-  for (const c of changes) {
-    const b = byId.get(c.id);
+  const heard = changes.flatMap((change) => {
+    const b = byId.get(change.id);
     const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members) : null;
-    if (!why) continue;
-    const { title, body } = noticeFor(c, why);
-    const project = state.projects.find((p) => p.id === projectId);
-    tellAboutTask(projectId, project ? `${title} · ${project.name}` : title, body);
-  }
+    return why ? [{ change, why }] : [];
+  });
+  // One notice for the read, so a second change can't replace the first on screen.
+  const notice = noticeFor(heard);
+  if (!notice) return;
+  const project = state.projects.find((p) => p.id === projectId);
+  tellAboutTask(projectId, project ? `${notice.title} · ${project.name}` : notice.title, notice.body);
 }
