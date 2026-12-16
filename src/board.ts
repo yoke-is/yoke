@@ -531,7 +531,8 @@ class Board {
     let cites = false;
     const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
     const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author);
-    const unsure = this.room && cites && fallback.from === "host";
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
+    const unsure = this.room && cites;
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
