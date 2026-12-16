@@ -9,7 +9,7 @@ import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
 import { withShortcut } from "../shortcuts";
 import { iconButton } from "./icons";
-import { aiStatusNow, onAiStatus, readStatus, say as announce, shared } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
 
 const KEY = "yoke.readAloud";
 export const READ_ALOUD_TIP = "Read new replies aloud (uses credits)";
@@ -168,7 +168,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
   watch();
   queue.push({ key, body, voice });
   // The reply's body is on the page only once the render that found it has finished.
-  queueMicrotask(next);
+  void voicesReady().then(next);
 }
 
 async function press() {

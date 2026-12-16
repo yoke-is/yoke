@@ -1,6 +1,5 @@
-// Read-aloud voice and speed per agent: what the agent menu offers and which voice a reply gets.
+// Read-aloud voice and speed: what Settings offers and which voice a reply gets.
 // The Rust core only stores the choices in voices.json; which voice a reply gets is decided here.
-import type { AiStatus } from "./aiSettings";
 
 /** A Mac voice, as `tts_voices` lists it. */
 export type MacVoice = { id: string; name: string; language: string; quality: string; gender: string };
@@ -67,10 +66,4 @@ export function resolveSpeed(c: VoiceChoices): number {
 
 export function speedLabel(speed: number): string {
   return `${speed}x`;
-}
-
-/** Read-aloud is part of AI Enabled: offered unless AI Enabled is known to be off. The choices
- *  are kept while it is off. */
-export function readAloudOffered(status: AiStatus | null | undefined): boolean {
-  return status?.enabled !== false;
 }

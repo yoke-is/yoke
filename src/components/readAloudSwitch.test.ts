@@ -122,6 +122,23 @@ describe("readAloudSwitch", () => {
     expect(toggle().classList.contains("speaking")).toBe(false);
   });
 
+  it("reads a new reply in the saved voice and speed, loaded before its first paragraph", async () => {
+    const { toggle, readNewReply } = await load();
+    const { readAloudVoice } = await import("../voices");
+    toggle().click();
+    await flush();
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string) => {
+      // Slower than the charge, so the first paragraph would beat it without the wait.
+      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { system: { default: "dan", agents: {} } }, speed: { default: 1.5, agents: {} } }));
+      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+      return answer(cmd);
+    });
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."), readAloudVoice);
+    await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+    expect(spoken()[0]).toMatchObject({ voice: "dan", rate: 1.5 });
+  });
+
   it("stays on when the credits can't be read for a moment", async () => {
     const { toggle } = await load();
     toggle().click();
