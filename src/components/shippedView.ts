@@ -6,6 +6,7 @@ import { initials } from "../memberAvatarsLogic";
 import { icon } from "./icons";
 import { canGo, deployedLine, productKey, stateLabel, type Product } from "./shippedLogic";
 import { sidePanel } from "./sidePanel";
+import { redrawKeepingFocus } from "./focusKeep";
 
 /** A project's products while Shipped shows them; `open` is the tile whose panel is open. */
 interface Shelf { loading: boolean; products?: Product[]; error?: string; open?: string; shown?: HTMLElement }
@@ -81,13 +82,12 @@ function focusInPanel(control: string): boolean {
  *  that had it: the redraw replaces them, which would leave a keyboard user on the page. A
  *  control that can't take focus now (Go to, while checking) hands it to the panel's X. */
 function redraw() {
-  const had = document.activeElement;
-  const key = had?.closest(".shipped-open")?.getAttribute("data-product");
-  const inPanel = had?.closest(PANEL) ? PANEL_CONTROLS.find((c) => had.matches(c)) : undefined;
-  render();
-  if (had?.isConnected) return;
-  if (key) focusTile(key);
-  else if (inPanel && !focusInPanel(inPanel)) focusInPanel(".side-panel-close");
+  redrawKeepingFocus(
+    render,
+    { controls: ".shipped-open", key: "data-product" },
+    // One spot per control, so each is found again by what it is, never by its place.
+    ...PANEL_CONTROLS.map((controls) => ({ within: PANEL, controls, fallback: `${PANEL} .side-panel-close` })),
+  );
 }
 
 /** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
