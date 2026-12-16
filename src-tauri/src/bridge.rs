@@ -1504,7 +1504,7 @@ impl KitchenBridge {
         if project.kitchen.host == LOCAL {
             scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
                 .ok()
-                .and_then(|l| l.index_file())
+                .and_then(|l| l.agents_index())
                 .map(|p| p.display().to_string());
         }
         scope
@@ -4045,6 +4045,21 @@ esac
                 assert!(!send().contains("This project's Library"), "empty Library");
                 let library = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
                 library
+                    .add_from_room(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://guest.example".into()),
+                            ..Default::default()
+                        },
+                        "Sam",
+                        1,
+                    )
+                    .unwrap();
+                assert!(
+                    !send().contains("This project's Library"),
+                    "only a guest's item"
+                );
+                library
                     .add(
                         crate::library::NewItem {
                             kind: Some(crate::library::Kind::Url),
@@ -4055,7 +4070,7 @@ esac
                         1,
                     )
                     .unwrap();
-                let index = library.index_file().unwrap().display().to_string();
+                let index = library.agents_index().unwrap().display().to_string();
                 let body = send();
                 let pointed = host == LOCAL && role != Role::Guest;
                 assert_eq!(
