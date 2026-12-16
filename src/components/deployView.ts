@@ -206,7 +206,9 @@ function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | 
   if (!last || now !== last.left) return null;
   const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, last.was, last.left, undefined), "deploy-note-undo");
   undo.disabled = !!state.changing;
-  return h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
+  const status = h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
+  // With no note there is no note section to say why an Undo failed, so it is said here.
+  return now === null && state.changeError ? h("div", {}, status, h("p", { role: "alert" }, state.changeError)) : status;
 }
 
 /** The Concierge's final reply to the newest request to document deployment, if one has come. */
