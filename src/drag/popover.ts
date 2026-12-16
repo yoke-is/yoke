@@ -94,6 +94,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   /** Sends the opening question once; a question typed in the grace waits for it, to keep their order. */
   function openingQuestion(): Promise<void> {
     window.clearTimeout(openingTimer);
+    // Closed (Esc, ×) before it went: a send the closing flushes asks nothing.
+    if (closed) return Promise.resolve();
     opening ??= ask(OPENING_QUESTION).catch((e: { message?: string }) => {
       failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
       failed.hidden = false;
@@ -109,7 +111,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       placeholder: `Ask ${label} about this`,
       send: async (text) => {
         await openingQuestion();
-        return ask(text);
+        if (!closed) return ask(text);
       },
     });
     // While this composer has the mic, the project's marked answers are counted here.

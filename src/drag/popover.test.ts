@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), state: { projects: [] as unknown[], role: "host" } };
 vi.mock("../app", () => app);
@@ -23,6 +23,10 @@ vi.mock("../voice/composer", () => ({
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
+  beforeEach(() => { composerSend = null; });
+  // A failed assertion mustn't leave fake timers for the next test.
+  afterEach(() => { vi.useRealTimers(); });
+
   it("tells the person when the selection contains redactions", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
@@ -101,16 +105,29 @@ describe("selection popover", () => {
   });
 
   it("sends the opening question first when the person asks their own in the grace", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    vi.useFakeTimers();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] v", () => {});
+    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await composerSend!("Is this broken?");
+    expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this.", "Is this broken?"]);
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
+    expect(sent).toHaveBeenCalledTimes(2);
+    await pop.close();
+  });
+
+  it("asks nothing from a send that its closing flushes", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
     sent.mockClear();
-    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] v", () => {});
-    await new Promise((r) => setTimeout(r, 0));
-    await composerSend!("Is this broken?");
-    expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this.", "Is this broken?"]);
-    await new Promise((r) => setTimeout(r, 1600));
-    expect(sent).toHaveBeenCalledTimes(2);
+    vi.useFakeTimers();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    await vi.waitFor(() => expect(composerSend).not.toBeNull());
     await pop.close();
+    await composerSend!("half-dictated words");
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it("says so when the opening question can't be sent", async () => {
