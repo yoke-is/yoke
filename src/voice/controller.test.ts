@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MicAuth, VoiceBackend, VoiceEvent, VoiceStatus } from "./backend";
-import { joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
+import { FINAL_WAIT_MS, joinTranscript, LOG_EVENTS, LOG_FIELDS, readsAsRequest, ROOM_NOTICE, VoiceController, type Mode } from "./controller";
 import { BACKGROUND, banner, barState } from "./present";
 import voiceLog from "./voiceLog.json";
 
@@ -1699,13 +1699,28 @@ describe("read-aloud capture pause", () => {
     expect(c.view().draft).toBe("Keep this draft.");
     expect(fb.calls.filter(x => x === "stop")).toHaveLength(1);
     advance(20_000); expect(sent).toEqual([]);
-    fb.emit({ type: "final", text: "" });
+    fb.emit({ type: "final", text: "Yoke’s final echoed reply." });
+    expect(c.view().draft).toBe("Keep this draft.");
     playback(false); await flush();
     expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
     expect(c.view().listening).toBe(true);
     fb.emit({ type: "partial", text: "My next words." });
     expect(c.view().draft).toBe("Keep this draft. My next words.");
     c.destroy();
+  });
+  it("restarts capture after the bounded wait when the stopped backend emits no final", async () => {
+    const { c, fb } = await setup("speak");
+    vi.useFakeTimers();
+    try {
+      c.setPlayback(true); await vi.advanceTimersByTimeAsync(0);
+      c.setPlayback(false); await vi.advanceTimersByTimeAsync(0);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS - 1);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+      expect(c.view().listening).toBe(true);
+    } finally { c.destroy(); vi.clearAllTimers(); vi.useRealTimers(); }
   });
   it("keeps the person's Send-mode choice when playback ends", async () => {
     const { c, fb } = await setup("speak");
