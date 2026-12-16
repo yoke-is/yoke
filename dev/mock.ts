@@ -2382,6 +2382,13 @@ mockIPC(async (cmd, args) => {
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
+    // `?orphans=1`: a removed project left a preview up.
+    case "orphan_previews":
+      return params.get("orphans") === "1" && !previewOnline.has("01removed")
+        ? [{ id: "01removed", url: "https://removed--ydp-4b1e0c9a7d2f3e8a1c6b.yoke-is.workers.dev", state: "live", paid_until: Date.now() + 12 * 86_400_000, price_credits: 5 }] : [];
+    case "orphan_take_down":
+      previewOnline.set(String(a.id), false);
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     case "site_take_down":
       previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
