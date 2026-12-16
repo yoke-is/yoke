@@ -64,8 +64,11 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
   announce(paused ?? usage, moved);
   if (usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
-  expanded = false;
-  if (!paused) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
+  if (!paused) {
+    expanded = false;
+    return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
+  }
+  // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   return h(
     "div",
     { class: `limit-bar limit-${paused.level}` },

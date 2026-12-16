@@ -43,8 +43,15 @@ function levelOf(pct: number): LimitLevel | null {
   return LIMIT_LEVELS.find(([at]) => pct >= at)?.[1] ?? null;
 }
 
-/** The usage disclosure describes the account closest to its limit. Already-paused agents
- * have a separate banner so the action to move them remains visible. */
+function usageLine(a: AccountView, w: Window): string {
+  const label = a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
+  // Rounding up could say 90% while the watcher is still waiting to reach 90%.
+  const pct = Math.min(100, Math.floor(w.used_percent));
+  return `${label} is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+}
+
+/** Start with the closest limit and include the Claude warning when it needs hand-off advice.
+ * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
   const signedIn = accounts.filter((a) => a.logged_in);
   const near = signedIn.flatMap((a) => {
@@ -54,39 +61,40 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   });
   const top = near.sort((x, y) => y.w.used_percent - x.w.used_percent)[0];
   if (!top) return null;
-  const { a, w, level } = top;
-  const kind = PROVIDER[a.provider];
-  const label = a.id === `${a.provider}-default` ? a.label : `${kind} account “${a.label}”`;
-  // Rounding up could say 90% while the watcher is still waiting to reach 90%.
-  const pct = Math.min(100, Math.floor(w.used_percent));
-  const text = `${label} is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+  const subject = near.find(({ a }) => a.provider === "claude") ?? top;
+  const { a, w } = subject;
+  const mixed = subject !== top;
+  const text = mixed ? `${usageLine(top.a, top.w)} ${usageLine(a, w)}` : usageLine(a, w);
   const count = signedIn.length === 1 ? "1 account near limit" : `${near.length} of ${signedIn.length} accounts near limit`;
-  // A monthly spend cap has no reset time Yoke can read.
-  const reset = Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
-  const banner = { level, text, count, reset };
+  // Only show one countdown when it belongs to the whole reading. Monthly spend has no known reset.
+  const reset = !mixed && Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
+  const banner = { level: top.level, text, count, reset };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts.", action: "Nothing." };
-  if (switchAt === null) return { ...banner, plan: "The hand-off setting is unavailable.", action: "Check Usage limits in Settings." };
+  if (switchAt === null) return { ...banner, plan: "Yoke checks the saved hand-off setting.", action: "Nothing." };
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
   // after they pause on a limit.
   const ceiling = switchAt ? Math.min(switchAt, 80) : 80;
   const { known, unread } = moveTargets(signedIn, a, nowSec, new Set(), ceiling);
-  const room = known.length === 1 ? "1 account has room" : `${known.length} accounts have room`;
+  const agent = mixed ? "Claude agents" : "agents";
+  const account = mixed ? "Claude account" : "account";
+  const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
+  const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
   const target = known[0];
   if (target) {
-    const plan = switchAt
-      ? `At ${switchAt}%, move eligible agents to “${target.label}” as they become idle.`
-      : `Move eligible agents to “${target.label}” if they pause on a limit.`;
+    const move = timing ? `${timing}move` : "Move";
+    const condition = switchAt ? "as they become idle" : "if they pause on a limit";
+    const plan = `${move} eligible ${agent} to “${target.label}” ${condition}.`;
     return { ...banner, room, plan, action: "Nothing." };
   }
   if (unread) {
-    const plan = switchAt
-      ? `At ${switchAt}%, try “${unread.label}” for eligible idle agents. Its usage is unknown.`
-      : `Try “${unread.label}” for eligible limit-paused agents. Its usage is unknown.`;
+    const attempt = timing ? `${timing}try` : "Try";
+    const eligible = switchAt ? "eligible idle" : "eligible limit-paused";
+    const plan = `${attempt} “${unread.label}” for ${eligible} ${agent}. Its usage is unknown.`;
     return { ...banner, plan, action: "Nothing." };
   }
-  return { ...banner, room: "No other Claude account has room", plan: "Keep agents on their current accounts.", action: "Add another Claude account." };
+  return { ...banner, room: "No other Claude account has room", plan: `Keep ${agent} on their current accounts.`, action: "Add another Claude account." };
 }
 
 /** What a screen reader is told: the banner without its countdown, which changes every minute and

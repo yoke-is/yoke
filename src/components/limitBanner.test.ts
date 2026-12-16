@@ -82,12 +82,21 @@ describe("limitBar", () => {
       expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
       expect(focusSettingsSection).toHaveBeenCalledWith("Accounts");
 
+      state.status.set("p", { agents: [{ state: "paused", paused: "rate_limit: usage reached" }] });
+      draw();
+      expect(root.querySelector(".limit-chip")).toBeNull();
+      expect(root.textContent).toContain("Agents paused");
+      state.status.clear();
+      draw();
+      expect(chip(root).getAttribute("aria-expanded")).toBe("true");
+
       setLimitAccounts([reading(79)]);
       draw();
       setLimitAccounts([main]);
       draw();
       expect(details(root).hidden).toBe(true);
     } finally {
+      state.status.clear();
       root.remove();
     }
   });
