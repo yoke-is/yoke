@@ -7,26 +7,14 @@ import { icon } from "./icons";
 import { agentTypeIcon } from "./agentTypeIcon";
 import { toast } from "./toast";
 import { messagePill } from "./messageReference";
-import { copyButton } from "./copyButton";
+import { copyButton, writeClipboard } from "./copyButton";
 import "../reply.css";
 
 const MENU_NAME: Record<DesktopApp, string> = { grok: "Grok", codex: "Codex" };
-const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };
+const deps = { call, copy: writeClipboard, toast };
 
 /** Open `app` with `text`, telling the user what happened. */
-export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, text, deps);
-
-/** Open `app` with what `text` gives once it's ready (a message's images are fetched first). */
-async function draft(app: DesktopApp, text: string | Promise<string>) {
-  let ready: string;
-  try {
-    ready = await text;
-  } catch {
-    toast("Couldn't load this message's images, so it wasn't drafted. Try again.");
-    return;
-  }
-  await openIn(app, ready);
-}
+export const openIn = (app: DesktopApp, text: string | Promise<string> | null) => openInApp(app, text, deps);
 
 export interface MessageMenuReference {
   key: string;
@@ -35,7 +23,7 @@ export interface MessageMenuReference {
 
 export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
   const item = (app: DesktopApp) => {
-    const b = button(MENU_NAME[app], () => (close(), void draft(app, text())), "item");
+    const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
     b.setAttribute("role", "menuitem");
     b.setAttribute("aria-label", `Draft in ${MENU_NAME[app]}`);
