@@ -480,6 +480,26 @@ mod failure_tests {
     }
 }
 
+#[cfg(test)]
+mod hands_settlement_tests {
+    use super::*;
+    #[test]
+    fn expired_hands_reviews_settle_without_a_verdict() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.bridge.store().dir().join("reply-reviews/expired.json");
+        let mut review = Review {
+            id: "expired".into(),
+            at: crate::chat::now_ms(),
+            verdict: None,
+        };
+        store::write_json(&path, &review).unwrap();
+        assert!(!settled(&rig.bridge, "expired").unwrap());
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &review).unwrap();
+        assert!(settled(&rig.bridge, "expired").unwrap());
+    }
+}
+
 pub(crate) fn settled(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
     Ok(store::read_json::<Review>(
         &bridge
@@ -488,7 +508,7 @@ pub(crate) fn settled(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
             .join("reply-reviews")
             .join(format!("{hash}.json")),
     )?
-    .is_some_and(|r| r.verdict.is_some()))
+    .is_some_and(|r| r.verdict.is_some() || crate::chat::now_ms().saturating_sub(r.at) >= WAIT_MS))
 }
 
 /// Review metadata determines interruption, never arbitrary candidate prose.

@@ -1,4 +1,4 @@
-import { call, render, select, state } from "../app";
+import { call, render, select, setView, state } from "../app";
 import { chat } from "../chat";
 import { prompts } from "../agentPrompts";
 import { promptCards } from "./promptCard";
@@ -95,7 +95,7 @@ export function handsOverlay(): HTMLElement | null {
       const decorate = (text: string) => splitBeadIds(text, chat.beadIds.get(item.project) ?? new Set()).map(run => run.bead ? beadChip(run.text, item.project, { beforeOpen }) : run.text);
       return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
     });
-    const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) ? [h("section", {}, h("h3", {}, p.name), ...promptCards(p))] : []);
+    const live = state.projects.flatMap(p => (prompts.open.get(p.id)?.length ?? 0) ? [h("section", {}, h("h3", {}, p.name), ...promptCards(p, () => { closeHands(); select(p.id); setView("chat"); }))] : []);
     shown.querySelector(".hands-body")!.replaceChildren(...(error ? [h("p", { class: "notice", role: "status" }, error)] : []), ...(rows.length ? [h("ul", { class: "hands-list" }, ...rows)] : []), ...live, ...(!rows.length && !live.length ? [h("p", {}, "No items collected.")] : []));
   }
   if (snapshot.last_shown !== day && markedDay !== day) {

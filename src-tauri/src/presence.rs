@@ -493,7 +493,7 @@ impl Presence {
             else {
                 continue;
             };
-            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+            let Ok(media) = Media::from_markdown(&self.dir, feedback_markers(item.text).2) else {
                 continue;
             };
             let first = media
@@ -751,9 +751,9 @@ fn host_response(e: &Event) -> Option<u64> {
     }
 }
 fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
-    let (quiet, urgent) = match e {
+    let (quiet, urgent, _) = match e {
         Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
-        _ => (false, false),
+        _ => (false, false, ""),
     };
     if quiet {
         return None;
@@ -1461,6 +1461,26 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn hands_urgent_digest_quotes_the_warning_instead_of_protocol_markers() {
+        let s = setup();
+        post(&s, "urgent", 2_000, "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
+        post(&s, "other", 2_100, "Another update.");
+        assert_eq!(tick(&s, 3_000, true).pending, 2);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        assert_eq!(tick(&s, 5_000, true).pending, 0);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]
+                .1
+                .contains("The release needs an immediate decision."),
+            "{}",
+            sent[0].1
+        );
+        assert!(!sent[0].1.contains("<!-- yoke:"));
+    }
+
+    #[test]
     fn an_unconfirmed_digest_holds_every_update_in_it() {
         let s = setup();
         post(&s, "o1", 2_000, "First.");
@@ -1901,7 +1921,7 @@ mod hands_feedback_tests {
 }
 
 /// Attention markers are leading protocol data; an urgent request overrides quiet.
-fn feedback_markers(mut text: &str) -> (bool, bool) {
+fn feedback_markers(mut text: &str) -> (bool, bool, &str) {
     let mut quiet = false;
     let mut urgent = false;
     loop {
@@ -1921,5 +1941,5 @@ fn feedback_markers(mut text: &str) -> (bool, bool) {
             break;
         }
     }
-    (quiet && !urgent, urgent)
+    (quiet && !urgent, urgent, text)
 }
