@@ -213,8 +213,9 @@ impl Runner {
                             && (automatic.contains(&e.job.repo)
                                 || e.requested.is_some() && asked.contains(&e.job.repo))
                     })
-                    // The oldest the person asked for, else the oldest.
-                    .min_by_key(|e| e.requested.is_none())
+                    // The oldest the person asked for, else the oldest; one that failed to start
+                    // waits behind the rest rather than holding them up while it's tried again.
+                    .min_by_key(|e| (e.requested.is_none(), e.failed_starts))
                     .map(|e| e.job.clone())
             })
             .flatten()
@@ -478,10 +479,15 @@ fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeS
                     if entries[j].state != State::Running {
                         entries[j].state = State::Pending;
                         entries[j].requested = entries[i].requested.clone();
+                        entries[j].failed_starts = 0;
                     }
                     entries.remove(i);
                 }
-                None => entries[i].job = now,
+                // A new head is a new review, with all its tries.
+                None => {
+                    entries[i].job = now;
+                    entries[i].failed_starts = 0;
+                }
             }
         }
         if open.automatic {
@@ -790,9 +796,9 @@ mod tests {
         let m = mac(vec![pr(3, "a")]);
         m.start_fails
             .store(MAX_STARTS as usize - 1, Ordering::SeqCst);
-        let r = Runner::new(dir.path());
         for _ in 1..MAX_STARTS {
-            r.tick(&m);
+            // A new runner each pass, as after a restart: the tries used are kept.
+            Runner::new(dir.path()).tick(&m);
             assert!(heads(&m).is_empty());
             assert_eq!(
                 states(dir.path()),
@@ -800,9 +806,44 @@ mod tests {
                 "it waits for another try"
             );
         }
+        let r = Runner::new(dir.path());
         r.tick(&m);
         assert_eq!(heads(&m), ["#3 a"], "the last try starts it");
         assert_eq!(states(dir.path()), [(3, State::Running)]);
+    }
+
+    #[test]
+    fn a_review_that_fails_to_start_waits_behind_the_others_and_a_new_head_gets_all_its_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a"), pr(2, "b")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        r.request(&m, "p", 2).unwrap();
+        m.start_fails
+            .store(MAX_STARTS as usize - 1, Ordering::SeqCst);
+        r.tick(&m);
+        r.tick(&m);
+        assert!(heads(&m).is_empty());
+        // #1 failed once, then #2 (no failures yet) went ahead and failed too.
+        let tries: Vec<_> = load(dir.path())
+            .iter()
+            .map(|e| (e.job.pr, e.failed_starts))
+            .collect();
+        assert_eq!(tries, [(1, 1), (2, 1)]);
+        *m.open.lock().unwrap() = vec![pr(1, "a2"), pr(2, "b")];
+        r.tick(&m);
+        assert_eq!(
+            heads(&m),
+            ["#1 a2"],
+            "the moved head starts with its tries back"
+        );
+        let saved = r.inner.lock().unwrap().entries.clone().unwrap();
+        let tries: Vec<_> = saved
+            .iter()
+            .map(|e| (e.job.head.as_str(), e.failed_starts))
+            .collect();
+        assert_eq!(tries, [("a2", 0), ("b", 1)]);
     }
 
     #[test]
