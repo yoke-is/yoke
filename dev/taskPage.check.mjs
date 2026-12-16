@@ -42,7 +42,7 @@ function sameChatBounds(before, after) {
   }
 }
 
-async function checkNarrowTaskId(browser) {
+async function checkNarrowTaskHeader(browser) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   try {
     const task = {
@@ -61,6 +61,8 @@ async function checkNarrowTaskId(browser) {
     await id.waitFor();
     assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    assert.equal(await header.getByRole('button', { name: 'Secret link', exact: true }).count(), 1,
+      'the narrow header includes the Secret link action');
     const layout = await id.evaluate(element => {
       const style = getComputedStyle(element);
       return {
@@ -72,6 +74,19 @@ async function checkNarrowTaskId(browser) {
     assert.deepEqual(layout, { oneLine: true, clips: true, ellipsis: true }, 'the long task ID truncates on one line');
     await checkHeaderButtons(header);
     assert.match(await header.locator('.pill-open').getAttribute('aria-label'), /^task-343hi\.123456\.789012 ·/);
+    const title = header.locator('.title-edit');
+    const { readable, firstWord } = await title.evaluate(element => {
+      const style = getComputedStyle(element);
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      // Leave room for the title's 12 px fade beyond the fully readable text.
+      return {
+        readable: Math.max(0, element.clientWidth - padding - 12),
+        firstWord: canvas.measureText(element.value.split(' ')[0]).width,
+      };
+    });
+    assert.ok(readable >= firstWord, `the first word of the title needs ${firstWord.toFixed(1)}px before the fade, but has ${readable}px`);
   } finally {
     await page.close();
   }
@@ -79,7 +94,7 @@ async function checkNarrowTaskId(browser) {
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  if (check) await checkNarrowTaskId(browser);
+  if (check) await checkNarrowTaskHeader(browser);
   if (check) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);
