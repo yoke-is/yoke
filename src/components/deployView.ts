@@ -132,7 +132,7 @@ function watchNote(p: Project, state: Loaded) {
 
 /** The person writes the note themselves: how it ships, or a link to where that is written down. */
 function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
-  const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through https://github.com/…/actions/workflows/release.yml" }) as HTMLTextAreaElement;
+  const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
   box.value = state.draft ?? "";
   box.addEventListener("input", () => (state.draft = box.value));
   const save = button(state.saving ? "Saving…" : "Save note", () => {

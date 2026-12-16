@@ -388,8 +388,6 @@ pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Resul
         })?;
     match out.code {
         Some(0) => Ok(()),
-        // ssh's own code for a host it couldn't reach.
-        Some(255) => Err("Couldn't reach the Mac that holds this project. Check its connection, then try again.".into()),
         Some(3) => Err("This project already has .yoke/deploy.md, or its .yoke folder is a link. Refresh to see it.".into()),
         _ => Err("Couldn't write .yoke/deploy.md in the project folder. Check that the folder is there and has room, then try again.".into()),
     }
