@@ -2273,7 +2273,18 @@ async fn memory_read(
         }
         let p = b.store().get_project(&id)?;
         let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
-        let events = memory_events(&config, &id, events, &dir, || screens_of(b, &p));
+        let hold_capture = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        let events = memory_events(
+            &config,
+            &id,
+            events,
+            &dir,
+            chat::now_ms(),
+            &hold_capture,
+            || screens_of(b, &p),
+        );
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
@@ -2333,44 +2344,53 @@ async fn memory_read(
     .await
 }
 
-/// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them (`sparkle_transcripts_allowed`). Only then are the screens read
-/// (`screens`), taken into the transcript log, and its chunks added in time order.
+/// host allowed them (`sparkle_transcripts_allowed`). Only then, and at most once a minute
+/// (`transcripts::due`), are the screens read (`screens`) and taken into the transcript log,
+/// while `hold` keeps the signed-in person steady; the log's chunks are added in time order.
 fn memory_events(
     config: &store::Config,
     id: &str,
     mut events: Vec<chat::Event>,
     dir: &std::path::Path,
+    now: u64,
+    hold: sparkle::Holder,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
 ) -> Vec<chat::Event> {
     if !config.sparkle_transcripts_allowed(id) {
         return events;
     }
-    match screens() {
-        Ok(screens) => {
-            if let Err(e) = transcripts::capture(dir, id, screens, chat::now_ms()) {
-                applog::write(&format!(
-                    "Memory: couldn't keep agents' sessions for {id}: {e}"
-                ));
-            }
+    if transcripts::due(dir, id, now) {
+        let kept = screens().and_then(|screens| {
+            let mut screens = Some(screens);
+            hold(&mut || {
+                let screens = screens.take().unwrap_or_default();
+                transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
+            })
+        });
+        if let Err(e) = kept {
+            applog::write(&format!(
+                "Memory: agents' sessions for {id} weren't read: {e}"
+            ));
         }
-        Err(e) => applog::write(&format!(
-            "Memory: couldn't read agents' sessions for {id}: {e}"
-        )),
     }
     events.extend(transcripts::events(dir, id));
     events.sort_by_key(chat::Event::at);
     events
 }
 
-/// Each of the project's agents and its whole screen; one that can't be read is left for the
-/// next read.
+/// How long one Memory read spends reading the agents' screens; the rest wait for the next.
+const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Each of the project's agents and its whole screen, one after another for up to
+/// `SCREENS_FOR`; one that can't be read in time is left for the next read.
 fn screens_of(b: &KitchenBridge, p: &store::Project) -> Result<Vec<(String, Vec<String>)>, String> {
+    let until = std::time::Instant::now() + SCREENS_FOR;
     let status = b.status(p).map_err(|e| e.to_string())?;
     Ok(status
         .agents
         .iter()
+        .take_while(|_| std::time::Instant::now() < until)
         .filter_map(|a| {
             agents::peek(b, p, &a.name, true)
                 .ok()
@@ -2379,6 +2399,7 @@ fn screens_of(b: &KitchenBridge, p: &store::Project) -> Result<Vec<(String, Vec<
         .collect())
 }
 
+/// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
 #[tauri::command]
 async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
@@ -3967,9 +3988,14 @@ mod tests {
 
     const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-    /// What Sparkle is sent for project `p1`'s Memory read under `config`, with one chat line
-    /// and an agent whose screen shows a secret; and whether the screens were read at all.
-    fn sent_for(config: &crate::store::Config, dir: &std::path::Path) -> (Vec<String>, bool) {
+    /// What Sparkle is sent for project `p1`'s Memory read under `config` at `now`, with one
+    /// chat line and an agent whose screen is `screen`; and whether the screens were read at all.
+    fn read_memory(
+        config: &crate::store::Config,
+        dir: &std::path::Path,
+        now: u64,
+        screen: &[String],
+    ) -> (Vec<String>, bool) {
         let chat = vec![crate::chat::Event::Sent {
             id: "m1".into(),
             at: 5,
@@ -3981,16 +4007,9 @@ mod tests {
             author: Default::default(),
         }];
         let read = std::cell::Cell::new(false);
-        let events = super::memory_events(config, "p1", chat, dir, || {
+        let events = super::memory_events(config, "p1", chat, dir, now, &|change| change(), || {
             read.set(true);
-            Ok(vec![(
-                "eng1".into(),
-                vec![
-                    format!("$ export GH={SECRET}"),
-                    "$ cargo test".into(),
-                    "ok".into(),
-                ],
-            )])
+            Ok(vec![("eng1".into(), screen.to_vec())])
         });
         let api = RecordingSparkle::default();
         super::memory_read_in(
@@ -4008,6 +4027,40 @@ mod tests {
         );
         let sent = api.0.lock().unwrap().clone();
         (sent, read.get())
+    }
+
+    fn sent_for(config: &crate::store::Config, dir: &std::path::Path) -> (Vec<String>, bool) {
+        let screen = [
+            format!("$ export GH={SECRET}"),
+            "$ cargo test".into(),
+            "ok".into(),
+        ];
+        read_memory(config, dir, 1_000, &screen)
+    }
+
+    #[test]
+    fn a_second_memory_read_sends_only_the_sessions_new_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let first: Vec<String> = ["o1", "o2", "o3", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        let (sent, _) = read_memory(&config, d.path(), 1_000, &first);
+        assert_eq!(
+            sent.len(),
+            2,
+            "the chat line and the first session chunk: {sent:?}"
+        );
+        let second: Vec<String> = ["o1", "o2", "o3", "n1", "> input", "? for shortcuts"]
+            .map(String::from)
+            .to_vec();
+        // Within a minute the screens aren't read again, and nothing new goes.
+        let (sent, read) = read_memory(&config, d.path(), 30_000, &second);
+        assert!(!read && sent.is_empty(), "{sent:?}");
+        let (sent, read) = read_memory(&config, d.path(), 61_000, &second);
+        assert!(read);
+        assert_eq!(sent, ["(terminal session)\nn1"]);
     }
 
     #[test]

@@ -12,10 +12,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Lines kept from the last read, to find where the next read's new lines start.
-const ANCHOR: usize = 6;
-/// Most lines one chunk keeps (its newest).
-const MAX_CHUNK_LINES: usize = 200;
+/// Lines of the last read kept per agent, to find where the next read's new lines start.
+const MAX_SEEN: usize = 400;
+/// Lines in a row that must match to place the last read in the next one.
+const WINDOW: usize = 3;
+/// Longest text of one chunk, in characters: within one Memory turn (`sparkle::MAX_TEXT`),
+/// with room for its header. A longer one keeps its newest lines.
+const MAX_CHUNK_CHARS: usize = 7_900;
+/// Least time between two reads of a project's screens, so opening Memory often doesn't keep
+/// calling every agent's Mac.
+pub const MIN_GAP_MS: u64 = 60_000;
 /// Most chunks kept per project (its newest); older ones have gone or never will.
 const MAX_CHUNKS: usize = 200;
 /// What a session turn's id starts with, so the turn builder can cap these apart from the
@@ -34,9 +40,12 @@ pub struct Chunk {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Log {
-    /// Each agent's last lines taken, oldest first.
+    /// Each agent's screen at the last read (its last `MAX_SEEN` lines), redacted.
     #[serde(default)]
     seen: BTreeMap<String, Vec<String>>,
+    /// Epoch ms of the last read.
+    #[serde(default)]
+    read_at: u64,
     #[serde(default)]
     chunks: Vec<Chunk>,
 }
@@ -82,25 +91,89 @@ pub fn clean(line: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// The lines of `screen` after the last place `seen` ends in it. When only its end is left at
-/// the top of the screen (scrolled), after that; it counts from two lines on, so one common
-/// line doesn't hide new ones. All of them when neither (a new session, or more scrolled past
-/// than the screen keeps).
+/// What `screen` shows that the last read (`seen`) didn't. Past the bottom lines both end with,
+/// the last read is placed by the
+/// latest `WINDOW` lines of it that the screen still shows; after that, the lines the last read
+/// already had after the same place (output then, and a terminal UI's input box and footer,
+/// which stay at the bottom) are passed over in order, and the rest is new. A footer line that
+/// changes, such as a timer, comes through as new. When nothing of the last read is left (a new
+/// session, or more scrolled past than the screen keeps), the whole screen is new.
 pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
-    let n = seen.len();
-    if n == 0 {
+    // The bottom lines both reads end with (a terminal UI's footer that didn't change) are
+    // neither new nor where the last read can be placed.
+    let same = seen
+        .iter()
+        .rev()
+        .zip(screen.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (seen, screen) = (&seen[..seen.len() - same], &screen[..screen.len() - same]);
+    let w = WINDOW.min(seen.len());
+    if w == 0 {
         return screen.to_vec();
     }
-    if let Some(end) = (n..=screen.len())
-        .rev()
-        .find(|&end| screen[end - n..end] == *seen)
-    {
-        return screen[end..].to_vec();
+    let placed = (0..=seen.len() - w).rev().find_map(|start| {
+        let window = &seen[start..start + w];
+        (w..=screen.len())
+            .rev()
+            .find(|&end| screen[end - w..end] == *window)
+            .map(|end| (start + w, end))
+    });
+    let Some((seen_after, screen_after)) = placed else {
+        return screen.to_vec();
+    };
+    let mut before = seen[seen_after..].iter().peekable();
+    screen[screen_after..]
+        .iter()
+        .filter(|line| before.next_if(|b| b == line).is_none())
+        .cloned()
+        .collect()
+}
+
+/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read.
+pub fn due(dir: &Path, project: &str, now: u64) -> bool {
+    read_json::<Log>(&path(dir, project))
+        .ok()
+        .flatten()
+        .is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS)
+}
+
+/// A line at least this long that is the screen's widest may be one the terminal wrapped.
+const MIN_WRAP: usize = 40;
+
+/// Each line redacted, and a key the terminal wrapped onto the next line too: where a line that
+/// fills the screen's width ends in a word that, with the next line's first word, looks like a
+/// secret, both parts go.
+fn redacted(lines: Vec<String>) -> Vec<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
+    let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let mut out: Vec<String> = lines.iter().map(|l| crate::secrets::redact(l)).collect();
+    for i in 1..lines.len() {
+        let (a, b) = (&lines[i - 1], &lines[i]);
+        if width < MIN_WRAP || a.chars().count() < width {
+            continue;
+        }
+        let tail = &a[a.trim_end_matches(word).len()..];
+        let head = &b[..b.len() - b.trim_start_matches(word).len()];
+        if tail.is_empty() || head.is_empty() {
+            continue;
+        }
+        let alone = |w: &str| crate::secrets::redact(w) != w;
+        let joined = format!("{tail}{head}");
+        if crate::secrets::redact(&joined) == joined {
+            continue;
+        }
+        // A fragment that was a secret on its own is already the marker.
+        if !alone(tail) {
+            let keep = out[i - 1].len() - tail.len();
+            out[i - 1].truncate(keep);
+            out[i - 1].push_str(crate::secrets::MARKER);
+        }
+        if !alone(head) {
+            out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][head.len()..]);
+        }
     }
-    (2..n)
-        .rev()
-        .find(|&k| screen.len() >= k && screen[..k] == seen[n - k..])
-        .map_or_else(|| screen.to_vec(), |k| screen[k..].to_vec())
+    out
 }
 
 /// Take what is new on each agent's screen (`screens`: agent name and raw screen lines) into
@@ -111,26 +184,34 @@ pub fn capture(
     screens: impl IntoIterator<Item = (String, Vec<String>)>,
     now: u64,
 ) -> std::io::Result<()> {
+    // Two reads at once would both take the same new lines.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(dir, project);
     let mut log = read_json::<Log>(&file)?.unwrap_or_default();
-    let before = log.clone();
+    log.read_at = now;
     for (cook, raw) in screens {
-        // Redacted first, so neither the kept anchor nor a chunk ever holds a secret.
-        let screen: Vec<String> = raw
-            .iter()
-            .filter_map(|l| clean(l))
-            .map(|l| crate::secrets::redact(&l))
-            .collect();
+        // Redacted first, so neither what is kept to compare with nor a chunk holds a secret.
+        let screen = redacted(raw.iter().filter_map(|l| clean(l)).collect());
         let seen = log.seen.get(&cook).cloned().unwrap_or_default();
         let fresh = new_lines(&seen, &screen);
         log.seen.insert(
             cook.clone(),
-            screen[screen.len().saturating_sub(ANCHOR)..].to_vec(),
+            screen[screen.len().saturating_sub(MAX_SEEN)..].to_vec(),
         );
-        if fresh.is_empty() {
+        let mut chars = 0;
+        let keep = fresh
+            .iter()
+            .rev()
+            .take_while(|l| {
+                chars += l.chars().count() + 1;
+                chars <= MAX_CHUNK_CHARS
+            })
+            .count();
+        if keep == 0 {
             continue;
         }
-        let lines = fresh[fresh.len().saturating_sub(MAX_CHUNK_LINES)..].to_vec();
+        let lines = fresh[fresh.len() - keep..].to_vec();
         log.chunks.push(Chunk {
             id: crate::store::new_id(),
             at: now,
@@ -140,10 +221,7 @@ pub fn capture(
     }
     let drop = log.chunks.len().saturating_sub(MAX_CHUNKS);
     log.chunks.drain(..drop);
-    if log != before {
-        write_json(&file, &log)?;
-    }
-    Ok(())
+    write_json(&file, &log)
 }
 
 /// The project's chunks as agent turns for Memory, oldest first.
@@ -207,44 +285,144 @@ mod tests {
 
     #[test]
     fn only_what_is_new_since_the_last_read_is_taken() {
-        let seen = lines(&["b", "c"]);
+        let new = |seen: &[&str], screen: &[&str]| new_lines(&lines(seen), &lines(screen));
         assert_eq!(
-            new_lines(&seen, &lines(&["a", "b", "c", "d", "e"])),
-            lines(&["d", "e"])
+            new(&["a", "b", "c", "d"], &["a", "b", "c", "d", "e", "f"]),
+            ["e", "f"]
         );
-        // The last match counts: a repeated line doesn't resend what followed it before.
+        assert!(new(&["a", "b", "c"], &["a", "b", "c"]).is_empty());
+        // The last place counts: output that repeats doesn't resend what followed it before.
         assert_eq!(
-            new_lines(&seen, &lines(&["b", "c", "x", "b", "c", "y"])),
-            lines(&["y"])
+            new(
+                &["a", "b", "c", "d"],
+                &["b", "c", "d", "x", "b", "c", "d", "y"]
+            ),
+            ["y"]
+        );
+        // Scrolled: the top of the last read is gone.
+        assert_eq!(
+            new(&["a", "b", "c", "d", "e"], &["c", "d", "e", "f"]),
+            ["f"]
+        );
+        // Nothing of the last read is left (a new session): the whole screen.
+        assert_eq!(new(&["a", "b", "c"], &["p", "q"]), ["p", "q"]);
+        assert_eq!(new(&[], &["p"]), ["p"]);
+    }
+
+    #[test]
+    fn a_terminal_uis_footer_neither_hides_new_output_nor_repeats_the_screen() {
+        let new = |seen: &[&str], screen: &[&str]| new_lines(&lines(seen), &lines(screen));
+        let (input, hint) = ("> Try \"fix the tests\"", "? for shortcuts");
+        // A footer that stays as it is.
+        assert_eq!(
+            new(
+                &["o1", "o2", "o3", input, hint],
+                &["o1", "o2", "o3", "n1", "n2", input, hint]
+            ),
+            ["n1", "n2"]
+        );
+        // A footer whose last line changes (a timer): the new output, and that one line.
+        assert_eq!(
+            new(
+                &["o1", "o2", "o3", input, "12s"],
+                &["o1", "o2", "o3", "n1", input, "20s"]
+            ),
+            ["n1", "20s"]
         );
         assert_eq!(
-            new_lines(&seen, &lines(&["a", "b", "c"])),
-            Vec::<String>::new()
+            new(
+                &["o1", "o2", "o3", input, "12s"],
+                &["o1", "o2", "o3", input, "20s"]
+            ),
+            ["20s"]
         );
-        // Scrolled so only the end of what was seen is left at the top.
+        // A status line above a fixed input box.
         assert_eq!(
-            new_lines(&lines(&["a", "b", "c"]), &lines(&["b", "c", "d"])),
-            lines(&["d"])
+            new(
+                &["o1", "o2", "o3", "esc to interrupt 3s", input, hint],
+                &["o1", "o2", "o3", "n1", "esc to interrupt 9s", input, hint]
+            ),
+            ["n1", "esc to interrupt 9s"]
         );
-        // One line in common isn't enough to trust.
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_onto_two_lines_is_redacted_on_both() {
+        let m = crate::secrets::MARKER;
+        let out = redacted(lines(&[
+            "echo set up the deploy token now && export TOKEN=ghp_abcdefgh",
+            "ijklmnopqrstuvwxyz0123456789 done",
+        ]));
+        let joined = out.join("");
+        assert!(
+            !joined.contains("ghp_abcdefgh") && !joined.contains("ijklmnop"),
+            "{out:?}"
+        );
         assert_eq!(
-            new_lines(&lines(&["a", "b", "c"]), &lines(&["c", "d"])),
-            lines(&["c", "d"])
+            out[0],
+            format!("echo set up the deploy token now && export {m}")
         );
-        // Scrolled past, or a new session: the whole screen.
-        assert_eq!(new_lines(&seen, &lines(&["p", "q"])), lines(&["p", "q"]));
-        assert_eq!(new_lines(&[], &lines(&["p"])), lines(&["p"]));
+        assert_eq!(out[1], format!("{m} done"));
+        // Neither half looks like a key alone.
+        let out = redacted(lines(&[
+            "the key the host pasted here was sk-ant-api0",
+            "3abcdefghijklmnop",
+        ]));
+        assert_eq!(
+            out,
+            [
+                format!("the key the host pasted here was {m}"),
+                m.to_string()
+            ]
+        );
+        // A line that doesn't fill the screen wasn't wrapped: the next line's word stays.
+        let out = redacted(lines(&[
+            "a line that is wider than the others on this screen",
+            "ghp_abcdefghijklmnopqrstuvwxyz",
+            "ok",
+        ]));
+        assert_eq!(out[2], "ok");
+        // Ordinary words split across lines are left alone.
+        assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
+    }
+
+    #[test]
+    fn a_long_chunk_keeps_its_newest_lines_within_one_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let screen: Vec<String> = (0..400)
+            .map(|i| format!("line {i:03} {}", "x".repeat(60)))
+            .collect();
+        capture(d.path(), "P", vec![("eng1".into(), screen)], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+            unreachable!()
+        };
+        assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
+        assert!(text.ends_with(&format!("line 399 {}", "x".repeat(60))));
+        assert!(!text.contains("line 000"));
+    }
+
+    #[test]
+    fn screens_are_read_again_only_a_minute_after_the_last_read() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(due(d.path(), "P", 5));
+        capture(d.path(), "P", Vec::new(), 1_000).unwrap();
+        assert!(!due(d.path(), "P", 1_000 + MIN_GAP_MS - 1));
+        assert!(due(d.path(), "P", 1_000 + MIN_GAP_MS));
     }
 
     #[test]
     fn a_capture_keeps_new_lines_redacted_and_a_second_read_adds_only_the_rest() {
         let d = tempfile::tempdir().unwrap();
         let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-        let first = vec![("eng1".to_string(), lines(&["$ export KEY=", key, "ok"]))];
+        let wide = "$ cargo build --release --all-targets --features dev-tools,update-e2e";
+        let first = vec![(
+            "eng1".to_string(),
+            lines(&[wide, "$ export KEY=", key, "ok"]),
+        )];
         capture(d.path(), "P", first, 1_000).unwrap();
         let second = vec![(
             "eng1".to_string(),
-            lines(&["$ export KEY=", key, "ok", "$ cargo test", "passed"]),
+            lines(&[wide, "$ export KEY=", key, "ok", "$ cargo test", "passed"]),
         )];
         capture(d.path(), "P", second, 2_000).unwrap();
         let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
@@ -265,7 +443,7 @@ mod tests {
             texts,
             [
                 format!(
-                    "(terminal session)\n$ export KEY=\n{}\nok",
+                    "(terminal session)\n{wide}\n$ export KEY=\n{}\nok",
                     crate::secrets::MARKER
                 ),
                 "(terminal session)\n$ cargo test\npassed".to_string()
