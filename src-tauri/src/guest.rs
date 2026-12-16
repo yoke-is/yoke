@@ -3835,8 +3835,11 @@ mod tests {
         std::fs::create_dir_all(&picks).unwrap();
         let sous = FakeSous::default();
         *sous.accountable.borrow_mut() = Some(picks.clone());
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
         let relay = people(Collaborator, Owner);
         h.refresh(&relay).unwrap();
+        h.tick(&sous, true);
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Collaborator));
@@ -3856,6 +3859,16 @@ mod tests {
         // Only the project's people can be Accountable: an agent, or a stranger, is refused.
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("cl-106"), &mut seq, &sous);
         assert!(matches!(g.answer(&id), Some(Err(e)) if e.contains("can't be Accountable")));
+        // Only a task the host has shared: nothing else lands in its file.
+        let other = OwnerAsk::Accountable {
+            bead: "made-up-1".into(),
+            name: "Kim".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NOT_A_TASK)))
+        );
         // A Viewer, as the host knows them, can't change it, whatever their window thinks.
         let relay = people(Viewer, Owner);
         h.refresh(&relay).unwrap();
