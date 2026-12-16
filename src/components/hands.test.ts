@@ -105,3 +105,54 @@ it("closes Hands and routes to the prompt project chat before its live view", as
   expect(hands.handsOverlay()).toBeNull();
   expect(app.select).toHaveBeenCalledWith("p"); expect(app.setView).toHaveBeenCalledWith("chat");
 });
+it("doesn't open on a live prompt before the saved day has been read", async () => {
+  const hands = await import("./hands");
+  live.open.set("p", [{ id: "prompt" }]);
+  app.call.mockImplementation(() => new Promise(() => {}));
+  expect(hands.handsOverlay()).toBeNull();
+});
+it("tries saving the daily reminder again after a wait, not on every redraw", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const frames: FrameRequestCallback[] = [];
+  const raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), 0));
+  try {
+    const hands = await import("./hands");
+    let refuse = true;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "hands_seen") { if (refuse) throw new Error("disk full"); return { items: [], last_shown: hands.localDay() }; }
+      return { items: [{ ...item }], last_shown: null };
+    });
+    await hands.refreshHands(true);
+    const seen = () => app.call.mock.calls.filter((c) => c[0] === "hands_seen").length;
+    const draw = async () => {
+      document.body.replaceChildren(hands.handsOverlay()!);
+      for (const cb of frames.splice(0)) cb(0);
+      await new Promise((r) => setTimeout(r));
+    };
+    await draw();
+    expect(seen()).toBe(1);
+    for (let i = 0; i < 5; i++) await draw();
+    expect(seen()).toBe(1);
+    hands.closeHands();
+    expect(hands.handsOverlay()).toBeNull();
+    refuse = false;
+    vi.setSystemTime(Date.now() + 61_000);
+    hands.openHands();
+    await draw();
+    expect(seen()).toBe(2);
+  } finally { raf.mockRestore(); vi.useRealTimers(); }
+});
+it("ignores a failure from a read that a newer change has superseded", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue({ items: [{ ...item }], last_shown: hands.localDay() });
+  await hands.refreshHands(true); hands.openHands(); await Promise.resolve();
+  document.body.replaceChildren(hands.handsOverlay()!);
+  let fail!: (e: unknown) => void;
+  app.call.mockImplementation((cmd) => cmd === "hands_list" ? new Promise((_, reject) => { fail = reject; }) : Promise.resolve({ items: [{ ...item, done: true }], last_shown: hands.localDay() }));
+  const refresh = hands.refreshHands(true);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: true }));
+  await Promise.resolve(); fail(new Error("offline")); await refresh;
+  document.body.replaceChildren(hands.handsOverlay()!);
+  expect(document.body.textContent).not.toContain("couldn't be fully checked");
+});
