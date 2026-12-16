@@ -8,7 +8,7 @@ import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
-import { riskOf } from "./riskLogic";
+import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -18,7 +18,7 @@ import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -173,10 +173,10 @@ class Board {
   private menu: { id: string; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
-  /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
-  private mentionsOpen = false;
   private expandedMentions = new Set<string>();
-  private expandedDetails = new Set<string>();
+  /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
+  private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
+  private riskMeaningsAsked = false;
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
   private drawnMedia: TaskMedia[] = [];
@@ -315,9 +315,7 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
-      this.mentionsOpen = false;
       this.expandedMentions.clear();
-      this.expandedDetails.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -1156,7 +1154,29 @@ class Board {
 
   private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    return risk ? h("span", { class: "risk-pill", title: `Risk: ${risk.name}${isEpic(b) ? " · highest among rated open tasks" : ""}` }, risk.name) : null;
+    if (!risk) return null;
+    this.askRiskMeanings();
+    const label = `${risk.name} risk`;
+    const meaning = this.riskMeanings?.[risk.code];
+    const title = `${label}${meaning ? `: ${meaning}` : ""}${isEpic(b) ? "\nThe highest among its rated open tasks." : ""}`;
+    return h("span", { class: "risk-pill", title }, label);
+  }
+
+  /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
+  private askRiskMeanings() {
+    if (this.room || this.riskMeaningsAsked) return;
+    this.riskMeaningsAsked = true;
+    void this.call<{ risk_levels?: Record<string, unknown> }>("get_settings").then((d) => {
+      const levels = d?.risk_levels;
+      if (!levels || typeof levels !== "object") return;
+      const meanings: Partial<Record<RiskLevel["code"], string>> = {};
+      for (const { code } of RISK_LEVELS) {
+        const text = levels[code.replace("-", "_")];
+        if (typeof text === "string" && text.trim()) meanings[code] = text.trim();
+      }
+      this.riskMeanings = meanings;
+      if (!this.stopped) this.render();
+    }, () => { /* the chip still says its level */ });
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
@@ -1314,17 +1334,19 @@ class Board {
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill(b);
+      const risk = this.riskPill(known);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h("div", { class: "task-assignee" }, risk, this.assigneeRow(assignee), this.startAvailability(assignee)),
-        this.detailDisclosure(b.id, "Details", h(
+        h("div", { class: "task-assignee" }, this.assigneeRow(assignee), this.startAvailability(assignee)),
+        this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
           h("dd", { title: `bd status: ${b.status}` }, lane),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
+          risk ? h("dt", {}, "Risk") : null,
+          risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           worked ? h("dt", {}, "Agent") : null,
@@ -1335,7 +1357,7 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         )),
         this.unblockSection(known, byId, data.comments),
-        b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
+        b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
@@ -1348,7 +1370,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.taskSection(`Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
         )),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1369,17 +1391,10 @@ class Board {
     return panel;
   }
 
-  private detailDisclosure(id: string, label: string, ...content: HTMLElement[]): HTMLDetailsElement {
+  /** A part of the task page under its heading, always shown. */
+  private taskSection(label: string, ...content: HTMLElement[]): HTMLElement {
     const section = label.replace(/ \(\d+\)$/, "");
-    const key = `${id}:${section}`;
-    const details = h("details", { class: "task-more", "data-task-section": section.toLowerCase() }, h("summary", {}, label), ...content);
-    details.open = this.expandedDetails.has(key);
-    details.addEventListener("toggle", () => {
-      if (!details.isConnected) return;
-      if (details.open) this.expandedDetails.add(key);
-      else this.expandedDetails.delete(key);
-    });
-    return details;
+    return h("section", { class: "task-section", "data-task-section": section.toLowerCase() }, h("h3", {}, label), ...content);
   }
 
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
@@ -1492,44 +1507,35 @@ class Board {
     const found = this.links.mentions(id);
     this.drawnMentions = found.map((mention) => ({ ...mention }));
     if (!found.length) return h("p", { class: "muted mentions-none" }, "Mentions: 0");
-    const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
-    toggle.addEventListener("click", () => {
-      this.mentionsOpen = !this.mentionsOpen;
-      this.render();
-      // The drawer is rebuilt: keep the keyboard on the toggle.
-      this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
-    });
-    const pills = this.mentionsOpen ? this.snippetPills() : null;
-    const list = pills
-      ? h(
-          "ul",
-          { class: "mentions-list" },
-          ...found.map((m) => {
-            const expanded = this.expandedMentions.has(m.key);
-            const jump = messagePill(m.key, (key) => this.links.show(key));
-            jump.classList.add("mention-jump");
-            jump.dataset.msg = m.key;
-            const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
-            const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
-            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
-            const full = h("div", { class: "mention-full", id: bodyId });
-            full.hidden = !expanded;
-            if (expanded) full.append(...this.mentionBody(m.text));
-            item.addEventListener("click", () => {
-              const open = item.getAttribute("aria-expanded") !== "true";
-              if (open) this.expandedMentions.add(m.key);
-              else this.expandedMentions.delete(m.key);
-              item.setAttribute("aria-expanded", String(open));
-              full.hidden = !open;
-              if (open) full.replaceChildren(...this.mentionBody(m.text));
-            });
-            const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
-            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
-            return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
-          }),
-        )
-      : null;
-    return h("section", { class: "mentions-in-chat" }, toggle, list);
+    const pills = this.snippetPills();
+    const list = h(
+      "ul",
+      { class: "mentions-list" },
+      ...found.map((m) => {
+        const expanded = this.expandedMentions.has(m.key);
+        const jump = messagePill(m.key, (key) => this.links.show(key));
+        jump.classList.add("mention-jump");
+        jump.dataset.msg = m.key;
+        const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
+        const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
+        const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
+        const full = h("div", { class: "mention-full", id: bodyId });
+        full.hidden = !expanded;
+        if (expanded) full.append(...this.mentionBody(m.text));
+        item.addEventListener("click", () => {
+          const open = item.getAttribute("aria-expanded") !== "true";
+          if (open) this.expandedMentions.add(m.key);
+          else this.expandedMentions.delete(m.key);
+          item.setAttribute("aria-expanded", String(open));
+          full.hidden = !open;
+          if (open) full.replaceChildren(...this.mentionBody(m.text));
+        });
+        const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
+        const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
+        return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
+      }),
+    );
+    return h("section", { class: "mentions-in-chat task-section", "data-task-section": "mentioned in chat" }, h("h3", {}, `Mentioned in chat (${found.length})`), list);
   }
 
   /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
@@ -1587,13 +1593,10 @@ class Board {
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
-    const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
     const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
-    const target = onToggle
-      ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
-      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+    const target = onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
     target?.focus();
     // The outer app render can reparent the board after this redraw, blurring its new control.
     if (target) queueMicrotask(() => {

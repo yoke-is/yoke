@@ -263,40 +263,33 @@ it("focuses the current loading or error status without re-fetching from the hea
   document.body.replaceChildren();
 });
 
-it("folds secondary task text while keeping approval scope and actions outside disclosures", async () => {
-  const { el, comments } = setup("blocked", { labels: ["needs-you"], description: "Keep this exact description." });
+it("shows every part of the task open: the assignee row right under the title, then Details, Description and Comments", async () => {
+  const { el, comments } = setup("blocked", { labels: ["needs-you", "size:S"], description: "Keep this exact description." });
   comments.push({ author: "ops", text: "Unblock: approve only the staging deploy.", created_at: null });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
   await openBead(task.id);
   const panel = drawer(el)!;
-  const description = panel.querySelector(".desc")!.closest("details")!;
-  expect(description).not.toBeNull();
-  expect(description.open).toBe(false);
-  expect(description.textContent).toContain("Keep this exact description.");
-  const approve = panel.querySelector(".approve")!;
-  expect(approve.closest("details")).toBeNull();
+  expect(panel.querySelector("details, summary")).toBeNull();
+  const title = panel.querySelector(".title-edit")!;
+  expect(title.nextElementSibling?.classList.contains("task-assignee")).toBe(true);
+  expect(title.nextElementSibling?.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
+  expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
+  expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
+  expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
+  expect(panel.querySelector('[data-task-section="comments"] .comment-box')).not.toBeNull();
+  expect(panel.querySelector('[data-task-section="comments"]')!.textContent).toContain("Unblock: approve only the staging deploy.");
   expect(panel.querySelector(".how")!.textContent).toBe("Next: approve only the staging deploy.");
-  expect(panel.querySelector(".how")!.closest("details")).toBeNull();
-  expect(panel.querySelector(".comment-box")!.closest("details")?.open).toBe(false);
 });
 
-it("keeps a task's expanded explanation and draft through a comment refresh", async () => {
+it("keeps a comment draft through a comment refresh", async () => {
   const { el, comments } = setup("open", { description: "Original description." });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
   await openBead(task.id);
-  const details = drawer(el)!.querySelector(".desc")!.closest("details")!;
-  details.open = true; details.dispatchEvent(new Event("toggle"));
   const draft = drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!;
   draft.value = "Keep my draft"; draft.dispatchEvent(new Event("input"));
   comments.push({ author: "ops", text: "New update.", created_at: null });
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("New update."));
-  expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(true);
+  expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Original description.");
   expect(drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!.value).toBe("Keep my draft");
-  const opened = drawer(el)!.querySelector(".desc")!.closest("details")!;
-  opened.open = false; opened.dispatchEvent(new Event("toggle"));
-  comments.push({ author: "ops", text: "Another update.", created_at: null });
-  window.dispatchEvent(new Event("focus"));
-  await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Another update."));
-  expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(false);
 });
