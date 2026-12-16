@@ -20,6 +20,7 @@ mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
+mod review_queue;
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
 /// disambiguate Macs.
@@ -583,6 +584,7 @@ pub struct Threads {
     /// Projects whose agent activity is being read now; each is read by one poll at a time.
     audit: Mutex<HashSet<String>>,
     polling: Mutex<HashSet<String>>,
+    reply_checks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
@@ -612,6 +614,7 @@ impl Threads {
             write: Mutex::new(()),
             audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
+            reply_checks: Mutex::new(HashMap::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
@@ -1656,34 +1659,47 @@ impl Threads {
                         }
                     }
                 } else {
-                    match crate::reply_review::reviewed_text(
-                        bridge,
-                        self,
-                        project,
-                        &format!("~/.yoke/outbox/{}/claimed/{}", project.id, post.file),
-                        &post.text,
-                    ) {
-                        Ok(Some(text)) => ordinary.push(Outgoing {
-                            text,
-                            ..post.clone()
-                        }),
-                        Ok(None) => continue,
-                        Err(error) => {
-                            failed.get_or_insert(error);
-                            continue;
-                        }
-                    }
+                    ordinary.push(post.clone());
                 }
                 files.push(post.file);
             }
-            let shown: Vec<(String, String)> = ordinary
+            let published: Vec<_> = ordinary
+                .iter()
+                .map(|post| Outgoing {
+                    file: post.file.clone(),
+                    text: crate::reply_review::published_text(bridge, &post.text),
+                })
+                .collect();
+            let shown: Vec<(String, String)> = published
                 .iter()
                 .map(|o| (o.file.clone(), o.text.clone()))
                 .collect();
             let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                 let events = self.load(thread)?;
-                let fresh = new_posts(&events, ordinary, now_ms());
+                let fresh = new_posts(&events, published, now_ms());
+                for event in &fresh {
+                    if let Event::Posted { file, .. } = event {
+                        if let Some(post) = ordinary.iter().find(|post| post.file == *file) {
+                            if let Err(error) = review_queue::stage(
+                                bridge,
+                                thread,
+                                project,
+                                event,
+                                &post.text,
+                                Some("sous"),
+                                true,
+                            ) {
+                                crate::report::record(&format!(
+                                    "couldn't save a pending reply check: {error}"
+                                ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
+                            }
+                        }
+                    }
+                }
                 self.append(thread, &fresh)?;
                 posted_ids(events.iter().chain(&fresh), &shown)
             };
@@ -1705,16 +1721,32 @@ impl Threads {
         if raw.is_empty() {
             return Ok(());
         }
-        let owner_reply = !bridge.config().no_reply_review && self.load(thread)?.iter().any(|e| matches!(e, Event::Sent {id: asked, author, ..} if asked == id && author.role == Role::Host));
+        let sent = self.load(thread)?.into_iter().find_map(|e| match e {
+            Event::Sent {
+                id: asked,
+                author,
+                cook,
+                ..
+            } if asked == id => Some((
+                cook.unwrap_or_else(|| "sous".into()),
+                author.role == Role::Host,
+            )),
+            _ => None,
+        });
         let mut replies = Vec::new();
+        let mut original = HashMap::new();
         let mut failed = None;
         for mut reply in raw {
-            let review = if owner_reply {
-                crate::reply_review::reviewed_text
-            } else {
-                crate::reply_review::candidate_text
-            };
-            match review(
+            if sent.is_some() {
+                let shown = crate::reply_review::published_text(bridge, &reply.text);
+                original.insert(
+                    reply.file.clone(),
+                    std::mem::replace(&mut reply.text, shown),
+                );
+                replies.push(reply);
+                continue;
+            }
+            match crate::reply_review::candidate_text(
                 bridge,
                 self,
                 &project,
@@ -1739,6 +1771,30 @@ impl Threads {
             let events = self.load(thread)?;
             let fresh = agent::replies(&events, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            if let Some((sender, owner)) = sent {
+                for event in &fresh {
+                    if let Event::Reply { file, .. } = event {
+                        if let Some(text) = original.get(file) {
+                            if let Err(error) = review_queue::stage(
+                                bridge,
+                                thread,
+                                &project,
+                                event,
+                                text,
+                                Some(&sender),
+                                owner,
+                            ) {
+                                crate::report::record(&format!(
+                                    "couldn't save a pending reply check: {error}"
+                                ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             self.append(thread, &fresh)?;
             fresh
         };
@@ -1941,13 +1997,13 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
     let seen: HashSet<(&str, &str)> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Posted { file, text, .. } => Some((file.as_str(), text.as_str())),
+            Event::Posted { file, text, .. } => Some((file.as_str(), post_body(text))),
             _ => None,
         })
         .collect();
     posts
         .into_iter()
-        .filter(|p| !seen.contains(&(p.file.as_str(), p.text.as_str())))
+        .filter(|p| !seen.contains(&(p.file.as_str(), post_body(&p.text))))
         .map(|p| Event::Posted {
             id: crate::store::new_id(),
             at: now,
@@ -1955,6 +2011,12 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
             text: p.text,
         })
         .collect()
+}
+
+fn post_body(text: &str) -> &str {
+    text.strip_prefix("_Shown before review._\n\n")
+        .or_else(|| text.strip_prefix("_Unreviewed: reply review is paused._\n\n"))
+        .unwrap_or(text)
 }
 
 /// (file, message id) for each post shown now, as (file, text): the Posted event recording those
@@ -1966,13 +2028,13 @@ fn posted_ids<'a>(
     let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
     for e in events {
         if let Event::Posted { id, file, text, .. } = e {
-            ids.insert((file.as_str(), text.as_str()), id.as_str());
+            ids.insert((file.as_str(), post_body(text)), id.as_str());
         }
     }
     shown
         .iter()
         .filter_map(|(f, t)| {
-            ids.get(&(f.as_str(), t.as_str()))
+            ids.get(&(f.as_str(), post_body(t)))
                 .map(|id| (f.clone(), (*id).to_string()))
         })
         .collect()
