@@ -180,15 +180,18 @@ function place(el: HTMLElement, sel: Rect) {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const w = Math.min(WIDTH, vw - 2 * GAP);
+  const top = Math.max(0, Math.min(sel.top, vh));
+  const bottom = Math.max(0, Math.min(sel.bottom, vh));
   el.style.width = `${w}px`;
   el.style.left = `${Math.max(GAP, Math.min(sel.left, vw - w - GAP))}px`;
-  const below = vh - sel.bottom - GAP;
-  const above = sel.top - GAP;
+  const below = vh - bottom - GAP;
+  const above = top - GAP;
   if (below >= 260 || below >= above) {
-    el.style.top = `${Math.min(sel.bottom + GAP, vh - 200)}px`;
-    el.style.maxHeight = `${vh - Math.min(sel.bottom + GAP, vh - 200) - GAP}px`;
+    const y = Math.min(bottom + GAP, vh - 200);
+    el.style.top = `${y}px`;
+    el.style.maxHeight = `${vh - y - GAP}px`;
   } else {
-    el.style.bottom = `${vh - sel.top + GAP}px`;
+    el.style.bottom = `${vh - top + GAP}px`;
     el.style.maxHeight = `${above - GAP}px`;
   }
 }
