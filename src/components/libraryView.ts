@@ -11,6 +11,7 @@ import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsConte
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 
 const DENSITY_KEY = "yoke.library.view";
 type Adder = "paste" | "url" | "record";
@@ -373,6 +374,8 @@ async function addUrl(p: Project) {
 async function startRecording(p: Project) {
   const s = shelf(p.id);
   if (asking || recording) return render();
+  // The Record panel says why while stopped (see adderPanel).
+  if (!connectionsRunning()) return render();
   discardTake();
   const turn = micTurn;
   asking = p.id;
@@ -413,6 +416,13 @@ async function startRecording(p: Project) {
 function stopRecording() {
   if (recording?.recorder.state === "recording") recording.recorder.stop();
 }
+
+// One key stops everything: the microphone goes off, what was recorded waits for Save or Discard,
+// and a microphone macOS grants afterwards isn't used.
+onStop(() => {
+  micTurn++;
+  stopRecording();
+});
 
 function discardTake() {
   if (take) URL.revokeObjectURL(take.url);
@@ -505,7 +515,14 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
-    return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close);
+    // Read at each draw, so the note goes with Resume.
+    const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", id: "lib-rec-paused" }, connectionPauseReason("recording"));
+    const start = button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary");
+    if (paused) {
+      start.disabled = true;
+      start.setAttribute("aria-describedby", "lib-rec-paused");
+    }
+    return h("div", { class: "lib-panel lib-panel-row" }, start, close, paused);
   }
   return null;
 }

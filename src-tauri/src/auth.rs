@@ -39,6 +39,9 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// Sign out when the Keychain won't let go of the saved sign-in.
+pub const SIGN_OUT_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -374,7 +377,9 @@ impl Auth {
         clear(&person.user_id).map_err(AuthError::Account)?;
         // Signed out here either way: a refresh token Clerk didn't hear revoked is still
         // deleted from this Mac's Keychain.
-        let _ = self.revoke();
+        if let Ok(Some(rt)) = self.vault.get() {
+            let _ = self.revoke(&rt);
+        }
         self.forget()
     }
 
@@ -440,27 +445,33 @@ impl Auth {
         self.edited(&before.user_id, kept)
     }
 
-    /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
+    /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
+    /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
+    /// session is still whole, so it isn't revoked either and "still signed in" stays true.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
-        let revoked = self.revoke();
-        self.forget()?;
-        revoked
-    }
-
-    fn revoke(&mut self) -> Result<(), AuthError> {
-        match self.vault.get().map_err(AuthError::Failed)? {
-            Some(rt) => self
-                .http
-                .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
-                .send_form(&[
-                    ("token", rt.as_str()),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", self.cfg.client_id.as_str()),
-                ])
-                .map(|_| ())
-                .map_err(why),
+        // A read the Keychain refuses only skips the revoke: clearing may still work.
+        let saved = self.vault.get().ok().flatten();
+        if self.vault.clear().is_err() {
+            return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
+        }
+        self.access = None;
+        self.person = None;
+        match saved {
+            Some(rt) => self.revoke(&rt),
             None => Ok(()),
         }
+    }
+
+    fn revoke(&self, rt: &str) -> Result<(), AuthError> {
+        self.http
+            .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
+            .send_form(&[
+                ("token", rt),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", self.cfg.client_id.as_str()),
+            ])
+            .map(|_| ())
+            .map_err(why)
     }
 
     fn forget(&mut self) -> Result<(), AuthError> {
@@ -1435,6 +1446,65 @@ mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.sign_out(),
+            Err(AuthError::Account(SIGN_OUT_KEPT.into()))
+        );
+        // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
+        // window keeps showing who it is.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
+    fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
+        #[derive(Clone, Default)]
+        struct Unreadable(Mem);
+        impl Vault for Unreadable {
+            fn get(&self) -> Result<Option<String>, String> {
+                Err("denied".into())
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                self.0.clear()
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Unreadable::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.sign_out(), Ok(()));
+        assert_eq!(vault.0.get().unwrap(), None);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[test]
