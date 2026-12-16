@@ -226,6 +226,7 @@ const stoppedKitchens = (how: string | null): MockKitchen[] => [
     : { host: "studio", name: "api", id: "s1", before: "running", result: "suspended" },
   ...(how === "partial" ? [{ host: "local", name: "docs", id: "k3", before: "running", result: "running", problem: "kitchen suspend on local: busy" }] : []),
 ];
+(window as unknown as { __captureAnywhere: () => void }).__captureAnywhere = () => void emit("capture-anywhere", null);
 let mockStop: {
   stopped: boolean;
   at?: number;
@@ -1732,7 +1733,10 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
+    // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
+    // capture, as the app's command gate does.
     case "screenshot_take":
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to take a screenshot." };
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
