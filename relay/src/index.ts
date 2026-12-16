@@ -7,6 +7,7 @@ import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
+import { previewAccess, previewLogin } from "./deployAccess";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
@@ -115,8 +116,6 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
     throw e;
   }
 }
-
-import { previewAccess, previewLogin } from "./deployAccess";
 
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
