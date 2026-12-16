@@ -56,11 +56,22 @@ try {
   await page.locator('main.library').evaluate((m) => m.scrollTo(0, 0));
   await page.screenshot({ path: `${out}/6-added.png` });
 
+  // Two removals: Undo brings back each, the last first.
   await page.getByRole('button', { name: 'Remove Meeting notes' }).click();
   await page.getByText('Removed Meeting notes.').waitFor();
-  assert.equal(await items.count(), 8);
+  await page.getByRole('button', { name: 'Remove brief.md' }).click();
+  await page.getByText('Removed brief.md.').waitFor();
+  assert.equal(await items.count(), 7);
+  await page.locator('main.library').evaluate((m) => m.scrollTo(0, 0));
+  await page.screenshot({ path: `${out}/6b-two-removed.png` });
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.lib-item', { hasText: 'brief.md' }).waitFor();
+  await page.getByText('Removed Meeting notes.').waitFor();
+  await page.screenshot({ path: `${out}/6c-one-undone.png` });
   await page.getByRole('button', { name: 'Undo' }).click();
   await page.locator('.lib-item', { hasText: 'Meeting notes' }).waitFor();
+  assert.equal(await items.count(), 9);
+  assert.equal(await page.getByRole('button', { name: 'Undo' }).count(), 0);
 
   // Remove by keyboard: focus goes to the next item's Remove, or the one before for the last
   // item, never back to the page.
