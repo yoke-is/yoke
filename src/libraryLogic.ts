@@ -155,7 +155,7 @@ export function replyTitle(text: string): string {
       .split("\n")
       // A code fence or a rule isn't words.
       .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
-      .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/[*`]/g, "").trim())
+      .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
       .find((l) => l) ?? "";
   if (!line) return "Agent reply";
   const chars = [...line];

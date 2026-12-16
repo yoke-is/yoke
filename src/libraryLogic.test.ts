@@ -117,6 +117,10 @@ describe("replyTitle", () => {
     expect(replyTitle("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
     expect(replyTitle("---\nFixed my_file_name.ts")).toBe("Fixed my_file_name.ts");
     expect(replyTitle("***Important:*** do *this* first")).toBe("Important: do this first");
+    expect(replyTitle("Updated src/*.ts and 2 * 3")).toBe("Updated src/*.ts and 2 * 3");
+    expect(replyTitle("* * *\nA")).toBe("A");
+    expect(replyTitle("___ \nB")).toBe("B");
+    expect(replyTitle("---foo")).toBe("---foo");
     expect(replyTitle(`${"x".repeat(78)}😀😀😀`)).toBe(`${"x".repeat(78)}😀…`);
   });
 });
