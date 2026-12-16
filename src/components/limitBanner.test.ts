@@ -1,15 +1,17 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { beginAccountsRead } from "../accounts";
 import { keepingFocus } from "../dom";
 
 const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>(), projects: [] as { id: string; kitchen: { host: string; name: string } }[] }));
 const call = vi.hoisted(() => vi.fn());
 const setMode = vi.hoisted(() => vi.fn());
 const focusSettingsSection = vi.hoisted(() => vi.fn());
+const stop = vi.hoisted(() => ({ state: null as { stopped: boolean } | null }));
 vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), setMode, state }));
 vi.mock("../settings", () => ({ focusSettingsSection }));
-vi.mock("../stop", () => ({ stop: { state: null } }));
-const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitSwitchAt } = await import("./limitBanner");
+vi.mock("../stop", () => ({ stop }));
+const { limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner");
 
 const NOW = 1_000_000;
 const live = () => document.querySelector<HTMLElement>(".limit-live")!;
@@ -18,6 +20,7 @@ const main = {
   meter: { windows: [{ name: "5h", used_percent: 96, resets_at: NOW + 3600 }], plan: null, as_of: NOW, source: "kitchen" as const },
 };
 const reading = (percent: number) => ({ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: percent }] } });
+const work = { ...reading(5), id: "w", label: "Work", dir: "/acc/w" };
 const chip = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>(".limit-chip")!;
 const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-details")!;
 
@@ -31,7 +34,6 @@ describe("limitBar", () => {
     expect(chip(bar).getAttribute("aria-expanded")).toBe("false");
     expect(chip(bar).getAttribute("aria-controls")).toBe(details(bar).id);
     expect(details(bar).hidden).toBe(true);
-    expect(details(bar).querySelector(".limit-plan")).toBeNull();
     expect(live().getAttribute("aria-live")).toBe("assertive");
     state.role = "guest";
     expect(limitBar(NOW * 1000)).toBeNull();
@@ -120,7 +122,7 @@ describe("limitBar", () => {
     limitBar((NOW + 120) * 1000);
     expect(limitBar((NOW + 120) * 1000)!.textContent).toMatch(/resets in 58m/i);
     expect(seen.takeRecords().concat(changes)).toEqual([]);
-    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 98 }] } }]);
+    setLimitAccounts([reading(98)]);
     limitBar((NOW + 120) * 1000);
     expect(live()).toBe(region);
     expect(region.textContent).toContain("is at 98%");
@@ -128,7 +130,7 @@ describe("limitBar", () => {
 
   it("a limit pause in any project's status outranks the usage banner", () => {
     state.role = "host";
-    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 82 }] } }]);
+    setLimitAccounts([reading(82)]);
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     const bar = limitBar(NOW * 1000)!;
     expect(bar.className).toBe("limit-bar limit-danger");
@@ -141,7 +143,6 @@ describe("limitBar", () => {
 
   it("offers Move paused agents when another account has room, and runs the move once per press", async () => {
     state.role = "host";
-    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
     setLimitAccounts([main, work]);
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     const bar = limitBar(NOW * 1000)!;
@@ -157,11 +158,27 @@ describe("limitBar", () => {
     state.status.clear();
   });
 
+  it("waits for Resume when Yoke is stopped even if another account has room", () => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { agents: [{ name: "eng", state: "paused", paused: "rate_limit: monthly spend limit" }] });
+    stop.state = { stopped: true };
+    try {
+      const bar = limitBar(NOW * 1000)!;
+      expect(bar.textContent).toContain("Resume Yoke to move paused agents.");
+      expect(bar.querySelector(".limit-move")).toBeNull();
+    } finally {
+      stop.state = null;
+      state.status.clear();
+    }
+  });
+
   it("offers Move back for the latest move, on its own bar or under another banner, once per press", () => {
     state.role = "host";
     call.mockReset();
     call.mockResolvedValue({ state: "moved" });
-    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 50 }] } }]);
+    setLimitAccounts([reading(50)]);
     setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
     const bar = limitBar(NOW * 1000)!;
     expect(bar.getAttribute("role")).toBeNull();
@@ -183,7 +200,6 @@ describe("limitBar", () => {
 
 describe("a failed move", () => {
   const flush = () => new Promise((r) => setTimeout(r, 0));
-  const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
 
   it("says why under the button, for Move paused agents and for Move back alike", async () => {
     state.role = "host";
@@ -222,7 +238,6 @@ describe("a failed move", () => {
 describe("agents Yoke holds", () => {
   it("reads them with the last move, and the banner stops saying Yoke is moving them", async () => {
     state.role = "host";
-    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     call.mockReset();
     call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? { last: null, held: [{ project: "p1", cook: "eng" }] } : null));
@@ -237,7 +252,6 @@ describe("agents Yoke holds", () => {
 
 it("keeps the saved switch setting when an older poll finishes", async () => {
   state.role = "host";
-  const work = { ...reading(5), id: "w", label: "Work", dir: "/acc/w" };
   setLimitAccounts([main, work]);
   setLimitSwitchAt(90);
   const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;
@@ -258,10 +272,45 @@ it("keeps the saved switch setting when an older poll finishes", async () => {
   call.mockReset();
 });
 
+it("updates from Accounts immediately and doesn't restore a removed hand-off target when an old poll finishes", async () => {
+  state.role = "host";
+  setLimitSwitchAt(90);
+  setLimitAccounts([main, work]);
+  const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;
+  expect(plan()).toContain("Work");
+  let finish!: (list: typeof main[]) => void;
+  call.mockReset();
+  call.mockImplementation((cmd: string) => cmd === "accounts_list"
+    ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve({ last: null, held: [], switch_at: 90 }));
+  const poll = refreshLimits();
+  setLimitAccountsFromSettings([main], beginAccountsRead());
+  expect(plan()).toContain("Add another Claude account.");
+  finish([main, work]);
+  await poll;
+  expect(plan()).not.toContain("Work");
+  expect(plan()).toContain("Add another Claude account.");
+  call.mockReset();
+});
+
+it("keeps a newer poll when Settings publishes a list buffered during an edit", async () => {
+  state.role = "host";
+  setLimitSwitchAt(90);
+  setLimitAccounts([main, work]);
+  const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;
+  const bufferedRead = beginAccountsRead();
+  call.mockReset();
+  call.mockImplementation(async (cmd: string) => cmd === "accounts_list"
+    ? [main] : { last: null, held: [], switch_at: 90 });
+  await refreshLimits();
+  expect(plan()).toContain("Add another Claude account.");
+  setLimitAccountsFromSettings([main, work], bufferedRead);
+  expect(plan()).toContain("Add another Claude account.");
+  call.mockReset();
+});
+
 describe("the failure line", () => {
   it("stays while a limit-paused agent is left, and goes once neither one nor a move to undo is", async () => {
     state.role = "host";
-    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     setLastMove(null);
     call.mockReset();

@@ -2,14 +2,15 @@
 // Settings → Accounts. It polls once a minute on a host, and not while everything is stopped.
 import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
-import type { AccountView } from "../accounts";
+import { beginAccountsRead, type AccountView } from "../accounts";
 import { button, focusKeyed, h } from "../dom";
-import { announcement, type HeldCook, type LastMove, limitBanner, type LimitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type UsageLimitBanner } from "../limitBannerLogic";
+import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
 let accounts: AccountView[] = [];
+let latestAccountsRead = 0;
 let lastMove: LastMove | null = null;
 let held: HeldCook[] = [];
 let switchAt: number | null = null;
@@ -23,11 +24,24 @@ export function setLimitSwitchAt(percent: number): void {
   render(SOON);
 }
 
+/** Accounts reads a fresh list after a settings change, before the next banner poll. */
+export function setLimitAccountsFromSettings(list: AccountView[], read: number): void {
+  if (applyAccountRead(list, read)) render(SOON);
+}
+
+function applyAccountRead(list: AccountView[], read: number): boolean {
+  if (read <= latestAccountsRead) return false;
+  latestAccountsRead = read;
+  accounts = list;
+  return true;
+}
+
 /** Read the accounts now; a failed read keeps the last good list. */
 export async function refreshLimits(): Promise<void> {
   const revision = switchRevision;
+  const read = beginAccountsRead();
   try {
-    accounts = await call<AccountView[]>("accounts_list");
+    applyAccountRead(await call<AccountView[]>("accounts_list"), read);
   } catch {
     return;
   }
@@ -39,7 +53,7 @@ export async function refreshLimits(): Promise<void> {
   }
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!pauseBanner(accounts, pausedCooks(), nowSec, held) && !movedLine(lastMove, nowSec)) problem = null;
+  if (!pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt) && !movedLine(lastMove, nowSec)) problem = null;
   render(SOON);
 }
 
@@ -57,12 +71,13 @@ export function limitBar(now = Date.now()): HTMLElement | null {
     return null;
   }
   const nowSec = Math.floor(now / 1000);
-  const paused = pauseBanner(accounts, pausedCooks(), nowSec, held);
-  const usage = limitBanner(accounts, nowSec, switchAt, Boolean(stop.state?.stopped));
+  const stopped = Boolean(stop.state?.stopped);
+  const paused = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
+  const usage = limitBanner(accounts, nowSec, switchAt, stopped);
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
   const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
-  announce(paused ?? usage, moved);
+  announce(paused?.text ?? announcement(usage), moved);
   if (!usage) expanded = false;
   if (!paused && usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
   if (!paused) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
@@ -92,9 +107,9 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
       h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
-      b.plan && b.action ? h("div", { class: "limit-plan" },
+      b.plan ? h("div", { class: "limit-plan" },
         h("span", {}, h("strong", {}, "What Yoke will do"), ` · ${b.plan}`),
-        h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action}`),
+        h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action ?? "Nothing."}`),
       ) : null,
     ),
     settings,
@@ -143,8 +158,8 @@ function moveButton(): HTMLElement {
 // so screen readers hear the banner from one region outside the redrawn window instead, made once
 // and empty so its first message is a change, and told only when what it says changes.
 const live = document.body.appendChild(h("div", { class: "visually-hidden limit-live", "aria-live": "assertive" }));
-function announce(b: LimitBanner | null, moved: string | null): void {
-  const text = [announcement(b), moved, problem].filter(Boolean).join(" ");
+function announce(bannerText: string, moved: string | null): void {
+  const text = [bannerText, moved, problem].filter(Boolean).join(" ");
   if (live.textContent !== text) live.textContent = text;
 }
 

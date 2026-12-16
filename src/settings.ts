@@ -11,7 +11,7 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
-import { accountsSection } from "./accounts";
+import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -99,7 +99,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -206,7 +206,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const ai = aiSettings(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
-  const accounts = accountsSection(call);
+  const accounts = accountsSection(call, undefined, (list, sequence) => {
+    if (view === el) onAccountsRead?.(list, sequence);
+  });
   stopMacs?.();
   const macs = macsSection(call);
   stopMacs = macs.stop;
