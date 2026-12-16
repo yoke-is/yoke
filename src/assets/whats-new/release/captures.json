@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "d643d6192816166d60b9c93c953d19bc358e5189",
+  "source": "1a661f658bc398853e59ca33bd2bbcbc3b060437",
   "images": [
     {
       "id": "inbox",
@@ -43,12 +43,12 @@
       "steps": [
         {
           "text": "Reply is its own button now, right after Copy.",
-          "x": 26.5,
+          "x": 26.8,
           "y": 46.4
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 34.9,
+          "x": 35.2,
           "y": 63.8
         }
       ]
@@ -315,13 +315,13 @@
       "steps": [
         {
           "text": "Your other Macs’ agents are listed under Remote. Click one to open it.",
-          "x": 68.1,
-          "y": 61.7
+          "x": 68.5,
+          "y": 62.2
         },
         {
           "text": "Open, it shows the agent’s task, and you can rename it.",
-          "x": 69.1,
-          "y": 29.2
+          "x": 69.5,
+          "y": 30.2
         }
       ]
     },
