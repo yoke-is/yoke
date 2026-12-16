@@ -361,8 +361,8 @@ export const SCENES = {
   'agent-model': {
     alt: 'Add agent, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"] select[aria-label="Model"]' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"] select[aria-label="Effort"]' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agent' }).click();
@@ -372,8 +372,9 @@ export const SCENES = {
       await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
       await model.selectOption('opus');
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
+      await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
       // The dialog redraws as the choices load, so frame it by role rather than marking it.
-      return { selector: '[role="dialog"]', pad: 0 };
+      return { selector: '[role="dialog"][aria-label="Add agent"]', pad: 0 };
     },
   },
   'account-usage': {
