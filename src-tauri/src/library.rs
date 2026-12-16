@@ -130,6 +130,12 @@ impl Library {
         self.dir.join("files")
     }
 
+    /// Where a stored file name points, or `None` when the index names something other than
+    /// one file in `files/`.
+    fn file_path(&self, name: &str) -> Option<PathBuf> {
+        is_plain_name(name).then(|| self.files().join(name))
+    }
+
     fn read(&self) -> io::Result<Index> {
         Ok(read_json(&self.index_path())?.unwrap_or_default())
     }
@@ -144,8 +150,8 @@ impl Library {
         index.removed = kept;
         write_json(&self.index_path(), &index)?;
         for r in gone {
-            if let Some(f) = r.item.file {
-                match fs::remove_file(self.files().join(f)) {
+            if let Some(p) = r.item.file.as_deref().and_then(|f| self.file_path(f)) {
+                match fs::remove_file(p) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => {
                         eprintln!("yoke: couldn't delete a removed Library file: {e}")
                     }
@@ -269,8 +275,8 @@ impl Library {
     }
 
     fn drop_file(&self, item: &Item) {
-        if let Some(f) = &item.file {
-            let _ = fs::remove_file(self.files().join(f));
+        if let Some(p) = item.file.as_deref().and_then(|f| self.file_path(f)) {
+            let _ = fs::remove_file(p);
         }
     }
 
@@ -294,7 +300,10 @@ impl Library {
             .file
             .clone()
             .ok_or_else(|| invalid("A link has no saved content."))?;
-        Ok((found, self.files().join(file)))
+        let path = self
+            .file_path(&file)
+            .ok_or_else(|| invalid("This item's file isn't in the Library."))?;
+        Ok((found, path))
     }
 
     /// The saved file of an item that's safe to hand to its default app: a document, picture,
@@ -381,11 +390,7 @@ impl Library {
                 continue;
             };
             out.push_str(&format!("{}, ", quoted(&item.title)));
-            let path = item
-                .file
-                .as_deref()
-                .filter(|f| is_plain_name(f))
-                .map(|f| self.files().join(f));
+            let path = item.file.as_deref().and_then(|f| self.file_path(f));
             let read_at = |p: &Option<PathBuf>| match p {
                 Some(p) => format!("Read it at {}", quoted(&p.display().to_string())),
                 None => "Its file is missing.".to_string(),
@@ -519,8 +524,9 @@ fn one_line(s: &str) -> String {
         .collect()
 }
 
-/// Whether `name` is one file name, so joining it stays inside its folder, with no control
-/// character that would have to be rewritten to quote it.
+/// Whether `name` is lexically one file name, so joining it can't name a path outside its
+/// folder (a symlink inside it still could), with no control character that would have to be
+/// rewritten to quote it.
 fn is_plain_name(name: &str) -> bool {
     Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
         && !name.chars().any(char::is_control)
@@ -1099,6 +1105,25 @@ mod tests {
             let out = l.with_refs(&format!("lib-{}", item.id));
             assert!(out.contains("Its file is missing."), "{bad:?}: {out}");
         }
+    }
+
+    #[test]
+    fn a_stored_file_name_outside_files_is_never_read_or_deleted() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Log", "kept");
+        let outside = l.files().join("../outside.txt");
+        fs::write(&outside, "secret").unwrap();
+        let mut index = l.read().unwrap();
+        index.items[0].file = Some("../outside.txt".into());
+        l.write(index, 2).unwrap();
+        assert!(l.content(&item.id).is_err());
+        l.remove(&item.id, 3).unwrap();
+        // A write after the undo window deletes a removed item's file.
+        let mut index = l.read().unwrap();
+        index.removed[0].at = 0;
+        l.write(index, KEEP_REMOVED_MS + 10).unwrap();
+        assert!(l.read().unwrap().removed.is_empty());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
     }
 
     #[test]
