@@ -37,11 +37,12 @@ export function isEmail(s: string): boolean {
 }
 
 /** What follows the `#` of an emailed link, exactly as the app writes it: the invite's secret, the
- *  staging relay for a room there, the invite's token, the task it opens on, the role and the
- *  project's name, each no longer than the app makes it (a name is 40 characters, percent-encoded).
+ *  staging relay for a room there, the invite's token, the task it opens on and that task's canvas,
+ *  the role and the project's name, each no longer than the app makes it (a name is 40 characters,
+ *  percent-encoded).
  *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
 const FRAGMENT =
-  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80})?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?$/;
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?$/;
 
 /** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
  *  says; else null. The link goes into the email exactly as given. */

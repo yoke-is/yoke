@@ -827,7 +827,7 @@ mod tests {
                 "p",
                 ADA,
                 Some("yoke-7k2.6"),
-                None,
+                Some("login-flow-2"),
                 RoomRole::Owner,
                 "Site",
                 || false,
@@ -955,6 +955,7 @@ mod tests {
         struct Emailed {
             relay: String,
             bead: Option<String>,
+            canvas: Option<String>,
             role: String,
             project: String,
             link: String,
@@ -966,15 +967,8 @@ mod tests {
             let room = room::new_room("p", &l.relay, ROOM, "org_1", 0);
             let mut h = HostRoom::new(d.path(), room).unwrap();
             let role = RoomRole::parse(&l.role).unwrap();
-            let made = keyless_link(
-                &mut h,
-                "i1",
-                "abc_-1",
-                l.bead.as_deref(),
-                None,
-                role,
-                &l.project,
-            );
+            let (bead, canvas) = (l.bead.as_deref(), l.canvas.as_deref());
+            let made = keyless_link(&mut h, "i1", "abc_-1", bead, canvas, role, &l.project);
             let made = made.unwrap();
             let token = crate::guest::parse_link(&made, "").unwrap().token.unwrap();
             assert_eq!(
