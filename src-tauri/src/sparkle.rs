@@ -713,9 +713,9 @@ pub fn classify_library_held(
             .insert(input.key.clone(), LibraryJob::Pending(job.clone()));
         keep(cache)
     };
-    let mut job = match cache.library.remove(&input.key) {
-        Some(LibraryJob::Complete(count)) => return Ok(count),
-        Some(LibraryJob::Pending(job)) => job,
+    let mut job = match cache.library.get(&input.key) {
+        Some(LibraryJob::Complete(count)) => return Ok(*count),
+        Some(LibraryJob::Pending(job)) => job.clone(),
         None => {
             if !api.allows_library(input.seconds()) {
                 return Err("This item needs more credits before Memory can read it.".into());
@@ -762,10 +762,15 @@ pub fn classify_library_held(
                 "Sparkle lost its place. Try again to collect this item's memories.".into(),
             );
         }
-        return Err("Sparkle couldn't replay this item's complete results.".into());
+        cache.library.remove(&input.key);
+        keep(&cache)?;
+        return Err(
+            "Sparkle couldn't replay this item's complete results. Try again to start a new read."
+                .into(),
+        );
     }
-    // Sparkle treats unknown reasons like a requested end. Only an explicit failure permits
-    // another upload after a fresh click; an idle conversation has already flushed its moments.
+    // A failed read can be started again after a fresh click. An idle or unrecognized end may
+    // still have delivered useful findings.
     if let (true, Some(reason @ ("failed" | "plan_limit"))) = (got.ended, got.end_reason.as_deref())
     {
         cache.library.remove(&input.key);
@@ -822,6 +827,14 @@ pub fn classify_library_held(
         );
     }
     let count = job.moments.len();
+    if count == 0 && got.end_reason.as_deref() != Some("requested") {
+        cache.library.remove(&input.key);
+        keep(&cache)?;
+        return Err(
+            "Sparkle didn't confirm that this item had no memories. Try again to start a new read."
+                .into(),
+        );
+    }
     cache.moments.extend(job.moments);
     cache.noise.observe(
         cache
@@ -1713,7 +1726,7 @@ mod tests {
 
     #[test]
     fn library_keeps_results_when_the_end_is_idle_or_has_no_reason() {
-        for reason in [Some("idle"), None] {
+        for reason in [Some("idle"), None, Some("another_reason")] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
             let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
@@ -1726,6 +1739,32 @@ mod tests {
             });
             assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
             assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+            assert_eq!(api.sent.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn library_can_repeat_a_read_that_could_not_confirm_a_complete_result() {
+        let ends = [Some("idle"), None, Some("another_reason")].map(|reason| Followed {
+            ended: true,
+            end_reason: reason.map(str::to_owned),
+            ..Followed::default()
+        });
+        let reset = Followed {
+            reset: true,
+            ..Followed::default()
+        };
+        for result in ends.into_iter().chain([reset]) {
+            let dir = tempfile::tempdir().unwrap();
+            let api = LibraryFake::default();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            api.seconds.set(input.seconds());
+            api.replies.borrow_mut().push_back(result);
+            assert!(find_library(&api, dir.path(), &input).is_err());
+            assert_eq!(
+                library_progress(dir.path(), "project", &input),
+                Ok(LibraryProgress::Upload)
+            );
             assert_eq!(api.sent.borrow().len(), 1);
         }
     }
