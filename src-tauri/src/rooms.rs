@@ -158,6 +158,8 @@ pub struct RoomView {
     pub hold: bool,
     pub members: Vec<Member>,
     pub held: Vec<Held>,
+    /// Changes whenever the room's invites may have: the Share dialog reads them again then.
+    pub invites: u64,
 }
 
 /// One of the host's project rooms on the relay, and the project on this Mac it serves, if any.
@@ -448,6 +450,7 @@ impl Rooms {
             hold: h.room.hold,
             members: h.room.members.clone(),
             held: h.room.held.clone(),
+            invites: h.invites_changed(),
         })
     }
 

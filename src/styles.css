@@ -898,6 +898,15 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }
+.share-history summary { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.share-invites { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow: auto; }
+.share-invite + .share-invite { padding-top: 10px; border-top: 1px solid var(--line); }
+.share-invite-head { display: flex; align-items: baseline; gap: 10px; }
+.share-invite-title { flex: 1; min-width: 0; font-weight: 600; }
+.share-invite-state { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.share-invite.active .share-invite-state { color: var(--ok); }
+.share-invite-people { list-style: none; margin: 2px 0 0; padding: 0; }
+.share-invite-people li { display: flex; gap: 10px; font-size: 13px; }
 .dialog .hire .model-pick > label { flex: 1; min-width: 0; }
 
 /* Shipped: a project's products as tiles, the open one's details in a side panel. */

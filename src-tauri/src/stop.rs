@@ -1279,7 +1279,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_update_undo",
     "agent_attach_command",
     "room_view",
-    "room_links",
     "room_invites",
     "app_mode",
     "choose_host",

@@ -8,7 +8,7 @@ import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
-import { prepareInvite, roomFacts } from "../room";
+import { prepareInvite, roomFacts, shareClosed } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
@@ -33,6 +33,7 @@ let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
 export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+  if (open?.kind === "invite") shareClosed();
   open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
@@ -43,6 +44,7 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
 export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
+  if (open?.kind === "invite") shareClosed();
   open = { kind: "instructions", project, cook, shown, reset };
   instructionsEl = null;
   invite = null;
@@ -51,6 +53,7 @@ export function openInstructions(project: string, cook: string, shown: string, r
 
 export function closeDialog() {
   if (!open) return;
+  if (open.kind === "invite") shareClosed();
   open = botsEl = instructionsEl = null;
   invite = null;
   render();
@@ -82,6 +85,7 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
   if (!open || !p || p.id !== open.project) {
+    if (open?.kind === "invite") shareClosed();
     invite = null;
     return (open = null);
   }
