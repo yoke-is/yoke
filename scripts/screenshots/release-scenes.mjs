@@ -25,6 +25,12 @@ const unread = (page) => page.evaluate(async () => {
   render();
 });
 
+/** Gives the host a name. The mock calls them "Me". */
+const hostNamed = (page, name) => page.evaluate((n) => {
+  const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+  ipc.invoke = async (cmd, ...rest) => (cmd === 'host_name' ? n : mock(cmd, ...rest));
+}, name);
+
 /** Settings, from the account menu, scrolled to one section by its heading. */
 const settings = async (page, section) => {
   await page.locator('nav.side .account button.account-row, nav.side .account .account-more').first().click();
@@ -651,6 +657,37 @@ export const SCENES = {
       return { selector: '.drawer dl:has(.arci-list)', pad: 110 };
     },
   },
+  'audit-log': {
+    alt: 'A task’s page with its audit log open under Comments',
+    query: 'people=1',
+    steps: [
+      { text: 'Open Audit log, under Comments, to see what was done and when.', at: '.drawer .task-audit summary' },
+      { text: 'It keeps agents’ progress notes and each change of who’s Accountable.', at: '.drawer .task-audit .audit-list li .text' },
+    ],
+    run: async ({ page }) => {
+      await hostNamed(page, 'Ana Lee');
+      // An agent's progress note on the task, then the host's change of who is Accountable.
+      await page.evaluate(async () => {
+        const { state } = await import('/src/app.ts');
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        await mock('accountable_set', { id: state.selected, bead: 'srch-42', name: 'Priya Nair' });
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          if (cmd === 'accountable_history') return answer.map((c) => ({ ...c, by: 'Ana Lee', before: 'Ana Lee' }));
+          if (cmd !== 'bead_show') return answer;
+          const note = { author: 'ranker', text: 'Log: Fresher pages rank first, behind the flag. Tests pass.', created_at: new Date(Date.now() - 3_600_000).toISOString() };
+          return { ...answer, comments: [...answer.comments, note] };
+        };
+      });
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      const log = page.locator('.drawer .task-audit');
+      await log.locator('summary').click();
+      await log.getByText('Made Priya Nair Accountable').waitFor();
+      await log.locator('.audit-list li').last().scrollIntoViewIfNeeded();
+      return { selector: '.drawer .task-audit', pad: 120 };
+    },
+  },
   'responsible-first': {
     alt: 'A task nobody is Responsible for, with Start now',
     steps: [
@@ -718,6 +755,7 @@ export const SCENES = {
       { text: 'Their agents are under them. Click one to open it in its project.', at: 'main.directory .dir-agent-name' },
     ],
     run: async ({ page }) => {
+      await hostNamed(page, 'Ana Lee');
       await page.locator('nav.side').getByRole('button', { name: 'People', exact: true }).click();
       await page.locator('main.directory .dir-person').nth(1).waitFor();
       return { selector: 'main.directory', pad: 0 };
@@ -737,6 +775,22 @@ export const SCENES = {
       await text.getByRole('button', { name: /^Edit / }).click();
       await page.locator('main.library .lib-item.editing textarea:enabled').waitFor();
       return { selector: 'main.library', pad: 0 };
+    },
+  },
+  'waiting-to-join': {
+    alt: 'A card in the project’s chat for someone waiting to join, with Admit and Remove',
+    query: 'members=2&relay=up',
+    steps: [
+      { text: 'The project’s square turns red while someone waits for you to let them in.', at: 'nav.side .proj[aria-current] .mono.red' },
+      { text: 'A card in its chat says who, and as what. Press Admit to let them in, or Remove.', at: 'main.chat .agent-prompt[aria-label$="is waiting to join"] .btn.primary' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 960, height: 540 });
+      await view(page, 'chat');
+      const card = page.locator('main.chat .agent-prompt[aria-label$="is waiting to join"]');
+      await card.waitFor();
+      await card.scrollIntoViewIfNeeded();
+      return { selector: '.window', pad: 0 };
     },
   },
   'send-now': {
