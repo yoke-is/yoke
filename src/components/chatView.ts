@@ -92,8 +92,14 @@ let shown: { project: string; key: string; until: number } | null = null;
 export const SHOWN_MS = 2000;
 
 /** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
-export function showInChat(project: string, key: string) {
-  jump = { project, key, until: Date.now() + JUMP_MS };
+export function showInChat(project: string, key: string, onMissing?: () => void) {
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS };
+  jump = requested;
+  if (onMissing) setTimeout(() => {
+    if (jump !== requested) return;
+    jump = null;
+    if (state.selected === project && state.mode.kind === "view" && state.view === "chat") onMissing();
+  }, 10_000);
   setView("chat");
 }
 

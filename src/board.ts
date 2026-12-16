@@ -252,6 +252,7 @@ class Board {
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
+  private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
   constructor(
     readonly project: Project,
@@ -336,6 +337,7 @@ class Board {
       this.error = null;
       if (changed) this.render();
       this.land(beads);
+      this.landShared(beads);
       this.onBeads(beads);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
@@ -854,6 +856,21 @@ class Board {
     if (!beads.some((b) => b.id === id)) return;
     if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
+  }
+
+  openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
+    this.sharedItem = { id, kind, onMissing };
+    if (this.beads && !this.stale) this.landShared(this.beads);
+    else void this.refresh();
+  }
+
+  private landShared(beads: Bead[]) {
+    // An empty guest list can mean the host's snapshot hasn't arrived yet.
+    if (!this.sharedItem || (this.room && !beads.length)) return;
+    const { id, kind, onMissing } = this.sharedItem;
+    this.sharedItem = null;
+    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
+    else onMissing();
   }
 
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
@@ -2207,6 +2224,10 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {
+  if (current?.project.id === project) current.openShared(id, kind, onMissing);
 }
 
 window.addEventListener("focus", () => current?.refresh());

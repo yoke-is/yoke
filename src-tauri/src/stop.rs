@@ -1292,6 +1292,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_leave",
     "guest_dismiss",
     "take_join_link",
+    "take_shared_item_link",
     "terminal_open",
     "terminal_write",
     "terminal_resize",

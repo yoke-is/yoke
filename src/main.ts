@@ -46,6 +46,7 @@ import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
+import { watchSharedItemLinks } from "./sharedItemNavigation";
 
 const root = document.getElementById("app")!;
 // The Mac window's minimum is 760px. The shared guest UI can go narrower in a browser.
@@ -257,6 +258,7 @@ function start() {
   }
   installDragToChat();
   watchBanners(() => chat.threads.keys());
+  return loaded;
 }
 
 async function boot() {
@@ -269,14 +271,14 @@ async function boot() {
     if (state.setup) void refreshSetup();
     if (state.role !== "fresh" && state.selected && state.mode.kind === "view") refreshProject(state.selected);
   });
-  if (state.role === "fresh") render();
-  else start();
+  const projects = state.role === "fresh" ? Promise.resolve(render()) : start();
   void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates(updateSafety);
   watchStop();
-  void loadPerson();
+  const person = loadPerson();
+  void watchSharedItemLinks(Promise.all([projects, person]));
   watchRelay();
   setInterval(tickClocks, 1000);
 }
