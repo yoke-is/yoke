@@ -402,7 +402,8 @@ impl Presence {
                     }
                     // What has been said since can settle a note: it's then no reason to text the
                     // person, or to go Away.
-                    for job in s.jobs.iter_mut().filter(|j| j.project == p.id) {
+                    let open = |j: &&mut Job| j.project == p.id && !j.finished();
+                    for job in s.jobs.iter_mut().filter(open) {
                         job.dismissed |=
                             job.key.starts_with(NOTE_KEY) && job.feedback(&events).is_none();
                     }
@@ -1574,7 +1575,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         save(note(
             "not-picked-up",
             "sams",
-            "Not picked up: AP isn't working on Sam's message “Ship it”. Check AP's live screen.",
+            "Not picked up: AP isn't working on Sam's message “Ship “it” now”. Check AP's live screen.",
         ));
         // What Yoke says when the Concierge is signed out.
         save(note(

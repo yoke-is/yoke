@@ -517,7 +517,7 @@ pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option
     }
     Some(match text.split_once(" “") {
         Some((before, quoted)) => {
-            let after = quoted.split_once('”').map_or("", |(_, after)| after);
+            let after = quoted.rsplit_once('”').map_or("", |(_, after)| after);
             format!("{before}{after}")
         }
         None => text.into(),
