@@ -145,8 +145,8 @@ pub(super) fn store(bytes: &[u8], access: CFType) -> Result<()> {
             ),
         ]
     };
-    let mut adding = query.clone();
-    adding.extend(attributes.clone());
+    let mut adding = query;
+    adding.extend(attributes);
     let adding = CFDictionary::from_CFType_pairs(&adding);
     // SAFETY: the dictionary contains valid generic-password attributes; no result is asked
     // for. The operation atomically saves credential data and its explicit access list.

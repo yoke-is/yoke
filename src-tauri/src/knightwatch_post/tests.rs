@@ -322,27 +322,33 @@ fn a_fresh_review_updates_only_the_apps_own_existing_comment() {
 
 #[test]
 fn unexpected_extra_token_permissions_are_refused() {
-    struct Excess(Fake);
+    struct Excess(Fake, &'static str);
     impl Api for Excess {
         fn call(&self, method: &str, path: &str, auth: &str, body: Option<Value>) -> Result<Value> {
             let mut response = self.0.call(method, path, auth, body)?;
             if path.ends_with("/access_tokens") {
-                response["permissions"]["administration"] = json!("write");
+                response["permissions"][self.1] = json!(if self.1 == "contents" {
+                    "read"
+                } else {
+                    "write"
+                });
             }
             Ok(response)
         }
     }
-    let api = Excess(Fake::default());
-    assert!(post(
-        &api,
-        &config(),
-        &job(),
-        "APP_JWT",
-        "review",
-        &AtomicBool::new(false)
-    )
-    .is_err());
-    assert_eq!(api.0.posts(), 0);
+    for permission in ["administration", "contents"] {
+        let api = Excess(Fake::default(), permission);
+        assert!(post(
+            &api,
+            &config(),
+            &job(),
+            "APP_JWT",
+            "review",
+            &AtomicBool::new(false)
+        )
+        .is_err());
+        assert_eq!(api.0.posts(), 0);
+    }
 }
 #[test]
 fn stop_during_authentication_prevents_the_comment_write() {

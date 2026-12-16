@@ -2,6 +2,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+// These invalid inputs must fail before configure can reach Keychain storage.
 fn provision(input: &[u8]) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_yoke-knightwatch-app"))
         .args([

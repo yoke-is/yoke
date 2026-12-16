@@ -28,7 +28,7 @@ fn run() -> Result<(), &'static str> {
         }
     }
     check_reader(&yoke)?;
-    let mut key = Zeroizing::new(String::new());
+    let mut key = Zeroizing::new(String::with_capacity(16_385));
     std::io::stdin()
         .lock()
         .take(16_385)
