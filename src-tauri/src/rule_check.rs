@@ -176,7 +176,10 @@ pub fn statuses(
             .iter()
             .filter(|n| &n.job == name && n.at + BLOCKED_FOR > now)
             .filter_map(|n| match &n.record {
-                Record::Refused { rule, .. } => Some(rule.as_str()),
+                Record::Refused { rule, .. } if job.rules.iter().any(|r| &r.id == rule) => {
+                    Some(rule.as_str())
+                }
+                Record::Refused { .. } => None,
                 Record::Accepted { .. } | Record::Withdrawn { .. } => None,
             })
             .collect();
@@ -519,6 +522,11 @@ mod tests {
             (s["marketing"].blocked, s["marketing"].flag.clone()),
             (0, None)
         );
+        // A rule removed since no longer counts its refusals.
+        let mut gone = marketing(true);
+        gone.get_mut("marketing").unwrap().rules.remove(0);
+        let s = statuses(&gone, &[], &roles(), &[refused(day)], day + 5);
+        assert_eq!(s["marketing"].blocked, 0);
     }
 
     mod at_the_board {
