@@ -20,6 +20,29 @@ const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down:
 export type Preview = { value?: SiteState; loading: boolean; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
 
+/** The latest change to who can open each project's preview; settles when the relay has answered. */
+const changes = new Map<string, Promise<unknown>>();
+
+/** Change who can open `project`'s preview. */
+export function setAccess(project: string, access: "public" | "permissioned"): Promise<void> {
+  const change = call<void>("site_access_set", { id: project, access });
+  changes.set(project, change.catch(() => {}));
+  return change;
+}
+
+/** `ask` for something that says who can open `project`'s preview: after a change on its way, and
+ * again if one was made meanwhile, so an answer from before a change never shows after it. */
+export async function readAccess<T>(project: string, ask: () => Promise<T>): Promise<T> {
+  for (;;) {
+    const change = changes.get(project);
+    await change;
+    const answer = await ask();
+    if (changes.get(project) === change) return answer;
+  }
+}
+
+export const readSite = (project: string) => readAccess(project, () => call<SiteState>("site_deploy_state", { id: project }));
+
 /** A read that failed can't vouch for what the relay said before it: that may have just changed. */
 const unread = (s: Preview) => { if (s.value) s.value = { ...s.value, access: null, pack: null }; };
 
@@ -27,7 +50,7 @@ async function load(p: Project, s: Preview) {
   s.loading = true;
   s.asking = false;
   render();
-  try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.skipped = s.value.skipped; s.error = undefined; }
+  try { s.value = await readSite(p.id); s.skipped = s.value.skipped; s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; unread(s); }
   finally { s.loading = false; render(); }
 }
@@ -36,7 +59,7 @@ async function load(p: Project, s: Preview) {
  * the preview's state and access from the relay. The action's own answer already set the address. */
 async function refreshHistory(p: Project, s: Preview) {
   try {
-    const { history, can_roll_back, access, pack } = await call<SiteState>("site_deploy_state", { id: p.id });
+    const { history, can_roll_back, access, pack } = await readSite(p.id);
     if (s.value) s.value = { ...s.value, history, can_roll_back, access, pack };
   } catch { unread(s); }
   render();
@@ -87,7 +110,7 @@ export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement
   return previewSection(state, () => void act(p, state, "deploying"), () => void act(p, state, "taking_down"), checks, () => void act(p, state, "rolling_back"), async access => {
     if (state.busy || state.accessBusy || state.loading) return;
     state.accessBusy = true; state.error = undefined; render();
-    try { await call("site_access_set", { id: p.id, access }); await load(p, state); }
+    try { await setAccess(p.id, access); await load(p, state); }
     catch { await load(p, state); state.error = "Couldn't finish saving preview access. Check the current setting before retrying."; }
     finally { state.accessBusy = false; render(); }
   }, () => { void call("site_preview_open", { id: p.id }).catch(() => { state.error = "Couldn't open the preview. Sign in and try again."; render(); }); });

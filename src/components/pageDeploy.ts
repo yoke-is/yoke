@@ -7,7 +7,7 @@ import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
-import type { DeployEntry, SiteState } from "./sitePreview";
+import { readSite, type DeployEntry, type SiteState } from "./sitePreview";
 import type { PageAccess } from "./pagePreview";
 
 export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAccess, "deploy" | "publications"> {
@@ -42,7 +42,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       if (!connectionsRunning()) { status.textContent = connectionPauseReason("reading preview settings"); return; }
       busy = true; controls();
       try {
-        const value = await call<SiteState>("site_deploy_state", { id: project.id });
+        const value = await readSite(project.id);
         if (cancelled) return;
         site = value;
         if (deployed && value.live !== deployed) deployed = null;

@@ -168,6 +168,53 @@ it("keeps the Deploy tab's copy true after a change on Shipped, and unread when 
   }
 });
 
+/** A relay that answers with the setting as it was when asked, and holds each `slow` answer until
+ *  it's let go. A change lands when its answer is let go. */
+function slowRelay(id: string) {
+  const relay = { access: "permissioned", slow: "", held: [] as (() => void)[] };
+  app.call.mockImplementation((cmd: string, args?: { access: string }) => new Promise((resolve) => {
+    const answer = cmd === "products" ? [product({ project: id, visibility: relay.access === "public" ? "public" : "private" })]
+      : cmd === "site_deploy_state" ? { local: true, site: "dist", live: "https://ydp-p1.yoke-is.workers.dev", access: relay.access }
+        : cmd === "site_deploy" ? { at: 1, project: id, action: "deploy", ok: true, url: "https://ydp-p1.yoke-is.workers.dev" } : null;
+    const go = () => { if (cmd === "site_access_set") relay.access = args!.access; resolve(answer); };
+    if (cmd === relay.slow) relay.held.push(go); else go();
+  }));
+  return relay;
+}
+
+it.each([
+  ["Shipped opened while the Deploy tab's change was on its way", "site_access_set"],
+  ["a change on the Deploy tab while Shipped was still reading", "products"],
+  ["a change on the Deploy tab while its read after a deploy was on its way", "site_deploy_state"],
+])("never calls a public page private: %s", async (_, slow) => {
+  const p = project();
+  const relay = slowRelay((p as { id: string }).id);
+  const settle = async () => { for (let i = 0; i < 4; i++) await flush(); };
+  /** Put a view on screen, where every render draws it again, and let what isn't held arrive. */
+  const open = async (view: () => HTMLElement | null) => {
+    app.render.mockImplementation(() => drawn(() => view() ?? document.createElement("main")));
+    app.render();
+    await settle();
+  };
+  const deployTab = () => sitePreview(p);
+  const shipped = () => shippedView(p);
+  await open(deployTab);
+  relay.slow = slow;
+  if (slow === "products") { await open(shipped); await open(deployTab); }
+  if (slow === "site_deploy_state") { press(".deploy-preview", "Deploy again"); await settle(); }
+  const select = document.querySelector<HTMLSelectElement>(".deploy-preview select")!;
+  select.value = "public";
+  select.dispatchEvent(new Event("change"));
+  press(".deploy-preview", "Make public");
+  await settle();
+  await open(shipped);
+  // The newest answer comes first, then the ones asked for before it.
+  while (relay.held.length) { relay.held.pop()!(); await settle(); }
+  expect(sides(".shipped-tile")).toEqual(["Private", "Public pressed"]);
+  await open(deployTab);
+  expect(document.body.textContent).toContain("Public: anyone with the address can open it.");
+});
+
 it("reads paused when a product is paused", async () => {
   const { main } = await shown(project(), [product({ state: "paused", can_switch: false })]);
   expect(main.querySelector(".shipped-state")!.textContent).toBe("Paused");
