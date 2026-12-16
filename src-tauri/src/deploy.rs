@@ -350,9 +350,88 @@ pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
     discover(&run, note)
 }
 
+/// The longest deployment note the person can write here: `inspect` reads no more than this.
+pub const NOTE_MAX: usize = 32 * 1024;
+
+/// The script that writes `text` as the project's `.yoke/deploy.md`, only while it has none: never
+/// over an existing note and never through a link out of the project. The text travels
+/// base64-encoded, so nothing in it reaches the shell.
+pub fn save_note_script(folder: &str, text: &str) -> Result<String, String> {
+    use base64::Engine;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write how this project ships first.".into());
+    }
+    if text.len() > NOTE_MAX {
+        return Err("That note is too long: keep it under 32 KB.".into());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{text}\n"));
+    Ok(format!(
+        "cd {} && if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi && mkdir -p .yoke && printf %s {} | base64 -d > .yoke/deploy.md.yoke-new && mv .yoke/deploy.md.yoke-new .yoke/deploy.md",
+        sh_quote(folder),
+        sh_quote(&b64)
+    ))
+}
+
+/// Write the deployment note the person typed, on the project's host, when it has none.
+pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Result<(), String> {
+    let script = save_note_script(&project.folder, text)?;
+    let out = bridge
+        .run_script(&project.kitchen.host, &script)
+        .map_err(|e| e.to_string())?;
+    if out.success() {
+        Ok(())
+    } else {
+        Err("Couldn't write .yoke/deploy.md: the project already has one, or its .yoke folder is a link. Refresh to see it.".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sh(script: &str) -> bool {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn a_typed_note_is_written_once_and_never_over_one_or_through_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().to_str().unwrap();
+        let text =
+            "Ships through https://github.com/o/r/actions/workflows/release.yml '$(rm -rf ~)' `x`";
+        assert!(sh(&save_note_script(folder, text).unwrap()));
+        let note = std::fs::read_to_string(d.path().join(".yoke/deploy.md")).unwrap();
+        assert_eq!(note, format!("{text}\n"), "written as typed, nothing run");
+        assert!(
+            !sh(&save_note_script(folder, "other").unwrap()),
+            "never over a note"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(".yoke/deploy.md")).unwrap(),
+            note
+        );
+        let e = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), e.path().join(".yoke")).unwrap();
+        assert!(!sh(
+            &save_note_script(e.path().to_str().unwrap(), "x").unwrap()
+        ));
+        assert!(
+            !outside.path().join("deploy.md").exists(),
+            "never through a link"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_oversized_note_is_refused_before_anything_runs() {
+        assert!(save_note_script("/p", "  \n ").is_err());
+        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1)).is_err());
+    }
     use serde_json::json;
     #[test]
     fn parses_only_credential_free_github_origins() {
