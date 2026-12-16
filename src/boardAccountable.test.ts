@@ -63,7 +63,7 @@ it("picking someone saves them as Accountable through Yoke, never bd, with an Un
   expect(acc()!.value).toBe("Ana");
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana", undo: true }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "", expect: "Ana" }));
 });
 
 it("a refused change puts the one before back and says why", async () => {

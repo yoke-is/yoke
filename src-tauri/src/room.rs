@@ -344,15 +344,15 @@ pub trait Sous {
         String::new()
     }
     /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
-    /// against `people`. The task's choice before and after it.
+    /// against `people`, if the task is still as `expect` says.
     fn set_accountable(
         &self,
         _bead: &str,
         _name: &str,
         _by: &str,
         _people: &[String],
-        _expect: Option<&str>,
-    ) -> Result<(Option<String>, Option<String>), String> {
+        _expect: crate::accountable::Expect,
+    ) -> Result<crate::accountable::Changed, String> {
         Err("The host's Yoke can't change who is Accountable".into())
     }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
@@ -448,6 +448,9 @@ pub enum OwnerAsk {
         /// as it expects (`Answer::Accountable`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
+        /// An Undo's: how many changes the task had after the change it undoes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<usize>,
     },
 }
 
@@ -478,6 +481,9 @@ pub enum Answer {
         bead: String,
         before: Option<String>,
         after: Option<String>,
+        /// How many changes the task has had: what an Undo of this change expects.
+        #[serde(default)]
+        version: usize,
     },
 }
 
@@ -522,6 +528,9 @@ pub struct HostRoom {
     cut_off: bool,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
+    /// The bead ids the last beads snapshot carried, after fitting it to a frame: what guests
+    /// can see, and so the only tasks whose Accountable a guest may change.
+    shared: Option<BTreeSet<String>>,
     /// Canvas parts from guests, until the window takes them.
     canvas: Vec<Incoming>,
     /// Told when a canvas part or cursor arrives.
@@ -585,6 +594,7 @@ impl HostRoom {
             closed: false,
             cut_off: false,
             beads: None,
+            shared: None,
             canvas: Vec::new(),
             on_canvas: None,
             cursors: Vec::new(),
@@ -1088,39 +1098,50 @@ impl HostRoom {
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
-                OwnerAsk::Accountable { .. } if self.beads.is_none() => {
+                // Only a task guests were sent, after fitting: no other task's pick is read or set.
+                OwnerAsk::Accountable { .. } if self.shared.is_none() || self.beads.is_none() => {
                     (Vec::new(), Err(NO_TASKS_YET.into()))
                 }
                 OwnerAsk::Accountable { bead, .. }
-                    if !self.beads.as_ref().is_some_and(|b| b.contains(bead)) =>
+                    if !self.shared.as_ref().is_some_and(|b| b.contains(bead)) =>
                 {
                     (Vec::new(), Err(NOT_A_TASK.into()))
                 }
-                OwnerAsk::Accountable { bead, name, expect } => {
+                OwnerAsk::Accountable {
+                    bead,
+                    name,
+                    expect,
+                    version,
+                } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
                     let host = sous.host_name();
                     let people = crate::accountable::people(&host, &self.room.members);
-                    let done = sous.set_accountable(bead, name, by, &people, expect.as_deref());
+                    let check = crate::accountable::Expect {
+                        shown: expect.as_deref(),
+                        version: *version,
+                    };
+                    let done = sous.set_accountable(bead, name, by, &people, check);
                     // Sent again at the next round even if its hash matches the last one sent:
                     // the asker's window shows its own change until then, and a change back
                     // since must still reach it.
                     if done.is_ok() {
                         self.room.snapshots.remove("beads");
                     }
-                    let done = done.map(|(before, after)| match expect {
+                    let done = done.map(|c| match expect {
                         Some(_) => Answer::AccountableChange {
                             bead: bead.clone(),
-                            before,
-                            after,
+                            before: c.before,
+                            after: c.after,
+                            version: c.version,
                         },
                         // An older guest reads only the picks, and only those for shared tasks go.
                         None => {
                             // Unreadable, only this task's: that guest takes the map as every pick.
                             let mut chosen =
                                 sous.accountable().map(|(_, c)| c).unwrap_or_else(|| {
-                                    after.iter().map(|a| (bead.clone(), a.clone())).collect()
+                                    c.after.iter().map(|a| (bead.clone(), a.clone())).collect()
                                 });
-                            let shared = self.beads.as_ref();
+                            let shared = self.shared.as_ref();
                             chosen.retain(|b, _| shared.is_some_and(|s| s.contains(b)));
                             Answer::Accountable(chosen)
                         }
@@ -2116,8 +2137,9 @@ impl HostRoom {
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
             let mut v = fit_beads_within(value, reserve);
+            let kept = bead_ids(&v["beads"]);
+            self.shared = Some(kept.clone());
             if let Some(mut a) = extra {
-                let kept = bead_ids(&v["beads"]);
                 if let Some(chosen) = a["chosen"].as_object_mut() {
                     chosen.retain(|b, _| kept.contains(b));
                 }
@@ -2409,8 +2431,8 @@ impl Sous for AppSous<'_> {
         name: &str,
         by: &str,
         people: &[String],
-        expect: Option<&str>,
-    ) -> Result<(Option<String>, Option<String>), String> {
+        expect: crate::accountable::Expect,
+    ) -> Result<crate::accountable::Changed, String> {
         crate::accountable::set(
             self.bridge.store().dir(),
             &self.project,
@@ -2718,8 +2740,8 @@ pub(crate) mod tests {
             name: &str,
             by: &str,
             people: &[String],
-            expect: Option<&str>,
-        ) -> Result<(Option<String>, Option<String>), String> {
+            expect: crate::accountable::Expect,
+        ) -> Result<crate::accountable::Changed, String> {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
             crate::accountable::set(&dir, "P", bead, name, by, people, expect)
                 .map_err(|e| e.to_string())
@@ -4101,7 +4123,8 @@ pub(crate) mod tests {
         let h = admitted(dir, &FakeSous::default());
         let people = crate::accountable::people("Pat", &h.room.members);
         for (bead, name) in [("demo-1", "Sam"), ("demo-2", "Pat")] {
-            crate::accountable::set(dir, "P", bead, name, "Pat", &people, None).unwrap();
+            crate::accountable::set(dir, "P", bead, name, "Pat", &people, Default::default())
+                .unwrap();
         }
         h
     }
