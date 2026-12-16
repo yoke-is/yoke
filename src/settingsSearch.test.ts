@@ -31,6 +31,15 @@ it("a query's results follow settings that arrive after it was typed", async () 
     el.querySelector(".settings-content > section")!.append(row);
     await vi.waitFor(() => expect(results(el)).toEqual(["Zebra crossings"]));
 
+    // A redraw that finds the same leaves the result buttons, and the keyboard on them, as they were.
+    const button = el.querySelector<HTMLButtonElement>(".settings-result")!;
+    button.focus();
+    el.querySelector(".settings-content > section")!.append(document.createElement("p"));
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(el.querySelector(".settings-result")).toBe(button);
+    expect(document.activeElement).toBe(button);
+
     // Escape empties the box and brings the section list back.
     search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(search.value).toBe("");
