@@ -65,10 +65,16 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await composer.waitFor();
         assert.equal(await composer.inputValue(), 'Draft kept while switching panes');
         const logName = 'Agent-to-agent chat log';
-        await projectsToggle.click();
-        await page.getByRole('button', { name: logName, exact: true }).click();
+        const opensLog = agents.getByRole('button', { name: logName, exact: true });
         const log = page.getByRole('complementary', { name: logName });
+        await agentsToggle.click();
+        await opensLog.click();
         assert.equal(await width(log), viewport.width);
+        // The Agents pane the log opened from comes back, with the keyboard on its button.
+        await log.getByRole('button', { name: `Close ${logName}` }).click();
+        await agents.waitFor();
+        assert.equal(await opensLog.evaluate((el) => el === document.activeElement), true);
+        await opensLog.click();
         await projectsToggle.click();
         const coveredLog = page.locator('aside[data-panel="agent-chat-log"]');
         assert.equal(await coveredLog.isVisible(), false);

@@ -34,6 +34,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -50,6 +51,8 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod page_publish;
+pub mod photo;
 pub mod pinned;
 pub mod preamble;
 pub mod presence;
@@ -70,6 +73,8 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod session_inbox;
+pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -123,6 +128,7 @@ const HOST_ONLY: &[&str] = &[
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
+    "page_preview_share",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -147,6 +153,7 @@ const HOST_ONLY: &[&str] = &[
     "set_allocation",
     "set_risk_levels",
     "set_autonomy_instructions",
+    "set_backlog_sweep",
     "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -198,9 +205,9 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
-    "accountable_set",
     "arci_lists",
     "arci_list_set",
+    "accountable_history",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -217,6 +224,9 @@ const HOST_ONLY: &[&str] = &[
     "bot_send",
     "bot_poll",
     "set_agent_alias",
+    "session_members",
+    "session_connect",
+    "session_disconnect",
     "agent_peek",
     "agent_brief",
     "agent_type",
@@ -266,14 +276,11 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
-    // Opening or downloading a Library file acts on the host's Mac; taking items out of a
-    // project's Library, and Undo, are the host's too.
+    // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
-    "library_remove",
-    "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -322,6 +329,9 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
+    "room_accountable",
+    "accountable_set",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
     "stop_all",
@@ -335,6 +345,12 @@ const GUEST_SAFE: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
+    "auth_photo",
+    "auth_set_name",
+    "auth_set_photo",
+    "auth_remove_photo",
+    // Clerk's image host only: the photos of the people an Owner guest's list names.
+    "person_photo",
     "app_mode",
     "choose_host",
     "guest_join",
@@ -358,6 +374,9 @@ const GUEST_SAFE: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_edit",
+    "library_remove",
+    "library_restore",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -785,6 +804,68 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
     .await
 }
 
+/// `expected_user`'s own photo as a `data:` URL; `None` when they have none. One that can't be
+/// read is an error instead, so the window never says someone with a photo has none.
+#[tauri::command]
+async fn auth_photo(expected_user: String) -> R<Option<String>> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        let unread = || auth::AuthError::Account("Your photo couldn't be loaded.".into());
+        let kept = yoke_account::profile(&relay::base(), &token).map_err(|_| unread())?;
+        let Some(photo) = kept.photo else {
+            return Ok(None);
+        };
+        photo::load(&photo).map(Some).ok_or_else(unread)
+    })
+    .await
+}
+
+/// Change `expected_user`'s own name in their Yoke account; who they are now.
+#[tauri::command]
+async fn auth_set_name(expected_user: String, name: String) -> R<auth::Person> {
+    on_auth(move || {
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::set_name(&relay::base(), token, &name)
+        })
+    })
+    .await
+}
+
+/// Put `jpeg` (base64) in place of `expected_user`'s own photo.
+#[tauri::command]
+async fn auth_set_photo(expected_user: String, jpeg: String) -> R<auth::Person> {
+    use base64::Engine;
+    on_auth(move || {
+        // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
+        let jpeg = jpeg.unwrap_or_default();
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::set_photo(&relay::base(), token, &jpeg)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auth_remove_photo(expected_user: String) -> R<auth::Person> {
+    on_auth(move || {
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::remove_photo(&relay::base(), token)
+        })
+    })
+    .await
+}
+
+/// A room member's photo, at the address the relay gave for it, as a `data:` URL.
+#[tauri::command]
+async fn person_photo(photo: String) -> Option<String> {
+    // one-shot: one picture read, with its own time limit
+    tauri::async_runtime::spawn_blocking(move || photo::load(&photo))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tauri::command]
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
@@ -889,7 +970,7 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
-/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// An Owner guest's invite link for `role`, made by the host's app (it lets one person join:
 /// show it, never log it).
 #[tauri::command]
 async fn guest_invite(
@@ -1061,11 +1142,17 @@ async fn remove_project(
             });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
+            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
+        }
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
+        if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
         }
         if let Err(e) = agent_models::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
@@ -1133,8 +1220,10 @@ async fn site_deploy_state(
         let pack = (local && !stop.is_stopped())
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
+        // Only a preview that is up has an access to show: the next deploy sets its own.
+        let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
-            access: (local && !stop.is_stopped())
+            access: (up && local && !stop.is_stopped())
                 .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten(),
             local,
@@ -1191,6 +1280,30 @@ async fn site_deploy(
     .await
 }
 
+#[tauri::command]
+async fn page_preview_share(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    url: String,
+    source: page_publish::Source,
+) -> R<Event> {
+    let threads = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(page_publish::share(
+            b.store(),
+            &threads,
+            &id,
+            source,
+            &url,
+            &|| stop.is_stopped(),
+        )?)
+    })
+    .await
+}
+
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
 /// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
 fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
@@ -1205,9 +1318,14 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
         let stopped = || stop.is_stopped();
-        products::refresh(&store, &entry, &stopped, &|url, out| {
-            products::shoot_with_browser(url, out, &stopped)
-        });
+        let open = |url: &str| {
+            let (base, token) = (relay::base(), relay::clerk_token());
+            site_deploy::open_access_at(&base, &token, &entry.project, url, true).ok()
+        };
+        let shoot =
+            |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
+        let shoot = products::shoot_as_host(&open, &shoot);
+        products::refresh(&store, &entry, &stopped, &shoot);
     });
 }
 
@@ -1222,18 +1340,24 @@ async fn products(
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let projects = b.store().load_projects()?.unwrap_or_default();
-        // The Deploy tab's own read of each preview's state; none while everything is stopped.
-        let relay = |id: &str| {
+        // The Deploy tab's own reads of each preview; none while everything is stopped.
+        let state = |id: &str| {
             (!stop.is_stopped())
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
                 .flatten()
                 .map(|p| p.state)
         };
+        let access = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+        };
         Ok(products::list(
             b.store(),
             &projects,
             project.as_deref(),
-            &relay,
+            &state,
+            &access,
         ))
     })
     .await
@@ -1429,8 +1553,9 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
             message: "Couldn't open the preview. Sign in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
-        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
-            .map_err(|_| fail())?;
+        let (base, token) = (relay::base(), relay::clerk_token());
+        let url =
+            site_deploy::open_access_at(&base, &token, &id, &preview, false).map_err(|_| fail())?;
         links::open(&url).map_err(|_| fail())
     })
     .await
@@ -1491,7 +1616,7 @@ async fn kitchen_status(
         }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
         // Which account each cook runs on only feeds Add agent's choice: never fail the status.
-        if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
+        if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
@@ -1663,7 +1788,8 @@ async fn chat_image(
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
-/// ahead of it if given. A guest's message always goes to the room's sous.
+/// ahead of it if given. A guest's message goes to the room's project: to `cook`
+/// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1692,7 +1818,10 @@ async fn chat_send(
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
-            (false, _) => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
+            (false, cook) => {
+                let cook = cook.filter(|c| *c != "sous");
+                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+            }
         })
         .await;
     }
@@ -2037,7 +2166,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
     .map_err(Into::into)
 }
 
-/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+/// Read one PR through the host's GitHub login; shorthand uses the project's repository.
 #[tauri::command]
 async fn pull_request(
     b: State<'_, Bridge>,
@@ -2135,16 +2264,49 @@ async fn accountable_list(
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
 }
 
+/// Who is Accountable in a guest's room, as the host sent it with the beads: `{host, people,
+/// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
+#[tauri::command]
+async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
+    if g.mode() == guest::Mode::Host {
+        return Ok(None);
+    }
+    from_room(g.with(&id, |r| r.accountable()))
+}
+
+/// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
+#[tauri::command]
+async fn accountable_history(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<accountable::Change>> {
+    blocking(&b, move |b| {
+        Ok(accountable::history(b.store().dir(), &id, &bead)?)
+    })
+    .await
+}
+
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
 /// refused unless it names the host or an admitted Owner or Collaborator.
+/// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
+/// the change under their name.
 #[tauri::command]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    g: GuestState<'_>,
     id: String,
     bead: String,
     name: String,
 ) -> R<String> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+        })
+        .await;
+    }
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
@@ -2326,6 +2488,7 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    backlog_sweep: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -2439,6 +2602,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            backlog_sweep: c.backlog_sweep,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -2610,6 +2774,11 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_backlog_sweep(b: State<'_, Bridge>, enabled: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_backlog_sweep(enabled)?)).await
 }
 
 #[tauri::command]
@@ -3071,6 +3240,24 @@ async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
     .await
 }
 
+/// A guest's change to the host's Library: the host's app makes it if their role may.
+async fn library_change_in_room(
+    b: &State<'_, Bridge>,
+    g: &GuestState<'_>,
+    id: String,
+    ask: library_room::Ask,
+    payload: Vec<u8>,
+) -> R<library::Item> {
+    let g = Arc::clone(g.inner());
+    blocking(b, move |_| {
+        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+            (library_room::Reply::Changed { item }, _) => Ok(item),
+            _ => Err(library_room::OTHER_REPLY.into()),
+        }))
+    })
+    .await
+}
+
 /// Save a copy of an item's file in ~/Downloads and show it in Finder. Returns the copy's name.
 #[tauri::command]
 async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<String> {
@@ -3086,20 +3273,77 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
+/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
-async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_edit(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+    change: library::Edit,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        let words = change.text.is_some();
+        let payload = change.text.unwrap_or_default().into_bytes();
+        let ask = library_room::Ask::Edit {
+            item,
+            title: change.title,
+            words,
+            expected: change.expected,
+        };
+        return library_change_in_room(&b, &g, id, ask, payload).await;
+    }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.edit(&item, change, &b.host_author().name, chat::now_ms())?)
     })
     .await
 }
 
-/// Undo a removal.
+/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
 #[tauri::command]
-async fn library_restore(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
+            .await;
+    }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.remove(&item, &b.host_author().name, chat::now_ms())?)
+    })
+    .await
+}
+
+/// Undo a removal or an edit.
+#[tauri::command]
+async fn library_restore(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+    edit: Option<library::UndoEdit>,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(
+            &b,
+            &g,
+            id,
+            library_room::Ask::Restore { item, edit },
+            Vec::new(),
+        )
+        .await;
+    }
+    blocking(&b, move |b| {
+        let lib = project_library(b, &id)?;
+        let host = b.host_author().name;
+        let now = chat::now_ms();
+        Ok(match edit {
+            Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
+            None => lib.restore(&item, &host, now)?,
+        })
     })
     .await
 }
@@ -3615,6 +3859,41 @@ async fn set_agent_alias(
     .await
 }
 
+/// The sessions from outside the swarm that are connected to a project.
+#[tauri::command]
+async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
+}
+
+/// Connect the session `name` to a project, as the host. Returns the project's sessions.
+#[tauri::command]
+async fn session_connect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        session_members::connect(b, &project, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
+/// Disconnect the session `name` from a project, as the host. Returns the ones left.
+#[tauri::command]
+async fn session_disconnect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        session_members::disconnect(b.store(), &id, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
 /// A cook's screen: `kitchen peek` (`full`: with its scrollback).
 #[tauri::command]
 async fn agent_peek(
@@ -3826,7 +4105,7 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
-/// (it carries the room key: show it, never log it).
+/// (it lets one person join: show it, never log it).
 #[tauri::command]
 async fn room_invite(
     r: RoomsState<'_>,
@@ -3837,7 +4116,7 @@ async fn room_invite(
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, name.as_deref())
+        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
     })
     .await
 }
@@ -3901,6 +4180,7 @@ async fn room_invite_email(
     name: String,
     email: String,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
 ) -> R<()> {
     let email = email.trim().to_string();
@@ -3910,7 +4190,7 @@ async fn room_invite_email(
     let role = invite_role(role.as_deref())?;
     let shown = name.clone();
     let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, Some(&shown))
+        r.invite(&id, bead.as_deref(), canvas.as_deref(), role, Some(&shown))
     })
     .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
@@ -4117,11 +4397,16 @@ async fn agent_move_paused(
     .await
 }
 
-/// The latest automatic or button move, for its Move back (none once it was moved back), and
-/// the agents the watcher leaves alone.
+/// The latest move for Move back, the agents the watcher leaves alone, and when it moves running agents.
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
-    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+    blocking(&b, |b| {
+        Ok(limit_move::move_state(
+            b.store(),
+            b.config().switch_at().unwrap_or(0),
+        )?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -4861,6 +5146,7 @@ pub fn run() {
             site_access_set,
             site_preview_open,
             site_deploy,
+            page_preview_share,
             site_take_down,
             site_roll_back,
             products,
@@ -4883,6 +5169,11 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_photo,
+            auth_set_name,
+            auth_set_photo,
+            auth_remove_photo,
+            person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
             attention::notify,
@@ -4930,8 +5221,10 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            room_accountable,
             arci_lists,
             arci_list_set,
+            accountable_history,
             host_name,
             canvas_load,
             canvas_stamp,
@@ -4983,6 +5276,7 @@ pub fn run() {
             library_open,
             library_add_attachment,
             library_download,
+            library_edit,
             library_remove,
             library_restore,
             memory_read,
@@ -5015,6 +5309,7 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_backlog_sweep,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -5028,6 +5323,9 @@ pub fn run() {
             bot_poll,
             agent_aliases,
             set_agent_alias,
+            session_members,
+            session_connect,
+            session_disconnect,
             agent_peek,
             agent_brief,
             agent_type,
@@ -5633,6 +5931,7 @@ mod tests {
             assert!(!guest_may(cmd), "{cmd}");
         }
         assert!(!guest_may("a_command_nobody_classified"));
+        assert!(!guest_may("set_backlog_sweep"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
@@ -5641,6 +5940,10 @@ mod tests {
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
+        // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
+        assert!(guest_may("room_accountable"));
+        assert!(guest_may("accountable_set"));
+        assert!(!guest_may("accountable_list"));
     }
 
     #[test]

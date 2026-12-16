@@ -39,7 +39,7 @@ try {
   await page.screenshot({ path: `${out}/3-signed-in.png` });
   await row.click();
   await menu.waitFor();
-  assert.deepEqual(await items(), ['AAna LeeHooli hackathon', 'Settings', 'Help', 'Sign out', 'What\'s new in X', 'Check for updates', 'Install updates automatically']);
+  assert.deepEqual(await items(), ['AAna LeeHooli hackathon', 'Edit profile', 'Settings', 'Help', 'Sign out', 'What\'s new in X', 'Check for updates', 'Install updates automatically']);
   await menu.getByRole('menuitem', { name: 'Check for updates' }).click();
   await menu.locator('.menu-version', { hasText: 'Up to date' }).waitFor();
   await page.mouse.move(700, 400);

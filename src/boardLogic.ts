@@ -552,3 +552,49 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   };
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
+
+/** One change of who is Accountable for a task, as the host's app logged it. */
+export interface AccountableChange {
+  at: number;
+  by: string;
+  before: string | null;
+  after: string | null;
+  /** The same person, who goes by another name now. */
+  renamed?: boolean;
+}
+
+/** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
+export interface AuditEntry {
+  at: number;
+  who: string;
+  text: string;
+  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  change?: true;
+}
+
+/** What files a comment in the audit log: the preamble has agents start a status note, evidence
+ *  or a handoff with it. */
+const LOG_NOTE = /^\s*log[ \t]*:\s*/i;
+
+/** A task's comments for its page. Only one marked "Log:" goes to the audit log, and not when it
+ *  still asks something: a question mark, or "Unblock:" anywhere (agents write it mid-line too,
+ *  where UNBLOCK doesn't look). All the rest stay in Comments. */
+export function splitComments(all: readonly Comment[]): { comments: Comment[]; notes: Comment[] } {
+  const isNote = (c: Comment) => LOG_NOTE.test(c.text) && !/unblock\s*:|\?/i.test(c.text);
+  return {
+    comments: all.filter((c) => !isNote(c)),
+    notes: all.filter(isNote).map((c) => ({ ...c, text: c.text.replace(LOG_NOTE, "") })),
+  };
+}
+
+/** A task's audit log, newest first: its log notes and each change of who is Accountable. */
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
+  const accountable = (c: AccountableChange) =>
+    c.renamed ? `Changed their name from ${c.before}`
+    : c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+  const entries: AuditEntry[] = [
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+  ];
+  return entries.sort((a, b) => b.at - a.at);
+}

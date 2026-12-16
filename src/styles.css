@@ -46,6 +46,7 @@ input, select { font: inherit; color: inherit; }
 /* A closable side panel on the right of a view (components/sidePanel.ts), in the agents panel's look. */
 .side-panel { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: var(--side-panel-w, 420px); border-left: 1px solid var(--rule); background: var(--white); }
 .side-panel-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px 8px 18px; flex: none; }
+.side-panel-head > .icon { flex: none; margin-top: 3px; color: var(--muted); }
 .side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
 .side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
 .side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
@@ -81,7 +82,8 @@ input, select { font: inherit; color: inherit; }
 .side h2 { font: 600 11px/1 var(--text); color: var(--muted); margin: 0; }
 .side .add-proj { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .side .add-proj:hover { color: var(--ink); background: var(--side-hover); }
-.projects { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.side-lists { overflow: auto; }
+.projects { list-style: none; margin: 0; padding: 0; }
 .proj { width: 100%; text-align: left; display: grid; grid-template-columns: 20px 1fr; align-items: center; gap: 2px 8px; padding: 6px 10px; border-radius: var(--radius-control); }
 .proj .mono { width: 20px; height: 20px; border-radius: 5px; background: var(--ink); color: var(--white); font: 600 11px/20px var(--display); text-align: center; }
 .proj .name { font-weight: 500; }
@@ -98,12 +100,19 @@ input, select { font: inherit; color: inherit; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
 .side .add .icon { width: 20px; color: var(--faint); }
-.side .add[aria-current="page"] { background: var(--side-sel); color: var(--ink); }
+.side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
+.profile-photo { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; }
+.profile-photo .avatar { width: 64px; height: 64px; font-size: 26px; }
+.profile-name { display: grid; gap: 4px; }
+.profile-name > span { color: var(--muted); font-size: 12px; font-weight: 600; }
+.profile-name input { min-width: 0; padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); }
+.edit-profile .help { margin: 8px 0 0; }
+.edit-profile button:disabled { opacity: 0.55; }
 .update-note { color: var(--faint); }
 .side .account { position: relative; display: flex; flex-direction: column; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); }
 .side .account-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: var(--radius-control); text-align: left; font-weight: 500; }
@@ -115,7 +124,7 @@ input, select { font: inherit; color: inherit; }
 .side .account-row .sign-in { flex: 1; }
 .side .account-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .account-more:hover, .side .account-more[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
-.side .avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
+.avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
 .side .update-dot { position: absolute; top: 6px; left: 28px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--side); }
 .side .account-row.signed-out .update-dot { top: 2px; left: auto; right: 2px; }
 .account-menu { position: absolute; left: 0; bottom: calc(100% + 4px); min-width: 100%; width: max-content; max-width: 320px; z-index: 30; display: flex; flex-direction: column; padding: 6px; border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
@@ -324,6 +333,9 @@ input, select { font: inherit; color: inherit; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .msg .who b { font-weight: 600; }
+.msg .who:has(> .review-badge) { gap: 4px; }
+.msg .who:has(> .review-badge) > span { white-space: nowrap; }
+.review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
@@ -334,22 +346,37 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
-.msg.agent-chat { margin-bottom: 7px; padding-left: 10px; color: var(--muted); }
-.agent-chat-summary { margin-bottom: 7px; padding-left: 10px; color: var(--muted); font-size: 12px; }
-.agent-chat > summary { display: flex; align-items: center; gap: 7px; height: 27px; min-width: 0; list-style: none; cursor: pointer; font-size: 12px; }
+/* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
+.agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
+.agent-chat > summary:hover { background: rgba(21, 20, 15, 0.03); }
+.agent-chat > summary:focus-visible { outline-offset: -2px; }
 .agent-chat > summary::-webkit-details-marker { display: none; }
-.agent-chat > summary::before { content: "›"; flex: none; font-size: 17px; }
+.agent-chat > summary::before { content: "›"; position: absolute; left: 7px; }
 .agent-chat[open] > summary::before { transform: rotate(90deg); }
-.agent-chat-direction { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 45%; flex-shrink: 1; white-space: nowrap; }
+.agent-chat > summary > * { flex: none; }
+.agent-chat-time, .agent-chat > summary > .agent-chat-direction > span:not(.chat-agent-pill) { color: var(--faint); }
+.agent-chat-direction { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
 .msg .chat-agent-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: inherit; font: 500 11px/1.6 var(--text); }
-.agent-chat-direction > .chat-agent-pill { max-width: 65%; }
-.agent-chat-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-activity-label { flex: none; padding: 0 4px; border: 1px solid var(--rule); border-radius: 4px; font-size: 10px; }
-.agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.agent-chat-body { padding-left: 14px; }
-.agent-chat-body:not(:empty) { margin: 7px 0 12px; }
+.agent-chat-direction > :is(.chat-agent-pill, .agent-pill) { max-width: 20ch; }
+.agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 10px; }
+/* A pill here is whole or not there: what doesn't fit wraps to a second line, which is cut off.
+   The text gives way to the pills, down to a word of each stretch, and the first stretch last. */
+.agent-chat > summary > .agent-chat-preview { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; column-gap: 5px; overflow: hidden; line-height: 18px; }
+.agent-chat-preview > span:not(.chip) { flex: 1 1 5ch; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+.agent-chat-preview > span:first-child { flex-grow: 9999; }
+/* Pills keep to the row's height and type. The ones that open something are white. */
+.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label, .review-badge, .chip), .agent-chat > summary .chip.bead-pill.task-id-pill { flex-wrap: nowrap; height: 18px; padding: 0 4px; border-radius: var(--radius-chip); font: inherit; line-height: 16px; white-space: nowrap; }
+.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label) { border: 1px solid #d9d8d3; background: none; }
+.agent-chat-log .chip:not(:hover), .agent-chat-log .chip.bead-pill.task-id-pill:not(:hover) { background: var(--white); }
+.agent-chat > summary :is(.chip, .pill-open):focus-visible { outline-offset: -2px; }
+.agent-chat > summary :is(.prio, .pill-size) { padding-block: 1px; }
+/* A narrow log leaves out what its pills and the opened line already say. A known state stays in the pull request's mark. */
+@container agent-log (max-width: 600px) { .agent-chat > summary :is(.pr-pill[data-state] .pr-state, .pill-size) { display: none; } }
+@container agent-log (max-width: 460px) { .agent-chat > summary > .agent-activity-label { display: none; } }
+.agent-chat-body:not(:empty) { margin: 2px 12px 10px 18px; }
+.agent-chat-body > .who { float: right; margin: 0 0 0 8px; }
 .agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
-.msg.agent-chat p, .msg.agent-chat ul, .msg.agent-chat ol { font-size: 13px; color: var(--muted); }
+.agent-chat-log .msg :is(p, ul, ol) { font-size: inherit; line-height: inherit; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
@@ -484,10 +511,15 @@ button.link { text-decoration: underline; font-weight: 500; }
     var(--white);
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
+.panel-head { display: flex; align-items: center; gap: 4px; }
+.panel-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.agent-log-button { flex: none; display: inline-flex; padding: 5px; border-radius: var(--radius-control); color: var(--muted); }
+.agent-log-button:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.agent-log-button .icon { width: 14px; height: 14px; }
 /* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
    on across the panel; it stays put while the list scrolls under it. */
-.panel > h2:first-child {
-  position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h); display: flex; align-items: center;
+.panel > .panel-head {
+  position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h);
   margin: -18px -16px 12px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: var(--white);
 }
 /* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
@@ -495,9 +527,14 @@ button.link { text-decoration: underline; font-weight: 500; }
 /* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+/* A line of the log needs more room than other panels do; it takes it where the window has it. */
+.side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, clamp(420px, 44vw, 720px)); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.agent-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 18px 16px; }
-.agent-chat-log .msg { margin: 0 0 8px; }
+/* It reads like a log file: the type and ground of an agent's live screen (agents.css), newest line first. */
+.agent-chat-log { container: agent-log / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
+.agent-chat-log .msg { margin: 0; }
+.agent-chat-log .agent-needs-you { margin: 6px 12px; background: var(--white); }
+.agent-chat-log > .note { padding: 6px 18px; font-size: inherit; }
 .agents { list-style: none; margin: 0; padding: 0; }
 .agent { display: grid; grid-template-columns: 10px 1fr; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .agent b { font-weight: 600; }
@@ -663,6 +700,19 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-info { background: #e8f0fb; color: #1a3f73; }
 .limit-warn { background: #fff4d6; color: #5c4300; }
 .limit-danger { background: #fbedeb; color: #8a1c12; }
+.limit-usage { background: var(--white); }
+.limit-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 4px 9px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: var(--radius-control); font-weight: 650; }
+.limit-chip:hover { border-color: currentColor; }
+.limit-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.limit-chip::after { content: ""; width: 5px; height: 5px; margin: -3px 2px 0 2px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.limit-chip[aria-expanded="true"]::after { margin-top: 3px; transform: rotate(225deg); }
+.limit-details { display: flex; align-items: center; gap: 12px; padding: 8px 11px; border-radius: 6px; }
+.limit-details[hidden] { display: none; }
+.limit-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.limit-reading, .limit-plan { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.limit-plan { gap: 2px 20px; margin-top: 4px; }
+.limit-settings { flex: none; padding: 6px 12px; color: inherit; background: color-mix(in srgb, var(--white) 65%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
+.limit-settings:hover { background: var(--white); }
 .stop-bar .stop-resume { padding: 4px 12px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: var(--ink, #15140F); font-weight: 600; }
 .stop-bar .stop-resume:disabled { opacity: 0.6; cursor: default; }
 .stop-bar .stop-kitchens, .stop-bar .stop-picks { flex-basis: 100%; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
@@ -877,7 +927,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-state.waiting::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--amber); }
 .shipped-state.idle { color: var(--muted); }
 .shipped-by { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.shipped-by .member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+.member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+/* A person's photo, in place of their letters. */
+:is(.avatar, .member-avatar) > .face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+:is(.facts, .agent-prompt) .member-avatar { vertical-align: middle; margin: 2px 4px 2px 0; }
 .shipped-visibility { flex: none; }
 .shipped-visibility button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 12px; }
 .shipped-visibility button:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -885,7 +938,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-facts dt { color: var(--muted); }
 .shipped-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
-.shipped-soon { color: var(--muted); font-size: 12px; }
+.shipped-hint { color: var(--muted); font-size: 12px; }
+/* The sentence has a line of its own, so a double-click on Public can't land on Make public. */
+.ask-public { flex: 1; display: grid; gap: 8px; color: var(--ink); }
+.ask-public p { margin: 0; }
+.ask-public .row { display: flex; gap: 6px; }
+.shipped-foot:has(.ask-public) .shipped-by { display: none; }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
 /* ARCI letters in chat ([A] [R] [C] [I]): a small square per role, before an @mention. The
@@ -915,5 +973,26 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* Unread counts in the sidebar: a project's chat, and its agents' conversation. */
 .side .unread-badge { display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .side .side-group { margin-top: 14px; }
+.side .side-group .side-head { position: sticky; top: 0; margin: 0; padding: 10px 6px 6px 10px; background: var(--side); }
 .side .agent-talk { list-style: none; margin: 0; padding: 0; }
+.side .agent-talk .add { width: 100%; scroll-margin-top: 28px; }
 .side .agent-talk .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .agent-talk .unread-badge { flex: none; }
+
+/* People and agents: who to ask and what they can do, agents under their person. */
+.directory > * { width: min(860px, 100% - 64px); margin-inline: auto; }
+.directory .dir-person { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.directory .dir-person h2 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 6px; }
+.directory .dir-person h2 .member-avatar { align-self: center; }
+.directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
+.directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
+.directory .dir-roles strong { color: var(--ink); font-weight: 600; }
+.directory .dir-agents { list-style: none; margin: 0; padding: 0; }
+.directory .dir-agent { display: grid; grid-template-columns: 70px max-content minmax(0, max-content) minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
+.directory .dir-agent:hover, .directory .dir-agent:focus-visible { background: var(--side); }
+.directory .dir-status { font-size: 11px; color: var(--muted); }
+.directory .dir-status.dir-working { color: var(--ink); font-weight: 600; }
+.directory .dir-status.dir-needs { color: var(--ink); font-weight: 600; text-decoration: underline dotted; }
+.directory .dir-agent-name { font-weight: 600; }
+.directory .dir-does, .directory .dir-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .directory .dir-agent { grid-template-columns: 60px 1fr; } .directory .dir-does, .directory .dir-where { grid-column: 2; } }

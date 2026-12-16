@@ -3,6 +3,8 @@
 import { ChevronDown, ChevronRight } from "lucide";
 import { render, setMode, state } from "../app";
 import { button, h } from "../dom";
+import { avatar } from "../photos";
+import { openProfile, ownPhoto } from "../profile";
 import { clearWelcome, openAccount, shownName, signedInPerson, signOut, startSignIn, welcomeLine, type Person } from "../signin";
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
@@ -62,11 +64,6 @@ export function resetAccountMenu() {
   outside = null;
 }
 
-function avatar(p: Person): HTMLElement {
-  const first = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(shownName(p))[Symbol.iterator]().next().value?.segment;
-  return h("span", { class: "avatar", "aria-hidden": "true" }, (first ?? "?").toUpperCase());
-}
-
 function item(label: string, onClick: () => void): HTMLButtonElement {
   const b = button(label, onClick, "item");
   b.setAttribute("role", "menuitem");
@@ -76,7 +73,7 @@ function item(label: string, onClick: () => void): HTMLButtonElement {
 function menu(p: Person | null): HTMLElement {
   const then = (go: () => void) => () => { close(); go(); };
   const head = p
-    ? button([avatar(p), h("span", { class: "who" }, h("b", {}, shownName(p)), h("span", { class: "sub" }, p.org_name || p.email)), icon(ChevronRight, 16)], () => {
+    ? button([avatar(shownName(p), ownPhoto()), h("span", { class: "who" }, h("b", {}, shownName(p)), h("span", { class: "sub" }, p.org_name || p.email)), icon(ChevronRight, 16)], () => {
         accountShown = !accountShown;
         render();
       }, "item menu-head")
@@ -96,6 +93,7 @@ function menu(p: Person | null): HTMLElement {
           item("Delete account", then(() => openAccount("delete", p.user_id))),
         )
       : null,
+    p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
     item("Help", then(openHelp)),
@@ -113,7 +111,7 @@ export function accountMenu(): HTMLElement {
   const caret = icon(ChevronDown, 16);
   let row: HTMLElement;
   if (p) {
-    const b = button([avatar(p), h("span", { class: "name" }, shownName(p)), caret], () => {
+    const b = button([avatar(shownName(p), ownPhoto()), h("span", { class: "name" }, shownName(p)), caret], () => {
       clearWelcome();
       setOpen(!open);
     }, "account-row");

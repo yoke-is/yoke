@@ -52,11 +52,12 @@ describe("selection popover", () => {
     const at = Date.now() + 1000;
     chat.threads.set("p", [
       { type: "sent", id: "m1", at, text: "they're talking about lunch", to: "p", label: "Concierge", context: "[Selected] x" },
-      { type: "reply", id: "m1", at: at + 1, file: "m1.md", seq: null, is_final: true, text: `${ROOM_MARKER}\nRoom talk; leaving it.` },
+      { type: "reply", id: "m1", at: at + 1, file: "m1.md", seq: null, is_final: true, text: `_Unreviewed: reply review is paused._\n\n${ROOM_MARKER}\nRoom talk; leaving it.` },
     ]);
     await new Promise((r) => setTimeout(r, 600));
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
+    expect(pop.el.querySelector(".review-badge")?.textContent).toBe("Unreviewed");
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },
