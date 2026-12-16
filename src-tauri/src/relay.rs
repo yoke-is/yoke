@@ -674,6 +674,15 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     Ok(ws)
 }
 
+/// A second handle on `ws`'s connection, so Stop can shut it down while a write is blocked.
+pub(crate) fn tcp_of(ws: &Socket) -> Option<TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.try_clone().ok(),
+        MaybeTlsStream::Rustls(s) => s.get_ref().try_clone().ok(),
+        _ => None,
+    }
+}
+
 /// How long a read on `ws` waits for something to arrive.
 pub(crate) fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
     match ws.get_ref() {

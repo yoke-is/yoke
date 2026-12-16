@@ -393,6 +393,8 @@ pub struct GuestRoom {
     library_out: std::collections::VecDeque<(String, Frame)>,
     /// When each request's last part left, so its wait for an answer starts there.
     library_sent: HashMap<String, Instant>,
+    /// The live connection, for Stop to shut down even mid-write.
+    tcp: Option<std::net::TcpStream>,
     /// The host's Library answers coming in, and each whole answer by request until taken.
     library_in: crate::library_room::Assembler,
     library_waiting: HashSet<String>,
@@ -468,7 +470,10 @@ pub enum LibraryAsk {
 /// How long the socket's read waits between Library parts.
 const LIBRARY_READ: Duration = Duration::from_millis(5);
 /// Why a Library ask ends when everything is stopped.
-const LIBRARY_STOPPED: &str = "Everything is stopped, so this ended. Check the Library before trying again: the host may already have it.";
+const LIBRARY_STOPPED: &str =
+    "Everything is stopped. After you resume, check the Library before repeating any changes.";
+/// Marks the id of a Library request's last part in what the socket sends.
+const LIBRARY_LAST: &str = "library-last:";
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
 
@@ -617,6 +622,7 @@ impl GuestRoom {
             cursor_out: None,
             library_out: Default::default(),
             library_sent: HashMap::new(),
+            tcp: None,
             library_in: crate::library_room::Assembler::default(),
             library_waiting: HashSet::new(),
             library_done: HashMap::new(),
@@ -917,6 +923,7 @@ impl GuestRoom {
         self.canvas_out.clear();
         self.cursor_out = None;
         // The host's answer can't come on a socket that's gone: the window's wait ends now.
+        self.tcp = None;
         self.library_out.clear();
         self.library_sent.clear();
         for req in std::mem::take(&mut self.library_waiting) {
@@ -1276,13 +1283,24 @@ impl GuestRoom {
         }
     }
 
+    /// Request `req`'s last part has gone: its wait for the host's answer starts now.
+    fn library_part_sent(&mut self, req: &str) {
+        if self.library_waiting.contains(req) {
+            self.library_sent.insert(req.into(), Instant::now());
+        }
+    }
+
     /// Whether Library parts wait to be sent: the socket then reads only briefly between them.
     fn library_pending(&self) -> bool {
         !self.library_out.is_empty()
     }
 
-    /// Stop: no part of an add leaves after it, and the window's wait ends now.
+    /// Stop: no part of an add leaves after it, even one being written now, and the window's
+    /// wait ends.
     fn stop_library(&mut self) {
+        if let Some(tcp) = self.tcp.take() {
+            let _ = tcp.shutdown(std::net::Shutdown::Both);
+        }
         self.library_out.clear();
         self.library_sent.clear();
         for req in std::mem::take(&mut self.library_waiting) {
@@ -1347,12 +1365,11 @@ impl GuestRoom {
                 .filter(|a| a.answer.is_none() && !sent.contains(&a.id))
                 .map(|a| (Some(a.id.clone()), a.frame.clone())),
         );
-        // One Library part per pass, after everything else.
+        // One Library part per pass, after everything else. The last part of a request says
+        // which, so its time is kept once it has actually gone (`library_part_sent`).
         if let Some((req, f)) = self.library_out.pop_front() {
-            if !self.library_out.iter().any(|(r, _)| r == &req) {
-                self.library_sent.insert(req, Instant::now());
-            }
-            out.push((None, f));
+            let last = !self.library_out.iter().any(|(r, _)| r == &req);
+            out.push((last.then(|| format!("{LIBRARY_LAST}{req}")), f));
         }
         out
     }
@@ -1580,6 +1597,7 @@ fn session(
     if ws.send(Message::text(auth)).is_err() {
         return false;
     }
+    lock().tcp = crate::relay::tcp_of(&ws);
     let (mut greeted, mut heard, mut pinged) = (false, Instant::now(), Instant::now());
     // Sent on this connection; a new one sends every unacked message again.
     let mut sent: HashSet<String> = HashSet::new();
@@ -1696,6 +1714,9 @@ fn session(
                     .is_err()
                 {
                     return greeted;
+                }
+                if let Some(req) = id.as_deref().and_then(|i| i.strip_prefix(LIBRARY_LAST)) {
+                    lock().library_part_sent(req);
                 }
                 if let Some(id) = id {
                     sent.insert(id);
@@ -2860,6 +2881,9 @@ mod tests {
         let mut sent = HashSet::new();
         while g.library_pending() {
             for (id, f) in g.outgoing(&sent) {
+                if let Some(req) = id.as_deref().and_then(|i| i.strip_prefix(LIBRARY_LAST)) {
+                    g.library_part_sent(req);
+                }
                 sent.extend(id);
                 parts.push(f);
             }
@@ -3181,8 +3205,31 @@ mod tests {
         assert_eq!(g.library_state(&req), LibraryAsk::Sending);
         // A room that doesn't know the ask (opened again since) can't answer it.
         assert_eq!(g.library_state("another"), LibraryAsk::Unknown);
+        // Even with every part handed out, the wait starts only once the last one is written.
+        let mut last = None;
+        while g.library_pending() {
+            for (id, _) in g.outgoing(&HashSet::new()) {
+                last = id.or(last);
+            }
+        }
+        assert_eq!(g.library_state(&req), LibraryAsk::Sending);
+        let last = last.expect("the last part is marked");
+        g.library_part_sent(last.strip_prefix(LIBRARY_LAST).unwrap());
+        assert!(matches!(g.library_state(&req), LibraryAsk::Sent(_)));
+        // Queue it again to stop it midway. Stop shuts the connection down too, so a part being
+        // written can't finish after it.
+        let req = g.queue_library(&add, &vec![b'x'; 3 * 1024 * 1024]).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        g.tcp = Some(std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (mut peer, _) = listener.accept().unwrap();
         // Stop: nothing more of it leaves, and the wait ends at once.
         g.stop_library();
+        let mut buf = [0u8; 1];
+        assert_eq!(
+            std::io::Read::read(&mut peer, &mut buf).unwrap(),
+            0,
+            "connection shut"
+        );
         assert!(!g.library_pending());
         // Ended, not unknown: the window is told it stopped, not that the room went offline.
         assert_eq!(g.library_state(&req), LibraryAsk::Done);
