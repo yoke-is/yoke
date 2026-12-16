@@ -141,8 +141,14 @@ describe("prepareSpeech", () => {
   });
 
   it("reads a hosting address with a path as its host", () => {
-    const [p] = prepareSpeech(reply("<p>Reset at myapp.vercel.app/reset?token=abc or notion.so/page?pvs=4, not install.so#L3.</p>"));
-    expect(p.text).toBe("Reset at link to myapp.vercel.app or link to notion.so, not install.so#L3.");
+    const [p] = prepareSpeech(reply("<p>Reset at myapp.vercel.app/reset?token=abc, MyApp.Fly.Dev:8080/x, notion.so/page?pvs=4 or x.vercel.app#access_token=abc.</p>"));
+    expect(p.text).toBe("Reset at link to myapp.vercel.app, link to myapp.fly.dev, link to notion.so or link to x.vercel.app.");
+  });
+
+  it("keeps file names with a dot or two before a question mark, suffix or anchor", () => {
+    const text = "Did it touch prepare.test.ts? (or prepare.test.ts?) Import styles.module.css?inline, vite.config.ts?raw and install.so#L3.";
+    const [p] = prepareSpeech(reply(`<p>${text}</p>`));
+    expect(p.text).toBe(text);
   });
 
   it("reads an uppercase HTTPS address in plain text as its host", () => {
