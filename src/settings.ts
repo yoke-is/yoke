@@ -11,7 +11,6 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
-import { setLimitSwitchAt } from "./components/limitBanner";
 import { accountsSection } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
@@ -100,7 +99,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -468,7 +467,10 @@ export function settingsView(call: Call): HTMLElement {
       const percent = Number(switchAt.value);
       switchSaving = true;
       switchAt.disabled = true;
-      void save(async () => setLimitSwitchAt(await call<number>("set_switch_at", { percent })),
+      void save(async () => {
+        const saved = await call<number>("set_switch_at", { percent });
+        onSwitchAtSaved?.(saved);
+      },
         percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
         () => { switchSaving = false; });
     });

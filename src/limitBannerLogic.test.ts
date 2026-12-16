@@ -91,9 +91,10 @@ describe("limitBanner", () => {
   it("honors a custom or disabled switch threshold and the global stop", () => {
     const accounts = [acct("a", "Main", [["5h", 91]]), acct("b", "Work", [["5h", 75]])];
     expect(limitBanner(accounts, NOW, 70)!.action).toBe("Add another Claude account.");
-    expect(limitBanner(accounts, NOW, 85)!.plan).toContain("At 85%, move eligible agents to “Work”");
+    expect(limitBanner(accounts, NOW, 85)!.plan).toBe("Move eligible agents to “Work” as they become idle.");
+    expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to “Work” as they become idle.");
     expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to “Work” if they pause on a limit.");
-    expect(limitBanner(accounts, NOW, null)!.plan).toBe("The hand-off setting is unavailable.");
+    expect(limitBanner(accounts, NOW, null)).toMatchObject({ plan: "Yoke checks the saved hand-off setting.", action: "Nothing." });
     expect(limitBanner(accounts, NOW, 90, true)!.plan).toBe("Wait until Yoke resumes.");
   });
 
@@ -101,6 +102,16 @@ describe("limitBanner", () => {
     const codex = acct("c", "Codex", [["5h", 89.9]], { provider: "codex" });
     expect(limitBanner([codex], NOW)).toMatchObject({ level: "info", count: "1 account near limit",
       text: "Codex account “Codex” is at 89% of its 5-hour limit.", plan: "Keep Codex agents on their current accounts.", action: "Nothing." });
+  });
+
+  it("keeps the higher Codex warning visible without hiding a Claude account that needs room", () => {
+    const codex = acct("c", "Codex Pro", [["5h", 96]], { provider: "codex" });
+    const claude = acct("a", "Main", [["5h", 91]]);
+    const b = limitBanner([codex, claude], NOW)!;
+    expect(b).toMatchObject({ level: "danger", count: "2 of 2 accounts near limit", action: "Add another Claude account.",
+      plan: "Keep Claude agents on their current accounts." });
+    expect(b.text).toBe("Codex account “Codex Pro” is at 96% of its 5-hour limit. Claude account “Main” is at 91% of its 5-hour limit.");
+    expect(b.reset).toBeUndefined();
   });
 
   it("picks the account closest to its limit and ignores windows that have reset", () => {
