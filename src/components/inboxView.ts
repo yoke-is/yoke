@@ -193,7 +193,7 @@ export function inboxView(): HTMLElement {
   return h(
     "main",
     { class: "form-view inbox" },
-    h("div", { class: "inbox-head" }, h("p", { class: "muted" }, "Across every project. Questions stay until you answer them; the rest clear once you've seen them."), markRead),
+    h("div", { class: "inbox-head" }, markRead),
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),

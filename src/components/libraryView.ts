@@ -862,11 +862,10 @@ export function libraryView(p: Project): HTMLElement {
     h(
       "div",
       { class: "lib-head" },
-      h("h1", {}, "Library"),
+      may.add ? adderBar(p, s) : null,
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
-    may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac. As a Viewer you can look at and open items.") : null,
