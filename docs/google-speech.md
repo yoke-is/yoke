@@ -29,7 +29,11 @@ Each audio event is followed by its word list. Timings are milliseconds **within
 that clip**; text offsets are UTF-16 units into the **full original input**. Play
 clips in order and reset the audio clock for each. Playback speed changes the
 player's clock, not the word list. Completion occurs once, after every clip.
-An error or cancellation ends the generator without completion. Do not retry a
+An error or cancellation ends the generator without completion. Alignment errors
+are deliberately strict; the metered caller must refund a clip that fails before
+its audio event rather than charging for unplayable output. Earlier emitted clips
+may already have incurred provider usage. This adapter does not debit or refund.
+Do not retry a
 partially completed synthesis blindly: earlier clips may already be billable.
 
 Inputs contain 1–1,000 Unicode code points and non-whitespace text. XML control
