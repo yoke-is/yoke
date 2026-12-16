@@ -552,3 +552,45 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   };
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
+
+/** One change of who is Accountable for a task, as the host's app logged it. */
+export interface AccountableChange {
+  at: number;
+  by: string;
+  before: string | null;
+  after: string | null;
+}
+
+/** A line of a task's audit log: what changed or what an agent noted, by whom and when. */
+export interface AuditEntry {
+  at: number;
+  who: string;
+  text: string;
+}
+
+/** An agent's comment that asks a person something: an unblock request or a question. */
+function asks(text: string): boolean {
+  return /^\s*unblock:/i.test(text) || text.includes("?");
+}
+
+/** A task's comments for its page: people's comments, and what an agent asks of them, stay in
+ *  Comments; an agent's own notes (status, evidence, handoffs) go to the audit log. Anyone not
+ *  among `agents` counts as a person, so nothing from a person is ever moved out of sight. */
+export function splitComments(comments: readonly Comment[], agents: readonly string[]): { people: Comment[]; notes: Comment[] } {
+  const agent = new Set(agents.map((a) => a.trim().toLowerCase()).filter(Boolean));
+  const people: Comment[] = [];
+  const notes: Comment[] = [];
+  for (const c of comments) (agent.has(c.author.trim().toLowerCase()) && !asks(c.text) ? notes : people).push(c);
+  return { people, notes };
+}
+
+/** A task's audit log, newest first: its agents' notes and each change of who is Accountable. */
+export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
+  const accountable = (c: AccountableChange) =>
+    c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
+  const entries = [
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c) })),
+  ];
+  return entries.sort((a, b) => b.at - a.at);
+}
