@@ -31,11 +31,13 @@ try {
   const contrast = (edge, fill) => {
     const luminance = color => {
       const rgb = color.match(/rgba?\(([^)]+)/)?.[1].split(',').slice(0, 3).map(Number);
-      return rgb?.map(n => { const c = n / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((n, c, i) => n + c * [.2126, .7152, .0722][i], 0) ?? 0;
+      assert(rgb?.length === 3 && rgb.every(Number.isFinite), 'Contrast needs a parsed edge colour');
+      return rgb.map(n => { const c = n / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((n, c, i) => n + c * [.2126, .7152, .0722][i], 0);
     };
     const a = luminance(edge), b = luminance(fill); return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
   };
   if (tag !== 'before') {
+    assert.throws(() => contrast('none', on.fill), 'A missing edge is not black');
     assert(contrast(on.edge, on.fill) >= 3, 'On-state edge has visible control contrast');
     assert(contrast(off.edge, off.fill) >= 3, 'Off-state edge has visible control contrast');
     assert.equal(on.background, 'rgb(255, 255, 255)');
