@@ -420,12 +420,16 @@ let ownerGuests = [
   { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer", ...photoOf(2) },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
-/** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
-let joined = false;
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+/** Set once the Join form's link is redeemed: from then on a first run answers as Sam's room, and a Mac
+ *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
+let joined = params.has("joined");
+const INVITED = "a".repeat(32);
+/** Whether this Mac is a guest in project `id`. */
+const guestIn = (id: unknown) => params.get("mode") === "guest" || (joined && id === INVITED);
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
-const asRead = (events: ChatEvent[]): ChatEvent[] =>
-  params.get("mode") !== "guest" ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
+const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
+  !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -672,6 +676,20 @@ if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAME
   record(p, { type: "reply", id: "01NAMEDCEDAR", at: at + 90_000, file: "cedar.md", seq: null, is_final: true, text: "Both checks passed. Finch is reviewing the change." });
 }
 
+/** What Sam's room holds when a Mac with projects of its own joins it: its host's thread and tasks. */
+const invitedBeads = [
+  { id: "launch-1", title: "Write the launch page", status: "in_progress", issue_type: "task", assignee: "app" },
+  { id: "launch-2", title: "Pick a launch day", status: "open", issue_type: "task" },
+  { id: "launch-3", title: "Draw the logo", status: "closed", issue_type: "task" },
+];
+function fillInvited() {
+  if (thread(INVITED).length) return;
+  const at = Date.now() - 10 * 60_000;
+  record(INVITED, { type: "sent", id: "01INVITED", at, text: "Who is on the launch page?", to: INVITED, label: "AD" });
+  record(INVITED, { type: "reply", id: "01INVITED", at: at + 60_000, file: "01INVITED.md", seq: null, is_final: true, text: "app is writing it now, as launch-1. The launch day, launch-2, is still open." });
+}
+if (joined) fillInvited();
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
@@ -802,7 +820,7 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
-const find = (id: unknown) => load().find((p) => p.id === id);
+const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
 const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
@@ -956,7 +974,7 @@ mockIPC(async (cmd, args) => {
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
-    const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
+    const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
     const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
@@ -1053,8 +1071,8 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
-      if (params.get("mode") === "guest" || joined) return { mode: "guest", room: guestView() };
-      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
+      if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
+      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
       return params.get("mode") === "guest" || joined ? guestView() : null;
     // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
@@ -1063,13 +1081,17 @@ mockIPC(async (cmd, args) => {
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
       joined = true;
+      fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
       return guestView();
     }
+    case "guest_leave":
+      joined = false;
+      return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
-      const link = params.has("invite") && !inviteTaken ? `yoke://join/${"a".repeat(32)}#k=mock-key&i=mock-secret` : null;
+      const link = params.has("invite") && !inviteTaken ? `yoke://join/${INVITED}#k=mock-key&i=mock-secret` : null;
       inviteTaken = true;
       return link;
     }
@@ -1084,9 +1106,9 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      if (params.get("mode") === "guest" || joined)
-        return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
-      return p;
+      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      if (params.get("mode") === "guest" || (joined && firstRun)) return [shared(p[0].id)];
+      return joined ? [...p, shared(INVITED)] : p;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
@@ -1230,7 +1252,7 @@ mockIPC(async (cmd, args) => {
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
-        if (params.get("mode") !== "guest") return x;
+        if (!guestIn(a.id)) return x;
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
@@ -1251,7 +1273,7 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return wire("chat_history", referImages(a.id, asRead(thread(a.id))));
+      return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
@@ -1264,17 +1286,18 @@ mockIPC(async (cmd, args) => {
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (params.get("mode") === "guest" && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
-        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
+        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
         return s;
       }
-      // As a guest (?mode=guest), the host's app records it as Sam's.
-      const author = params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(a.groupId ? { group_id: a.groupId } : {}), ...author };
+      // In a joined project the host's app records it as Sam's.
+      const guest = guestIn(a.id);
+      const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
@@ -1283,7 +1306,7 @@ mockIPC(async (cmd, args) => {
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
       const { id, to, cook } = args as { id: string; to: string; cook: string };
-      if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      if (guestIn(id)) throw { kind: "invalid", message: "Only the host can interrupt an agent." };
       const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
       if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
       if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
@@ -1301,11 +1324,11 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, asRead(due(a.id)), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return agentSnapshot("chat_outbox", a.id, asRead(thread(a.id)), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     case "chat_agent_action": {
-      if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
+      if(guestIn(a.id))throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
       const snapshot=agentSnapshot("chat_agent_action", input.id, thread(input.id));
       const request=snapshot.agent_requests.find(r=>r.id===input.message);
@@ -1342,6 +1365,7 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+      if (a.id === INVITED) return invitedBeads.map(bead);
       if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
       {
         const version = typeof a.known === "string" ? await beadsVersion() : null;
@@ -1440,7 +1464,7 @@ mockIPC(async (cmd, args) => {
       ].slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
-      return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
+      return guestIn(a.id) ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
       const before = accountable.get(a.bead) ?? null;

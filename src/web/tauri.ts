@@ -1,5 +1,6 @@
 import { BrowserStore } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
+import { newSecret } from './keywrap';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[]) {
   let room: GuestRoom | null = null;
@@ -50,7 +51,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     switch (cmd) {
       case 'app_mode': result = { mode: 'guest', room: room?.view() ?? null }; break;
       case 'guest_join': {
-        const record = { ...parseLink(args.link, relay, trusted), name: String(args.name ?? '') };
+        const link = parseLink(args.link, relay, trusted);
+        const record = { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') };
         const person = sub();
         const saved = await store.stageJoin(person, record);
         if (saved?.member || saved?.secret) {

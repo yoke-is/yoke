@@ -181,6 +181,34 @@ describe("sendMessage", () => {
     } finally { app.call.mockReset(); }
   });
 
+  it("keeps fan-out on owned projects when this Mac has also joined a room", async () => {
+    const { sendMessage } = await import("./chat");
+    const room = { id: "fan-room", name: "Gamma", folder: "", kitchen: { host: "gamma-mac", name: "gamma" }, chief: "Kim" };
+    const state = setupFanout();
+    state.projects.push(room);
+    state.status.set(room.id, { agents: [{ name: "room-agent", role: "eng" }] });
+    const joined = { room: room.id, member: "guest", name: "Sam", access: "collaborator" };
+    Object.assign(state, { joined });
+    const sent: { id: string; to: string; cook?: string; groupId?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") sent.push(args);
+      if (cmd === "guest_view") return joined;
+      return null;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@Dragon @ph-1 and @Kim, can you check?")).toBe(true);
+      expect(await sendMessage(room as never, "@room-agent can you ask @Kim and @AP?")).toBe(true);
+      expect(sent.map(({ id, to, cook, groupId }) => [id, to, cook, !!groupId])).toEqual([
+        [fanHome.id, fanHome.id, "dragon", true],
+        [fanHome.id, fanRemote.id, "ph-1", true],
+        [room.id, room.id, "room-agent", false],
+      ]);
+    } finally {
+      Object.assign(state, { joined: null });
+      app.call.mockReset();
+    }
+  });
+
   it("keeps the successful send and names the failed recipient even if the next send succeeds", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();

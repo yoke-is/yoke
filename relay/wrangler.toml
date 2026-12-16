@@ -49,7 +49,7 @@ SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]
@@ -110,6 +110,7 @@ routes = [
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
   { pattern = "yoke.is/join/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },

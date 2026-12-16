@@ -6,11 +6,12 @@ import { isRemoteAgent } from "../logic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
-import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { directory, roleLabel, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent } from "./directoryOpen";
+import { ownProjects } from "../role";
 
 /** Each project's room members, read when the directory opens; a project without a room has none. */
 const members = new Map<string, DirMember[]>();
@@ -20,13 +21,14 @@ let reading = false;
 async function readPeople() {
   if (reading) return;
   reading = true;
+  const projects = ownProjects();
   try {
     const [host, ...rooms] = await Promise.all([
       call<string>("host_name").catch(() => ""),
-      ...state.projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
+      ...projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
     ]);
     hostName = typeof host === "string" ? host : "";
-    state.projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
+    projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
   } finally {
     reading = false;
   }
@@ -38,7 +40,7 @@ export function currentDirectory(): Person[] {
   return directory(
     hostName ?? "",
     signedInPerson()?.user_id ?? null,
-    state.projects.map((p) => {
+    ownProjects().map((p) => {
       const st = state.status.get(p.id);
       const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
       const tickets = agentsState.briefs.get(p.id)?.tickets;
@@ -77,7 +79,7 @@ function personCard(p: Person): HTMLElement {
     { class: "dir-person", "aria-label": p.name },
     h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
     p.roles.length
-      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, r.role === "host" ? "Host" : r.role[0].toUpperCase() + r.role.slice(1)), ` in ${r.projectName}: `, r.can)))
+      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleLabel(r.role)), ` in ${r.projectName}: `, r.can)))
       : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in any of your projects' rooms; their agents are in your projects."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))

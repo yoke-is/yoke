@@ -43,7 +43,7 @@ const texts = (s: HTMLSelectElement | null) => [...(s?.options ?? [])].map((o) =
 
 it("Accountable offers only people, defaulting to the host for an agent-made task", async () => {
   const { acc } = await setup();
-  expect(texts(acc())).toEqual(["DROdio (project host)", "DROdio", "Ana"]);
+  expect(texts(acc())).toEqual(["DROdio (project owner)", "DROdio", "Ana"]);
   expect(acc()!.value).toBe("");
 });
 

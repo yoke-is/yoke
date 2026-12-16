@@ -257,6 +257,39 @@ describe("Speak mode", () => {
     expect(sent).toEqual(["Ship it."]);
   });
 
+  it("reading Auto-send again, for a project that keeps it off, ends a countdown under way", async () => {
+    const fb = fakeBackend();
+    const sent: string[] = [];
+    let now = 1_000_000;
+    let there = false;
+    const own = prefs("speak");
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => void sent.push(t),
+      now: () => now,
+      prefs: { ...own, get: (k) => (there && k === "yoke.voice.autoSend" ? "false" : own.get(k)) },
+    });
+    await c.init();
+    await flush();
+    const wait = (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        now += 100;
+        c.tick();
+      }
+    };
+    fb.emit({ type: "partial", text: "Ship it." });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().countdown).not.toBeNull();
+    there = true;
+    c.reloadAutoSend();
+    expect([c.view().autoSend, c.view().countdown]).toEqual([false, null]);
+    wait(60_000);
+    expect(sent).toEqual([]);
+    there = false;
+    c.reloadAutoSend();
+    expect(c.view().autoSend).toBe(true);
+  });
+
   it("leaving Speak closes the mic", async () => {
     const { c, fb } = await setup("speak");
     c.setMode("send");

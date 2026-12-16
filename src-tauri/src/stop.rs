@@ -1289,6 +1289,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_attach_command",
     "room_view",
     "room_links",
+    "room_invites",
     "app_mode",
     "choose_host",
     "setup_status",
@@ -1299,6 +1300,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_leave",
     "guest_dismiss",
     "take_join_link",
+    "take_shared_item_link",
     "terminal_open",
     "terminal_write",
     "terminal_resize",
@@ -1683,8 +1685,9 @@ mod tests {
             // Tests start threads for stand-in servers; they run nothing in the app.
             let end = (1..lines.len())
                 .find(|&i| {
+                    let module = lines[i].trim_start();
                     lines[i - 1].trim() == "#[cfg(test)]"
-                        && lines[i].trim_start().starts_with("mod ")
+                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
                 })
                 .map_or(lines.len(), |i| i - 1);
             for (i, l) in lines[..end].iter().enumerate() {
