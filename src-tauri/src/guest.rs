@@ -2767,7 +2767,8 @@ mod tests {
         assert_eq!(h.on_frame(f, &sous, &sam()).len(), 1);
         assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
 
-        // The host's own cursor reaches the guest, named; a guest's straight from the relay never does.
+        // The host's own cursor reaches the guest, named as the project's Owner; a guest's straight
+        // from the relay never does.
         let mine = h.cursor_frame(&at(Some("yoke-1/c1"), 5.0)).unwrap();
         g.on_frame(
             relayed(vec![mine.clone()], "m2", &mut seq).remove(0),
@@ -2781,7 +2782,7 @@ mod tests {
         let got = g.take_canvas().cursors;
         assert_eq!(
             (got[0].from.as_str(), got[0].name.as_str(), got[0].cursor.x),
-            (HOST, "Host", 5.0)
+            (HOST, "Owner", 5.0)
         );
 
         // Malformed: refused before sealing.
