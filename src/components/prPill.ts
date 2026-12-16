@@ -8,16 +8,17 @@ import "./prPill.css";
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 const invokeApp: Invoke = async (cmd, args) => {
   const app = await import("../app");
-  if (cmd === "pull_request" && app.state?.role === "guest") throw { kind: "host_only" };
+  if (cmd !== "open_url" && app.state?.role === "guest") throw { kind: "host_only" };
   return app.call(cmd, args);
 };
 
 type Info = { url: string; repo: string; state: "open" | "merged" | "closed" | null };
 const CACHE_MS = 60_000;
+const RETRY_MS = CACHE_MS + 250;
 const caches = new WeakMap<Invoke, Map<string, { at: number; value: Promise<Info | null> }>>();
 let active = 0;
 const waiting: (() => void)[] = [];
-/** Bound all automatic lookups, including links rendered outside chat. */
+/** Bound concurrent GitHub state lookups, including links rendered outside chat. */
 function scheduled<T>(job: () => Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     const start = () => {
@@ -35,12 +36,14 @@ function read(project: string | null, repo: string | null, number: number, invok
   let pending = caches.get(invoke);
   if (!pending) { pending = new Map(); caches.set(invoke, pending); }
   for (const [key, entry] of pending) if (Date.now() - entry.at >= CACHE_MS) pending.delete(key);
-  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, number, destinationOnly]);
+  // The origin is shared by every PR number in the same project and repository.
+  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, destinationOnly ? null : number]);
   const old = pending.get(key);
   if (old) return old.value;
   const entry = { at: Infinity, value: Promise.resolve<Info | null>(null) };
   const args = { id: project, repo, number, ...(destinationOnly ? { destinationOnly } : {}) };
-  entry.value = scheduled(() => invoke<Info>("pull_request", args)).then(info => {
+  const lookup = () => invoke<Info>("pull_request", args);
+  entry.value = (destinationOnly ? Promise.resolve().then(lookup) : scheduled(lookup)).then(info => {
     entry.at = Date.now();
     return info;
   }, error => {
@@ -65,12 +68,12 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     e.stopPropagation();
     if (url) void invoke("open_url", { url }).catch(err => console.error("open PR", err));
   });
-  const refresh = async (retry: boolean) => {
+  const refresh = async (retries: number) => {
     if (!url) {
       const destination = await read(project, repo, ref.number, invoke, true);
       if (destination) {
         repo = destination.repo;
-        url = destination.url;
+        url = `https://github.com/${repo}/pull/${ref.number}`;
         pill.dataset.href = url;
         pill.disabled = false;
       }
@@ -85,9 +88,9 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     }
     status.textContent = " · state unavailable";
     pill.title = url ? "Couldn't confirm this pull request exists · Open its destination on GitHub" : "Pull request details unavailable";
-    if (retry) setTimeout(() => { if (pill.isConnected) void refresh(false); }, CACHE_MS);
+    if (retries > 0) setTimeout(() => { if (pill.isConnected) void refresh(retries - 1); }, RETRY_MS);
   };
-  void refresh(true);
+  void refresh(2);
   return pill;
 }
 
