@@ -4391,6 +4391,11 @@ mod tests {
             ["00000000000000aa"],
             "Close room withdraws it"
         );
+        // The invite history credits the Owner who asked for it, not the host.
+        assert_eq!(
+            h.room.invited_by.get("00000000000000aa"),
+            Some(&crate::room::Maker::Owner("m1".into()))
+        );
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
             .key
