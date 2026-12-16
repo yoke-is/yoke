@@ -436,6 +436,28 @@ impl Rooms {
             .map(|l| (Arc::clone(&l.room), l.outbox.clone(), Arc::clone(&l.online)))
     }
 
+    /// Resolve a relay room id to the project already here, even before its socket starts.
+    pub(crate) fn project_for_shared_item(&self, room: &str) -> Option<String> {
+        let projects = self.bridge.store().load_projects().ok()??;
+        let matches = |h: &HostRoom| {
+            h.room.room == room
+                && relay::trusted(&h.room.relay, &self.relay)
+                && !h.is_closed()
+                && !h.is_cut_off()
+        };
+        projects
+            .into_iter()
+            .find(|p| match self.live(&p.id) {
+                Some((live, _, _)) => matches(&live.lock().unwrap_or_else(|e| e.into_inner())),
+                None => HostRoom::load(&self.dir, &p.id)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    .is_some_and(matches),
+            })
+            .map(|p| p.id)
+    }
+
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
@@ -773,6 +795,44 @@ mod tests {
     const NOWHERE: &str = "http://127.0.0.1:9";
 
     const ROOM: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn shared_item_link_resolves_to_an_existing_local_project_with_a_trusted_room() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        r.halted.store(true, Ordering::SeqCst);
+        r.bridge
+            .store()
+            .save_projects(&[project("local-project"), project("other")])
+            .unwrap();
+        let host = HostRoom::new(
+            d.path(),
+            room::new_room("local-project", NOWHERE, ROOM, "org_1", 0),
+        )
+        .unwrap();
+        HostRoom::new(
+            d.path(),
+            room::new_room("other", "https://other.example", "untrusted", "org_1", 0),
+        )
+        .unwrap();
+        HostRoom::new(
+            d.path(),
+            room::new_room("gone", NOWHERE, "deleted-project", "org_1", 0),
+        )
+        .unwrap();
+
+        assert_eq!(
+            r.project_for_shared_item(ROOM).as_deref(),
+            Some("local-project")
+        );
+        assert_eq!(r.project_for_shared_item("local-project"), None);
+        assert_eq!(r.project_for_shared_item("untrusted"), None);
+        assert_eq!(r.project_for_shared_item("deleted-project"), None);
+        r.start(host);
+        let (live, _, _) = r.live("local-project").unwrap();
+        live.lock().unwrap().cut_off();
+        assert_eq!(r.project_for_shared_item(ROOM), None);
+    }
 
     /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
     /// to email it with `sent`. Its address, and each request it got, whole.
