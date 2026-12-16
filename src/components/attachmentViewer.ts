@@ -17,7 +17,7 @@ export interface ViewerActions {
   /** True after saving the image, false when the person dismisses the picker. */
   download: () => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
-  chat: () => void;
+  chat?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -115,13 +115,16 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const unavailable = (node: Icon, name: string) => h("button", {
-    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
+  const unavailable = (node: Icon, name: string, title = `${name} (coming soon)`) => h("button", {
+    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title,
   }, icon(node));
-  const chat = iconButton(MessageSquare, "Chat", () => {
+  const ask = actions.chat;
+  const noContext = "No text or labeled items in this selection.";
+  if (!ask) note.textContent = noContext;
+  const chat = ask ? iconButton(MessageSquare, "Chat", () => {
     close();
-    actions.chat();
-  }, "viewer-action");
+    ask();
+  }, "viewer-action") : unavailable(MessageSquare, "Chat", noContext);
   const buttons = [copy, download, unavailable(Pencil, "Annotate"), unavailable(Share2, "Share"), chat];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons };
 }
