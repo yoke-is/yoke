@@ -1,0 +1,190 @@
+import { AlignLeft, Link2, List, Mail, Shield } from "lucide";
+import { button, h } from "../dom";
+import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { writeClipboard } from "./copyButton";
+import { icon } from "./icons";
+import "./secretShare.css";
+
+export type SecretLinkVisibility = "anyone" | "members";
+
+export type SecretShareLink = Readonly<{
+  url: string;
+  visibility: SecretLinkVisibility;
+}>;
+
+export type SecretShareItem = {
+  title: string;
+  textBlock: string;
+  headers: string;
+  link?: SecretShareLink;
+};
+
+/** Actions bound to the selected item. The service confirms changes before the dialog shows them. */
+export type SecretShareActions = {
+  createLink(visibility: SecretLinkVisibility): Promise<SecretShareLink>;
+  setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility): Promise<SecretShareLink>;
+  emailLink(link: SecretShareLink, recipient: string): Promise<void>;
+  revokeLink(link: SecretShareLink): Promise<void>;
+};
+
+const visibilityKey = "yoke.secret-share.visibility";
+let visibilityVersion = 0;
+let rememberedVersion = 0;
+
+function defaultVisibility(): SecretLinkVisibility {
+  try { return localStorage.getItem(visibilityKey) === "members" ? "members" : "anyone"; }
+  catch { return "anyone"; }
+}
+
+function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
+  // A confirmed change can return after the person makes a newer choice in another dialog.
+  if (version < rememberedVersion) return;
+  rememberedVersion = version;
+  try { localStorage.setItem(visibilityKey, visibility); } catch { /* storage may be unavailable */ }
+}
+
+export function openSecretShare(item: SecretShareItem, actions: SecretShareActions): HTMLDialogElement {
+  let link = item.link;
+  let visibility = link?.visibility ?? defaultVisibility();
+  let busy = false;
+  const description = h("p", { class: "secret-share-muted" });
+  const select = h("select", { "aria-label": "Visibility" },
+    h("option", { value: "anyone" }, "Anyone with this link can view"),
+    h("option", { value: "members" }, "Project members"));
+  const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
+  const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
+  const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
+  const linkButton = button("Create link", () => {
+    if (link) {
+      const url = link.url;
+      void run("copying the link", "Link copied.", "Couldn't copy the link.", () => writeClipboard(url));
+    } else {
+      void run("creating a link", "Link created.", "Couldn't create the link.", async () => {
+        link = await actions.createLink(visibility);
+        visibility = link.visibility;
+      }, true);
+    }
+  }, "btn primary");
+  const copy = (text: string, label: string, done: string) => {
+    const control = button("Copy", () => void run("copying text", done, "Couldn't copy the text.", () => writeClipboard(text)), "btn");
+    control.setAttribute("aria-label", label);
+    return control;
+  };
+  const copyText = copy(item.textBlock, "Copy text block", "Text block copied.");
+  const copyHeaders = copy(item.headers, "Copy headers", "Headers copied.");
+  const email = h("input", {
+    type: "email", "aria-label": "Email address", placeholder: "name@example.com", required: "",
+  });
+  const send = h("button", { type: "submit", class: "btn" }, "Send link");
+  const form = h("form", { class: "secret-share-field-row" }, email, send);
+  const revoke = button("Revoke link", () => {
+    const current = link;
+    if (!current) return;
+    void run("revoking the link", "Link revoked.", "Couldn't revoke the link.", async () => {
+      await actions.revokeLink(current);
+      link = undefined;
+      visibility = defaultVisibility();
+    }, true);
+  }, "btn danger");
+  const close = button("Close", () => finish(), "btn");
+  const dialog = h("dialog", { class: "secret-share-dialog", "aria-label": "Share a secret link" },
+    h("header", {},
+      h("h2", {}, "Share a secret link"),
+      h("p", { class: "secret-share-item" }, item.title)),
+    h("div", { class: "secret-share-body" },
+      h("section", { class: "secret-share-access" },
+        h("div", { class: "secret-share-access-row" },
+          h("span", { class: "secret-share-label" }, icon(Shield), "Visibility"), select),
+        description),
+      h("section", { class: "secret-share-section" },
+        h("h3", { class: "secret-share-label" }, icon(Link2), "Share secret link"),
+        h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
+        h("p", { class: "secret-share-muted" }, "Opens at this section")),
+      h("section", { class: "secret-share-copies" },
+        h("div", {}, h("span", { class: "secret-share-label" }, icon(AlignLeft), "Share text block"), copyText),
+        h("div", {}, h("span", { class: "secret-share-label" }, icon(List), "Copy all headers"), copyHeaders)),
+      h("section", { class: "secret-share-section" },
+        h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form)),
+    h("footer", {}, status, h("div", {}, revoke, close)));
+  const unsubscribe = onStop(finish);
+
+  function finish() {
+    dialog.close();
+    cleanup();
+  }
+
+  function cleanup() {
+    unsubscribe();
+    dialog.remove();
+  }
+
+  function refresh() {
+    select.value = visibility;
+    description.textContent = visibility === "members"
+      ? "Only signed-in project members can open this item."
+      : "Viewers see only this item.";
+    address.value = link?.url ?? "";
+    address.hidden = !link;
+    noLink.hidden = !!link;
+    linkButton.textContent = link ? "Copy link" : "Create link";
+    select.disabled = linkButton.disabled = busy;
+    copyText.disabled = busy || !item.textBlock;
+    copyHeaders.disabled = busy || !item.headers;
+    email.disabled = send.disabled = revoke.disabled = busy || !link;
+  }
+
+  async function run(verb: string, success: string, failure: string, action: () => Promise<void>, connects = false) {
+    if (busy || !dialog.open) return;
+    if (connects && !connectionsRunning()) {
+      status.textContent = connectionPauseReason(verb);
+      refresh();
+      return;
+    }
+    busy = true;
+    status.textContent = "";
+    refresh();
+    try {
+      await action();
+      if (dialog.open) status.textContent = success;
+    } catch {
+      if (dialog.open) status.textContent = failure;
+    } finally {
+      busy = false;
+      if (dialog.open) refresh();
+    }
+  }
+
+  select.addEventListener("change", () => {
+    const next = select.value === "members" ? "members" : "anyone";
+    const current = link;
+    if (next === visibility) return;
+    const version = ++visibilityVersion;
+    if (!current) {
+      visibility = next;
+      rememberVisibility(next, version);
+      refresh();
+      return;
+    }
+    void run("changing link visibility", "Visibility updated.", "Couldn't change link visibility.", async () => {
+      link = await actions.setVisibility(current, next);
+      visibility = link.visibility;
+      rememberVisibility(visibility, version);
+    }, true);
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const current = link;
+    if (!current || !email.checkValidity()) return;
+    const recipient = email.value.trim();
+    void run("emailing the link", "Link sent.", "Couldn't send the link.", async () => {
+      await actions.emailLink(current, recipient);
+      if (dialog.open) email.value = "";
+    }, true);
+  });
+  dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(); });
+  dialog.addEventListener("close", cleanup, { once: true });
+  refresh();
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}

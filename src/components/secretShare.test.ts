@@ -1,0 +1,207 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+type OpenSecretShare = typeof import("./secretShare").openSecretShare;
+type Link = NonNullable<Parameters<OpenSecretShare>[0]["link"]>;
+type Visibility = Link["visibility"];
+
+const item = {
+  title: "Keyboard navigation",
+  textBlock: "The selected task needs an Escape key path.",
+  headers: "# Keyboard navigation\n## Acceptance",
+};
+const url = "https://yoke.is/shared/test-task";
+const clipboard = vi.fn(async (_text: string) => {});
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+function service() {
+  return {
+    createLink: vi.fn(async (visibility: Visibility) => ({ url, visibility })),
+    setVisibility: vi.fn(async (link: Link, visibility: Visibility) => ({ ...link, visibility })),
+    emailLink: vi.fn(async (_link: Link, _recipient: string) => {}),
+    revokeLink: vi.fn(async (_link: Link) => {}),
+  };
+}
+
+function button(dialog: HTMLDialogElement, label: string): HTMLButtonElement {
+  const match = [...dialog.querySelectorAll("button")]
+    .find(b => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === label);
+  expect(match, label).toBeDefined();
+  return match!;
+}
+
+function visibility(dialog: HTMLDialogElement): HTMLSelectElement {
+  const select = dialog.querySelector("select");
+  expect(select).not.toBeNull();
+  return select!;
+}
+
+function choose(dialog: HTMLDialogElement, value: Visibility) {
+  const select = visibility(dialog);
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+let open: OpenSecretShare;
+
+beforeEach(async () => {
+  vi.resetModules();
+  localStorage.clear();
+  clipboard.mockClear();
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
+  const { observeStop } = await import("../stopSignal");
+  observeStop(false);
+  ({ openSecretShare: open } = await import("./secretShare"));
+});
+
+afterEach(() => {
+  for (const dialog of document.querySelectorAll("dialog")) {
+    if (dialog.open) dialog.close();
+  }
+  document.body.replaceChildren();
+  if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  else Reflect.deleteProperty(navigator, "clipboard");
+});
+
+it("remembers a draft choice without publishing and uses each existing link's own visibility", async () => {
+  const actions = service();
+  const draft = open(item, actions);
+  expect(visibility(draft).value).toBe("anyone");
+  choose(draft, "members");
+  expect(visibility(draft).value).toBe("members");
+  expect(actions.createLink).not.toHaveBeenCalled();
+  expect(actions.setVisibility).not.toHaveBeenCalled();
+  expect(actions.emailLink).not.toHaveBeenCalled();
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  button(draft, "Close").click();
+
+  // Reopening the module also checks the preference survives a renderer reload.
+  vi.resetModules();
+  const { observeStop } = await import("../stopSignal");
+  observeStop(false);
+  const { openSecretShare } = await import("./secretShare");
+  const existing = openSecretShare({ ...item, link: { url, visibility: "anyone" } }, actions);
+  expect(visibility(existing).value).toBe("anyone");
+  button(existing, "Close").click();
+
+  const another = openSecretShare({ ...item, title: "Another task" }, actions);
+  expect(visibility(another).value).toBe("members");
+  expect(actions.createLink).not.toHaveBeenCalled();
+  expect(actions.setVisibility).not.toHaveBeenCalled();
+  button(another, "Create link").click();
+  await vi.waitFor(() => expect(button(another, "Copy link").disabled).toBe(false));
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members");
+});
+
+it("restores the confirmed visibility after a failed change and keeps the default", async () => {
+  const actions = service();
+  const link: Link = { url, visibility: "members" };
+  const draft = open(item, actions);
+  choose(draft, "members");
+  button(draft, "Close").click();
+  actions.setVisibility.mockRejectedValueOnce(new Error("Relay unavailable"));
+
+  const dialog = open({ ...item, link }, actions);
+  choose(dialog, "anyone");
+  await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
+  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone");
+  expect(visibility(dialog).value).toBe("members");
+  button(dialog, "Close").click();
+
+  const another = open({ ...item, title: "Another task" }, actions);
+  expect(visibility(another).value).toBe("members");
+});
+
+it("remembers a successful visibility change without creating a new link", async () => {
+  const actions = service();
+  const link: Link = { url, visibility: "anyone" };
+  const dialog = open({ ...item, link }, actions);
+  choose(dialog, "members");
+  await vi.waitFor(() => {
+    expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "members");
+    expect(visibility(dialog).disabled).toBe(false);
+    expect(visibility(dialog).value).toBe("members");
+  });
+  button(dialog, "Close").click();
+
+  const another = open({ ...item, title: "Another task" }, actions);
+  expect(visibility(another).value).toBe("members");
+  expect(actions.createLink).not.toHaveBeenCalled();
+});
+
+it("does not let an older confirmed change replace a newer default", async () => {
+  const olderActions = service();
+  let confirmOlder!: (link: Link) => void;
+  olderActions.setVisibility.mockImplementationOnce(() => new Promise(resolve => { confirmOlder = resolve; }));
+  const older = open({ ...item, link: { url, visibility: "anyone" } }, olderActions);
+  choose(older, "members");
+  button(older, "Close").click();
+
+  const newer = open({ ...item, link: { url: `${url}-newer`, visibility: "members" } }, service());
+  choose(newer, "anyone");
+  await vi.waitFor(() => expect(visibility(newer).value).toBe("anyone"));
+  button(newer, "Close").click();
+
+  confirmOlder({ url, visibility: "members" });
+  await Promise.resolve();
+  const draft = open(item, service());
+  expect(visibility(draft).value).toBe("anyone");
+});
+
+it("copies only the selected link, text block or headers for the chosen action", async () => {
+  const actions = service();
+  const dialog = open({ ...item, link: { url, visibility: "members" } }, actions);
+  const copies = [
+    ["Copy link", url],
+    ["Copy text block", item.textBlock],
+    ["Copy headers", item.headers],
+  ] as const;
+
+  for (const [index, [label, text]] of copies.entries()) {
+    await vi.waitFor(() => expect(button(dialog, label).disabled).toBe(false));
+    button(dialog, label).click();
+    await vi.waitFor(() => expect(clipboard).toHaveBeenNthCalledWith(index + 1, text));
+  }
+  expect(clipboard).toHaveBeenCalledTimes(copies.length);
+  expect(actions.createLink).not.toHaveBeenCalled();
+  expect(actions.setVisibility).not.toHaveBeenCalled();
+  expect(actions.emailLink).not.toHaveBeenCalled();
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+});
+
+it("sends and revokes only the current confirmed link when explicitly asked", async () => {
+  const actions = service();
+  const link: Link = { url, visibility: "members" };
+  const dialog = open({ ...item, link }, actions);
+  const recipient = dialog.querySelector<HTMLInputElement>('input[type="email"]')!;
+  expect(recipient).not.toBeNull();
+  recipient.value = "reader@example.test";
+  recipient.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(actions.emailLink).not.toHaveBeenCalled();
+  button(dialog, "Send link").click();
+  await vi.waitFor(() => expect(actions.emailLink).toHaveBeenCalledExactlyOnceWith(link, "reader@example.test"));
+  await vi.waitFor(() => expect(button(dialog, "Revoke link").disabled).toBe(false));
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  button(dialog, "Revoke link").click();
+  await vi.waitFor(() => expect(actions.revokeLink).toHaveBeenCalledExactlyOnceWith(link));
+  await vi.waitFor(() => expect(button(dialog, "Create link").disabled).toBe(false));
+  expect(actions.createLink).not.toHaveBeenCalled();
+});
+
+it("closes on Stop without exposing a link from an in-flight request", async () => {
+  const actions = service();
+  let finish!: (link: Link) => void;
+  actions.createLink.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { stopped } = await import("../stopSignal");
+  const dialog = open(item, actions);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone"));
+
+  stopped();
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+  finish({ url, visibility: "anyone" });
+  await Promise.resolve();
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  expect(clipboard).not.toHaveBeenCalled();
+  expect(actions.emailLink).not.toHaveBeenCalled();
+});
