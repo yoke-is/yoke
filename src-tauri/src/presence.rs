@@ -505,7 +505,7 @@ impl Presence {
             let Some(item) = job.feedback(events) else {
                 continue;
             };
-            let Ok(media) = Media::from_markdown(&self.dir, &item.text) else {
+            let Ok(media) = Media::from_markdown(&self.dir, feedback_markers(&item.text).2) else {
                 continue;
             };
             let first = media
@@ -794,6 +794,13 @@ fn has_marker(text: &str, marker: &str) -> bool {
 }
 
 fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+    let (quiet, urgent, _) = match e {
+        Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
+        _ => (false, false, ""),
+    };
+    if quiet {
+        return None;
+    }
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
@@ -803,7 +810,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
         }
-        Event::Reply { id, file, at, text, .. } if host_request(id) && !has_marker(text, ROOM_MARKER) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
         _ => None,
     }
@@ -1663,6 +1670,26 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     }
 
     #[test]
+    fn hands_urgent_digest_quotes_the_warning_instead_of_protocol_markers() {
+        let s = setup();
+        post(&s, "urgent", 2_000, "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
+        post(&s, "other", 2_100, "Another update.");
+        assert_eq!(tick(&s, 3_000, true).pending, 2);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        assert_eq!(tick(&s, 5_000, true).pending, 0);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]
+                .1
+                .contains("The release needs an immediate decision."),
+            "{}",
+            sent[0].1
+        );
+        assert!(!sent[0].1.contains("<!-- yoke:"));
+    }
+
+    #[test]
     fn an_unconfirmed_digest_holds_every_update_in_it() {
         let s = setup();
         post(&s, "o1", 2_000, "First.");
@@ -2078,4 +2105,50 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             std::time::Duration::from_secs(2)
         ));
     }
+}
+
+#[cfg(test)]
+mod hands_feedback_tests {
+    use super::*;
+    #[test]
+    fn routine_reviewed_posts_stay_in_yoke_and_urgent_posts_remain_eligible() {
+        let quiet = Event::Posted {
+            id: "quiet".into(),
+            at: 1,
+            file: "quiet.md".into(),
+            text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+        };
+        assert!(feedback("p", &[], &quiet).is_none());
+        let urgent = Event::Posted {
+            id: "urgent".into(),
+            at: 2,
+            file: "urgent.md".into(),
+            text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+        };
+        assert!(feedback("p", &[], &urgent).is_some());
+    }
+}
+
+/// Attention markers are leading protocol data; an urgent request overrides quiet.
+fn feedback_markers(mut text: &str) -> (bool, bool, &str) {
+    let mut quiet = false;
+    let mut urgent = false;
+    loop {
+        text = text.trim_start();
+        if let Some(rest) = text.strip_prefix("<!-- yoke:quiet -->") {
+            quiet = true;
+            text = rest;
+        } else if let Some(rest) = text
+            .strip_prefix("<!-- yoke:urgent -->")
+            .or_else(|| text.strip_prefix("<!-- yoke:needs-answer -->"))
+        {
+            urgent = true;
+            text = rest;
+        } else if let Some(rest) = text.strip_prefix("<!-- yoke:room-conversation -->") {
+            text = rest;
+        } else {
+            break;
+        }
+    }
+    (quiet && !urgent, urgent, text)
 }

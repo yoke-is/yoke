@@ -47,10 +47,12 @@ try {
   const beforeHover = await panel.locator('.agent, .agent .agent-pill').evaluateAll((els) =>
     els.map((el) => getComputedStyle(el).backgroundColor));
   await panel.screenshot({ path: `${out}/${tag}-agents-rest.png` });
-  const hasWorking = (row) => row.getByText(/^working$/i).isVisible();
+  const hasWorking = (row) => row.getByText(/^working(?: ·)?$/i).isVisible();
+  const workingRole = async (row) => (await row.locator('.agent-state, .role').allTextContents()).join(' ');
   const activity = {
-    localWorking: await hasWorking(local[0]),
-    remoteWorking: await hasWorking(remote[0]),
+    localWorkingRole: await workingRole(local[0]),
+    remoteWorkingRole: await workingRole(remote[0]),
+    remoteLeadState: await ap.locator('.agent-state').innerText(),
     localIdleWorking: await hasWorking(agent('reviewer')),
     remoteIdleWorking: await hasWorking(agent('ph-3')),
     heldReason: await agent('ph-4').getByText(/permission prompt/i).isVisible(),
@@ -90,7 +92,14 @@ try {
   await test('agent names are regular while working and held states remain visible', () => {
     assert.deepEqual(names.filter(([, weight]) => weight !== '400'), [], 'names with a non-regular weight');
     assert.equal(openWeight, '400', 'expanded name has regular weight too');
-    assert.deepEqual(activity, { localWorking: true, remoteWorking: true, localIdleWorking: false, remoteIdleWorking: false, heldReason: true });
+    assert.deepEqual(activity, {
+      localWorkingRole: 'working · eng',
+      remoteWorkingRole: 'working · eng',
+      remoteLeadState: 'working',
+      localIdleWorking: false,
+      remoteIdleWorking: false,
+      heldReason: true,
+    });
     assert.match(detail, /Build the remote feature/);
   });
   await test('local and remote child rows use the same heights and gaps', () => {

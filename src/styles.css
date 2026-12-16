@@ -213,13 +213,6 @@ input, select { font: inherit; color: inherit; }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
-/* Read aloud: a dot pulses on the switch while it is reading a reply; its notice hangs below. */
-.read-aloud { position: relative; display: inline-flex; }
-.read-aloud-toggle { position: relative; }
-.read-aloud-toggle.speaking::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: read-aloud-pulse 1.2s ease-in-out infinite; }
-@keyframes read-aloud-pulse { 50% { opacity: 0.3; } }
-@media (prefers-reduced-motion: reduce) { .read-aloud-toggle.speaking::after { animation: none; } }
-.read-aloud-notice { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .dialog .room > div { margin: 0 0 6px; }
 .dialog .bots .row { display: flex; gap: 6px; margin: 8px 0 0; }
 .dialog .bots input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -418,6 +411,9 @@ input, select { font: inherit; color: inherit; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
 .toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
+.speak-refusal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); color: var(--ink); font-size: 13px; }
+.speak-refusal span { flex: 1 1 240px; }
+.speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
@@ -992,3 +988,11 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-agent-name { font-weight: 600; }
 .directory .dir-does, .directory .dir-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 700px) { .directory .dir-agent { grid-template-columns: 60px 1fr; } .directory .dir-does, .directory .dir-where { grid-column: 2; } }
+
+.dialog.hands { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.hands-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 16px; }
+.hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
+.hands-list h3 { margin: 0 0 4px; font-size: 14px; }
+.hands-list ol { padding-left: 20px; }
+.hands-list .handled h3 { text-decoration: line-through; }
+.hands-list button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }

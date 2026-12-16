@@ -30,6 +30,7 @@ pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
 pub mod guest;
+pub mod hands;
 pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
@@ -119,6 +120,10 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "hands_list",
+    "hands_refresh",
+    "hands_set_done",
+    "hands_seen",
     "worker_setup",
     "nearby_macs",
     "worker_folders",
@@ -3561,7 +3566,9 @@ async fn library_make_memories(
             }
             Ok(())
         };
-        let text = lib.memory_text(&item, &expected_file)?;
+        let text = lib.memory_text(&item, &expected_file, &|| check().is_err());
+        check().map_err(BridgeError::Invalid)?;
+        let text = text?;
         let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
             .map_err(BridgeError::Invalid)?;
         let seconds =
@@ -5472,6 +5479,10 @@ pub fn run() {
             chat_image,
             chat_send,
             chat_interrupt,
+            hands_list,
+            hands_refresh,
+            hands_set_done,
+            hands_seen,
             presence_state,
             presence_set,
             presence_configure,
@@ -6364,4 +6375,26 @@ mod tests {
             }
         }
     }
+}
+
+#[tauri::command]
+async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
+    blocking(&b, |b| Ok(hands::read(b)?)).await
+}
+#[tauri::command]
+async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
+    let guest = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?;
+        Ok(hands::read(b)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn hands_set_done(b: State<'_, Bridge>, id: String, done: bool) -> R<hands::Snapshot> {
+    blocking(&b, move |b| Ok(hands::set_done(b, &id, done)?)).await
+}
+#[tauri::command]
+async fn hands_seen(b: State<'_, Bridge>, day: String) -> R<hands::Snapshot> {
+    blocking(&b, move |b| Ok(hands::seen(b, &day)?)).await
 }

@@ -8,6 +8,7 @@ import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
 import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
 import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
+import { handsButton } from "./hands";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
@@ -75,6 +76,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     libraryRow(navigate),
     memoryRow(),
     commandPaletteButton(beforeCommand),
+    handsButton(),
     accountMenu(),
   );
 }

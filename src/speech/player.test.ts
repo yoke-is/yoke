@@ -311,3 +311,32 @@ describe("readAloudOffered", () => {
     expect(readAloudOffered(null)).toBe(true);
   });
 });
+
+it("mutes the current reply without another charge and keeps word progress", async () => {
+  const speaker = fakeSpeaker(), meter = fakeMeter();
+  const player = createPlayer({ speaker, meter });
+  await player.play("a", THREE);
+  speaker.word(6, 3);
+  player.setMuted(true);
+  expect(speaker.spoken.at(-1)).toMatchObject({ text: "one.", muted: true });
+  speaker.word(0, 3);
+  expect(player.state.word).toEqual({ start: 6, len: 3 });
+  expect(meter.asked).toHaveLength(1);
+  speaker.finish();
+  expect(speaker.spoken.at(-1)).toMatchObject({ text: "Second one.", muted: true });
+  player.setMuted(false);
+  expect(speaker.spoken.at(-1)?.muted ?? false).toBe(false);
+  expect(meter.asked).toHaveLength(1);
+  player.stop();
+});
+
+it("keeps the last word offset across rapid Mac mute reversals", async () => {
+  const speaker = fakeSpeaker(), meter = fakeMeter();
+  const player = createPlayer({ speaker, meter });
+  await player.play("a", reply("<p>First second third.</p>"));
+  speaker.word(6, 6);
+  player.setMuted(true);
+  player.setMuted(false);
+  expect(speaker.spoken.map(u => u.text)).toEqual(["First second third.", "second third.", "second third."]);
+  expect(meter.asked).toHaveLength(1);
+});
