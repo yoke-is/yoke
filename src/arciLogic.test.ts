@@ -14,6 +14,10 @@ describe("ARCI letters in a run of text", () => {
     }
   });
 
+  it("takes a handle in any script", () => {
+    expect(splitArci("[A] @Émile")).toEqual([{ letter: "A" }, { text: " @Émile" }]);
+  });
+
   it("takes a letter after an opening bracket", () => {
     expect(splitArci("([C] @ops)")).toEqual([{ text: "(" }, { letter: "C" }, { text: " @ops)" }]);
   });
