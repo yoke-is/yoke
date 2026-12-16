@@ -74,6 +74,7 @@ export function keepAgent(project: string, cook: string, keep: boolean) {
   if (keep) autoRetire.kept.add(clockKey(project, cook));
   else autoRetire.kept.delete(clockKey(project, cook));
   saveAutoRetire(autoRetire);
+  void Promise.resolve(call("autoscale_kept", { kept: [...autoRetire.kept] })).catch(() => showNotice("Keep was saved here, but automatic staffing could not be updated. Use Stop until staffing settings are available again."));
   render();
 }
 
@@ -84,8 +85,12 @@ export async function sweepIdle(now = Date.now()) {
   sweeping = true;
   const said: string[] = [];
   // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
-  const onScreen = () => JSON.stringify([state.projects.map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since])]);
+  const onScreen = () => JSON.stringify([state.projects.map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
   const before = onScreen();
+  try {
+    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string } }[] }>("autoscale_state");
+    autoRetire.staffed = new Set(staffing?.enabled ? staffing.managed.map(m => clockKey(m.change.project, m.change.name)) : []);
+  } catch { /* Keep the last known staffing clocks while the backend is unavailable. */ }
   await Promise.allSettled(
     state.projects.map(async (p) => {
       const publish = statusWriter(p.id);

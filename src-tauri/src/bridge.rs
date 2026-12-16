@@ -2465,7 +2465,7 @@ fn pause_reason<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-fn parse_status(stdout: &str) -> Result<KitchenStatus> {
+pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
         #[serde(default)]
