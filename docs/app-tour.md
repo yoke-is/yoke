@@ -16,6 +16,10 @@ Follow tasks, owners and progress together.
 
 ## Memory
 
+With Memory enabled for the project and AI Enabled on, the host can choose **Find memories** on a Library note or supported file. Yoke can read pasted text, UTF-8 `.txt` and `.md` files, and selectable text in PDFs. It reads PDFs on the Mac and sends the extracted text to Sparkle after replacing secret-looking strings. Each read accepts up to 8,000 characters. Sparkle keeps the text it receives. Finding memories costs 3 Yoke credits per minute of measured text use. A memory's source pill opens the original item in the Library.
+
+Scanned PDFs and images need text recognition. Locked PDFs and PDFs that disallow copying are unavailable to Memory. Recordings need transcription, and links need content fetched from the destination. These items can still be kept in the Library.
+
 Review decisions saved from your project's conversations.
 
 ![Yoke Memory with saved project decisions](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/memory.png)

@@ -93,3 +93,27 @@ describe("Attention", () => {
     expect(a.count()).toBe(0);
   });
 });
+
+describe("daily checklist interruptions", () => {
+  it("keeps quiet routine replies and checklist pointers out of banners, preserving urgent asks", () => {
+    const quiet = "<!-- yoke:quiet -->";
+    const events: ChatEvent[] = [sent("routine"), reply("routine", `${quiet}\nDone.`), { type: "posted", id: "list", at: 3, file: "list.md", text: `${quiet}\nAdded to your Hands list.` }, sent("urgent"), reply("urgent", "<!-- yoke:needs-answer -->\nA decision cannot wait.")];
+    expect(itemsIn(events, HOST).map(i => i.key)).toEqual(["reply|urgent|urgent.md"]);
+    expect(firstLine(`${quiet}\nDone.`)).toBe("Done.");
+  });
+});
+
+it("keeps a preserved Hands reply quiet without requesting an immediate answer", async () => {
+  const { isQuiet, needsAnswer } = await import("./thread");
+  const text = "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._";
+  expect(isQuiet(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
+  expect(itemsIn([sent("hands"), reply("hands", text)], HOST)).toEqual([]);
+});
+
+it("urgent warnings override quiet without pretending to require a reply", async () => {
+  const { isQuiet, isUrgent, needsAnswer } = await import("./thread");
+  const text = "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\nUrgent warning.";
+  expect(isQuiet(text)).toBe(false); expect(isUrgent(text)).toBe(true); expect(needsAnswer(text)).toBe(false);
+  expect(itemsIn([sent("warning"), reply("warning", text)], HOST)).toHaveLength(1);
+  expect(itemsIn([{ type: "sent", id: "guest", at: 1, to: "Y", label: "AD", author: sam, text: "<!-- yoke:quiet -->\nA person's message." }], HOST)).toHaveLength(1);
+});

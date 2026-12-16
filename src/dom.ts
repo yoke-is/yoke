@@ -36,15 +36,20 @@ export function keepingFocus(f: () => void) {
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
   if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
+  if (focusAgain(el) === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+}
+
+/** Focus `el`, or, once a redraw replaced it, the element keyed as it was (see focusKeyed).
+ *  The element that took focus, if one did. */
+export function focusAgain(el: HTMLElement): HTMLElement | null {
   const tries = el.isConnected ? [el] : [keyed(el.dataset.focusKey), keyed(el.dataset.focusFallback)];
   for (const to of tries) {
     if (!to) continue;
     // It had focus where it is now: don't scroll to it.
     to.focus({ preventScroll: true });
-    if (document.activeElement !== to) continue;
-    if (to === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
-    return;
+    if (document.activeElement === to) return to;
   }
+  return null;
 }
 
 /** Mark `el` for keepingFocus: a redraw that replaces it hands focus to the new element keyed

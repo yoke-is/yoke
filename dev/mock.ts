@@ -16,8 +16,9 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
-import type { SavedMemory } from "../src/memoryLogic";
+import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 import type { AgentRequestState } from "../src/agentRequestLogic";
@@ -30,6 +31,23 @@ if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
+const previewOnline = new Map<string, boolean>();
+const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
+const siteMode = params.get("site");
+const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
+const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
+function namedProducts(project: string) {
+  const demo = { id: demoPreview(project), name: "Metrics dashboard", folder: "dashboard" };
+  const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
+  return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
+}
+/** Each private product's links. `?links=two`: one used, one not; `?links=fail`: they can't be read. */
+const productLinks = new Map<string, { id: string; used: number | null; name: string }[]>();
+function linksOf(product: string) {
+  const some = params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
+  if (!productLinks.has(product)) productLinks.set(product, some);
+  return productLinks.get(product)!;
+}
 /** Each project's secret links, as `room_invites` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
@@ -199,6 +217,8 @@ const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.strin
 type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
 const feedbackLog = (project: string): MockFeedback[] => JSON.parse(localStorage.getItem(`yoke-mock-feedback-${project}`) ?? "[]");
 const dismissedFinds = (project: string) => [...new Map(feedbackLog(project).map((action) => [action.moment, action])).values()].filter((action) => action.dismissed);
+const libraryFinds = new Map<string, Moment[]>();
+const foundMoments = (project: string) => [...hooliMoments(), ...(libraryFinds.get(project) ?? [])];
 
 const hooli = params.has("hooli");
 let attachFailed = false;
@@ -936,7 +956,39 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
-    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest };
+    const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
+    if (cmd === "library_memory_available") return available();
+    if (cmd === "library_make_memories") {
+      if (!available()) throw { kind: "invalid", message: "Turn on AI and Memory for this project." };
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to find memories." };
+      const items = libraryMock("library_list", a, opts) as LibraryItem[];
+      const item = items.find((i) => i.id === a.item);
+      if (!item || !isMemorySource(item)) {
+        throw { kind: "invalid", message: "Choose a pasted note or a .txt, .md or .pdf file." };
+      }
+      if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
+      const { data } = libraryMock("library_content", a, opts) as { data: string };
+      let text: string;
+      if (item.file && isMemoryPdfFile(item.file, item.size)) {
+        // The mock simulates PDFKit only for the explicit browser fixture.
+        if (data !== btoa("%PDF-1.4\n% Yoke mock: selectable text\n")) {
+          throw { kind: "invalid", message: "This PDF has no selectable text." };
+        }
+        text = "Send the signed release checklist to the project owner.";
+      } else {
+        text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      }
+      if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
+      const id = `library-moment-${item.id}-${item.file}`;
+      const found = libraryFinds.get(a.id) ?? [];
+      if (!found.some((moment) => moment.id === id)) {
+        found.push({ id, kind: "memory", title: null, text: text.trim().split("\n")[0], speaker: { key: "person:AD", name: "AD" }, at: Date.now(), turn_ids: [], library_item: item.id });
+        libraryFinds.set(a.id, found);
+      }
+      return 1;
+    }
+    return libraryMock(cmd, a, opts);
   }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
@@ -1708,7 +1760,10 @@ mockIPC(async (cmd, args) => {
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       v.agent_projects = v.agent_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
-      if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+      if (!a.on) {
+        localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+        libraryFinds.delete(a.id);
+      }
       return v.projects;
     }
     case "allow_memory_agents": {
@@ -1750,7 +1805,7 @@ mockIPC(async (cmd, args) => {
     }
     case "memory_noise": {
       const rows = new Map<string, { kind: string; fires: number; dismissed: number }>();
-      for (const project of sparkle().projects) for (const moment of hooliMoments()) {
+      for (const project of sparkle().projects) for (const moment of foundMoments(project)) {
         const row = rows.get(moment.kind) ?? { kind: moment.kind, fires: 0, dismissed: 0 };
         row.fires += 1;
         row.dismissed += Number(dismissedFinds(project).some((action) => action.moment === moment.id));
@@ -1767,7 +1822,7 @@ mockIPC(async (cmd, args) => {
     case "memory_feedback": {
       const project = String(a.id);
       if (!sparkle().projects.includes(project)) throw { kind: "invalid", message: "Memory is off for this project." };
-      if (!hooliMoments().some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
+      if (!foundMoments(project).some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
       const actions = feedbackLog(project);
       const latest = [...actions].reverse().find((action) => action.moment === a.moment);
       if (!a.dismissed && latest?.action !== Number(a.expected)) throw { kind: "invalid", message: "This dismissal changed. Reload Memory before undoing it." };
@@ -1782,19 +1837,20 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
       const askAgents = !v.agent_projects.includes(a.id);
+      const moments = foundMoments(a.id);
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, notice };
+      if (notice) return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, notice };
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, key: "own" };
+      if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, reading: true };
-      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents };
+      if (params.get("memory") === "reading") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, reading: true };
+      return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
@@ -1855,6 +1911,20 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    case "hands_list":
+    case "hands_refresh": return hands();
+    case "hands_set_done": {
+      const next = hands();
+      const item = next.items.find(i => i.id === a.id);
+      if (item) item.done = Boolean(a.done);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
+    case "hands_seen": {
+      const next = hands(); next.last_shown = String(a.day);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -1997,9 +2067,12 @@ mockIPC(async (cmd, args) => {
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
-    case "plugin:dialog|open":
-      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
+    case "plugin:dialog|open": {
+      const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    }
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
       return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
@@ -2063,35 +2136,78 @@ mockIPC(async (cmd, args) => {
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
       return null;
-    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard.
     case "site_deploy_state":
     {
-      const live = params.get("site") === "live" || params.get("site") === "paused";
-      const pack = { state: params.get("site") === "paused" ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
-      const url = "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev";
+      const id = String(a.id);
+      const project = id.split(".", 1)[0];
+      const named = id === project ? null : namedProducts(project).find(product => product.id === id);
+      const live = previewOnline.get(id) ?? (id === project ? ["live", "paused", "several"].includes(siteMode ?? "") : !!named);
+      const paused = live && (siteMode === "paused" || siteMode === "several" && id === demoPreview(project)) && !previewOnline.has(id);
+      const pack = { state: paused ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
+      const url = previewUrl(id);
       const now = Date.now() / 1000;
       const history = live ? [
         { at: now - 4 * 60, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "3f2a9c4" },
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: true, access: previewAccess.get(String(a.id)) ?? "permissioned", site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [] };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      const project = String(a.project);
+      if (siteMode === "several" || namedPreviews.size) {
+        const own = previewOnline.get(project) ?? (siteMode === "live" || siteMode === "several");
+        const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
+        return products.map(({ id, name }) => {
+          const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+        });
+      }
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
+    case "product_links":
+      if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };
+      return [...linksOf(String(a.id))];
+    case "product_link_make": {
+      const random = () => crypto.randomUUID().replace(/-/g, "");
+      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
+      return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
+    }
+    case "product_link_remove":
+      productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
+      return null;
     case "product_thumbnail": {
-      const kind = SHIPPED.findIndex(([project]) => project === a.project);
+      const sample = SHIPPED.findIndex(([id]) => id === a.id);
+      const kind = sample === -1 && (siteMode === "several" || namedPreviews.size) ? String(a.id).includes(".") ? 0 : 1 : sample;
       return kind < 0 ? null : `data:image/svg+xml;utf8,${encodeURIComponent(shippedThumb(kind))}`;
     }
-    case "site_deploy":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
+    case "site_deploy": {
+      let id = String(a.id);
+      const product = a.product as unknown as { name: string; folder: string } | undefined;
+      if (product) {
+        const prefix = `${find(id)?.folder}/`;
+        const { folder } = product, name = product.name.trim();
+        const normalized = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+        if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+        if ([find(id)?.name ?? "", ...namedProducts(id).map(product => product.name)].some(used => normalized(used) === normalized(name))) {
+          throw { kind: "invalid", message: "Pick a different product name." };
+        }
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${normalized(name)}`));
+        const key = [...new Uint8Array(hash, 0, 8)].map(n => n.toString(16).padStart(2, "0")).join("");
+        id = `${id}.${key}`;
+        namedPreviews.set(id, { id, name, folder: folder.slice(prefix.length) });
+      }
+      previewOnline.set(id, true);
+      return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
     case "site_roll_back":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
+      previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
     case "starter_ci_state": {
@@ -2151,7 +2267,7 @@ mockIPC(async (cmd, args) => {
 /** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
 const opened = Date.now() / 1000;
 
-/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+/** Sample products: preview id, name, description, relay state and access, who deployed it, seconds ago. */
 const SHIPPED: [string, string, string, string, string, string, number][] = [
   ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
   ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
@@ -2259,4 +2375,13 @@ if (params.has("attach")) {
   setTimeout(() => {
     for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
   }, 1500);
+}
+
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[]; last_shown: string | null } {
+  const saved = localStorage.getItem("yoke-mock-hands");
+  if (saved) return JSON.parse(saved);
+  return { last_shown: null, items: params.has("hands") ? [
+    { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
+  ] : [] };
 }

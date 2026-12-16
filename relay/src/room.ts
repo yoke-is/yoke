@@ -87,6 +87,8 @@ export interface Frame {
   /** Where their photo is; absent when they have none. */
   photo?: string;
   role?: RoomRole;
+  /** On a `member` frame for someone who just redeemed one: the invite they came through. */
+  invite?: string;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
   /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
@@ -261,7 +263,7 @@ export class Room extends DurableObject<RoomEnv> {
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
     const { photo, ...rest } = m;
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, ...(photo && { photo }) });
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
 
@@ -377,7 +379,13 @@ export class Room extends DurableObject<RoomEnv> {
           used: r.used === 1,
           joined: r.joined,
         }));
-      return json({ invites });
+      // Which invite each current member last joined through, for the host's invite history. Ids
+      // only: the host names them from its own member list. Someone who left or was removed is
+      // no longer a member, so no longer listed.
+      const people = this.sql
+        .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
+        .toArray();
+      return json({ invites, people });
     }
     if (pathname === "/invite-email" && method === "POST") {
       if (control) return error("control_room", 409);
@@ -390,11 +398,11 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole }>(
-          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole; back: number }>(
+          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
-        .map((r) => ({ ...r, admitted: r.admitted === 1, online: this.sockets(r.id).length > 0 }));
+        .map(({ back, ...r }) => ({ ...r, admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
       return json({ members });
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
@@ -403,7 +411,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
-      // So a reusable link they still hold can't bring them back; an invite made for them can.
+      // Removed until the host admits them again: a reusable link they still hold is refused, and a
+      // new invite only lets them wait for that Admit.
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
@@ -509,7 +518,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
-    if (reusable && this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length) return error("removed", 403);
+    // Removed by the host: they stay removed until the host admits them again. A reusable link
+    // can't bring them back at all; a single-use invite lets them wait for that Admit.
+    const removed = this.isRemoved(member);
+    if (reusable && removed) return error("removed", 403);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
     const won = reusable
@@ -517,7 +529,6 @@ export class Room extends DurableObject<RoomEnv> {
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
     if (!reusable) {
-      this.sql.exec("DELETE FROM removed WHERE id = ?", member);
       // They ask for the room key anew under this invite, so what they asked under one before is void,
       // and doesn't count against the new ask.
       this.sql.exec(
@@ -527,7 +538,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
-    const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
+    const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
     // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
@@ -535,9 +546,9 @@ export class Room extends DurableObject<RoomEnv> {
     const raised = !reusable && !!was && power(role) > power(was.role);
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, raised ? 1 : 0,
+      member, Date.now(), role, invite.id, raised || removed ? 1 : 0,
     );
-    const admitted = reusable || (was?.admitted === 1 && !raised);
+    const admitted = !removed && (reusable || (was?.admitted === 1 && !raised));
     const { name, email, photo } = caller.person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
@@ -558,8 +569,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
-    if (moved || changed) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }) });
+    // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
+    // the host gets a member frame naming that invite: a host that shows an invite history can
+    // read the invites again on it. Only a move or a changed profile repeats their admission, as
+    // before: the host acts on that.
+    if (moved || changed || was?.invite !== invite.id) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
@@ -620,9 +635,16 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** Whether the host removed `member` and hasn't admitted them since. */
+  private isRemoved(member: string): boolean {
+    return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length > 0;
+  }
+
   private admit(member: string): Response {
     const n = this.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", member).rowsWritten;
     if (!n) return error("no_member", 404);
+    // Only an Admit ends a removal.
+    this.sql.exec("DELETE FROM removed WHERE id = ?", member);
     for (const ws of this.sockets(member)) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.admitted) continue;
@@ -890,13 +912,16 @@ function post(ws: WebSocket, text: string) {
 
 /**
  * Whether a socket should receive a frame: never one from its own device, never unauthenticated or
- * un-admitted. `send`, `member` and `control` reach the host only; `ask` and `notify` reach the
- * host's own phone and no guest. The host and its phone are one member, told apart by device.
+ * un-admitted. `send`, `member`, `control` and guests' Library parts reach the host only.
+ * `ask` and `notify` reach the host's own phone and no guest. The host and its phone are one
+ * member, told apart by device.
  */
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
   if (to.role === "host") return true;
+  // Only the host handles guest Library requests. lib- is the ID prefix in src-tauri/src/library_room.rs.
+  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith("lib-")) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }

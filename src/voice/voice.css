@@ -11,7 +11,7 @@
 .vc [hidden] { display: none !important; }
 
 .vc-listen { display: flex; align-items: center; gap: 12px; height: 22px; margin: 0 4px 8px; }
-.vc-level { flex: 1; display: flex; align-items: center; gap: 2px; height: 14px; }
+.vc-level { min-width: 0; overflow: hidden; flex: 1; display: flex; align-items: center; gap: 2px; height: 14px; }
 .vc-level i { flex: 1; border-radius: 1px; background: var(--vc-rule); min-height: 2px; height: 2px; transition: height 60ms linear; }
 .vc-level i.on { background: var(--vc-amber); }
 .vc-state { font-size: 12px; font-weight: 400; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
@@ -89,3 +89,8 @@
 
 .vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: var(--radius-control, 6px); border: 0; }
 .vc-send:disabled { opacity: 0.4; }
+
+.vc-listen[data-tone="responding"] .vc-state { color: var(--vc-ink); }
+.vc-listen[data-tone="responding"] .vc-level i.on, .vc-listen[data-tone="responding"] .vc-dot { background: var(--vc-ink); box-shadow: none; }
+.vc-mute { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--vc-ink); }
+.vc-mute:hover { background: var(--side, #f3f2ee); }

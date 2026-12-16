@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
+import { focusAgain, focusKeyed } from "./dom";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -519,12 +520,14 @@ class Board {
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
     const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    focusKeyed(pick, `assignee-pick:${b.id}`);
     pick.value = current;
     pick.disabled = this.assigning.has(b.id);
     pick.addEventListener("change", () => {
       if (pick.value === INVITE) {
         pick.value = current;
-        void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id));
+        // The board may have redrawn the picker by now: the dialog gives focus back to the new one.
+        void import("./components/dialogs").then((m) => (focusAgain(pick), m.openDialog("invite", this.project.id)));
         return;
       }
       void this.assign(b, pick.value);
