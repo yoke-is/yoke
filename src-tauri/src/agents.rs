@@ -306,6 +306,47 @@ pub fn hire_as(
     )
 }
 
+/// Whether `name` already means someone in `project`, ignoring case: a Concierge or an `@project`
+/// handle (any project's, since those are found first), an agent in `roster` or its display name,
+/// or a connected session.
+pub(crate) fn name_taken(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+) -> Result<bool> {
+    let aliases = load_aliases(store)?;
+    let aliases = aliases.projects.get(&project.id);
+    let projects = store.load_projects()?.unwrap_or_default();
+    let reserved_project = projects.iter().any(|p| {
+        let handle = p
+            .name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+    });
+    let session = crate::session_members::names(store, &project.id)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name));
+    Ok(name.eq_ignore_ascii_case("sous")
+        || name.eq_ignore_ascii_case("Concierge")
+        || name.eq_ignore_ascii_case(&project.chief)
+        || reserved_project
+        || session
+        || roster.iter().any(|a| {
+            a.name.eq_ignore_ascii_case(name)
+                || aliases
+                    .and_then(|aliases| aliases.get(&a.name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        }))
+}
+
+pub(crate) fn name_taken_text(name: &str) -> String {
+    format!("{name} is already used or reserved here: choose another name.")
+}
+
 /// [`hire`] with kitchen's root folder and the Keychain check passed in.
 fn hire_in(
     b: &KitchenBridge,
@@ -335,32 +376,8 @@ fn hire_in(
         })
     };
     let roster = b.status(project)?;
-    let aliases = load_aliases(b.store())?;
-    let aliases = aliases.projects.get(&project.id);
-    let projects = b.store().load_projects()?.unwrap_or_default();
-    let reserved_project = projects.iter().any(|p| {
-        let handle = p
-            .name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
-    });
-    if name.eq_ignore_ascii_case("sous")
-        || name.eq_ignore_ascii_case("Concierge")
-        || name.eq_ignore_ascii_case(&project.chief)
-        || reserved_project
-        || roster.agents.iter().any(|a| {
-            a.name.eq_ignore_ascii_case(name)
-                || aliases
-                    .and_then(|aliases| aliases.get(&a.name))
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
-        })
-    {
-        return problem(format!(
-            "{name} is already used or reserved here: choose another name."
-        ));
+    if name_taken(b.store(), project, &roster.agents, name)? {
+        return problem(name_taken_text(name));
     }
     let account = match accounts::saved_id(account) {
         None => None,
@@ -1661,8 +1678,9 @@ mod tests {
             .store()
             .rename_project(&other.id, "Cedar 2", None)
             .unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
         let folder = rig.dir.path().to_str().unwrap();
-        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2"] {
+        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2", "dragon"] {
             assert!(
                 matches!(
                     hire_t(&rig, &p, name, folder, "codex", None).unwrap(),

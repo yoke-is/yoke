@@ -50,6 +50,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod page_publish;
 pub mod pinned;
 pub mod preamble;
 pub mod presence;
@@ -70,6 +71,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -123,6 +125,7 @@ const HOST_ONLY: &[&str] = &[
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
+    "page_preview_share",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -202,6 +205,7 @@ const HOST_ONLY: &[&str] = &[
     "accountable_set",
     "arci_lists",
     "arci_list_set",
+    "accountable_history",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -218,6 +222,9 @@ const HOST_ONLY: &[&str] = &[
     "bot_send",
     "bot_poll",
     "set_agent_alias",
+    "session_members",
+    "session_connect",
+    "session_disconnect",
     "agent_peek",
     "agent_brief",
     "agent_type",
@@ -1061,6 +1068,9 @@ async fn remove_project(
             });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = session_members::forget_project(b.store(), &id, &b.host_author().name) {
+            eprintln!("yoke: couldn't disconnect the removed project's sessions: {e}");
+        }
         if let Err(e) = owners::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
         }
@@ -1190,6 +1200,30 @@ async fn site_deploy(
         );
         screenshot(b.store(), &entry, &stop);
         Ok(entry)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn page_preview_share(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    url: String,
+    source: page_publish::Source,
+) -> R<Event> {
+    let threads = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(page_publish::share(
+            b.store(),
+            &threads,
+            &id,
+            source,
+            &url,
+            &|| stop.is_stopped(),
+        )?)
     })
     .await
 }
@@ -2044,7 +2078,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
     .map_err(Into::into)
 }
 
-/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+/// Read one PR through the host's GitHub login; shorthand uses the project's repository.
 #[tauri::command]
 async fn pull_request(
     b: State<'_, Bridge>,
@@ -2140,6 +2174,19 @@ async fn accountable_list(
     id: String,
 ) -> R<std::collections::BTreeMap<String, String>> {
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+}
+
+/// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
+#[tauri::command]
+async fn accountable_history(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<accountable::Change>> {
+    blocking(&b, move |b| {
+        Ok(accountable::history(b.store().dir(), &id, &bead)?)
+    })
+    .await
 }
 
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
@@ -3704,6 +3751,41 @@ async fn set_agent_alias(
     .await
 }
 
+/// The sessions from outside the swarm that are connected to a project.
+#[tauri::command]
+async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
+}
+
+/// Connect the session `name` to a project, as the host. Returns the project's sessions.
+#[tauri::command]
+async fn session_connect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        session_members::connect(b, &project, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
+/// Disconnect the session `name` from a project, as the host. Returns the ones left.
+#[tauri::command]
+async fn session_disconnect(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+) -> R<Vec<session_members::Session>> {
+    blocking(&b, move |b| {
+        session_members::disconnect(b.store(), &id, &name, &b.host_author().name)?;
+        Ok(session_members::list(b.store(), &id)?)
+    })
+    .await
+}
+
 /// A cook's screen: `kitchen peek` (`full`: with its scrollback).
 #[tauri::command]
 async fn agent_peek(
@@ -4943,6 +5025,7 @@ pub fn run() {
             site_access_set,
             site_preview_open,
             site_deploy,
+            page_preview_share,
             site_take_down,
             site_roll_back,
             products,
@@ -5014,6 +5097,7 @@ pub fn run() {
             accountable_set,
             arci_lists,
             arci_list_set,
+            accountable_history,
             host_name,
             canvas_load,
             canvas_stamp,
@@ -5112,6 +5196,9 @@ pub fn run() {
             bot_poll,
             agent_aliases,
             set_agent_alias,
+            session_members,
+            session_connect,
+            session_disconnect,
             agent_peek,
             agent_brief,
             agent_type,
