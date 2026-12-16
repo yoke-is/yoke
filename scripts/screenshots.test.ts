@@ -88,12 +88,14 @@ it("keeps --all, the check of every scene, away from the bundled release picture
 function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
   const template = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
   if (!ts.isTemplateExpression(template)) return false;
-  let before = template.head.text;
+  // The template's text up to and including this piece.
+  let upTo = template.head.text;
   for (const span of template.templateSpans) {
+    if (node === template.head) break;
+    upTo += "${}" + span.literal.text;
     if (span.literal === node) break;
-    before += "${}" + span.literal.text;
   }
-  if (/class="[^"]*$/.test(ts.isTemplateHead(node) ? node.text : before)) return true;
+  if (/class="[^"]*$/.test(upTo)) return true;
   let use: ts.Node = template;
   for (;;) {
     const up = use.parent;
@@ -104,8 +106,11 @@ function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
   }
   const at = use.parent;
   if (ts.isPropertyAssignment(at)) return /^["']?class(Name)?["']?$/.test(at.name.getText());
-  if (ts.isBinaryExpression(at)) return at.operatorToken.kind === ts.SyntaxKind.EqualsToken && /\.className$/.test(at.left.getText());
-  if (ts.isCallExpression(at)) return /\.classList\.(add|toggle|replace)$/.test(at.expression.getText());
+  if (ts.isBinaryExpression(at)) return [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken].includes(at.operatorToken.kind) && /\.className$/.test(at.left.getText());
+  if (ts.isCallExpression(at)) {
+    const callee = at.expression.getText();
+    return /\.classList\.(add|toggle|replace)$/.test(callee) || (/\.setAttribute$/.test(callee) && at.arguments[0]?.getText().slice(1, -1) === "class");
+  }
   return false;
 }
 
@@ -124,11 +129,17 @@ function literals(file: string, text: string): { text: string; key?: string; hea
   return out;
 }
 
+/** The class prefix a template piece ends in, such as `lane-` in `lane lane-${col}`, when it builds a class. */
+const classPrefix = (l: { text: string; head?: boolean; cls?: boolean }) =>
+  l.head && l.cls && /\S$/.test(l.text) ? l.text.split(/\s+/).pop()!.replace(/^.*class="/, "") : undefined;
+
 it("counts a template's prefix as a class only where it builds one", () => {
-  const prefixes = (code: string) => literals("x.ts", code).filter((l) => l.head && l.cls && /\S$/.test(l.text)).map((l) => l.text.split(/\s+/).pop());
+  const prefixes = (code: string) => literals("x.ts", code).map(classPrefix).filter(Boolean);
   expect(prefixes("h('div', { class: `lane lane-${k}` });")).toEqual(["lane-"]);
   expect(prefixes("el.innerHTML = `<div class=\"lane ${a} tone-${t}\">`;")).toEqual(["tone-"]);
+  expect(prefixes("el.innerHTML = `<b>${n}</b><i class=\"tone-${t}\">${x}</i>`;")).toEqual(["tone-"]);
   expect(prefixes("h('i', { class: on ? `x-${k}` : 'x' });")).toEqual(["x-"]);
+  expect(prefixes("el.className += ` v-${k}`; el.setAttribute('class', `u-${k}`);")).toEqual(["v-", "u-"]);
   expect(prefixes("el.className = base + ` y-${k}`;")).toEqual(["y-"]);
   expect(prefixes("el.classList.add(`z-${k}`);")).toEqual(["z-"]);
   expect(prefixes("const id = `msg-${k}`; el.dataset.msg = `mem-${k}`;")).toEqual([]);
@@ -153,7 +164,8 @@ it("points every scene at classes the app still draws", async () => {
         for (const [, cls] of w.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) tokens.add(cls);
       }
       // `lane-${col}`: the fixed text right before the hole ends in the class's prefix.
-      if (l.head && l.cls && /\S$/.test(l.text)) prefixes.add(words[words.length - 1].replace(/^class="/, ""));
+      const prefix = classPrefix(l);
+      if (prefix) prefixes.add(prefix);
     }
   }
   const drawn = (cls: string) => tokens.has(cls) || (cls.includes("-") && prefixes.has(cls.slice(0, cls.lastIndexOf("-") + 1)));
