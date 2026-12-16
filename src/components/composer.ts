@@ -98,8 +98,8 @@ const taskMentions = new Map<string, string[]>();
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
 export function hasComposerDrafts(): boolean {
-  // A greyed composer shows no draft, so none holds anything up.
-  if (guestCannotWrite()) return false;
+  // A Viewer's composer shows no draft, so none holds anything up.
+  if (state.role === "guest" && state.joined?.access === "viewer") return false;
   return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 

@@ -34,11 +34,19 @@ describe("a guest the room no longer lets in", () => {
     expect(box.disabled).toBe(true);
     expect(box.placeholder).toBe(why);
     expect(wrap.querySelector(".vc-send")).toBeNull();
-    expect(hasComposerDrafts()).toBe(false);
   });
 
   it("still gets a working composer while in the room", () => {
     const box = composer(p as never).querySelector("textarea")!;
     expect(box.disabled).toBe(false);
+  });
+
+  it("keeps what they were typing when the room lets them go, so an update waits for it", () => {
+    const box = composer(p as never).querySelector("textarea")!;
+    box.value = "One more thing";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.assign(app.state.joined, { removed: true });
+    expect(composer(p as never).querySelector("textarea")!.disabled).toBe(true);
+    expect(hasComposerDrafts()).toBe(true);
   });
 });
