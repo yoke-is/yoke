@@ -5488,7 +5488,17 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             }
             let left = if hosting { Mode::Host } else { Mode::Fresh };
             assert_eq!(g.mode(), left, "{state}: after leaving");
-            assert_eq!(b.guest_on(), !hosting, "{state}: tools after leaving");
+            // Leaving never changes the flag, so it must still match what this Mac now is.
+            let after = g.mode() == Mode::Host;
+            assert_eq!(b.guest_on(), !after, "{state}: tools after leaving");
+            let next = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().join(state).join("next"),
+            ));
+            assert_eq!(
+                crate::tools_at_launch(&opened(&dir), &next),
+                after,
+                "{state}: the next launch"
+            );
         }
     }
 
