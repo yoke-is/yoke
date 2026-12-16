@@ -51,7 +51,7 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -90,7 +90,7 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -106,7 +106,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   if (!token) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `own-org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   try {
-    const org = await ownOrg(env, token.user);
+    const org = await ownOrg(env, token.user, token.issuer);
     return json({ org: org.id, name: org.name });
   } catch (e) {
     if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
