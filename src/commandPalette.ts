@@ -17,6 +17,7 @@ interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
   entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; returnTo: HTMLElement | null;
   pending: Set<string>; failed: Map<string, string>;
+  beforeActivate?: () => void;
 }
 let palette: Palette | null = null;
 const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions", message: "Messages" };
@@ -53,7 +54,7 @@ function destinations(): PaletteEntry[] {
 }
 
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
-export function openCommandPalette() {
+export function openCommandPalette(beforeActivate?: () => void) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
@@ -65,7 +66,7 @@ export function openCommandPalette() {
   const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
     h("div", { class: "command-search" }, input, close), list, status,
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
-  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map() };
+  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate };
   palette = current;
   input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
@@ -145,6 +146,7 @@ function highlight(current: Palette) {
   else current.input.removeAttribute("aria-activedescendant");
 }
 function activate(entry: PaletteEntry) {
+  palette?.beforeActivate?.();
   closeCommandPalette(false);
   const t = entry.target;
   if (t.kind === "project") { select(t.project); setView("chat"); }
@@ -163,10 +165,10 @@ function activate(entry: PaletteEntry) {
   }
 }
 
-export function installCommandPalette() {
+export function installCommandPalette(beforeActivate?: () => void) {
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
-    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(); return; }
+    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -181,6 +183,6 @@ export function installCommandPalette() {
     }
   }, true);
 }
-export function commandPaletteButton() {
-  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(), "add command-launch");
+export function commandPaletteButton(beforeActivate?: () => void) {
+  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(beforeActivate), "add command-launch");
 }

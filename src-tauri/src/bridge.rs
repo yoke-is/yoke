@@ -2125,7 +2125,7 @@ done
 "#;
 
 /// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
-const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Replaced whole (temporary file, then rename), so an agent never reads half of it.
 const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1

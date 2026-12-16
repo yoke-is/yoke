@@ -268,6 +268,27 @@ closes it when the token expires.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
 
+### Browser guests
+
+Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
+Preflight allows only each route's method and `authorization, content-type`;
+Clerk authentication and room permissions still apply. Other routes, including
+`/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
+native clients without an Origin retain their existing behavior. Other room
+Origins get 403 `origin_not_allowed`; native control-mail sockets keep their
+separate challenge authentication.
+
+Once the web app and its Clerk callback work, set `WEB_JOIN_RELAY` on the relay
+serving invitations to the ready app's relay origin (`https://relay-staging.yoke.is`
+or `https://yoke.is`). Matching invitations show Open in browser first and the
+Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
+is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
+relay. The page cannot make network requests.
+
+From the repository root, rerun the rendered join/CSP check with
+`python3 scripts/check-ui.py -- node dev/joinBrowser.check.mjs`.
+
 ### Read-aloud charges
 
 For the default Mac voice, speech is made locally. Before a reply starts
