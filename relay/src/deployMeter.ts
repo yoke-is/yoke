@@ -2,8 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, rollBack, takeDown, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
-import { accessHash, GRANT_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
-import type { Room } from "./room";
+import { accessHash, GRANT_MS, LINK_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
+import { randomHex, type Room } from "./room";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
@@ -14,6 +14,10 @@ export const RENEW_RETRY_MS = 10 * 60 * 1000;
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
 type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean };
+/** One person's way in from outside the project. Only the link itself holds the secret. */
+type AccessLink = { id: string; hash: string; made: number; expires: number; used?: { by: string; at: number } };
+/** The most links a preview keeps, used and unused together. */
+export const MAX_LINKS = 50;
 export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
@@ -96,9 +100,13 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async resolveAccess(token: string): Promise<{ status: number; script?: string; tenant?: string }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget() };
-      const { state } = await this.status();
-      return { status: state === "paused" ? 402 : state === "down" || state === "none" ? 404 : 403 };
+      return { status: await this.refusal() };
     });
+  }
+  /** Why someone was refused: the preview is paused (402) or not up (404), else it isn't open to them (403). */
+  async refusal(): Promise<402 | 403 | 404> {
+    const { state } = await this.status();
+    return state === "paused" ? 402 : state === "live" ? 403 : 404;
   }
   private async signingKey(): Promise<CryptoKey> {
     let bytes = await this.ctx.storage.get<Uint8Array>("access_key");
@@ -108,13 +116,73 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     }
     return crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   }
-  private async member(user: string): Promise<boolean> {
+  /** The meter, while its preview is live and its owner isn't blocked. */
+  private async open(): Promise<Meter | undefined> {
     const meter = await this.meter();
-    if (!meter || meter.state !== "live") return false;
-    if (await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
-    if (user === meter.user) return true;
+    if (meter?.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return undefined;
+    return meter;
+  }
+  /** Whether this person can open the preview: anyone while it is Public, else its owner, whoever
+   * used a link to it, and the project's people. The room comes last, since it may ask Clerk. */
+  private async member(user: string): Promise<boolean> {
+    const meter = await this.open();
+    if (!meter) return false;
+    if (user === meter.user || await this.access() === "public") return true;
+    if ((await this.links()).some(l => l.used?.by === user)) return true;
     const room = await this.ctx.storage.get<string>("access_room");
     return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user);
+  }
+
+  /** Without the unused ones past their date, which then drop out of storage with the next write. */
+  private async links(): Promise<AccessLink[]> {
+    const now = Date.now();
+    return (await this.ctx.storage.get<AccessLink[]>("access_links") ?? []).filter(l => l.used || l.expires > now);
+  }
+
+  /** For the owner, who sees that a link was used and when, never by whom. */
+  async listLinks(): Promise<{ id: string; made: number; expires: number; used: number | null }[]> {
+    return (await this.links()).map(({ id, made, expires, used }) => ({ id, made, expires, used: used?.at ?? null }));
+  }
+
+  async makeLink(owner: string): Promise<{ ok: true; id: string; secret: string; expires: number } | { ok: false; error: "nothing_live" | "redeploy_required" | "too_many_links" }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (meter?.user !== owner || meter.state !== "live") return { ok: false as const, error: "nothing_live" as const };
+      if (!await this.guarded()) return { ok: false as const, error: "redeploy_required" as const };
+      const links = await this.links();
+      if (links.length >= MAX_LINKS) return { ok: false as const, error: "too_many_links" as const };
+      const id = randomHex(16), secret = randomHex(32), made = Date.now(), expires = made + LINK_MS;
+      await this.ctx.storage.put("access_links", [...links, { id, hash: await accessHash(secret), made, expires }]);
+      return { ok: true as const, id, secret, expires };
+    });
+  }
+
+  /** Takes back what a link gave, with the sessions of whoever used it. A project member signs in again. */
+  async removeLink(id: string): Promise<boolean> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const links = await this.links();
+      const link = links.find(l => l.id === id);
+      if (!link) return false;
+      const grants = await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? [];
+      await this.ctx.storage.put({ access_links: links.filter(l => l !== link), access_grants: grants.filter(g => g.user !== link.used?.by) });
+      return true;
+    });
+  }
+
+  /** Spends a link on this person, for good. The caller holds the lock, so it lets in one person. */
+  private async useLink(user: string, secret: string): Promise<boolean> {
+    if (!await this.open()) return false;
+    const hash = await accessHash(secret), links = await this.links();
+    const link = links.find(l => l.hash === hash && !l.used);
+    if (!link) return false;
+    link.used = { by: user, at: Date.now() };
+    await this.ctx.storage.put("access_links", links);
+    return true;
+  }
+
+  /** A preview that is down keeps no links, grants or sessions, so deploying it again brings nobody back. */
+  private async clearAccess(): Promise<void> {
+    await this.ctx.storage.delete(["access_links", "access_grants"]);
   }
 
   async setAccess(owner: string, access: DeployAccess, room?: string): Promise<boolean> {
@@ -137,11 +205,12 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   }
 
   /** A `brief` grant is for a screenshot: its session lasts no longer than the link, and is
-   * counted apart, so it never pushes out one of the person's own browser sessions. */
-  async issueGrant(user: string, brief = false): Promise<string | null> {
+   * counted apart, so it never pushes out one of the person's own browser sessions. `link` is the
+   * secret of a link to this preview, used only when they can't open it without one. */
+  async issueGrant(user: string, brief = false, link?: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!await this.guarded()) return null;
-      if (!await this.member(user)) return null;
+      if (!await this.member(user) && !(link && await this.useLink(user, link))) return null;
       return this.mintGrant(user, "bootstrap", GRANT_MS, brief);
     });
   }
@@ -186,9 +255,8 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   }
 
   async checkAccess(token: string): Promise<boolean> {
-    const meter = await this.meter();
-    if (!meter || meter.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
-    if (await this.ctx.storage.get<DeployAccess>("access") === "public") return true;
+    if (!await this.open()) return false;
+    if (await this.access() === "public") return true;
     const grant = await this.readGrant(token);
     return !!grant && (grant.kind === "session" || grant.kind === undefined) && await this.member(grant.user);
   }
@@ -227,8 +295,8 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
-      // A new preview starts permissioned, even where one that was public has been taken down.
-      if (was === "none" || was === "down") await this.ctx.storage.delete("access");
+      // A new preview starts permissioned and open to nobody else, whatever one taken down here allowed.
+      if (was === "none" || was === "down") { await this.ctx.storage.delete("access"); await this.clearAccess(); }
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
       await this.ctx.storage.setAlarm(meter.paid_until);
@@ -255,6 +323,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (!meter || was === "live") return;
       await this.ctx.storage.put("meter", { ...meter, state: was });
+      if (was !== "paused") await this.clearAccess();
       await this.ctx.storage.deleteAlarm();
     });
   }
@@ -264,6 +333,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     await this.ctx.blockConcurrencyWhile(async () => {
       const meter = await this.meter();
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
+      await this.clearAccess();
       await this.ctx.storage.deleteAlarm();
     });
   }
@@ -304,6 +374,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
         const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
         if (!(await account.isDeployLive(meter.project))) {
           await this.ctx.storage.put("meter", { ...meter, state: "down" });
+          await this.clearAccess();
           return;
         }
         if (await this.charge(meter, now)) {

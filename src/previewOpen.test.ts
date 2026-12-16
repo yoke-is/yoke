@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openPreview } from "../relay/src/preview-open-client.js";
 
 const config = { name: "ydp-preview", origin: "https://relay.example.test" };
@@ -62,4 +62,93 @@ it("keeps a refused or unavailable preview on the relay and offers a retry", asy
   expect(options.location.replace).not.toHaveBeenCalled();
   expect(options.status.textContent).toContain("Couldn't open this preview");
   expect(options.status.querySelector("a")).not.toBeNull();
+});
+
+describe("a link for one person", () => {
+  const secret = "5".repeat(64), key = "yoke-preview-link:" + config.name;
+  const yes = { ok: true, status: 200, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) };
+  const no = { ok: false, status: 403 };
+  const signedIn = () => ({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } });
+  /** The page with a link in this tab's storage, and the relay's answers in order. */
+  const arrive = (...answers: (object | Error)[]) => {
+    const options = fixture();
+    document.body.replaceChildren(options.status);
+    sessionStorage.setItem(key, secret);
+    const fetcher = vi.fn();
+    for (const answer of answers) if (answer instanceof Error) fetcher.mockRejectedValueOnce(answer); else fetcher.mockResolvedValueOnce(answer);
+    return { ...options, fetch: fetcher };
+  };
+  const button = () => document.querySelector("button");
+  const asked = (page: { fetch: ReturnType<typeof vi.fn> }) => JSON.stringify(page.fetch.mock.calls);
+
+  it("is sent only by Open, in the body, to someone signed in on the way here", async () => {
+    const page = arrive(no, yes);
+    await openPreview({ load: vi.fn(), session: null }, { ...config, returnTo: "/draft" }, page);
+    expect(page.location.replace.mock.calls[0][0]).toBe("https://relay.example.test/preview/ydp-preview#return=%2Fdraft");
+    expect(page.fetch).not.toHaveBeenCalled();
+    page.location.replace.mockClear();
+
+    await openPreview(signedIn(), { ...config, returnTo: "/draft" }, page);
+    expect(page.fetch).toHaveBeenCalledOnce();
+    expect(asked(page)).not.toContain(secret);
+    expect(page.status.textContent).toBe("Your Yoke account stays on this product's list until its owner removes it. They'll see that this link was used.");
+    expect(document.activeElement).not.toBe(button());
+    expect(sessionStorage.getItem(key)).toBe(secret);
+
+    button()!.click();
+    await vi.waitFor(() => expect(page.location.replace).toHaveBeenCalledWith("https://preview.example.test/__yoke/access?grant=test-preview-grant&return=%2Fdraft"));
+    expect(page.fetch.mock.calls[1]).toEqual(["/api/preview-grants/ydp-preview", { method: "POST", headers: { authorization: "Bearer test-session-token" }, body: JSON.stringify({ link: secret }) }]);
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("isn't asked about or sent for someone who can already open the product", async () => {
+    const page = arrive(yes);
+    await openPreview(signedIn(), config, page);
+    expect(page.location.replace).toHaveBeenCalledOnce();
+    expect(page.fetch).toHaveBeenCalledOnce();
+    expect(asked(page)).not.toContain(secret);
+    expect(button()).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("is forgotten once it's refused, and the page says what to do", async () => {
+    const page = arrive(no, no);
+    await openPreview(signedIn(), config, page);
+    button()!.click();
+    await vi.waitFor(() => expect(page.status.textContent).toBe("This link has been used or has expired. Ask for a new one."));
+    expect(button()).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(page.location.replace).not.toHaveBeenCalled();
+  });
+
+  it("is kept while the relay can't answer, and Open tries again with it", async () => {
+    const page = arrive(no, new TypeError("offline"), { ok: false, status: 503 }, { ok: false, status: 429 }, yes);
+    await openPreview(signedIn(), config, page);
+    for (let tries = 2; tries <= 4; tries++) {
+      button()!.click();
+      expect(button()!.disabled).toBe(true);
+      await vi.waitFor(() => expect(button()!.disabled).toBe(false));
+      expect(page.fetch).toHaveBeenCalledTimes(tries);
+      expect(page.status.textContent).toBe("Couldn't open it just now. Try again.");
+      expect(sessionStorage.getItem(key)).toBe(secret);
+    }
+    button()!.click();
+    await vi.waitFor(() => expect(page.location.replace).toHaveBeenCalledOnce());
+    expect(page.fetch.mock.calls[4][1].body).toBe(JSON.stringify({ link: secret }));
+  });
+
+  it.each([["the product is paused", 402], ["the product is down", 404], ["the relay can't answer", 503]])("isn't offered or lost when %s", async (_, status) => {
+    const page = arrive({ ok: false, status });
+    await openPreview(signedIn(), config, page);
+    expect(button()).toBeNull();
+    expect(page.status.textContent).toContain("Couldn't open this preview");
+    expect(sessionStorage.getItem(key)).toBe(secret);
+  });
+
+  it("is offered only for its own product", async () => {
+    const page = arrive(no);
+    await openPreview(signedIn(), { ...config, name: "ydp-other" }, page);
+    expect(button()).toBeNull();
+    expect(page.status.textContent).toContain("Couldn't open this preview");
+  });
 });

@@ -340,7 +340,9 @@ The optional namespace plane is described in [hosting/README.md](../hosting/READ
 
 Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
-The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when it isn't up. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+
+A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link that was used, removed, expired or never made gets the same 403 `not_member`. The preview then opens for that account until the deployer removes the link or takes the preview down.
 
 Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
@@ -371,7 +373,24 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
   counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
-  answers 200 `{ ok: true }`.
+  answers 200 `{ ok: true }`. The preview's links, grants and sessions are deleted with it.
+- `POST /api/deploys/<project>/links` makes a link that lets one person outside the project open the
+  caller's live preview, and answers 200 `{ id, url, expires }`. `url` holds the secret, which no
+  other answer repeats. It can be used once, within 7 days. 404 `nothing_live`; 409
+  `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
+  preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
+  `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
+- `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
+  own preview: `used` is when a link was used, or null, never by whom. Expired links that nobody used
+  are left out.
+- `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
+  of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
+  member can still sign in and open the preview. It needs only the caller's sign-in, so access can
+  be taken back while deploys are off.
+- For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
+  expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
+  rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
+  a deploy of a preview that was down.
 - `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
