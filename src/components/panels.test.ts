@@ -64,8 +64,9 @@ describe("agents panel", () => {
       const caret = app1.querySelector<HTMLElement>(".who > .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
       expect(caret.getAttribute("aria-label")).toBe("Details for app");
-      // Closed: nothing below the name, and no role beside it...
-      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .role, .owner, .voice-line")).toBeNull();
+      // Closed: nothing below the name, and only the role beside it, without the model...
+      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
+      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
