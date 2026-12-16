@@ -4,13 +4,9 @@
 //   python3 scripts/check-ui.py -- node dev/autonomyInstructions.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
-// Settings opens from the account's "Settings and updates" menu.
-async function openSettings(page) {
-  await page.getByRole('button', { name: 'Settings and updates' }).click();
-  await page.getByRole('menuitem', { name: /^Settings/ }).first().click();
-}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

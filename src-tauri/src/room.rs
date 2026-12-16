@@ -238,6 +238,10 @@ pub struct Room {
     pub last_seq: u64,
     #[serde(default)]
     pub members: Vec<Member>,
+    /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
+    /// records such as older tasks that carry only the name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
     /// Members the host removed: anything still arriving from them is dropped.
@@ -1631,9 +1635,14 @@ impl HostRoom {
                         new.data = Some(base64::engine::general_purpose::STANDARD.encode(payload))
                     }
                 }
-                let item = lib
-                    .add_from_room(new, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                let item = Library::add_from_room_for(
+                    &self.store_dir,
+                    &self.room.project,
+                    new,
+                    &by,
+                    crate::chat::now_ms(),
+                )
+                .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
             Ask::Edit {
@@ -2191,7 +2200,7 @@ impl HostRoom {
         let mut old = None;
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => {
-                old = Some(std::mem::replace(&mut x.name, name.clone()));
+                old = Some((std::mem::replace(&mut x.name, name.clone()), x.admitted));
                 x.photo = photo;
                 // More power than the host admitted them with: a link meant for someone
                 // else, perhaps. They wait for Admit again.
@@ -2209,7 +2218,13 @@ impl HostRoom {
                 returning: false,
             }),
         }
-        if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
+        if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
+            if admitted && !old.is_empty() {
+                let names = self.room.member_names.entry(id.into()).or_default();
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&old)) {
+                    names.push(old.clone());
+                }
+            }
             self.keep_accountable(id, &old, &name);
         }
     }
@@ -2609,6 +2624,7 @@ impl HostRoom {
                         picks,
                         events,
                         members: &self.room.members,
+                        member_names: &self.room.member_names,
                     };
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
@@ -2700,7 +2716,11 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
-    for b in open.into_iter().chain(closed) {
+    for mut b in open.into_iter().chain(closed) {
+        // Why a task was closed is the host's own record, read only by its Deploy tab.
+        if let Some(b) = b.as_object_mut() {
+            b.remove("close_reason");
+        }
         let n = b.to_string().len() + 1;
         if size + n + reserve > MAX_PLAIN {
             omitted += 1;
@@ -3080,6 +3100,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         hold: false,
         last_seq: 0,
         members: Vec::new(),
+        member_names: BTreeMap::new(),
         held: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
@@ -3225,6 +3246,18 @@ pub(crate) mod tests {
     use super::*;
     use crate::chat::Role;
     use std::cell::RefCell;
+
+    #[test]
+    fn room_beads_leave_out_why_a_task_was_closed() {
+        let list = serde_json::json!([
+            {"id": "a-1", "title": "Ship it", "status": "closed", "close_reason": "Merged in #12"},
+            {"id": "a-2", "title": "Open one", "status": "open"},
+        ]);
+        let fitted = fit_beads(&list);
+        assert_eq!(fitted["beads"].as_array().unwrap().len(), 2);
+        assert!(!fitted.to_string().contains("close_reason"));
+        assert!(!fitted.to_string().contains("Merged in #12"));
+    }
 
     #[derive(Default)]
     pub(crate) struct FakeSous {
@@ -4090,6 +4123,8 @@ pub(crate) mod tests {
         use crate::library_room::{Ask, Reply};
         let dir = tempfile::tempdir().unwrap();
         let mut h = admitted(dir.path(), &FakeSous::default());
+        // A room's adds go to a project still in Yoke.
+        crate::store::keep_test_project(dir.path(), &h.room.project);
         let lib = Library::of(dir.path(), &h.room.project).unwrap();
         let host = lib
             .add(
@@ -4766,6 +4801,18 @@ pub(crate) mod tests {
     }
 
     const COLLABORATOR: RoomRole = RoomRole::Collaborator;
+
+    #[test]
+    fn an_admitted_members_earlier_names_are_kept_once_each_for_records_that_name_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        called(&mut h, "m1", "SAMANTHA", COLLABORATOR);
+        called(&mut h, "m1", "Sam", COLLABORATOR);
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        let earlier = |h: &HostRoom| h.room.member_names.get("m1").cloned().unwrap_or_default();
+        assert_eq!(earlier(&h), ["Sam", "SAMANTHA"]);
+    }
 
     #[test]
     fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {

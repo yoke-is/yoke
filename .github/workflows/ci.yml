@@ -22,9 +22,10 @@ concurrency:
 jobs:
   # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
   # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
-  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
-  # in it changes something they check: Rust, scripts, CI, Cargo or package files
-  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
+  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
+  # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
+  # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
+  # app-bar-fit. Only Rust
   # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
   # when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except

@@ -118,6 +118,16 @@ export function installDragToChat(): void {
       });
       popover = pop;
     };
+  }, (text, origin) => {
+    const project = selectedProject();
+    // Words from one message of the project's thread, not from the composer or a board.
+    if (!project || state.view !== "chat" || !origin?.closest(".msg[data-msg]")) return null;
+    // Loaded when used: the composer brings the whole chat with it.
+    return () => {
+      void import("../components/composer").then(({ replyQuoting }) => {
+        if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text);
+      }, (e) => console.warn("quote reply: the composer didn't load", e));
+    };
   });
 
   const drawn = (r: Rect) => {

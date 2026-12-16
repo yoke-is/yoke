@@ -23,6 +23,8 @@ export interface Bead {
   closed_at: string | null;
   /** Who created it, as bd recorded them: a person or an agent. */
   created_by?: string | null;
+  /** What the closer wrote when closing it: for shipped work, the pull request or release. */
+  close_reason?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }

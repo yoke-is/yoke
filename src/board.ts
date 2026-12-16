@@ -15,8 +15,9 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { arciKey, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -185,7 +186,7 @@ class Board {
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
-  private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
+  private people: { host: string; hostId?: string; members: Member[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable; the rest use the default. */
   private accountable: Record<string, string> = {};
   /** A guest's room: the host's name and who may be Accountable, as the host sent them with
@@ -452,15 +453,16 @@ class Board {
   private async loadPeople() {
     const gen = this.accountableGen;
     const lgen = this.listGen;
-    const [host, room, relayUp, chosen, lists] = await Promise.all([
+    const [host, room, relayUp, chosen, lists, hostId] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
-      this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
+      this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
       this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
+      this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
-    this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
+    this.people = { host: typeof host === "string" ? host : "", hostId, members, memberNames: room?.member_names, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
@@ -547,7 +549,8 @@ class Board {
     // differently, so a default that would come from one is left to the host's Mac, not guessed.
     let cites = false;
     const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author);
+    const identity = !this.room && p ? { members: p.members, priorNames: p.memberNames, hostId: p.hostId } : undefined;
+    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
     // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
     const unsure = this.room && cites;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
@@ -1869,40 +1872,52 @@ class Board {
     const p = this.people;
     if (this.room || !p) return [];
     const people = accountablePeople(p.host, p.members);
-    const guests = p.members.filter((m) => m.admitted).map((m) => m.name);
-    const everyone = [...people];
-    for (const n of [...guests, ...this.roster()])
-      if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
-    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
+    const hostId = p.hostId;
+    const host = arciPerson(p.host, hostId);
+    const guests = p.members.filter((m) => m.admitted).map((m) => arciPerson(m.name, m.id));
+    const everyone: ArciEntry[] = [];
+    for (const entry of [host, ...guests, ...this.roster().map((n) => n.trim())]) {
+      if (!arciName(entry)) continue;
+      // A person is listed once per ID; a roster name already a person's isn't listed again.
+      const exists = everyone.some((p) => typeof entry === "string"
+        ? arciName(p).toLowerCase() === entry.toLowerCase()
+        : typeof p !== "string" && p.id === entry.id);
+      if (!exists) everyone.push(entry);
+    }
+    const identity = { members: p.members, priorNames: p.memberNames, hostId };
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
-      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
+      const left = everyone.filter((entry) => !selected.includes(entry));
+      const labels = names.map((entry, i) => arciName(selected[i] ?? entry));
+      const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
       if (which === "consulted") {
         const key = `consulted-pick:${b.id}`;
         const pick = taskPeoplePicker({
-          key, label: title, inputClass: "consulted-pick", names, busy,
-          choices: left.map((name) => ({ name, pick: () => void this.setList(b, which, [...names, name]) })),
-          remove: (name) => void this.setList(b, which, names.filter((n) => n !== name)),
+          key, label: title, inputClass: "consulted-pick", names: labels, busy,
+          choices: left.map((entry) => ({ name: arciName(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
+          remove: (_, index) => remove(index),
         });
         return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
       }
-      const chips = names.map((n) => {
+      const chips = labels.map((n, i) => {
         const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
         x.disabled = busy;
-        x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
+        x.addEventListener("click", () => remove(i));
         return h("span", { class: "arci-chip" }, n, x);
       });
       const add = left.length
-        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, arciName(entry))))
         : null;
       if (add) {
         add.disabled = busy;
         add.addEventListener("change", () => {
-          if (add.value) void this.setList(b, which, [...names, add.value]);
+          if (add.value) void this.setList(b, which, [...names, left[Number(add.value)]]);
         });
       }
-      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(p.host, guests, accountable, names);
+      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), names, p.memberNames);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -1910,10 +1925,10 @@ class Board {
   }
 
   /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
-  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+  private async setList(b: Bead, which: "consulted" | "informed", names: ArciEntry[]) {
     if (this.listing.has(b.id)) return;
     const before = this.lists[b.id]?.[which] ?? [];
-    const put = (list: string[]) => {
+    const put = (list: ArciEntry[]) => {
       const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
       this.lists = next;
     };
@@ -1932,8 +1947,8 @@ class Board {
     this.listGen++;
     if (!ok) put(before);
     this.render();
-    const added = names.find((n) => !before.includes(n));
-    const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
+    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
