@@ -1,5 +1,6 @@
 // Headless check of Forget on a project whose saved sharing can't be read: the confirmation says
-// its shared item links stop working, and Forget asks the app to close the room.
+// its shared item links stop working, Forget asks the app to close the room, and a Forget the relay
+// didn't confirm offers Forget again.
 //   python3 scripts/check-ui.py -- node dev/forgetSavedSharing.check.mjs OUT_DIR
 // SHOT_TAG=before (check-ui.py --base) takes the pictures without the checks.
 import { chromium } from 'playwright-core';
@@ -22,7 +23,10 @@ try {
     window.forgot = [];
     tauri.invoke = async (cmd, args, ...rest) => {
       if (cmd === 'room_create') throw { kind: 'unreadable_room', message: "this project's saved sharing couldn't be read" };
-      if (cmd === 'room_act' && args?.act === 'close') window.forgot.push(args.id);
+      if (cmd === 'room_act' && args?.act === 'close') {
+        window.forgot.push(args.id);
+        if (window.forgot.length === 1) throw { kind: 'failed', message: "Sharing didn't work just now. Try again; if it keeps failing, use Report a problem." };
+      }
       return invoke(cmd, args, ...rest);
     };
   });
@@ -38,6 +42,14 @@ try {
     assert.match(text, /Links to items shared from this project stop working/);
     await confirm.getByRole('button', { name: 'Forget', exact: true }).click();
     await page.waitForFunction(() => window.forgot.length === 1);
+    const again = dialog.getByRole('button', { name: 'Forget saved sharing…' });
+    await again.waitFor();
+    await dialog.locator('.room-note', { hasText: "Sharing didn't work just now." }).waitFor();
+    await page.screenshot({ path: `${out}/forget-saved-sharing-failed-${tag}.png` });
+    await again.click();
+    await confirm.getByRole('button', { name: 'Forget', exact: true }).click();
+    await page.waitForFunction(() => window.forgot.length === 2);
+    await again.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   }
   console.log('ok');

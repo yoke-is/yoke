@@ -365,10 +365,7 @@ impl Shares {
             let revoked = if crate::relay::trusted(&share.relay, base) {
                 Api::at(&share.relay, &share.room, token.clone()).forget_item_share(&share.id)
             } else {
-                Err(format!(
-                    "a link of {} is on a server Yoke no longer uses",
-                    share.project
-                ))
+                Err("A shared item's link is on a server Yoke no longer uses, so it can't be turned off.".into())
             };
             match revoked {
                 Ok(()) => {

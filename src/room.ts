@@ -555,7 +555,12 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
             "span",
             {},
             "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
-            button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
+            button("Forget", () => {
+              closing.delete(p.id);
+              unreadable.delete(p.id);
+              // A failed Forget keeps the saved room, so it offers Forget again.
+              void act(p, "close").then(() => notes.has(p.id) && (unreadable.add(p.id), render()));
+            }, "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
