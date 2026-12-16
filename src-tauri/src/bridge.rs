@@ -263,6 +263,7 @@ pub struct KitchenBridge {
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -328,6 +329,7 @@ impl KitchenBridge {
             split_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
+            preview_writes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -418,6 +420,18 @@ impl KitchenBridge {
                 .or_default(),
         )
     }
+
+    /// Keep each project's preview changes and their log entries in order.
+    pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.preview_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(project.to_string())
+                .or_default(),
+        )
+    }
+
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
             .lock()
@@ -459,7 +473,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "a guest runs no tools: this Mac only joins a room".into(),
+                "Only the host's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -2683,6 +2697,16 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn preview_writes_only_wait_for_their_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let lock = bridge.preview_write("P1");
+        let _held = lock.lock().unwrap();
+        assert!(bridge.preview_write("P1").try_lock().is_err());
+        assert!(bridge.preview_write("P2").try_lock().is_ok());
+    }
+
+    #[test]
     fn a_ticket_id_is_read_from_what_kitchen_printed() {
         let sent = |out: &str| Sent {
             message_id: "m".into(),
@@ -4342,7 +4366,7 @@ esac
             sh_quote(folder.to_str().unwrap()),
             sh_quote(bd.to_str().unwrap())
         );
-        let out = std::process::Command::new("/bin/sh")
+        let out = git_fixture_command("/bin/sh")
             .arg("-c")
             .arg(&script)
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
@@ -4362,8 +4386,29 @@ esac
             .collect()
     }
 
+    fn git_fixture_command(program: &str) -> std::process::Command {
+        static CHECKOUT_VARIABLES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = CHECKOUT_VARIABLES.get_or_init(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--local-env-vars"])
+                .output()
+                .expect("run git to list checkout variables");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut command = std::process::Command::new(program);
+        for name in names {
+            command.env_remove(name);
+        }
+        command
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = git_fixture_command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -5022,7 +5067,12 @@ esac
         rig.bridge.set_guest(true);
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for host in [LOCAL, "box"] {
-            assert!(rig.bridge.list_kitchens(host).is_err());
+            let error = crate::UiError::from(rig.bridge.list_kitchens(host).unwrap_err());
+            assert_eq!(error.kind, "failed");
+            assert_eq!(
+                error.message,
+                "command failed: Only the host's Mac can run these tools."
+            );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
         assert!(rig.calls().is_empty(), "nothing ran");

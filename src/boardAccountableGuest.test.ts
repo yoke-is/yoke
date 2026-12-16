@@ -37,7 +37,7 @@ it("a Collaborator sees the host's choice and changes it through the host's app"
   const { acc, call, el } = await setup("collaborator", () => fromHost({ "demo-1": "Ana" }));
   await vi.waitFor(() => expect(acc()?.value).toBe("Ana"));
   // The host's people, not this guest's own name as host.
-  expect(texts(acc())).toEqual(["DROdio (project host)", "DROdio", "Ana", "Sam"]);
+  expect(texts(acc())).toEqual(["DROdio (project owner)", "DROdio", "Ana", "Sam"]);
   expect(acc()!.disabled).toBe(false);
   acc()!.value = "Sam";
   acc()!.dispatchEvent(new Event("change"));
@@ -96,5 +96,5 @@ it("a host's pick shows as it is, and a task citing no message keeps the default
   delete task.description;
   const plain = await setup("collaborator", () => fromHost({}));
   await vi.waitFor(() => expect(plain.acc()?.options.length).toBe(4));
-  expect(plain.acc()!.options[0].textContent).toBe("DROdio (project host)");
+  expect(plain.acc()!.options[0].textContent).toBe("DROdio (project owner)");
 });

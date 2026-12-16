@@ -32,6 +32,7 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   expect(people[2].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke on it.");
   expect(people[2].textContent).not.toContain("Not in any of your projects' rooms");
   expect(people[0].textContent).toContain("Away");
+  expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: runs the project from this Mac and approves what ships");
   expect(people[1].textContent).toContain("Owner in Yoke: invites people, steers agents and edits the Library");
   const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
   expect(fern.textContent).toContain("Working");

@@ -8,6 +8,8 @@ script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 unset CI CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WRAPPER LEAF \
   YOKE_CARGO YOKE_CARGO_SLOT_DIR YOKE_CARGO_WARM_DIR
+git_local_env=$(git rev-parse --local-env-vars) || exit 1
+while IFS= read -r name; do unset "$name"; done <<< "$git_local_env"
 # The toolchain is the real one. Everything else goes in a home folder of our own.
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$tmp" CARGO_HOME="$tmp/cargo-home" CARGO_TERM_COLOR=never YOKE_CARGO_LOAD=0
 warm="$tmp/.cache/yoke/cargo-warm"

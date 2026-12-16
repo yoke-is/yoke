@@ -1016,6 +1016,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
     ("auth_photo", "load your photo"),
@@ -1026,6 +1027,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("page_preview_share", "share a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
+    ("product_links", "read a product's links"),
+    ("product_link_make", "add people to a product"),
+    ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
@@ -1101,6 +1105,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    "hands_list",
+    "hands_set_done",
+    "hands_seen",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
@@ -1264,6 +1271,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_aliases",
     "set_agent_alias",
     "session_members",
+    "session_helper_path",
     "session_disconnect",
     "voices_get",
     "voices_set",
@@ -1281,7 +1289,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_update_undo",
     "agent_attach_command",
     "room_view",
-    "room_links",
+    "room_invites",
     "app_mode",
     "choose_host",
     "setup_status",
@@ -1292,6 +1300,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_leave",
     "guest_dismiss",
     "take_join_link",
+    "take_shared_item_link",
     "terminal_open",
     "terminal_write",
     "terminal_resize",
@@ -1676,8 +1685,9 @@ mod tests {
             // Tests start threads for stand-in servers; they run nothing in the app.
             let end = (1..lines.len())
                 .find(|&i| {
+                    let module = lines[i].trim_start();
                     lines[i - 1].trim() == "#[cfg(test)]"
-                        && lines[i].trim_start().starts_with("mod ")
+                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
                 })
                 .map_or(lines.len(), |i| i - 1);
             for (i, l) in lines[..end].iter().enumerate() {
@@ -3151,6 +3161,9 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in [
             "chat_history",
             "beads_list",

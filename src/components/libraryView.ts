@@ -7,7 +7,8 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { isGuestIn, roleIn } from "../role";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -53,8 +54,10 @@ const previews = new Map<string, HTMLElement>();
 /** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
 let focused: { project: string; item: string; scrolled: boolean } | null = null;
 let memoryAvailability: { project: string; allowed: boolean } | null = null;
-const memoryAllowed = (p: Project) => state.role === "host" && memoryAvailability?.project === p.id && memoryAvailability.allowed;
-const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives. Finding memories uses Yoke credits.";
+const memoryAllowed = (p: Project) => roleIn(p.id) === "host" && memoryAvailability?.project === p.id && memoryAvailability.allowed;
+const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives.";
+const PDF_MEMORY_DISCLOSURE = "Yoke reads selectable PDF text on this Mac.";
+const FILE_MEMORY_DISCLOSURE = "Yoke sends only the text from the selected file to Sparkle, which keeps it.";
 
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
 
@@ -133,7 +136,7 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
 }
 
 function checkMemoryAvailability(p: Project) {
-  if (state.role !== "host" || memoryAvailability?.project === p.id) return;
+  if (roleIn(p.id) !== "host" || memoryAvailability?.project === p.id) return;
   const check = { project: p.id, allowed: false };
   memoryAvailability = check;
   void call<boolean>("library_memory_available", { id: p.id }).then((allowed) => {
@@ -145,7 +148,7 @@ function checkMemoryAvailability(p: Project) {
 
 async function makeMemories(p: Project, item: LibraryItem, justAdded = false) {
   const s = shelf(p.id);
-  if (state.role !== "host" || !item.file || s.finding.has(item.id)) return;
+  if (roleIn(p.id) !== "host" || !item.file || s.finding.has(item.id)) return;
   const added = justAdded ? `Added ${item.title} to the Library. ` : "";
   if (!connectionsRunning()) {
     s.error = added + connectionPauseReason("finding memories");
@@ -371,7 +374,7 @@ function inputs(p: Project) {
   const pasteTitle = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
   const url = h("input", { class: "lib-url", type: "url", placeholder: "https://", "aria-label": "Web address" });
   const file = h("input", { type: "file", multiple: "", hidden: "", "aria-hidden": "true" });
-  const memoryFile = h("input", { type: "file", accept: ".txt,.md", hidden: "", "aria-hidden": "true" });
+  const memoryFile = h("input", { type: "file", accept: ".txt,.md,.pdf", hidden: "", "aria-hidden": "true" });
   file.addEventListener("change", () => {
     if (file.files?.length) void addFiles(p, Array.from(file.files)).finally(() => (file.value = ""));
   });
@@ -417,14 +420,19 @@ async function addPaste(p: Project, find = false) {
 
 async function addMemoryFile(p: Project, file: File) {
   const s = shelf(p.id);
+  const pdf = isMemoryPdfFile(file.name, file.size);
   let bytes: Uint8Array;
   try {
-    if (!isMemoryTextFile(file.name, file.size)) throw new Error();
+    if (!isMemoryFile(file.name, file.size)) throw new Error();
     bytes = new Uint8Array(await file.arrayBuffer());
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    if (!isMemoryText(text)) throw new Error();
+    if (!pdf) {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      if (!isMemoryText(text)) throw new Error();
+    }
   } catch {
-    s.error = "Choose a .txt or .md file with up to 8,000 characters of UTF-8 text.";
+    if (file.size > MAX_BYTES) s.error = `${file.name} is too big for the Library (25 MB at most).`;
+    else if (pdf) s.error = `Couldn't read ${file.name}.`;
+    else s.error = "Choose a .txt or .md file with up to 8,000 characters of UTF-8 text, or a PDF with selectable text.";
     render();
     return;
   }
@@ -561,7 +569,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     tab("paste", ClipboardPaste, "Paste content"),
     tab("url", Globe, "Add a URL"),
     tab("record", Mic, "Record audio"),
-    memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a text file") : null,
+    memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a file") : null,
     f.file,
   );
 }
@@ -578,9 +586,11 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     );
   }
   if (s.adder === "memory-file" && memoryAllowed(p)) {
-    const choose = button("Choose a text file", () => f.memoryFile.click(), "lib-btn primary");
+    const choose = button("Choose a file", () => f.memoryFile.click(), "lib-btn primary");
     requireMemoryConnection(choose, "library-memory-file");
-    return h("div", { class: "lib-panel" }, memoryDisclosure("library-memory-file"), h("div", { class: "lib-row" }, choose, close), f.memoryFile);
+    return h("div", { class: "lib-panel" },
+      memoryDisclosure("library-memory-file", `Yoke saves the selected .txt, .md or PDF file to the Library even if it finds no memories. ${PDF_MEMORY_DISCLOSURE} ${FILE_MEMORY_DISCLOSURE}`),
+      h("div", { class: "lib-row" }, choose, close), f.memoryFile);
   }
   if (s.adder === "url") {
     return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
@@ -620,8 +630,10 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   return null;
 }
 
-function memoryDisclosure(id: string) {
-  const text = connectionsRunning() ? `Up to 8,000 characters. ${MEMORY_DISCLOSURE}` : connectionPauseReason("finding memories");
+function memoryDisclosure(id: string, disclosure = MEMORY_DISCLOSURE) {
+  const text = connectionsRunning()
+    ? `Up to 8,000 characters. ${disclosure} Finding memories uses Yoke credits.`
+    : connectionPauseReason("finding memories");
   return h("p", { class: "lib-muted lib-memory-disclosure", id }, text);
 }
 
@@ -713,29 +725,30 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
     // Open and Download act on the host's Mac (host-only commands): a guest previews instead.
     // Each redraws the Library; the keys hand focus to the new buttons.
-    i.file && state.role === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
-    i.file && state.role === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
-    rights().edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
-    rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
+    i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
+    i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
+    rights(p).edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
+    rights(p).remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
 }
 
 function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
   const find = button("Find memories", () => void makeMemories(p, item), "lib-btn primary");
   requireMemoryConnection(find, "library-memory-item");
+  const disclosure = isMemoryPdfFile(item.file ?? "", item.size) ? `${PDF_MEMORY_DISCLOSURE} ${FILE_MEMORY_DISCLOSURE}` : MEMORY_DISCLOSURE;
   const cancel = button("Cancel", () => {
     shelf(p.id).memoryItem = undefined;
     render();
     document.querySelector<HTMLButtonElement>(`.lib-item[data-item="${CSS.escape(item.id)}"] .lib-find`)?.focus();
   }, "lib-btn");
   return h("div", { class: "lib-panel lib-memory-confirm", role: "group", "aria-label": `Find memories in ${item.title}` },
-    h("strong", {}, `Find memories in ${item.title}`), memoryDisclosure("library-memory-item"),
+    h("strong", {}, `Find memories in ${item.title}`), memoryDisclosure("library-memory-item", disclosure),
     h("div", { class: "lib-row" }, find, cancel),
   );
 }
 
-function rights() {
-  return libraryRights(state.role, state.joined?.access);
+function rights(p: Project) {
+  return libraryRights(roleIn(p.id), state.joined?.access);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -777,7 +790,7 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
 function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url
     ? button(i.title, () => openLink(i.url!), "lib-name link")
-    : i.file && state.role === "host"
+    : i.file && roleIn(p.id) === "host"
       ? focusKeyed(button(i.title, () => void openItem(p, i), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
@@ -821,7 +834,7 @@ export function libraryView(p: Project): HTMLElement {
   }
   const all = Array.isArray(s.items) ? s.items : [];
   const shown = matching(all, f.search.value);
-  const may = rights();
+  const may = rights(p);
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
   else if (!Array.isArray(s.items)) body = h("div", { class: "lib-note" }, h("p", {}, `Couldn't read the Library: ${s.items.message}`), button("Try again", () => void load(p), "lib-btn"));
@@ -855,7 +868,7 @@ export function libraryView(p: Project): HTMLElement {
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,
@@ -878,6 +891,13 @@ export function keptInLibrary(project: string, item: LibraryItem) {
 }
 
 const requested = new Set<string>();
+
+/** Drop a project's Library once this Mac has left it: joined again, it is read afresh. */
+export function forgetLibrary(id: string) {
+  shelves.delete(id);
+  requested.delete(id);
+}
+
 function loadOnce(p: Project) {
   if (requested.has(p.id)) return;
   requested.add(p.id);

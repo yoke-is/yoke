@@ -25,6 +25,7 @@ export interface WebAuthConfig {
 }
 
 type Channel = Pick<BroadcastChannel, "postMessage"> & { onmessage: ((e: { data: unknown }) => void) | null };
+type ConfirmedPurge = (sub: string | null, clear: () => void) => Promise<boolean>;
 
 export interface WebAuthEnv {
   fetch: typeof fetch;
@@ -208,20 +209,27 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
 
   /** Sign out here: the token leaves storage first, the purge and the broadcast never wait on the
    *  network, and the revoke comes last. */
-  async function signOut() {
+  async function signOut(purge?: ConfirmedPurge) {
     const rt = env.session.getItem(REFRESH);
-    await ended();
+    if (!await ended(purge)) return false;
     await revoke(rt);
+    return true;
   }
 
   /** Forget the session here, then purge this person's local state and tell their other tabs. */
-  async function ended() {
+  async function ended(purge?: ConfirmedPurge) {
     const sub = env.session.getItem(SUB);
-    forget();
-    if (!sub) return;
-    await beforeEnd?.(sub);
-    for (const l of listeners) l(sub, true);
-    env.channel?.postMessage({ type: "signed-out", sub });
+    if (purge) {
+      if (!await purge(sub, forget)) return false;
+    } else {
+      forget();
+      if (sub) await beforeEnd?.(sub);
+    }
+    if (sub) {
+      for (const l of listeners) l(sub, true);
+      env.channel?.postMessage({ type: "signed-out", sub });
+    }
+    return true;
   }
 
   /** `fetch`, with a network failure as an `unreachable` error. */
@@ -264,12 +272,12 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       // The tab navigates away, so this never answers; the callback finishes the sign-in.
       case "auth_sign_in": await beginSignIn(); return new Promise(() => {});
       case "auth_cancel_sign_in": return;
-      case "auth_sign_out": return signOut();
+      case "auth_sign_out": await signOut(); return;
       case "auth_delete_account": return deleteAccount(String(args.expectedUser));
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
   }
 
-  return { answer, beginSignIn, finishSignIn, getAccessToken,
+  return { answer, beginSignIn, finishSignIn, getAccessToken, signOut,
     storageHooks: (purge: (sub: string) => Promise<void>, accept: (sub: string) => Promise<boolean>) => { beforeEnd = purge; acceptsBroadcast = accept; }, onSignedOut: (l: (sub: string, here: boolean) => void) => void listeners.push(l) };
 }

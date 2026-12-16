@@ -310,6 +310,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     let mut cooks: HashMap<&str, &str> = HashMap::new();
     // Who sent each message, for the agents' answers to it.
     let mut asked: HashMap<&str, String> = HashMap::new();
+    let mut sent_groups = HashSet::new();
     // (turn id, speaker key, text, time, message, human)
     let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
     for e in events {
@@ -320,6 +321,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 text,
                 cook,
                 author,
+                group_id,
                 ..
             } => {
                 if let Some(c) = cook {
@@ -332,6 +334,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     author.name.as_str()
                 };
                 asked.insert(id, who.to_string());
+                // Each reply still knows who asked, but the group carries one authored line.
+                if group_id
+                    .as_deref()
+                    .is_some_and(|group| !sent_groups.insert(group))
+                {
+                    continue;
+                }
                 said.push((
                     format!("sent-{id}"),
                     format!("person:{who}"),
@@ -1570,6 +1579,55 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_pdf_uses_the_funded_text_turn_and_keeps_its_source() {
+        use crate::library::{test_pdf_with_pages, Kind, Library, NewItem};
+        use base64::Engine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::of(dir.path(), "project").unwrap();
+        let pdf = test_pdf_with_pages(&[
+            "BT /F1 12 Tf 15 30 Td (Ship on Tuesday. spk_test_exampleKey) Tj ET".into(),
+        ]);
+        let item = library
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "Private document.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(pdf)),
+                    ..Default::default()
+                },
+                "Local Person",
+                1,
+            )
+            .unwrap();
+        let text = library
+            .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
+            .unwrap();
+        let input = LibraryInput::new(&item.id, &text, 1, "Local Person").unwrap();
+        let api = LibraryFake::default();
+        api.seconds.set(input.seconds() - 1);
+        assert!(find_library(&api, dir.path(), &input)
+            .unwrap_err()
+            .contains("more credits"));
+        assert_eq!(api.opened.get(), 0);
+        api.seconds.set(input.seconds());
+        api.replies
+            .borrow_mut()
+            .push_back(library_finished(vec![found_in_library("m1", "memory")]));
+        assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+        let sent = api.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].text, "Ship on Tuesday. [REDACTED SECRET]");
+        assert_eq!(sent[0].name, LIBRARY_SPEAKER);
+        let MemoryState::Ready { moments, .. } = cached(dir.path(), "project") else {
+            panic!("the PDF result is available to Memory");
+        };
+        assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
+    }
+
     #[test]
     fn library_follows_a_dropped_stream_without_sending_twice_and_keeps_the_source() {
         let dir = tempfile::tempdir().unwrap();
@@ -1839,6 +1897,7 @@ mod tests {
     fn sent(id: &str, at: u64, text: &str, author: Author, cook: Option<&str>) -> Event {
         Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.into(),
             at,
             text: text.into(),
@@ -1857,6 +1916,50 @@ mod tests {
             seq: None,
             is_final,
             text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_grouped_message_reaches_memory_once_with_each_reply() {
+        let text = "Check the importer";
+        let grouped = |id, at, cook| {
+            let mut event = sent(id, at, text, Author::default(), Some(cook));
+            let Event::Sent { group_id, .. } = &mut event else {
+                unreachable!()
+            };
+            *group_id = Some("same-message".into());
+            event
+        };
+        let events = [
+            grouped("m1", 1000, "Scout"),
+            grouped("m2", 1001, "Builder"),
+            reply("m2", 2000, "The build passes.", true),
+            reply("m1", 3000, "The importer handles empty input.", true),
+            sent("m3", 4000, text, Author::default(), None),
+        ];
+
+        let (out, origins) = turns(&events, "Pat");
+        let said: Vec<_> = out
+            .iter()
+            .map(|t| (t.id.as_str(), t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("sent-m1", "person:Pat", text),
+                ("reply-m2-m2-2000.md", "agent:Builder", "The build passes."),
+                (
+                    "reply-m1-m1-3000.md",
+                    "agent:Scout",
+                    "The importer handles empty input."
+                ),
+                ("sent-m3", "person:Pat", text),
+            ]
+        );
+        for (turn, message) in [(&out[1], "m2"), (&out[2], "m1")] {
+            let origin = &origins[&turn.id];
+            assert_eq!(origin.human.as_deref(), Some("Pat"));
+            assert_eq!(origin.message, message);
         }
     }
 

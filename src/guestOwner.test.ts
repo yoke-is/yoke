@@ -112,7 +112,7 @@ describe("an Owner guest's people", () => {
     pick.dispatchEvent(new Event("change"));
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Copy invite link")!.click();
     await settle();
-    expect(app.call).toHaveBeenCalledWith("guest_invite", { name: "Yoke", role: "viewer" });
+    expect(app.call).toHaveBeenCalledWith("guest_invite", { id: "r", name: "Yoke", role: "viewer" });
     expect(writeText).toHaveBeenCalledWith("https://relay/join/r#k=K&i=I&n=Yoke");
     expect(ownerPeople(yoke, "m1").textContent).toContain("They join as Viewer");
   });
@@ -124,7 +124,7 @@ describe("an Owner guest's people", () => {
     ]);
     [...ownerPeople(yoke, "m1").querySelectorAll("button")].find((b) => b.textContent === "See who's here")!.click();
     await settle();
-    expect(app.call).toHaveBeenLastCalledWith("guest_members", { act: "list" });
+    expect(app.call).toHaveBeenLastCalledWith("guest_members", { id: "r", act: "list" });
     app.call.mockResolvedValueOnce("data:kim");
     let el = ownerPeople(yoke, "m1");
     expect(app.call).toHaveBeenLastCalledWith("person_photo", { photo: "https://img.clerk.com/kim" });
@@ -136,7 +136,7 @@ describe("an Owner guest's people", () => {
     app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Admit Kim")!.click();
     await settle();
-    expect(app.call).toHaveBeenLastCalledWith("guest_members", { act: "admit", member: "m2" });
+    expect(app.call).toHaveBeenLastCalledWith("guest_members", { id: "r", act: "admit", member: "m2" });
     el = ownerPeople(yoke, "m1");
     expect(el.textContent).toContain("didn't answer");
     expect(el.textContent).toContain("Kim · Viewer · waiting");
@@ -162,7 +162,7 @@ describe("an Owner guest's people", () => {
     app.call.mockResolvedValueOnce([{ id: "m1", name: "Sam", admitted: true, role: "owner" }]);
     click(ownerPeople(yoke, "m1"), "Remove Kim");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("guest_members", { act: "remove", member: "m2" });
+    expect(app.call).toHaveBeenCalledWith("guest_members", { id: "r", act: "remove", member: "m2" });
     expect(ownerPeople(yoke, "m1").textContent).not.toContain("Kim");
   });
 
@@ -180,7 +180,7 @@ describe("an Owner guest's people", () => {
       app.call.mockResolvedValueOnce([{ ...viewer, joined: 2 }]);
       click(ownerLinks(yoke), "See secret links");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_links", { name: "Yoke" });
+      expect(app.call).toHaveBeenLastCalledWith("guest_links", { id: "r", name: "Yoke" });
       const text = ownerLinks(yoke).textContent ?? "";
       expect(text).toContain("Owner · Create Owner link");
       expect(text).toContain("Collaborator · Create Collaborator link");
@@ -194,7 +194,7 @@ describe("an Owner guest's people", () => {
       app.call.mockResolvedValueOnce([viewer, owner]);
       click(ownerLinks(yoke), "Create Owner link");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_link", { name: "Yoke", role: "owner" });
+      expect(app.call).toHaveBeenLastCalledWith("guest_link", { id: "r", name: "Yoke", role: "owner" });
       expect(writeText).toHaveBeenCalledWith("https://relay/join/r#k=K&i=O&n=Yoke");
       expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
     });
@@ -204,7 +204,7 @@ describe("an Owner guest's people", () => {
       app.call.mockRejectedValueOnce({ kind: "failed", message: "That isn't one of this project's secret links." });
       click(ownerLinks(yoke), "Revoke Owner link");
       await settle();
-      expect(app.call).toHaveBeenLastCalledWith("guest_link_revoke", { name: "Yoke", link: "l2" });
+      expect(app.call).toHaveBeenLastCalledWith("guest_link_revoke", { id: "r", name: "Yoke", link: "l2" });
       let el = ownerLinks(yoke);
       expect(el.textContent).toContain("isn't one of this project's");
       expect(el.textContent).toContain("Copy Owner link");

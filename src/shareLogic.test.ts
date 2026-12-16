@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinedText, linkFor, linkOn, ROLE_CARDS } from "./shareLogic";
+import { inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the three roles, most access first", () => {
@@ -18,5 +18,34 @@ describe("share logic", () => {
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);
+  });
+
+  describe("invite history", () => {
+    const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+    const nameOf = (id: string) => (id === "user_ana" ? "Ana" : undefined);
+    const base: InviteView = { id: "a", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: null, revoked_by: null, people: [] };
+    it("names the kind of invite and its role", () => {
+      expect(inviteTitle(base)).toBe("Viewer secret link");
+      expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+    });
+    it("says who made it, and when, claiming no one when it isn't known", () => {
+      expect(inviteMade({ ...base, by: "host" }, nameOf)).toBe("Made by you · Dec 14");
+      expect(inviteMade({ ...base, by: { owner: "user_ana" }, created: null }, nameOf)).toBe("Made by Ana");
+      expect(inviteMade({ ...base, by: { owner: "user_gone" } }, nameOf)).toBe("Made by a former Owner · Dec 14");
+      expect(inviteMade(base, nameOf)).toBe("Made Dec 14");
+      expect(inviteMade({ ...base, created: null }, nameOf)).toBe("");
+    });
+    it("says whether it is open, used, expired or revoked", () => {
+      expect(inviteState(base, nameOf)).toBe("Open · never expires");
+      expect(inviteState({ ...base, reusable: false, expires: dec(21) }, nameOf)).toBe("Open · expires Dec 21");
+      expect(inviteState({ ...base, reusable: false, status: "used" }, nameOf)).toBe("Used");
+      expect(inviteState({ ...base, reusable: false, status: "expired", expires: dec(10) }, nameOf)).toBe("Expired Dec 10");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15) }, nameOf)).toBe("Revoked Dec 15");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: { owner: "user_ana" } }, nameOf)).toBe("Revoked Dec 15 by Ana");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: "host" }, nameOf)).toBe("Revoked Dec 15 by you");
+    });
+    it("says what became of each person", () => {
+      expect([personOutcome({ admitted: true }), personOutcome({ admitted: false })]).toEqual(["In the project", "Waiting for Admit"]);
+    });
   });
 });

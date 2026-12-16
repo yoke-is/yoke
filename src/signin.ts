@@ -6,6 +6,7 @@ import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { browserGuest } from "./platform";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -104,7 +105,7 @@ async function signIn() {
 }
 
 function cancel() {
-  if (waiting) void call("auth_cancel_sign_in").catch(() => {});
+  if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
   pending = null;
   error = null;
   render();
@@ -152,7 +153,10 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this." +
+              (browserGuest
+                ? " It signs you out and deletes this browser's project history and any unsent messages."
+                : " It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac."),
           )
         : h(
             "p",

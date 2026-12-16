@@ -1,29 +1,47 @@
-// Chat mounts the Board's own task editor in its right-hand panel.
-import { render, setView, state } from "../app";
+// Project views outside the Board mount its task editor as a separate overlay.
+import { render, select, setView, state } from "../app";
 import { filterBoardLabel, openBead } from "../board";
 import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
 
-interface Request { project: string; id: string; back: HTMLElement | null; msg: string | undefined }
+interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined }
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
 let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
-  requested = {project, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg};
+  requested = { project, view: state.view, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg };
   render();
 }
 
-/** The request for the task open beside `project`'s Chat: a new object each time one is opened. */
-export const chatTaskRequest = (project: string): object | null => requested?.project === project ? requested : null;
-
-/** The task open beside `project`'s Chat. */
-export function chatTask(project: string): string | null {
-  return requested?.project === project ? requested.id : null;
+/** Tasks in the current project open where the person is. Other projects open their own Board. */
+export function openProjectTask(project: string, id: string, back: HTMLElement | null, beforeOpen?: () => void) {
+  const wasHere = state.selected === project && state.mode.kind === "view";
+  beforeOpen?.();
+  const isHere = state.selected === project && state.mode.kind === "view";
+  if (wasHere && isHere && state.view !== "board") {
+    openChatTask(project, id, back);
+    return;
+  }
+  if (!isHere) select(project);
+  if (!wasHere || !isHere) setView("board");
+  void openBead(id);
 }
 
-/** Leaving Chat or its project disposes its open task; Board owns a fresh view. */
+function requestInView(project: string): Request | null {
+  return requested?.project === project && requested.view === state.view ? requested : null;
+}
+
+/** A new request lets the task take precedence over an older agent chat log. */
+export const chatTaskRequest = (project: string): object | null => requestInView(project);
+
+/** The task open over `project`'s current view. */
+export function chatTask(project: string): string | null {
+  return requestInView(project)?.id ?? null;
+}
+
+/** Leaving the view or its project disposes its open task. */
 export function clearChatTask() {
   requested = null;
   mounted = null;
@@ -34,25 +52,24 @@ function close() {
   const old = requested;
   clearChatTask();
   render();
-  // A refresh of the thread or the agent chat log can replace the original pill while its details are open.
-  const pills = old ? [...document.querySelectorAll<HTMLElement>('.chat .bead-pill, .agent-chat-log .bead-pill')].filter(el => el.dataset.beadId === old.id) : [];
+  // A redraw of the view can replace the pill while its details are open.
+  const pills = old ? [...document.querySelectorAll<HTMLElement>(".bead-pill[data-bead-id]")].filter(el => el.dataset.beadId === old.id && !el.closest(".task-panel, [inert]")) : [];
   const same = pills.find(el => el.closest<HTMLElement>("[data-msg]")?.dataset.msg === old?.msg) ?? pills[0];
   const back = old?.back?.isConnected ? old.back : same?.querySelector<HTMLElement>('button');
   back?.focus({preventScroll:true});
 }
 
 export function chatTaskPanel(p: Project): HTMLElement | null {
-  if (requested?.project !== p.id || state.view !== "chat" || state.selected !== p.id) {
+  const request = requestInView(p.id);
+  if (!request || state.view === "board" || state.selected !== p.id) {
     clearChatTask();
     return null;
   }
-  const request = requested;
   const el = taskDetailsView(p, close, label => {
     setView("board");
     filterBoardLabel(label);
   });
-  // The agent chat log can take this column, which stops the Board; when the panel comes back
-  // its Board is new and must open the task again.
+  // An agent chat log opened over the task stops its Board. Reopen the task when it comes back.
   if (mounted !== request || mountedEl !== el) {
     mounted = request;
     mountedEl = el;
