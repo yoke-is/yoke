@@ -11,6 +11,7 @@ let owner: string;
 const meter = () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
 beforeEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   owner = `user_access${sequence++}`;
   name = await scriptName(owner, "site");
   await runInDurableObject(meter(), async (_, state) => {
@@ -144,6 +145,7 @@ describe("preview access", () => {
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
     await stub.init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
     expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
+    const clerk = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: "user_visitor", first_name: "Guest" }));
     const key = await importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
     const signIn = async (user: string) => {
       const token = await new SignJWT({ azp: "https://relay-staging.yoke.is", sid: "sess_preview" }).setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(user).setIssuer(env.CLERK_ISSUER).setExpirationTime("1m").sign(key);
@@ -155,13 +157,17 @@ describe("preview access", () => {
     expect([refused.status, await refused.json()]).toEqual([403, { error: "not_member" }]);
     await runInDurableObject(stub, async (_, state) => {
       state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES (?, 1, ?, 'viewer')", "user_visitor", Date.now());
-      state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES (?, 'project:member', 'Guest', '', ?)", "user_visitor", Date.now());
     });
     const admitted = await signIn("user_visitor");
     expect(admitted.status).toBe(200);
     const { session } = await (await open((await admitted.json<{ token: string }>()).token, "?exchange=1")).json<{ session: string }>();
     expect((await open(session)).status).toBe(200);
+    // Once the last answer is too old to trust, an unreachable sign-in service refuses them.
+    await runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("UPDATE people SET checked = 0"); });
+    clerk.mockRejectedValue(new TypeError("network down"));
+    expect((await open(session)).status).toBe(503);
   });
+
   it("defaults to permissioned and never accepts an arbitrary token or unsigned identity", async () => {
     expect(await meter().access()).toBe("permissioned");
     expect(await meter().checkAccess("")).toBe(false);
