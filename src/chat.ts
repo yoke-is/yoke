@@ -291,14 +291,15 @@ const routeIn = (p: Project, text: string) =>
  * material and other context, so only the mentions the person wrote choose recipients. `sketches`:
  * the ids of the sketches attached, which the host's Library keeps once the message is sent.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = []): Promise<boolean> {
+/** `files`: what is attached, which a joined project's host lists in the message itself. */
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], files: string[] = []): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   if (isGuestIn(p.id)) {
     text = helpText;
     const g = routeIn(p, text);
-    if (g.kind !== "cook") return sendTo(p, p.id, text, context);
-    if (saysSomething(g.body)) return sendTo(p, p.id, text, context, g.cook);
+    if (g.kind !== "cook") return sendTo(p, p.id, text, context, undefined, false, [], files);
+    if (saysSomething(g.body) || files.length) return sendTo(p, p.id, text, context, g.cook, false, [], files);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
     render();
     return false;
@@ -595,9 +596,9 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   return failures.length < recipients.length;
 }
 
-async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[] }) {
-  const { context, cook, steer, groupId, sketches } = options;
-  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}) });
+async function deliver(p: Project, to: string, text: string, options: { context?: string; cook?: string; steer?: boolean; groupId?: string; sketches?: string[]; files?: string[] }) {
+  const { context, cook, steer, groupId, sketches, files } = options;
+  const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}), ...(groupId ? { groupId } : {}), ...(sketches?.length ? { sketches } : {}), ...(files?.length ? { files } : {}) });
   // A guest's message waits in the room's outbox until the host has it.
   if (e) {
     // A poll may already have read the delivery before its command returned.
@@ -611,10 +612,10 @@ async function deliver(p: Project, to: string, text: string, options: { context?
   if (to !== p.id) refreshProject(to);
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = []): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false, sketches: string[] = [], files: string[] = []): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
-    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches });
+    await deliver(p, to, await withSavedKeys(p, text), { context, cook, steer, sketches, files });
     return true;
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);

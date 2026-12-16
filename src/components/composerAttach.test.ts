@@ -86,6 +86,26 @@ describe("the composer's attachments", () => {
     await flush();
     expect(sends()).toBe(2);
   });
+
+  it.each(["owner", "collaborator"])("send an invited %s's picture by its path on their Mac, for the host's app to list", async (access) => {
+    Object.assign(app.state, { role: "guest", joined: { room: "p", access } });
+    try {
+      const { composer } = await import("./composer");
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+      open.mockResolvedValue(["/Users/me/shot.png"]);
+      document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+      await flush();
+      expect(document.querySelector(".attach-strip img.attach-thumb")).not.toBeNull();
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "", files: ["/Users/me/shot.png"] }));
+      expect(document.querySelector(".attach-strip")).toBeNull();
+    } finally {
+      Object.assign(app.state, { role: "host", joined: undefined });
+    }
+  });
 });
 
 describe("a screenshot from the clipboard or Finder", () => {
@@ -206,13 +226,34 @@ it("retries only the editable half when the picture attached and the sketch file
  }finally{at.resetAttachments();}
 });
 
-it("keeps sketch attachment host-only without describing a guest as stopped",async()=>{
- const at=await import("./attachments");app.state.role="guest";call.mockClear();
+it("refuses a Viewer's sketch without describing them as stopped",async()=>{
+ const at=await import("./attachments");Object.assign(app.state,{role:"guest",joined:{room:"p",access:"viewer"}});call.mockClear();
  try{
   await at.draw(p as never);await flush();
   expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the project owner can attach sketches.");
- }finally{app.state.role="host";at.resetAttachments();}
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Viewers can't attach sketches.");
+ }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
+});
+
+it("attaches an invited person's sketch as its picture alone",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ const attached:string[]=[];
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return "/tmp/Sketch-1.png";
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop()};}
+  return null;
+ });
+ Object.assign(app.state,{role:"guest",joined:{room:"p",access:"collaborator"}});
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(attached).toEqual(["/tmp/Sketch-1.png"]);
+  expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual(["/tmp/Sketch-1.png"]);
+ }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 
 it("opens a picture to annotate on the canvas, in place of a blank sketch",async()=>{

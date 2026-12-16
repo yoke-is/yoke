@@ -15,7 +15,7 @@ import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { isGuestIn, roleIn } from "../role";
+import { isGuestIn } from "../role";
 import { fitRoomImage, ROOM_IMAGE_LIMIT } from "../roomImage";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -29,11 +29,17 @@ const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
 
-/** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
+/** What `id`'s next message carries: the words, then what's attached, and the attachments it took.
+ *  In a joined project a picture with a path on this Mac isn't listed: the host's app lists it once
+ *  it is in the host's Library, as its agents read it. */
 export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);
-  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+  const listed = isGuestIn(id) ? sent.filter((f) => f.path === undefined) : sent;
+  return { message: withAttachments(text, listed), sent, note: notes.get(id) };
 }
+
+/** A Viewer in a joined project only views it. */
+const viewing = (id: string) => isGuestIn(id) && state.joined?.access === "viewer";
 
 export interface Outgoing {
   message: string;
@@ -174,8 +180,10 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
-  if(roleIn(p.id) !== "host") {
-    notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
+  if (viewing(p.id)) {
+    notes.set(p.id, { kind: "error", text: "Viewers can't attach sketches." });
+    render();
+    return false;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -198,16 +206,17 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       changed: render,
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
-        if(roleIn(p.id) !== "host")throw new Error("Only the project owner can attach sketches.");
+        if (viewing(p.id)) throw new Error("Viewers can't attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
-        const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
+        // A joined project takes the picture alone; the editable sketch stays on this Mac.
+        const editable = isGuestIn(p.id) ? [] : [await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") })];
         image.name = draft.note.trim() || "Sketch feedback";
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        files.set(p.id, adding(adding(attached(p.id), image), editable));
+        files.set(p.id, [image, ...editable].reduce(adding, attached(p.id)));
         notes.delete(p.id);
         render();
       },
@@ -330,11 +339,6 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
     iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool"),
     iconButton(CanvasIcon, "Draw on a canvas", on(draw), "vc-tool"),
   ];
-}
-
-/** Only hosts use these desktop file, screenshot and canvas controls. */
-export function syncAttachIcons(icons: HTMLElement[], p: Project) {
-  for (const b of icons) b.hidden = isGuestIn(p.id);
 }
 
 /** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image
