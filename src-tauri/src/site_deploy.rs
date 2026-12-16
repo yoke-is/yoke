@@ -370,7 +370,8 @@ pub fn deploy_for_room_at(
     }
 }
 
-/// Read and change preview access through the caller's own deploy endpoint.
+/// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
+/// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
     let response = ureq::AgentBuilder::new()
@@ -383,11 +384,16 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
         .ok()?;
     let value: serde_json::Value =
         serde_json::from_reader(std::io::Read::take(response.into_reader(), 1024)).ok()?;
-    value
-        .get("access")?
-        .as_str()
-        .filter(|v| ["public", "permissioned"].contains(v))
-        .map(str::to_owned)
+    match value.get("access")? {
+        // The relay also answers null for a preview this account never deployed.
+        serde_json::Value::Null => pack_at(base, token, id)
+            .filter(Pack::is_up)
+            .map(|_| "ungated".into()),
+        access => access
+            .as_str()
+            .filter(|v| ["public", "permissioned"].contains(v))
+            .map(str::to_owned),
+    }
 }
 
 pub fn set_access_at(
@@ -432,11 +438,14 @@ pub fn set_access_at(
 }
 
 /// The grant stays in the backend and is handed straight to the browser, never to a log or UI.
+/// `brief` is for a screenshot: the visit ends within minutes and never takes the place of one of
+/// the person's own browser sessions.
 pub fn open_access_at(
     base: &str,
     token: &Token,
     id: &str,
     preview: &str,
+    brief: bool,
 ) -> Result<String, String> {
     let fail = || "Couldn't open the preview. Sign in and try again.".to_string();
     let mut url = tauri::Url::parse(preview).map_err(|_| fail())?;
@@ -447,11 +456,15 @@ pub fn open_access_at(
     {
         return Err(fail());
     }
-    if access_at(base, token, id).as_deref() == Some("public") {
+    if matches!(
+        access_at(base, token, id).as_deref(),
+        Some("public" | "ungated")
+    ) {
         return Ok(preview.into());
     }
-    let endpoint =
-        crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/grant")).map_err(|_| fail())?;
+    let query = if brief { "?brief=1" } else { "" };
+    let endpoint = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/grant{query}"))
+        .map_err(|_| fail())?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(10))
         .redirects(0)
@@ -518,6 +531,13 @@ pub struct Pack {
     pub state: String,
     pub paid_until: Option<i64>,
     pub price_credits: u32,
+}
+
+impl Pack {
+    /// The preview is up: serving its site, or the paused page.
+    pub fn is_up(&self) -> bool {
+        matches!(self.state.as_str(), "live" | "paused")
+    }
 }
 
 /// The relay's billing for project `id`'s preview; None when it can't say (signed out, offline,
@@ -769,17 +789,44 @@ mod tests {
     }
 
     #[test]
+    fn an_older_preview_without_a_gate_is_open_to_anyone_and_opens_at_its_address() {
+        let preview = "https://ydp-test.example.workers.dev";
+        let null = ("200 OK", r#"{"access":null}"#);
+        let up = r#"{"state":"live","paid_until":null,"price_credits":5}"#;
+        let (base, _) = relay(vec![null, ("200 OK", up), null, ("200 OK", up)]);
+        assert_eq!(access_at(&base, &token(), "p").as_deref(), Some("ungated"));
+        assert_eq!(
+            open_access_at(&base, &token(), "p", preview, false).unwrap(),
+            preview
+        );
+        // Another account's preview gets the same null, and no grant.
+        let none = r#"{"state":"none","paid_until":null,"price_credits":5}"#;
+        let refused = ("404 Not Found", "{}");
+        let (base, _) = relay(vec![
+            null,
+            ("200 OK", none),
+            null,
+            ("200 OK", none),
+            refused,
+        ]);
+        assert_eq!(access_at(&base, &token(), "p"), None);
+        assert!(open_access_at(&base, &token(), "p", preview, false).is_err());
+        let (base, _) = relay(vec![("200 OK", "{}"), ("200 OK", r#"{"access":"odd"}"#)]);
+        assert_eq!(access_at(&base, &token(), "p"), None);
+        assert_eq!(access_at(&base, &token(), "p"), None);
+    }
+
+    #[test]
     fn opens_public_previews_without_a_grant_and_never_guesses_unreadable_access() {
+        let preview = "https://ydp-test.example.workers.dev";
         let (base, _) = relay(vec![("200 OK", r#"{"access":"public"}"#)]);
         assert_eq!(
-            open_access_at(&base, &token(), "p", "https://ydp-test.example.workers.dev").unwrap(),
-            "https://ydp-test.example.workers.dev"
+            open_access_at(&base, &token(), "p", preview, false).unwrap(),
+            preview
         );
         let (base, _) = relay(vec![("503 Unavailable", "{}"), ("403 Forbidden", "{}")]);
-        assert!(
-            open_access_at(&base, &token(), "p", "https://ydp-test.example.workers.dev").is_err()
-        );
-        assert!(open_access_at(&base, &token(), "p", "http://example.test").is_err());
+        assert!(open_access_at(&base, &token(), "p", preview, false).is_err());
+        assert!(open_access_at(&base, &token(), "p", "http://example.test", false).is_err());
     }
 
     #[test]
@@ -792,22 +839,30 @@ mod tests {
                 ("200 OK", receipt),
             ]
         };
-        let (base, _) = relay(answers());
-        let opened = open_access_at(
-            &base,
-            &token(),
-            "p",
-            "https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test",
-        )
-        .unwrap();
+        let preview = "https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test";
+        let (base, seen) = relay(answers());
+        let opened = open_access_at(&base, &token(), "p", preview, false).unwrap();
         let parsed = tauri::Url::parse(&opened).unwrap();
         assert_eq!(
             parsed.host_str(),
             Some("project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test")
         );
         assert_eq!(parsed.path(), "/__yoke/access");
+        assert_eq!(
+            seen.lock().unwrap()[1].0,
+            "POST /api/deploys/p/grant HTTP/1.1"
+        );
+        let (base, seen) = relay(answers());
+        assert_eq!(
+            open_access_at(&base, &token(), "p", preview, true).unwrap(),
+            opened
+        );
+        assert_eq!(
+            seen.lock().unwrap()[1].0,
+            "POST /api/deploys/p/grant?brief=1 HTTP/1.1"
+        );
         let (base, _) = relay(answers());
-        assert!(open_access_at(&base, &token(), "p", "https://attacker.example").is_err());
+        assert!(open_access_at(&base, &token(), "p", "https://attacker.example", false).is_err());
     }
 
     /// A fake relay answering each request in turn, recording its request line and body.

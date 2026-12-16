@@ -48,7 +48,40 @@ pub enum Ask {
         #[serde(default)]
         url: Option<String>,
     },
+    /// Rename an item, and with `words` replace a text item's words with the bytes that follow.
+    Edit {
+        item: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        words: bool,
+        #[serde(default)]
+        expected: crate::library::EditVersion,
+    },
+    /// Take an item out, kept a day for Undo.
+    Remove {
+        item: String,
+    },
+    /// Restore a removal or the fields that an edit changed.
+    Restore {
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<crate::library::UndoEdit>,
+    },
 }
+
+impl Ask {
+    /// Whether only an Owner may ask it: changing or taking out what's there.
+    pub fn owners_only(&self) -> bool {
+        matches!(
+            self,
+            Ask::Edit { .. } | Ask::Remove { .. } | Ask::Restore { .. }
+        )
+    }
+}
+
+/// Why a guest who isn't an Owner can't change or remove an item.
+pub const OWNERS_EDIT: &str = "Only Owners can change or remove Library items";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +95,10 @@ pub enum Reply {
         mime: String,
     },
     Added {
+        item: crate::library::Item,
+    },
+    /// The item as it now is, after an edit, a removal or an Undo.
+    Changed {
         item: crate::library::Item,
     },
     Refused {
@@ -325,18 +362,34 @@ impl Budget {
 pub const GUEST_ADD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const GUEST_ADD_MAX_ITEMS: usize = 5_000;
 
-/// Whether a guest may add an item of `size` bytes to a Library holding `items` (the listed
-/// ones: a removed item's file, kept a day for Undo, doesn't count).
-pub fn room_for_guest_add(items: &[crate::library::Item], size: usize) -> Result<(), String> {
-    let held: u64 = items.iter().map(|i| i.size).sum();
-    if items.len() >= GUEST_ADD_MAX_ITEMS || held + size as u64 > GUEST_ADD_MAX_BYTES {
-        return Err(
-            "The Library is full for guests (1 GB or 5,000 items); ask the host to make room."
-                .into(),
-        );
+/// Whether a guest may add an item of `size` bytes to a Library holding `items` and `kept` bytes
+/// more for Undo (removed items' files and replaced words, which stay on disk for a day).
+pub fn room_for_guest_add(
+    items: &[crate::library::Item],
+    kept: u64,
+    size: usize,
+) -> Result<(), String> {
+    if items.len() >= GUEST_ADD_MAX_ITEMS {
+        return Err(FULL_FOR_GUESTS.into());
+    }
+    room_for_guest_bytes(items, kept, size as u64)
+}
+
+/// Whether a guest may grow a Library holding `items` and `kept` bytes for Undo by `growth` bytes.
+pub fn room_for_guest_bytes(
+    items: &[crate::library::Item],
+    kept: u64,
+    growth: u64,
+) -> Result<(), String> {
+    let held: u64 = items.iter().map(|i| i.size).sum::<u64>() + kept;
+    if growth > 0 && held + growth > GUEST_ADD_MAX_BYTES {
+        return Err(FULL_FOR_GUESTS.into());
     }
     Ok(())
 }
+
+const FULL_FOR_GUESTS: &str =
+    "The Library is full for invited people (1 GB or 5,000 items); ask the host to make room.";
 
 fn decode(data: &str) -> Result<Message, String> {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -501,16 +554,23 @@ mod tests {
             file: None,
             added_by: "Sam".into(),
             added_at: 0,
+            inline_text: false,
         };
-        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 10).is_ok());
-        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 11).is_err());
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
+        // What's kept a day for Undo is on the host's disk too.
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 1, 10).is_err());
+        assert!(room_for_guest_bytes(&[], GUEST_ADD_MAX_BYTES, 1).is_err());
         let many: Vec<_> = (0..GUEST_ADD_MAX_ITEMS).map(|_| item(1)).collect();
-        assert!(room_for_guest_add(&many, 1).is_err());
+        assert!(room_for_guest_add(&many, 0, 1).is_err());
     }
 
     #[test]
     fn a_header_that_names_an_unknown_op_or_field_is_refused() {
-        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"delete_all","item":"x"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x","as":"host"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"edit","item":"x","role":"owner"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
     }
 }

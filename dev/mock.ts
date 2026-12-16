@@ -32,15 +32,31 @@ const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
-// `?members=N`: the first project's room is open with N admitted people and one still waiting.
+// `?members=N`: the first project's room is open with N admitted people and one still waiting
+// (as a Viewer with `&waiting=viewer`).
+// `?photos`: every other person has a photo.
+const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `https://img.clerk.com/mock-${i}` } : {});
 if (params.has("members")) {
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
+// `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
+const peopleDemo = params.has("people");
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+// `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
+(window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
+  for (const [id, r] of rooms) {
+    const room = r as { members: { id: string; admitted: boolean }[]; held: { member: string }[] };
+    if (!room.members.some((m) => m.id === member && !m.admitted)) continue;
+    room.members = room.members.filter((m) => m.id !== member);
+    room.held = room.held.filter((m) => m.member !== member);
+    void emit("room-changed", id);
+  }
+};
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
@@ -131,6 +147,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
+const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
 const VOICES_KEY = "yoke-mock-voices";
 type MockVoices = { voices: Record<string, { default?: string | null; agents: Record<string, string> }>; speed: { default?: number | null; agents: Record<string, number> } };
 function mockVoices(): MockVoices {
@@ -138,6 +155,8 @@ function mockVoices(): MockVoices {
 }
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
+const SWITCH_AT_KEY = "yoke-mock-switch-at";
+const switchAt = () => Number(localStorage.getItem(SWITCH_AT_KEY) ?? 90);
 const updated = params.has("updated");
 // Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
 // work and personal); the vault chosen is kept in localStorage.
@@ -186,19 +205,25 @@ let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
+const HOOLI_ASK = "01M9MAJBPEPKKS6V7RJBGMYF48";
+/** Hooli's tasks; with `?filed`, srch-43 cites the ask that scene adds to the chat. */
+const hooliBeads = () => [
+  ...HOOLI_BEADS.map((b) => (params.has("filed") && b.id === "srch-43" ? { ...b, description: `Asked in Yoke msg ${HOOLI_ASK}.` } : b)),
+  ...NEEDS_BEADS,
+];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
+  return hooli ? hooliBeads() : SAMPLE_BEADS;
 }
 /** The local list's version, as the backend gives one when asked with `known`: the dump's
  *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
 async function beadsVersion(): Promise<string> {
   const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
   const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
-  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? hooliBeads() : SAMPLE_BEADS);
   return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
@@ -270,13 +295,16 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Project id → the outside sessions connected to it. */
+const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
+const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
-  ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
+  ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
@@ -285,8 +313,11 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
+// `?noname`: the person never set a name, so their email's first part stands in for it.
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("noname") ? "" : params.has("firstsignin") ? "DROdio" : "Ana Lee", email: params.has("noname") ? "drodio@example.com" : "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
+/** The signed-in person's photo: `?ownphoto` starts with one. */
+let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
 const seed: Project[] = [
@@ -359,12 +390,15 @@ let ownerLinks: { id: string; role: string; url: string; created: number; joined
 ];
 let ownerGuests = [
   { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
-  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
+  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer", ...photoOf(2) },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
 /** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
 let joined = false;
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+/** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
+const asRead = (events: ChatEvent[]): ChatEvent[] =>
+  params.get("mode") !== "guest" ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -395,6 +429,12 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+/** `?people=1`: the first project's agents, named for who holds Hooli's tasks (`?hooli=1`). */
+const peopleAgents: KitchenStatus["agents"] = [
+  { name: "ranker", role: "eng", state: "busy", active: "people-1", backend: "claude", model: "opus" },
+  { name: "tests", role: "eng", state: "busy", active: "people-2", backend: "codex" },
+  { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
+].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
 const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -641,15 +681,19 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
 }
 
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
-// under it), then one nothing cites.
-if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
+// under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
+const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
+if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === FILED_ASK)) {
   const now = Date.now();
   const ask = (id: string, at: number, text: string, answer: string) => {
     record(seed[0].id, { type: "sent", id, at, text, to: seed[0].id, label: "AD" });
     record(seed[0].id, { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
   };
-  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
-  ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  if (hooli) ask(FILED_ASK, now - 120_000, "Test the freshness flag before tonight's rollout", "On it. I'll tell you when the tests pass.");
+  else {
+    ask(FILED_ASK, now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
+    ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  }
 }
 
 // `?media`: a reply carries its pictures in the same Markdown stored by the backend.
@@ -863,7 +907,11 @@ mockIPC(async (cmd, args) => {
     lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
     return [lastMove];
   }
-  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
+  if (cmd === "agent_last_move") return {
+    last: lastMove,
+    held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
+    switch_at: switchAt(),
+  };
   if (cmd === "agent_move_back") {
     // Back on the full account, so they pause on its limit again; the move is no longer offered.
     limitMoved = false;
@@ -903,6 +951,18 @@ mockIPC(async (cmd, args) => {
       return (person = null);
     case "auth_cancel_sign_in":
       return null;
+    case "auth_photo":
+      return ownPhoto;
+    case "auth_set_name":
+    case "auth_set_photo":
+    case "auth_remove_photo":
+      await new Promise((r) => setTimeout(r, 400));
+      if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
+      if (cmd === "auth_set_name") person = { ...person!, name: String(a.name) };
+      else ownPhoto = cmd === "auth_set_photo" ? `data:image/jpeg;base64,${a.jpeg}` : null;
+      return person;
+    case "person_photo":
+      return mockFace(Number(String(a.photo).match(/mock-(\d+)$/)?.[1] ?? 0));
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
       return mockStop;
@@ -1077,6 +1137,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
@@ -1130,7 +1191,7 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return wire("chat_history", referImages(a.id, thread(a.id)));
+      return wire("chat_history", referImages(a.id, asRead(thread(a.id))));
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
@@ -1150,7 +1211,9 @@ mockIPC(async (cmd, args) => {
         record(a.id, s);
         return s;
       }
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
+      // As a guest (?mode=guest), the host's app records it as Sam's.
+      const author = params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
       record(a.id, e);
@@ -1177,9 +1240,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, due(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_poll", a.id, asRead(due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return agentSnapshot("chat_outbox", a.id, thread(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_outbox", a.id, asRead(thread(a.id)), (args as { since?: unknown }).since);
     case "chat_agent_action": {
       if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
@@ -1289,6 +1352,17 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "session_members":
+    case "session_connect":
+    case "session_disconnect": {
+      const { id, name = "" } = args as { id: string; name?: string };
+      const list = sessionMembers.get(id) ?? [];
+      const same = (s: { name: string }) => s.name.toLowerCase() === name.toLowerCase();
+      if (cmd === "session_connect" && list.some(same)) throw { kind: "invalid", message: `${name} is already used or reserved here: choose another name.` };
+      if (cmd === "session_connect") sessionMembers.set(id, [...list, { name, by: "Me", at: Date.now() }]);
+      if (cmd === "session_disconnect") sessionMembers.set(id, list.filter((s) => !same(s)));
+      return sessionMembers.get(id) ?? [];
+    }
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
@@ -1298,12 +1372,22 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    // A guest's room: who is Accountable, as the host sends it with the tasks.
+    case "room_accountable":
+      return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
+      const before = accountable.get(a.bead) ?? null;
+      const expect = (args as { expect?: string }).expect;
+      if (expect !== undefined && expect.toLowerCase() !== (before ?? "").toLowerCase())
+        throw { kind: "invalid", message: `Someone changed who is Accountable since: it's ${before ?? "the default"} now` };
       if (name) accountable.set(a.bead, name);
       else accountable.delete(a.bead);
-      return "Me";
+      if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
+      return { changed: before !== (name || null), before: before ?? "" };
     }
+    case "accountable_history":
+      return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
@@ -1423,7 +1507,7 @@ mockIPC(async (cmd, args) => {
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
       // Shaped like the real single-use invite: the role is the host's record, not in the link.
-      return `https://yoke.is/join/mock#k=mock&i=invite-${a.role}&n=${encodeURIComponent(a.name)}`;
+      return `https://yoke.is/join/mock#i=invite-${a.role}&w=mock&n=${encodeURIComponent(a.name)}`;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
@@ -1464,9 +1548,14 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
-    case "room_act":
+    case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
+      // Admit lets a waiting member in; Remove takes them out.
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       return rooms.get(a.id) ?? null;
+    }
     case "voices_get":
       return mockVoices();
     case "voices_set": {
@@ -1507,8 +1596,11 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
     case "set_switch_at":
-      localStorage.setItem("yoke-mock-switch-at", String(a.percent));
+      localStorage.setItem(SWITCH_AT_KEY, String(a.percent));
       return a.percent;
+    case "set_backlog_sweep":
+      localStorage.setItem(BACKLOG_SWEEP_KEY, String(a.enabled));
+      return a.enabled;
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
@@ -1745,7 +1837,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -1943,7 +2035,9 @@ mockIPC(async (cmd, args) => {
       return { total: MOCK_PDF_PAGES, pages };
     }
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
-    case "site_preview_open": return null;
+    case "site_preview_open":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
+      return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
@@ -1962,8 +2056,7 @@ mockIPC(async (cmd, args) => {
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      const now = Date.now() / 1000;
-      return SHIPPED.map(([project, name, description, state, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: "public", state, description, built_by, deployed_at: now - ago }));
+      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_thumbnail": {
       const kind = SHIPPED.findIndex(([project]) => project === a.project);
@@ -2030,11 +2123,14 @@ mockIPC(async (cmd, args) => {
   }
 }, { shouldMockEvents: true });
 
-/** Sample products: project, name, description, the relay's state, who deployed it, seconds ago. */
-const SHIPPED: [string, string, string, string, string, number][] = [
-  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "Wren Ito", 2 * 3600],
-  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "Ada Park", 26 * 3600],
-  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "Wren Ito", 5 * 86400],
+/** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
+const opened = Date.now() / 1000;
+
+/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+const SHIPPED: [string, string, string, string, string, string, number][] = [
+  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
+  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
+  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "permissioned", "Wren Ito", 5 * 86400],
 ];
 
 /** A small drawing of each sample's page: a chart, a form, a log. */
@@ -2103,6 +2199,33 @@ function mockThumb(size = 160): string {
   g.fillRect(26, 46, 60, 10);
   g.fillStyle = "#c9c6bd";
   for (let y = 66; y < 136; y += 14) g.fillRect(26, y, 108 - (y % 3) * 12, 6);
+  return c.toDataURL("image/png");
+}
+
+/** A stand-in for the photo at someone's address: a drawn face, a different one for each `n`. */
+function mockFace(n: number): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 192;
+  const g = c.getContext("2d")!;
+  const pick = (from: string[]) => from[n % from.length];
+  const circle = (x: number, y: number, r: number, fill: string) => {
+    g.fillStyle = fill;
+    g.beginPath();
+    g.arc(x, y, r, 0, 2 * Math.PI);
+    g.fill();
+  };
+  g.fillStyle = pick(["#9cc3d5", "#e8c39e", "#b7cfa4", "#d7b3c9", "#f0d58c"]);
+  g.fillRect(0, 0, 192, 192);
+  circle(96, 206, 74, pick(["#3f5f7d", "#7d3f4a", "#39634c", "#4d4470"]));
+  circle(96, 78, 50, pick(["#3b2a20", "#1d1a18", "#8a5a2b"]));
+  circle(96, 90, 42, pick(["#f0c9a6", "#c98f63", "#8d5a3b", "#e6b58f"]));
+  circle(81, 88, 4, "#2a221c");
+  circle(111, 88, 4, "#2a221c");
+  g.strokeStyle = "#2a221c";
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(96, 98, 16, 0.2 * Math.PI, 0.8 * Math.PI);
+  g.stroke();
   return c.toDataURL("image/png");
 }
 

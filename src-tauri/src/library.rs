@@ -57,6 +57,9 @@ pub struct Item {
     pub file: Option<String>,
     pub added_by: String,
     pub added_at: u64,
+    /// Text recorded as local may be quoted into a prompt. Older entries have no recorded origin.
+    #[serde(default)]
+    pub(crate) inline_text: bool,
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -73,9 +76,46 @@ pub struct NewItem {
     pub url: Option<String>,
 }
 
+/// A change to an item: a new title, and for a text item new words.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub expected: EditVersion,
+}
+
+/// Only fields the edit changes take part in its comparison.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EditVersion {
+    pub title: Option<String>,
+    pub file: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UndoEdit {
+    pub before: EditVersion,
+    pub expected: EditVersion,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Removed {
     item: Item,
+    at: u64,
+}
+
+/// A text item's words before an edit, kept as long as a removed item so the edit can be undone.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Replaced {
+    item: String,
+    file: String,
+    #[serde(default)]
+    size: u64,
     at: u64,
 }
 
@@ -84,6 +124,8 @@ struct Index {
     items: Vec<Item>,
     #[serde(default)]
     removed: Vec<Removed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replaced: Vec<Replaced>,
 }
 
 /// An item's content for previewing.
@@ -140,23 +182,24 @@ impl Library {
         Ok(read_json(&self.index_path())?.unwrap_or_default())
     }
 
-    /// Writes the index after deleting the files of items removed longer ago than
-    /// [`KEEP_REMOVED_MS`].
+    /// Writes the index, then deletes files removed or replaced longer ago than [`KEEP_REMOVED_MS`].
     fn write(&self, mut index: Index, now: u64) -> io::Result<()> {
-        let (gone, kept): (Vec<_>, Vec<_>) = index
-            .removed
-            .into_iter()
-            .partition(|r| now.saturating_sub(r.at) >= KEEP_REMOVED_MS);
+        let old = |at: u64| now.saturating_sub(at) >= KEEP_REMOVED_MS;
+        let (gone, kept): (Vec<_>, Vec<_>) = index.removed.into_iter().partition(|r| old(r.at));
         index.removed = kept;
+        let (stale, kept): (Vec<_>, Vec<_>) = index.replaced.into_iter().partition(|r| old(r.at));
+        index.replaced = kept;
         write_json(&self.index_path(), &index)?;
-        for r in gone {
-            if let Some(p) = r.item.file.as_deref().and_then(|f| self.file_path(f)) {
-                match fs::remove_file(p) {
-                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                        eprintln!("yoke: couldn't delete a removed Library file: {e}")
-                    }
-                    _ => {}
+        let files = gone
+            .into_iter()
+            .filter_map(|r| r.item.file)
+            .chain(stale.into_iter().map(|r| r.file));
+        for p in files.filter_map(|f| self.file_path(&f)) {
+            match fs::remove_file(p) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("yoke: couldn't delete a removed Library file: {e}")
                 }
+                _ => {}
             }
         }
         Ok(())
@@ -164,13 +207,41 @@ impl Library {
 
     /// The items, newest first.
     pub fn list(&self) -> io::Result<Vec<Item>> {
+        Ok(self.held(0)?.0)
+    }
+
+    /// The items, newest first, and the bytes kept for Undo at `now`: removed items' files and
+    /// replaced words still inside their day (past it, the next change deletes them).
+    pub fn held(&self, now: u64) -> io::Result<(Vec<Item>, u64)> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut items = self.read()?.items;
+        let index = self.read()?;
+        let live = |at: u64| now.saturating_sub(at) < KEEP_REMOVED_MS;
+        let kept = index
+            .removed
+            .iter()
+            .filter(|r| live(r.at))
+            .map(|r| r.item.size)
+            .sum::<u64>()
+            + index
+                .replaced
+                .iter()
+                .filter(|r| live(r.at))
+                .map(|r| r.size)
+                .sum::<u64>();
+        let mut items = index.items;
         items.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(b.id.cmp(&a.id)));
-        Ok(items)
+        Ok((items, kept))
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
+        self.add_item(new, by, now, false)
+    }
+
+    pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
+        self.add_item(new, by, now, true)
+    }
+
+    fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
         let id = crate::store::new_id();
         let kind = new
             .kind
@@ -187,6 +258,7 @@ impl Library {
             file: None,
             added_by: by.to_string(),
             added_at: now,
+            inline_text: kind == Kind::Text && !from_room,
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -290,16 +362,23 @@ impl Library {
 
     /// An item's media type and saved bytes.
     pub fn bytes(&self, item: &str) -> io::Result<(String, Vec<u8>)> {
-        let (found, path) = self.stored(item)?;
+        // Held through the read: a change deletes a file once the index no longer names it.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (found, path) = self.find_stored(item)?;
         Ok((found.mime, fs::read(path)?))
     }
 
-    /// A listed item and the path of its saved file.
+    /// A listed item and the path of its saved file. Callers read the file after the lock is
+    /// gone: the file an item names is never deleted while it names it, and a replaced one is
+    /// kept a day, so only a read that takes that long can lose it.
     fn stored(&self, item: &str) -> io::Result<(Item, PathBuf)> {
-        let found = {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            self.read()?.items.into_iter().find(|i| i.id == item)
-        };
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.find_stored(item)
+    }
+
+    /// [`Library::stored`] for a caller already holding the lock.
+    fn find_stored(&self, item: &str) -> io::Result<(Item, PathBuf)> {
+        let found = self.read()?.items.into_iter().find(|i| i.id == item);
         let found = found.ok_or_else(|| not_found(item))?;
         let file = found
             .file
@@ -372,10 +451,9 @@ impl Library {
     }
 
     /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
-    /// order of first mention: the item's title and kind, then a text item's text, a link's
-    /// address, or the path of a file or recording on this Mac. `text` itself is unchanged, and
-    /// comes back alone when it names no item, or when the Library can't be read (rather than
-    /// calling every item missing).
+    /// order of first mention: the item's title and kind, then local pasted text, a link's address,
+    /// or a file path for files, recordings, and text from a shared room or an unknown origin.
+    /// `text` stays unchanged and comes back alone when it names no item or the Library can't be read.
     pub fn with_refs(&self, text: &str) -> String {
         let ids = refs_in(text);
         if ids.is_empty() {
@@ -409,7 +487,7 @@ impl Library {
                     let limit = REF_TEXT_MAX.min(budget);
                     let body = path
                         .as_ref()
-                        .filter(|_| item.size as usize <= limit)
+                        .filter(|_| item.inline_text && item.size as usize <= limit)
                         .and_then(|p| read_capped(p, limit));
                     if let Some(b) = &body {
                         budget -= b.len();
@@ -524,8 +602,150 @@ impl Library {
         )
     }
 
+    /// Renames an item, and for a text item replaces its words; either can be left as it is.
+    /// The replaced words stay on disk for [`KEEP_REMOVED_MS`] so Undo can point back to them.
+    pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
+        self.edit_item(item, change, by, now, false, None)
+    }
+
+    pub(crate) fn edit_from_room(
+        &self,
+        item: &str,
+        change: Edit,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        self.edit_item(item, change, by, now, true, None)
+    }
+
+    pub fn undo_edit(
+        &self,
+        item: &str,
+        edit: UndoEdit,
+        by: &str,
+        now: u64,
+        from_room: bool,
+    ) -> io::Result<Item> {
+        self.edit_item(item, Edit::default(), by, now, from_room, Some(edit))
+    }
+
+    fn edit_item(
+        &self,
+        item: &str,
+        change: Edit,
+        by: &str,
+        now: u64,
+        from_room: bool,
+        undo: Option<UndoEdit>,
+    ) -> io::Result<Item> {
+        let (change, restore_file, op) = if let Some(UndoEdit { before, expected }) = undo {
+            if before.title.is_some() != expected.title.is_some()
+                || before.file.is_some() != expected.file.is_some()
+                || (before.title.is_none() && before.file.is_none())
+            {
+                return Err(invalid("That edit can't be undone."));
+            }
+            (
+                Edit {
+                    title: before.title,
+                    text: None,
+                    expected,
+                },
+                before.file,
+                "undo_edit",
+            )
+        } else {
+            (change, None, "edit")
+        };
+        let title = match change.title {
+            Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
+            Some(t) => Some(clip(t.trim(), TITLE)),
+            None => None,
+        };
+        if let Some(text) = &change.text {
+            if text.trim().is_empty() {
+                return Err(invalid("A text item needs some words; remove it instead."));
+            }
+            if text.len() > MAX_BYTES {
+                return Err(invalid(
+                    "That text is too long for the Library (25 MB at most).",
+                ));
+            }
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read()?;
+        let at = index
+            .items
+            .iter()
+            .position(|i| i.id == item)
+            .ok_or_else(|| not_found(item))?;
+        let before = index.items[at].clone();
+        let expected = change.expected;
+        if expected.title.is_some_and(|t| t != before.title)
+            || expected
+                .file
+                .is_some_and(|f| before.file.as_ref() != Some(&f))
+        {
+            return Err(invalid(
+                "This item has changed. Open it again to see the latest version.",
+            ));
+        }
+        let changes_words = change.text.is_some() || restore_file.is_some();
+        if changes_words && (before.kind != Kind::Text || before.file.is_none()) {
+            return Err(invalid("Only a text item's words can be changed."));
+        }
+        let wrote_file = change.text.is_some();
+        let words = if let Some(file) = restore_file {
+            let held = index
+                .replaced
+                .iter()
+                .position(|r| {
+                    r.item == item && r.file == file && now.saturating_sub(r.at) < KEEP_REMOVED_MS
+                })
+                .ok_or_else(|| invalid("The earlier words aren't available any more."))?;
+            let path = self
+                .file_path(&file)
+                .ok_or_else(|| invalid("The earlier words aren't available any more."))?;
+            let text = fs::read_to_string(path)?;
+            index.replaced.remove(held);
+            Some((file, text))
+        } else if let Some(text) = change.text {
+            // A new file leaves the current words in place until the index is committed.
+            let file = format!("{item}.{}.txt", crate::store::new_id());
+            write_new(&self.files().join(&file), text.as_bytes())?;
+            Some((file, text))
+        } else {
+            None
+        };
+        let mut next = before.clone();
+        if let Some((file, text)) = words {
+            if let Some(file) = next.file.replace(file) {
+                index.replaced.push(Replaced {
+                    item: item.into(),
+                    file,
+                    size: before.size,
+                    at: now,
+                });
+            }
+            next.inline_text &= !from_room;
+            next.size = text.len() as u64;
+            next.excerpt = clip(text.trim(), EXCERPT);
+        }
+        if let Some(t) = title {
+            next.title = t;
+        }
+        index.items[at] = next.clone();
+        if let Err(e) = self.write_change(index, now, by, op, &before) {
+            if wrote_file {
+                self.drop_file(&next);
+            }
+            return Err(e);
+        }
+        Ok(next)
+    }
+
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
-    pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
+    pub fn remove(&self, item: &str, by: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read()?;
         let at = index
@@ -538,12 +758,12 @@ impl Library {
             item: gone.clone(),
             at: now,
         });
-        self.write(index, now)?;
+        self.write_change(index, now, by, "remove", &gone)?;
         Ok(gone)
     }
 
     /// Puts a removed item back while its file is still kept.
-    pub fn restore(&self, item: &str, now: u64) -> io::Result<Item> {
+    pub fn restore(&self, item: &str, by: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read()?;
         let at = index
@@ -553,8 +773,40 @@ impl Library {
             .ok_or_else(|| invalid("That item can't be brought back any more."))?;
         let back = index.removed.remove(at).item;
         index.items.push(back.clone());
-        self.write(index, now)?;
+        self.write_change(index, now, by, "restore", &back)?;
         Ok(back)
+    }
+
+    /// Record the change before committing the index. If either write fails, the index and
+    /// its files still agree, and the partial or uncommitted log entry can be removed.
+    fn write_change(
+        &self,
+        index: Index,
+        at: u64,
+        by: &str,
+        op: &str,
+        before: &Item,
+    ) -> io::Result<()> {
+        use std::io::Write;
+        let mut line = serde_json::json!({ "at": at, "by": by, "op": op, "item": before.id, "title": before.title });
+        if let Some(f) = &before.file {
+            line["file"] = f.as_str().into();
+        }
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("changes.jsonl"))?;
+        let len = log.metadata()?.len();
+        let result = log
+            .write_all(format!("{line}\n").as_bytes())
+            .and_then(|_| log.sync_data())
+            .and_then(|_| self.write(index, at));
+        if result.is_err() {
+            if let Err(e) = log.set_len(len) {
+                eprintln!("yoke: couldn't roll back a Library audit entry: {e}");
+            }
+        }
+        result
     }
 }
 
@@ -1135,6 +1387,22 @@ mod tests {
     }
 
     #[test]
+    fn a_message_names_a_path_for_older_library_words_without_provenance() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Older note", "Older meeting minutes");
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
+        index["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("inline_text");
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        let out = l.with_refs(&format!("Read lib-{}", item.id));
+        assert!(out.contains(item.file.as_deref().unwrap()), "{out}");
+        assert!(!out.contains("Older meeting minutes"), "{out}");
+    }
+
+    #[test]
     fn a_steer_names_each_item_on_the_same_line_by_title_kind_and_where_to_read_it() {
         let (_dir, l) = lib();
         let note = add_text(&l, "Brief\nv2", "the secret plan");
@@ -1356,7 +1624,7 @@ mod tests {
         index.items[0].file = Some("../outside.txt".into());
         l.write(index, 2).unwrap();
         assert!(l.content(&item.id).is_err());
-        l.remove(&item.id, 3).unwrap();
+        l.remove(&item.id, "Ana", 3).unwrap();
         // A write after the undo window deletes a removed item's file.
         let mut index = l.read().unwrap();
         index.removed[0].at = 0;
@@ -1404,6 +1672,234 @@ mod tests {
         assert!(l
             .with_refs(&format!("lib-{}", short.id))
             .contains(&"b".repeat(REF_TEXT_MAX)));
+    }
+
+    #[test]
+    fn an_edit_renames_an_item_and_replaces_a_text_items_words_and_nothing_else() {
+        let (_dir, l) = lib();
+        let text = |t: &str| NewItem {
+            kind: Some(Kind::Text),
+            text: Some(t.into()),
+            ..NewItem::default()
+        };
+        let note = l.add(text("first words"), "Ana", 1).unwrap();
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com".into()),
+                    ..NewItem::default()
+                },
+                "Ana",
+                2,
+            )
+            .unwrap();
+        let words = |t: &str| Edit {
+            text: Some(t.into()),
+            ..Edit::default()
+        };
+        let edited = l
+            .edit(&note.id, words("second, longer words"), "Ana", 3)
+            .unwrap();
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+        assert_eq!(
+            (edited.size, edited.excerpt.as_str(), edited.title.as_str()),
+            (20, "second, longer words", "first words")
+        );
+        let named = Edit {
+            title: Some("  Plan  ".into()),
+            ..Edit::default()
+        };
+        assert_eq!(l.edit(&link.id, named, "Ana", 4).unwrap().title, "Plan");
+        assert_eq!(
+            l.list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == link.id)
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://example.com")
+        );
+        // A link has no words to replace; a blank title or blank words are refused, and
+        // nothing changes.
+        assert!(l.edit(&link.id, words("x"), "Ana", 5).is_err());
+        assert!(l.edit(&note.id, words("  "), "Ana", 5).is_err());
+        let blank = Edit {
+            title: Some(" ".into()),
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, blank, "Ana", 5).is_err());
+        assert!(l.edit("nope", words("x"), "Ana", 5).is_err());
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+        // The old words are kept for a day, like a removed item, and the log names their file
+        // beside who changed what and its title before the change.
+        let old = l.files().join(note.file.as_deref().unwrap());
+        assert_eq!(std::fs::read(&old).unwrap(), b"first words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 2);
+        let log = std::fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|x| serde_json::from_str(x).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            (
+                lines[0]["by"].as_str(),
+                lines[0]["op"].as_str(),
+                lines[0]["title"].as_str()
+            ),
+            (Some("Ana"), Some("edit"), Some("first words"))
+        );
+        assert_eq!(lines[0]["file"].as_str(), note.file.as_deref());
+        assert_eq!(lines[1]["title"], "example.com");
+        // The first change a day after the edit deletes them; the current words stay.
+        l.edit(&link.id, named_again(), "Ana", 3 + KEEP_REMOVED_MS - 1)
+            .unwrap();
+        assert!(old.exists(), "kept for the whole day");
+        l.edit(&link.id, named_again(), "Ana", 3 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+    }
+
+    #[test]
+    fn undo_reuses_retained_words_and_preserves_a_later_rename() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Meeting", "first words");
+        let edited = l
+            .edit(
+                &note.id,
+                Edit {
+                    text: Some("later words".into()),
+                    ..Edit::default()
+                },
+                "Ana",
+                2,
+            )
+            .unwrap();
+        l.edit(
+            &note.id,
+            Edit {
+                title: Some("Roadmap".into()),
+                ..Edit::default()
+            },
+            "Rae",
+            3,
+        )
+        .unwrap();
+        let undo = UndoEdit {
+            before: EditVersion {
+                title: None,
+                file: note.file.clone(),
+            },
+            expected: EditVersion {
+                title: None,
+                file: edited.file,
+            },
+        };
+        let back = l.undo_edit(&note.id, undo.clone(), "Ana", 4, true).unwrap();
+        assert_eq!(back.title, "Roadmap");
+        assert_eq!(back.file, note.file);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"first words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 2);
+        assert!(l.undo_edit(&note.id, undo, "Ana", 5, true).is_err());
+
+        let stale = Edit {
+            title: Some("Old draft".into()),
+            expected: EditVersion {
+                title: Some("Meeting".into()),
+                file: None,
+            },
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, stale, "Ana", 5).is_err());
+        assert_eq!(l.list().unwrap()[0], back);
+    }
+
+    #[test]
+    fn a_library_change_fails_without_an_audit_record() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Meeting", "first words");
+        let log = l.dir.join("changes.jsonl");
+        std::fs::create_dir(&log).unwrap();
+        let edit = Edit {
+            text: Some("later words".into()),
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, edit, "Ana", 2).is_err());
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"first words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        assert!(l.remove(&note.id, "Ana", 2).is_err());
+        assert_eq!(l.list().unwrap(), vec![note.clone()]);
+
+        std::fs::remove_dir(&log).unwrap();
+        l.remove(&note.id, "Ana", 3).unwrap();
+        std::fs::rename(&log, l.dir.join("prior.log")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert!(l.restore(&note.id, "Rae", 4).is_err());
+        assert!(l.list().unwrap().is_empty());
+        assert_eq!(l.held(4).unwrap().1, note.size);
+
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(l.dir.join("prior.log"), &log).unwrap();
+        let index = l.read().unwrap();
+        let committed_log = std::fs::read(&log).unwrap();
+        let original = l.dir.join("prior.json");
+        std::fs::rename(l.index_path(), &original).unwrap();
+        std::fs::create_dir(l.index_path()).unwrap();
+        assert!(l.write_change(index, 5, "Rae", "restore", &note).is_err());
+        assert_eq!(std::fs::read(&log).unwrap(), committed_log);
+        std::fs::remove_dir(l.index_path()).unwrap();
+        std::fs::rename(&original, l.index_path()).unwrap();
+        assert!(l.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_edits_old_words_are_kept_and_counted_through_a_remove_and_restore() {
+        let (_dir, l) = lib();
+        let new = NewItem {
+            kind: Some(Kind::Text),
+            text: Some("one".into()),
+            ..NewItem::default()
+        };
+        let note = l.add(new, "Ana", 1).unwrap();
+        let words = |t: &str| Edit {
+            text: Some(t.into()),
+            ..Edit::default()
+        };
+        l.edit(&note.id, words("two!"), "Ana", 2).unwrap();
+        l.edit(&note.id, words("three"), "Ana", 3).unwrap();
+        // Both earlier versions stay, and count as held beside the current words.
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 3);
+        let (items, kept) = l.held(3).unwrap();
+        assert_eq!((items.len(), items[0].size, kept), (1, 5, 3 + 4));
+        // Removing and bringing it back keeps the old words, and their day, as they were.
+        l.remove(&note.id, "Ana", 4).unwrap();
+        assert_eq!(l.held(4).unwrap().1, 3 + 4 + 5);
+        l.restore(&note.id, "Ana", 5).unwrap();
+        assert_eq!(l.held(5).unwrap().1, 3 + 4);
+        // Once a day is up its bytes no longer count, though only the next change deletes them.
+        assert_eq!(l.held(2 + KEEP_REMOVED_MS).unwrap().1, 4);
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 3);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
+        // A day after the first edit only its words go; the second's stay a moment longer.
+        l.edit(&note.id, named_again(), "Ana", 2 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert_eq!(l.held(2 + KEEP_REMOVED_MS).unwrap().1, 4);
+        l.edit(&note.id, named_again(), "Ana", 3 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert_eq!(l.held(3 + KEEP_REMOVED_MS).unwrap().1, 0);
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
+    }
+
+    fn named_again() -> Edit {
+        Edit {
+            title: Some("Plan again".into()),
+            ..Edit::default()
+        }
     }
 
     #[test]
@@ -1600,16 +2096,16 @@ mod tests {
             .path()
             .join("library/01PROJECT/files")
             .join(first.file.clone().unwrap());
-        l.remove(&first.id, 10).unwrap();
+        l.remove(&first.id, "Ana", 10).unwrap();
         assert!(l.list().unwrap().is_empty());
         assert!(path.exists(), "Undo needs the file");
-        assert_eq!(l.restore(&first.id, 20).unwrap().id, first.id);
+        assert_eq!(l.restore(&first.id, "Ana", 20).unwrap().id, first.id);
         assert_eq!(l.list().unwrap().len(), 1);
 
-        l.remove(&first.id, 30).unwrap();
+        l.remove(&first.id, "Ana", 30).unwrap();
         // A later change, past the keep window, deletes the file for good.
         add(30 + KEEP_REMOVED_MS);
         assert!(!path.exists());
-        assert!(l.restore(&first.id, 30 + KEEP_REMOVED_MS).is_err());
+        assert!(l.restore(&first.id, "Ana", 30 + KEEP_REMOVED_MS).is_err());
     }
 }

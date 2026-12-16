@@ -7,6 +7,7 @@ import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
+import { toast } from "./components/toast";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -21,7 +22,8 @@ export type Mode =
   | { kind: "add" }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
-  | { kind: "inbox" };
+  | { kind: "inbox" }
+  | { kind: "people" };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
@@ -49,6 +51,8 @@ export interface GuestView {
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   outbox: Pending[];
+  /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
+  host?: { name: string; photo?: string | null } | null;
 }
 
 export const state = {
@@ -303,16 +307,28 @@ export async function initBeads(p: Project) {
   refreshProject(p.id);
 }
 
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }): Promise<UiError | null> {
+/** Whether a project is being added: preparing its swarm can't be stopped, so another waits. */
+let adding = false;
+
+/** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
+ *  form stays where they went and is told how the add ended. */
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }, shown: () => boolean = () => true): Promise<UiError | null> {
+  if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
+  adding = true;
   try {
     const p = await call<Project>("add_project", f);
-    state.mode = { kind: "view" };
-    state.selected = p.id;
-    state.notice = null;
+    if (shown()) {
+      state.mode = { kind: "view" };
+      state.selected = p.id;
+      state.notice = null;
+    } else toast(`${p.name} was added.`);
     loadProjects();
     void noteLatest(p.id);
     return null;
   } catch (e) {
+    if (!shown()) toast(`Couldn't add ${f.name}: ${(e as UiError).message}`);
     return e as UiError;
+  } finally {
+    adding = false;
   }
 }

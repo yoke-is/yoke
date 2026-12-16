@@ -14,6 +14,7 @@ import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { pageDeployAccess } from "./pageDeploy";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
@@ -47,6 +48,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 
 function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+    pageAccess: () => pageDeployAccess(p.id, state.role !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),

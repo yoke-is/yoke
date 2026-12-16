@@ -4,16 +4,19 @@ import { filterBoardLabel, openBead } from "../board";
 import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
 
-interface Request { project: string; id: string; back: HTMLElement | null }
+interface Request { project: string; id: string; back: HTMLElement | null; msg: string | undefined }
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
 let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
-  requested = {project, id, back};
+  requested = {project, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg};
   render();
 }
+
+/** The request for the task open beside `project`'s Chat: a new object each time one is opened. */
+export const chatTaskRequest = (project: string): object | null => requested?.project === project ? requested : null;
 
 /** The task open beside `project`'s Chat. */
 export function chatTask(project: string): string | null {
@@ -31,8 +34,10 @@ function close() {
   const old = requested;
   clearChatTask();
   render();
-  // A thread refresh can replace the original pill while its details are open.
-  const back = old?.back?.isConnected ? old.back : old ? [...document.querySelectorAll<HTMLElement>('.chat .bead-pill')].find(el => el.dataset.beadId === old.id)?.querySelector<HTMLElement>('button') : null;
+  // A refresh of the thread or the agent chat log can replace the original pill while its details are open.
+  const pills = old ? [...document.querySelectorAll<HTMLElement>('.chat .bead-pill, .agent-chat-log .bead-pill')].filter(el => el.dataset.beadId === old.id) : [];
+  const same = pills.find(el => el.closest<HTMLElement>("[data-msg]")?.dataset.msg === old?.msg) ?? pills[0];
+  const back = old?.back?.isConnected ? old.back : same?.querySelector<HTMLElement>('button');
   back?.focus({preventScroll:true});
 }
 
