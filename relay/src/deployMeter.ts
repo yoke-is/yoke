@@ -55,7 +55,18 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async namespaceAbandoned(script: string): Promise<void> {
     await this.ctx.storage.put("namespace_pending", (await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? []).filter(p => p.script !== script));
   }
-  async clearNamespace(): Promise<void> { await this.ctx.storage.delete(["namespace_current", "namespace_previous", "namespace_scripts", "namespace_pending", "namespace"]); }
+  async clearNamespace(options: { keepPlane?: boolean; keepPending?: boolean } = {}): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const pending = options.keepPending ? (await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? []).filter(p => p.expires > Date.now()) : [];
+      await this.ctx.storage.delete(["namespace_current", "namespace_previous"]);
+      if (pending.length) {
+        // An aborted PUT can finish after DELETE; retain its identity until a later sweep.
+        await this.ctx.storage.put({ namespace_pending: pending, namespace_scripts: pending.map(p => p.script) });
+      } else {
+        await this.ctx.storage.delete(["namespace_scripts", "namespace_pending", ...(options.keepPlane ? [] : ["namespace"])]);
+      }
+    });
+  }
 
   /** Keep two immutable uploads and swap their pointers for rollback; namespaces have no
    * version-deployment API. Retired scripts stay listed until deletion succeeds. */
@@ -298,8 +309,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
         const namespace = await this.namespaceConfig();
         if (namespace) {
           for (const script of await this.namespaceScripts()) { await takeDown({ ...this.env, DEPLOY_DISPATCH_NAMESPACE: namespace }, script); await this.namespaceDeleted(script); }
-          await this.clearNamespace();
-          await this.ctx.storage.put("namespace", namespace);
+          await this.clearNamespace({ keepPlane: true });
         } else await pause(this.env, meter.name);
         await this.ctx.storage.put("meter", { ...meter, state: "paused" });
       } catch (e) {
