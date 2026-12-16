@@ -424,7 +424,9 @@ export class Room extends DurableObject<RoomEnv> {
    *  address and the link are used for this send only; the room keeps when it sent, for its limits. */
   private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
     if (!this.env.RESEND_API_KEY) return error("email_unavailable", 503);
-    const body = await request.json<{ to?: unknown; link?: unknown; project?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ to?: unknown; link?: unknown; project?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     const to = typeof body?.to === "string" ? body.to.trim() : "";
     if (!isEmail(to)) return error("bad_email", 400);
     const link = typeof body?.link === "string" ? body.link.trim() : "";
