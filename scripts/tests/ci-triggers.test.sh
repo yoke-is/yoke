@@ -67,14 +67,18 @@ output=$(mktemp)
 fetched=$(mktemp)
 export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
+# Only a merge group diffs against its base, so only it fetches the base commit first.
 classify_case() { # event, changed paths, want macOS build, want app-bar fit
   : > "$output"
   : > "$fetched"
+  want_fetch=""
+  [ "$1" = merge_group ] && want_fetch='fetch --no-tags --depth=1 origin base123'
   if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
-      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output"; then
-    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4"
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
+      [ "$(cat "$fetched")" = "$want_fetch" ]; then
+    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 fetched=[${want_fetch:-nothing}]"
   else
-    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4"
+    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4 and fetch [${want_fetch:-nothing}], fetched [$(cat "$fetched")]"
     fail=1
   fi
 }
@@ -83,10 +87,6 @@ classify_case() { # event, changed paths, want macOS build, want app-bar fit
 for changed in src-tauri/src/lib.rs "src/main.ts src-tauri/Cargo.lock" src/styles.css package-lock.json \
   scripts/check-app-bar-fit.mjs .github/workflows/ci.yml docs/ci.md; do
   classify_case pull_request "$changed" false false
-  if [ -s "$fetched" ]; then
-    echo "FAIL pull_request [$changed] fetched a base commit it doesn't need"
-    fail=1
-  fi
 done
 # A merge group runs the macOS legs only when it changes something they check, compared with the
 # base commit, which the shallow clone has to fetch first.
@@ -99,12 +99,6 @@ classify_case merge_group package-lock.json true true
 classify_case merge_group scripts/check-app-bar-fit.mjs true true
 classify_case merge_group docs/ci.md false false
 classify_case merge_group relay/src/worker.ts false false
-if grep -qx 'fetch --no-tags --depth=1 origin base123' "$fetched"; then
-  echo "ok   merge_group fetches its base commit"
-else
-  echo "FAIL merge_group must fetch its base commit before diffing"
-  fail=1
-fi
 # Main runs seed caches, so they always run the macOS legs.
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true
