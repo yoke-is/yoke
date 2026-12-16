@@ -162,10 +162,10 @@ impl Threads {
         Ok(result)
     }
 
-    /// Reads the activity of a project on another Mac when it is due, for the poll that runs
-    /// for every project whether or not a message waits for an answer, so agents talking
-    /// among themselves still reach the log.
-    pub fn poll_remote_activity(
+    /// Reads the project's activity when it is due, on this Mac or another, for the poll that
+    /// runs for every project whether or not a message waits for an answer, so agents talking
+    /// among themselves still reach the log and a kept failure is checked again.
+    pub fn poll_every_activity(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
@@ -191,7 +191,7 @@ impl Threads {
         bridge: &KitchenBridge,
         thread: &str,
         stopped: &dyn Fn() -> bool,
-        remote_only: bool,
+        every_project: bool,
     ) {
         let Ok(projects) = bridge.store().load_projects() else {
             return;
@@ -205,25 +205,15 @@ impl Threads {
         };
         let host = project.kitchen.host.clone();
         let remote = host != LOCAL;
-        if remote_only && !remote {
-            return;
-        }
         // Claimed first, so a poll that finds the read already running doesn't use up its turn.
         let Some(_capturing) = self.start_capture(thread) else {
             return;
         };
-        if remote && !self.remote_due(thread, stopped()) {
+        // The chat poll reads this Mac's swarm each time; any other read waits its turn.
+        if (remote || every_project) && !self.remote_due(thread, stopped()) {
             return;
         }
         let read = self.capture_from(bridge, &project, thread, stopped);
-        // A read Stop cut short isn't a failure, and the Mac is asked again after Resume.
-        if remote && stopped() {
-            self.remote_activity
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(thread);
-            return;
-        }
         let mut errors = self
             .activity_errors
             .lock()
@@ -232,6 +222,14 @@ impl Threads {
             errors.remove(thread);
             return;
         };
+        // A read Stop cut short isn't a failure, and is due again after Resume.
+        if stopped() {
+            self.remote_activity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(thread);
+            return;
+        }
         // The runtime's own words can name another Mac's paths: the log keeps only the kind.
         eprintln!(
             "yoke: reading agent activity on {host} failed ({})",
@@ -886,31 +884,59 @@ mod polling_tests {
     }
 
     #[test]
-    fn the_every_project_poll_reads_a_remote_swarm_but_never_a_local_one() {
+    fn the_every_project_poll_reads_each_swarm_at_its_pace() {
         let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
             {"id":"t1","cook":"eng","from":"lead","text":"Remote ticket", "queued_at":100}
         ], "reports":[]});
         let rig = Rig::with_status(&value.to_string());
         let local = rig.project(LOCAL, "local", "/");
         let t = Threads::new(rig.bridge.store().dir());
-        t.poll_remote_activity(&rig.bridge, &local.id, &|| false);
-        assert!(rig.calls().is_empty());
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        assert_eq!(
+            t.load(&local.id).unwrap().len(),
+            1,
+            "this Mac's swarm too, paced"
+        );
+        assert_eq!(rig.calls().len(), 1);
+        fs::remove_file(rig.dir.path().join("kitchen.log")).unwrap();
         let remote = rig.project("box", "remote", "/");
-        t.poll_remote_activity(&rig.bridge, &remote.id, &|| true);
+        t.poll_every_activity(&rig.bridge, &remote.id, &|| true);
         assert!(
             rig.calls().is_empty(),
             "nothing is read while everything is stopped"
         );
-        t.poll_remote_activity(&rig.bridge, &remote.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &remote.id, &|| false);
         assert_eq!(t.load(&remote.id).unwrap().len(), 1);
-        t.poll_remote_activity(&rig.bridge, &remote.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &remote.id, &|| false);
         assert_eq!(rig.calls().len(), 1);
         t.remote_activity
             .lock()
             .unwrap()
             .insert(remote.id.clone(), Instant::now());
-        t.poll_remote_activity(&rig.bridge, &remote.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &remote.id, &|| false);
         assert_eq!(rig.calls().len(), 2, "30 seconds on, it reads again");
+    }
+
+    #[test]
+    fn a_read_stop_cuts_short_is_not_a_failure_and_is_due_after_resume() {
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.activity_errors
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), "kept".into());
+        // Running when the poll starts, stopped by the time the read begins.
+        let asked = std::cell::Cell::new(0);
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        t.poll_every_activity(&rig.bridge, &p.id, &stopped);
+        assert!(rig.calls().is_empty());
+        assert_eq!(t.activity_errors.lock().unwrap()[&p.id], "kept");
+        assert!(!t.remote_activity.lock().unwrap().contains_key(&p.id));
     }
 
     #[test]
@@ -969,7 +995,7 @@ mod polling_tests {
         let rig = Rig::new();
         let p = rig.project("box", "remote", "/");
         let t = Threads::new(rig.bridge.store().dir());
-        t.poll_remote_activity(&rig.bridge, &p.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
         let shown = t
             .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
             .unwrap();
@@ -996,7 +1022,7 @@ mod polling_tests {
             .lock()
             .unwrap()
             .insert(p.id.clone(), "an old failure".into());
-        t.poll_remote_activity(&rig.bridge, &p.id, &|| false);
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
         assert!(t.activity_errors.lock().unwrap().is_empty());
     }
 

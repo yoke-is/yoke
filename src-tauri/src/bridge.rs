@@ -1010,6 +1010,15 @@ impl KitchenBridge {
             })?
             .ok_or_else(stopped)
         })?;
+        if out.code == Some(STALE_TOOL) {
+            // The cached path went stale: look it up again on the next call.
+            let mut c = self.config.lock().unwrap();
+            c.remote_tools.remove(host);
+            let _ = self.save_config(&c);
+            return Err(BridgeError::MissingTool(format!(
+                "kitchen on {host} (moved or removed)"
+            )));
+        }
         if !out.success() {
             return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
         }
