@@ -177,16 +177,27 @@ impl Library {
 
     /// The items, newest first.
     pub fn list(&self) -> io::Result<Vec<Item>> {
-        Ok(self.held()?.0)
+        Ok(self.held(0)?.0)
     }
 
-    /// The items, newest first, and the bytes still on disk for Undo: removed items' files and
-    /// replaced words, until the day they're kept for is up.
-    pub fn held(&self) -> io::Result<(Vec<Item>, u64)> {
+    /// The items, newest first, and the bytes kept for Undo at `now`: removed items' files and
+    /// replaced words still inside their day (past it, the next change deletes them).
+    pub fn held(&self, now: u64) -> io::Result<(Vec<Item>, u64)> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let index = self.read()?;
-        let kept = index.removed.iter().map(|r| r.item.size).sum::<u64>()
-            + index.replaced.iter().map(|r| r.size).sum::<u64>();
+        let live = |at: u64| now.saturating_sub(at) < KEEP_REMOVED_MS;
+        let kept = index
+            .removed
+            .iter()
+            .filter(|r| live(r.at))
+            .map(|r| r.item.size)
+            .sum::<u64>()
+            + index
+                .replaced
+                .iter()
+                .filter(|r| live(r.at))
+                .map(|r| r.size)
+                .sum::<u64>();
         let mut items = index.items;
         items.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(b.id.cmp(&a.id)));
         Ok((items, kept))
@@ -669,21 +680,24 @@ mod tests {
         l.edit(&note.id, words("three"), "Ana", 3).unwrap();
         // Both earlier versions stay, and count as held beside the current words.
         assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 3);
-        let (items, kept) = l.held().unwrap();
+        let (items, kept) = l.held(3).unwrap();
         assert_eq!((items.len(), items[0].size, kept), (1, 5, 3 + 4));
         // Removing and bringing it back keeps the old words, and their day, as they were.
         l.remove(&note.id, "Ana", 4).unwrap();
-        assert_eq!(l.held().unwrap().1, 3 + 4 + 5);
+        assert_eq!(l.held(4).unwrap().1, 3 + 4 + 5);
         l.restore(&note.id, "Ana", 5).unwrap();
-        assert_eq!(l.held().unwrap().1, 3 + 4);
+        assert_eq!(l.held(5).unwrap().1, 3 + 4);
+        // Once a day is up its bytes no longer count, though only the next change deletes them.
+        assert_eq!(l.held(2 + KEEP_REMOVED_MS).unwrap().1, 4);
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 3);
         assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
         // A day after the first edit only its words go; the second's stay a moment longer.
         l.edit(&note.id, named_again(), "Ana", 2 + KEEP_REMOVED_MS)
             .unwrap();
-        assert_eq!(l.held().unwrap().1, 4);
+        assert_eq!(l.held(2 + KEEP_REMOVED_MS).unwrap().1, 4);
         l.edit(&note.id, named_again(), "Ana", 3 + KEEP_REMOVED_MS)
             .unwrap();
-        assert_eq!(l.held().unwrap().1, 0);
+        assert_eq!(l.held(3 + KEEP_REMOVED_MS).unwrap().1, 0);
         assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
         assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
     }
