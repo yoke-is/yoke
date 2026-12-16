@@ -278,6 +278,23 @@ export function recipientMentions(here: Project, projects: Project[], cooksFor: 
   return known;
 }
 
+/** Quoted lines and code are part of the message's text, but don't address a recipient. */
+export function authoredMentions(text: string): string[] {
+  const blocks = parseMarkdown(text.replace(/^[ \t]*>[^\r\n]*/gm, ""));
+  const spans = blocks.flatMap((block) => {
+    if (block.kind === "p") return [block.inline];
+    if (block.kind === "ul" || block.kind === "ol") return block.items;
+    if (block.kind === "table") return [...block.header, ...block.rows.flat()];
+    return [];
+  });
+  const prose = (inlines: Inline[]): string => inlines.map((x) => {
+    if (x.kind === "text") return x.text;
+    if (x.kind === "code") return " ";
+    return prose(x.children);
+  }).join("");
+  return spans.flatMap((span) => Array.from(prose(span).matchAll(MENTION), (match) => match[2].toLowerCase()));
+}
+
 /** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
 export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
   const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
@@ -290,8 +307,8 @@ export function routes(text: string, here: Project, projects: Project[], bots: B
   }
   const targets: Target[] = [];
   const seen = new Set<string>();
-  for (const m of text.matchAll(MENTION)) {
-    const recipient = known.get(m[2].toLowerCase());
+  for (const handle of authoredMentions(text)) {
+    const recipient = known.get(handle);
     if (!recipient) continue;
     const { project, cook, label } = recipient;
     const key = JSON.stringify([project, cook]);
