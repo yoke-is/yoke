@@ -8,6 +8,7 @@ import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
+import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -16,6 +17,7 @@ export interface DeployDiscovery {
   warnings: string[];
   needs_instructions: boolean;
   knightwatch?: KnightwatchReview[];
+  open_pulls?: OpenPull[] | null;
   head_checks?: HeadChecks | null;
 }
 export interface KnightwatchReview {
@@ -165,6 +167,7 @@ async function refresh(p: Project, state: Loaded) {
   render();
   try {
     state.value = await call<DeployDiscovery>("deploy_inspect", { id: p.id });
+    reloadPullCount(p.id, state.value.repository);
     state.sent = false;
   }
   catch { state.error = "Couldn't inspect this project's deployment process. Check the project's connection and GitHub sign-in, then try again."; }
@@ -228,6 +231,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     value ? h("div", {},
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
+      value.repository && value.open_pulls !== undefined ? pullRequestSection(p.id, value.repository, value.open_pulls) : null,
       knightwatchSection(value.knightwatch ?? [], reviews),
       value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,
     ) : null,
