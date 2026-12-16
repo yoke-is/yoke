@@ -158,12 +158,48 @@ describe("namespace hosting", () => {
     const previous = await meter.namespaceScripts(); expect(previous).toHaveLength(2);
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
     during = async () => { if (calls.at(-1)?.method === "PUT") await account.setDeployBlocked(true); };
-    fail = (_, method) => method === "PUT" ? 500 : null;
+    fail = (_, method) => method === "PUT" ? 400 : null;
     calls = [];
     expect((await call("POST", "blocked-race", site())).status).toBe(502);
     for (const script of previous) expect(calls.some(c => c.method === "DELETE" && c.path.includes(script))).toBe(true);
     expect(await meter.namespaceScripts()).toEqual([]); expect(await meter.namespaceConfig()).toBeNull();
     expect((await meter.status()).state).toBe("down"); expect(await account.liveDeploys()).toEqual([]);
+  });
+  it.each(["timeout", "gateway"])("retains the cleanup lease for a blocked uncertain %s upload", async kind => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "blocked-uncertain", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "blocked-uncertain")));
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    during = async () => { if (calls.at(-1)?.method === "PUT") { await account.setDeployBlocked(true); if (kind === "timeout") throw new DOMException("timed out", "TimeoutError"); } };
+    fail = (_, method) => method === "PUT" ? 500 : null; calls = [];
+    expect((await call("POST", "blocked-uncertain", site())).status).toBe(502);
+    const attempted = calls.find(c => c.method === "PUT")!.path.split("/").pop()!;
+    expect(await meter.namespaceScripts()).toEqual([attempted]); expect(await meter.namespaceConfig()).toBe("projects");
+    expect((await meter.status()).state).toBe("down"); expect(await account.liveDeploys()).toEqual([]);
+    await runInDurableObject(meter, async (_, state) => {
+      expect(await state.storage.get("namespace_pending")).toEqual([{ script: attempted, expires: expect.any(Number) }]);
+      expect(await state.storage.getAlarm()).toBeNull();
+      await state.storage.put("namespace_pending", [{ script: attempted, expires: Date.now() - 1 }]);
+    });
+    during = null; fail = null; calls = [];
+    expect((await call("DELETE", "blocked-uncertain")).status).toBe(200);
+    expect(calls.some(c => c.method === "DELETE" && c.path.includes(attempted))).toBe(true);
+    expect(await meter.namespaceScripts()).toEqual([]); expect(await meter.namespaceConfig()).toBeNull();
+  });
+  it("stops a blocked preview's renewal even when failed-upload cleanup cannot delete", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "blocked-delete-fails", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "blocked-delete-fails")));
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    during = async () => { if (calls.at(-1)?.method === "PUT") await account.setDeployBlocked(true); };
+    fail = (_, method) => method === "PUT" ? 400 : method === "DELETE" ? 503 : null;
+    expect((await call("POST", "blocked-delete-fails", site())).status).toBe(502);
+    expect((await meter.status()).state).toBe("down"); expect(await account.liveDeploys()).toEqual([]);
+    await runInDurableObject(meter, async (_, state) => { expect(await state.storage.getAlarm()).toBeNull(); });
+    expect((await meter.namespaceScripts()).length).toBeGreaterThan(0);
+    during = null; fail = null;
+    expect((await call("DELETE", "blocked-delete-fails")).status).toBe(200);
+    expect(await meter.namespaceScripts()).toEqual([]);
   });
   it("requires the staging suffix and returns a flat hostname covered by the domain wildcard", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "yoke-user-staging";

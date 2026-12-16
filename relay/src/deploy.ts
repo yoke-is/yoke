@@ -342,7 +342,7 @@ export async function takeDown(env: HostedEnv, name: string): Promise<void> {
     const namespace = await meter.namespaceConfig();
     if (namespace) {
       for (const script of await meter.namespaceScripts()) await takeDown({ ...env, DEPLOY_DISPATCH_NAMESPACE: namespace }, script);
-      await meter.clearNamespace(); return;
+      await meter.clearNamespace({ keepPending: true }); return;
     }
     // Meters without a namespace predate the hosting plane and belong to workers.dev.
     env = { ...env, DEPLOY_DISPATCH_NAMESPACE: undefined };
@@ -520,6 +520,10 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       }
       try {
         const blocked = quota.was_live && await account.deployBlocked();
+        if (blocked) {
+          await meter.takenDown();
+          await account.setDeployLive(project, false);
+        }
         // An immutable upload that never became current can be deleted without touching
         // the serving build. A failed PUT may still have created the new script.
         if (env.DEPLOY_DISPATCH_NAMESPACE && made.worker && made.script
@@ -533,7 +537,6 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
         if (!quota.was_live || blocked) {
           // A blocked redeploy's Worker is taken down whether or not this upload rewrote it.
           if (made.worker || blocked) await takeDown(env, blocked ? name : made.script ?? name);
-          if (blocked) await meter.takenDown();
           await account.setDeployLive(project, false);
           if (!quota.was_live) await revert();
         } else if (!made.worker) await revert();
