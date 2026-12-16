@@ -219,7 +219,9 @@ export function installDragToChat(): void {
     "keydown",
     (e) => {
       if (e.key !== "Escape") return;
-      if (box) {
+      // From the press on, before a box shows as well as after: the release then does nothing.
+      if (start) {
+        e.preventDefault();
         endDrag();
         cancelled = true;
       } else if (popover) {
