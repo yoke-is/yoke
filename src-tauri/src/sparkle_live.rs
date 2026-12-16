@@ -92,7 +92,16 @@ impl Live {
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
     /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
-        let body = serde_json::json!({ "title": title, "medium": "chat", "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        self.open_for(title, &MOMENT_TYPES)
+    }
+
+    /// A Library item's conversation only needs the memory classifier, without naming the item.
+    pub(crate) fn open_library(&self) -> Result<Opened, String> {
+        self.open_for("Library item", &["memory"])
+    }
+
+    fn open_for(&self, title: &str, moment_types: &[&str]) -> Result<Opened, String> {
+        let body = serde_json::json!({ "title": title, "medium": "chat", "moment_types": moment_types, "metadata": { "source": "yoke" } });
         let v: serde_json::Value = self
             .post("/conversations", body)?
             .into_json()
@@ -474,6 +483,29 @@ mod tests {
         assert_eq!(
             live.add("../x", &[turn(1)]),
             Err("Not a Sparkle conversation id.".into())
+        );
+    }
+
+    #[test]
+    fn a_library_conversation_asks_only_for_memories_without_item_details() {
+        let (live, log) = fake(|_| {
+            (
+                201,
+                JSON,
+                r#"{"conversation":{"id":"cnv_1","started_at":"t"}}"#.into(),
+            )
+        });
+        assert_eq!(live.open_library().unwrap().id, "cnv_1");
+        let calls = log.lock().unwrap();
+        assert_eq!(calls[0].line, "POST /conversations HTTP/1.1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&calls[0].body).unwrap(),
+            serde_json::json!({
+                "title": "Library item",
+                "medium": "chat",
+                "moment_types": ["memory"],
+                "metadata": { "source": "yoke" }
+            }),
         );
     }
 
