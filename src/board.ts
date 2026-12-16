@@ -465,8 +465,15 @@ class Board {
     } catch (e) {
       if (!latest()) return;
       // The last good copy stays while bd is slow or out of reach; the next poll tries again.
-      // Any other failure may mean the task is gone, so it isn't offered on the next open.
-      if (!isUnreachable(asUiError(e))) forgetDetail(this.project, id);
+      // Any other failure may mean the task is gone, so it isn't offered on the next open, and
+      // a panel with no copy of bd's shows bd's answer rather than the list's copy.
+      const err = asUiError(e);
+      if (isUnreachable(err)) return;
+      forgetDetail(this.project, id);
+      if (this.detail?.id === id && (this.detail.data === null || "kind" in this.detail.data)) {
+        this.detail.data = err;
+        this.render();
+      }
     }
   }
 
@@ -525,6 +532,8 @@ class Board {
     const ok = (await this.write(b.id, { kind: "title", title })) !== null;
     this.renaming = false;
     if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
+    // A panel drawn from the list's copy shows the new title too.
+    if (ok) this.beads = this.beads?.map((x) => (x.id === b.id ? { ...x, title: title.trim() } : x));
     this.reread();
     this.render();
   }
@@ -1403,7 +1412,7 @@ class Board {
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         )),
-        fromList ? null : this.unblockSection(known, byId, data.comments),
+        this.unblockSection(known, byId, data.comments, !!fromList),
         b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
@@ -1480,9 +1489,11 @@ class Board {
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
    *  Its text may hold a code block, so it sits in divs, not paragraphs. */
-  private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
+  private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
+    // Blockers come from the list; instructions and approval come from comments not read yet.
+    if (unread && !plan.blockers.length) plan.how = "Its instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
