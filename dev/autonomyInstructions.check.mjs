@@ -47,12 +47,29 @@ try {
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-autonomy-instructions')));
   assert.deepEqual(Object.keys(saved), ['yolo']);
   await page.locator('section.autonomy').screenshot({ path: `${out}/3-yolo-own.png` });
+  // Edits on two levels both save; a refused save keeps the unsaved wording.
+  await level(2);
+  await text.fill('- Autonomy is Teammate. Ask before any merge.');
+  await level(4);
+  await text.fill('- Autonomy is YOLO. Ship it. MOCK-REFUSE');
+  await page.getByRole('button', { name: 'Save autonomy' }).click();
+  await page.getByText("Keep a level's instructions under 8000 characters.").waitFor();
+  assert.equal(await text.inputValue(), '- Autonomy is YOLO. Ship it. MOCK-REFUSE', 'a refused save keeps the edit');
+  await text.fill('- Autonomy is YOLO. Ship it.');
+  await page.getByRole('button', { name: 'Save autonomy' }).click();
+  await page.getByText('Saved autonomy.').waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-autonomy-instructions'))), { teammate: '- Autonomy is Teammate. Ask before any merge.', yolo: '- Autonomy is YOLO. Ship it.' });
+  await level(2);
+  assert.equal(await text.inputValue(), '- Autonomy is Teammate. Ask before any merge.');
+  await page.getByRole('button', { name: "Use Yoke's wording" }).click();
+  await level(4);
   // Back to Yoke's wording.
   await page.getByRole('button', { name: "Use Yoke's wording" }).click();
   assert.match(await text.inputValue(), /^- Autonomy is YOLO\. Act on everything below/);
   await page.getByRole('button', { name: 'Save autonomy' }).click();
   await page.getByText("Yoke's wording for this level").waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-autonomy-instructions'))), {});
+  assert.match(await text.inputValue(), /^- Autonomy is YOLO\. Act on everything below/);
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

@@ -301,6 +301,8 @@ pub fn save_instructions(dir: &Path, level: Autonomy, text: &str) -> io::Result<
             "Keep a level's instructions under 8000 characters.",
         ));
     }
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut own = saved_instructions(dir)?;
     match text.trim() {
         "" => own.remove(&level),
