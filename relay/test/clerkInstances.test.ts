@@ -81,13 +81,14 @@ describe("a relay that accepts two Clerk instances", () => {
     await expect(profile(settings, "user_main7", env.CLERK_ISSUER)).rejects.toThrow(ClerkUnavailable);
   });
 
+  type Opened = Pick<Room, "canViewDeploy"> & { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> };
   /** A project room on a relay with both instances, where `guest` has been admitted. */
-  async function inRoom(guest: string, check: (room: Pick<Room, "canViewDeploy"> & { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> }, state: DurableObjectState) => Promise<void>) {
+  async function inRoom(guest: string, check: (room: Opened, state: DurableObjectState) => Promise<void>) {
     const stub = env.ROOMS.get(env.ROOMS.idFromName(guest));
     await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", guest, true);
     await runInDurableObject(stub, async (relay: Room, state) => {
       state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES (?, 0, 1)", guest);
-      const room = relay as unknown as Parameters<typeof check>[0];
+      const room = relay as unknown as Opened;
       room.env = settings;
       await check(room, state);
     });
@@ -106,13 +107,17 @@ describe("a relay that accepts two Clerk instances", () => {
     });
   });
 
-  it("lets a second-instance guest open a Permissioned preview, asking their own instance again once the cache is old", async () => {
-    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next8"] });
+  it("asks a Permissioned preview's guest's own instance, also after that instance refused them once", async () => {
+    const there = ["user_next8"];
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: there });
     await inRoom("user_next8", async (room, state) => {
       await room.person("user_next8", ALT.CLERK_ALT_ISSUER);
       state.storage.sql.exec("UPDATE people SET checked = 0");
+      there.pop();
+      expect(await room.canViewDeploy("user_host", "user_next8")).toBe(false);
+      there.push("user_next8");
       expect(await room.canViewDeploy("user_host", "user_next8")).toBe(true);
-      expect(asked).toEqual(Array(2).fill(`GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`));
+      expect(asked).toEqual(Array(3).fill(`GET /v1/users/user_next8 ${ALT.CLERK_ALT_SECRET_KEY}`));
     });
   });
 

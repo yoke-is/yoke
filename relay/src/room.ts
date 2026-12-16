@@ -194,11 +194,11 @@ export class Room extends DurableObject<RoomEnv> {
     return true;
   }
 
-  private remember(user: string, p: Person | null) {
+  private remember(user: string, p: Person) {
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5, issuer = ?6`,
-      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.issuer ?? "",
+      user, p.role, p.name, p.email, Date.now(), p.issuer ?? "",
     );
   }
 
@@ -207,7 +207,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number; issuer: string | null }>("SELECT admitted, issuer FROM members LEFT JOIN people USING (id) WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer of its own: the instance that last vouched for them here.
+    // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
     return member?.admitted === 1 && !!await this.person(user, member.issuer || undefined);
   }
 
@@ -224,9 +224,11 @@ export class Room extends DurableObject<RoomEnv> {
     const row = this.sql
       .exec<{ role: string; name: string; email: string; checked: number; issuer: string }>("SELECT role, name, email, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    const asked = askedOf(this.env, issuer);
+    if (row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return row;
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
-    this.remember(user, p);
+    // A refusal keeps its instance too, so the next preview check asks the same one.
+    this.remember(user, p ?? { role: "", name: "", email: "", issuer: asked });
     return p;
   }
 
