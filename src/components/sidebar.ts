@@ -14,7 +14,9 @@ import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 
-export function sidebar(): HTMLElement {
+type Navigate = (go: () => void) => void;
+
+export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void): HTMLElement {
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -32,7 +34,7 @@ export function sidebar(): HTMLElement {
         mono.setAttribute("title", light.why);
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
-      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
+      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => select(p.id)), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -64,22 +66,22 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    inboxRow(),
-    libraryRow(),
+    inboxRow(navigate),
+    libraryRow(navigate),
     memoryRow(),
-    commandPaletteButton(),
+    commandPaletteButton(beforeCommand),
     accountMenu(),
   );
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
-function libraryRow(): HTMLElement | null {
+function libraryRow(navigate: Navigate): HTMLElement | null {
   const p = selectedProject();
   if (!p) return null;
-  const row = button([icon(Library), "Library"], () => {
+  const row = button([icon(Library), "Library"], () => navigate(() => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");
-  }, "add");
+  }), "add");
   if (state.mode.kind === "view" && state.view === "library") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show this project's files, pasted text, links and recordings", p));
 }
@@ -98,10 +100,10 @@ function memoryRow(): HTMLElement | null {
 
 /** Opens your inbox across every project, with how many items wait there. The host's: a guest's
  *  one room is its chat. */
-function inboxRow(): HTMLElement | null {
+function inboxRow(navigate: Navigate): HTMLElement | null {
   if (state.role === "guest") return null;
   const n = inboxBadge();
-  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => setMode({ kind: "inbox" }), "add");
+  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
 }
