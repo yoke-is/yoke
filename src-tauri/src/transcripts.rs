@@ -142,12 +142,14 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
     fresh
 }
 
-/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read.
+/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read. Not while
+/// its log can't be read at all (one that doesn't parse is started again by `capture`), since
+/// what is read couldn't be kept.
 pub fn due(dir: &Path, project: &str, now: u64) -> bool {
-    read_json::<Log>(&path(dir, project))
-        .ok()
-        .flatten()
-        .is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS)
+    match read_json::<Log>(&path(dir, project)) {
+        Ok(log) => log.is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS),
+        Err(e) => e.kind() == std::io::ErrorKind::InvalidData,
+    }
 }
 
 /// A line at least this long that is the screen's widest may be one the terminal wrapped.
@@ -477,6 +479,15 @@ mod tests {
             unreachable!()
         };
         assert!(text.ends_with("END") && text.chars().count() <= 8_000);
+    }
+
+    #[test]
+    fn a_log_that_cant_be_read_at_all_is_left_as_it_is_and_no_screen_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(path(d.path(), "P")).unwrap();
+        assert!(!due(d.path(), "P", 1));
+        assert!(capture(d.path(), "P", Vec::new(), 1).is_err());
+        assert!(path(d.path(), "P").is_dir());
     }
 
     #[test]
