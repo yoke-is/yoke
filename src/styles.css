@@ -906,6 +906,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .side .side-group { margin-top: 14px; }
 .side .side-group .side-head { position: sticky; top: 0; margin: 0; padding: 10px 6px 6px 10px; background: var(--side); }
 .side .agent-talk { list-style: none; margin: 0; padding: 0; }
-.side .agent-talk .add { width: 100%; }
+.side .agent-talk .add { width: 100%; scroll-margin-top: 28px; }
 .side .agent-talk .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side .agent-talk .unread-badge { flex: none; }
