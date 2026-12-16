@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 
 // iostat reads CPU counters without walking every process. Skip its since-boot sample.
-const PROBE: &str = r#"set -eu
+pub(crate) const PROBE: &str = r#"set -eu
 export LC_ALL=C
 sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level
 /usr/sbin/iostat -n 0 -c 2 -w 1 | awk '{ for (i=1; i<=NF; i++) if ($i == "id") idle=i } /^[[:space:]]*[0-9]/ { n++; if(n == 2 && idle) print $idle }'

@@ -1591,6 +1591,16 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
       if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    case "autoscale_kept":
+      return null;
+    case "autoscale_state":
+      return { enabled: localStorage.getItem("yoke-mock-autoscale") === "true", note: "", last: null, pending: null, managed: [] };
+    case "autoscale_set":
+      localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
+      return { enabled: !!a.enabled, note: "", last: null, pending: null, managed: [] };
+    case "autoscale_undo":
+      localStorage.setItem("yoke-mock-autoscale", "false");
+      return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
