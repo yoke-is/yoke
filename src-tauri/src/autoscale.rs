@@ -301,6 +301,37 @@ impl Drop for Flight<'_> {
     }
 }
 
+/// Why staffing that is on does nothing right now, in the order a person can act on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pause {
+    Stopped,
+    Guest,
+    Autonomy,
+}
+
+/// The state Settings shows: a paused staffing says so instead of "waits for ready work".
+/// A note the runner left (an uncertain change, a sign-in problem) still wins.
+pub fn shown(mut state: State, pause: Option<Pause>) -> State {
+    if state.enabled && state.note.is_empty() {
+        if let Some(p) = pause {
+            state.note = match p {
+                Pause::Stopped => "Automatic staffing is on, paused while everything is stopped.",
+                Pause::Guest => "Automatic staffing is on, paused while this Mac is a guest.",
+                Pause::Autonomy => {
+                    "Automatic staffing is on, paused: Autonomy asks before medium-risk actions."
+                }
+            }
+            .into();
+        }
+    }
+    state
+}
+
+/// Autonomy that asks before medium-risk actions keeps staffing paused (see `Live::paused`).
+pub fn autonomy_blocks(dir: &Path) -> bool {
+    crate::risk::load(dir).map_or(true, |r| r.action_threshold() <= crate::risk::Level::Medium)
+}
+
 impl Runner {
     pub(crate) fn new(dir: &Path) -> Self {
         Self {
@@ -678,9 +709,7 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
 }
 impl World for Live<'_> {
     fn paused(&self) -> bool {
-        (self.paused)()
-            || crate::risk::load(self.b.store().dir())
-                .map_or(true, |r| r.action_threshold() <= crate::risk::Level::Medium)
+        (self.paused)() || autonomy_blocks(self.b.store().dir())
     }
     fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
         let projects = self
@@ -971,6 +1000,50 @@ mod tests {
                     follow_up: false,
                 })
             }
+        }
+    }
+    #[test]
+    fn settings_says_why_staffing_that_is_on_is_paused() {
+        let on = State {
+            enabled: true,
+            ..State::default()
+        };
+        assert_eq!(shown(on.clone(), None).note, "");
+        assert!(shown(on.clone(), Some(Pause::Stopped))
+            .note
+            .contains("everything is stopped"));
+        assert!(shown(on.clone(), Some(Pause::Guest)).note.contains("guest"));
+        assert!(shown(on.clone(), Some(Pause::Autonomy))
+            .note
+            .contains("Autonomy asks before medium-risk"));
+        // Off says nothing about a pause, and a note the runner left still wins.
+        assert_eq!(shown(State::default(), Some(Pause::Stopped)).note, "");
+        let noted = State {
+            note: "Staffing stopped. Check this Mac.".into(),
+            ..on
+        };
+        assert_eq!(
+            shown(noted, Some(Pause::Autonomy)).note,
+            "Staffing stopped. Check this Mac."
+        );
+    }
+    #[test]
+    fn autonomy_that_asks_before_medium_risk_blocks_staffing() {
+        let dir = tempfile::tempdir().unwrap();
+        // Shipped default: merges ask at Medium, so the profile is Teammate and actions ask at High.
+        assert!(!autonomy_blocks(dir.path()));
+        for (level, blocks) in [
+            (crate::risk::Autonomy::Intern, true),
+            (crate::risk::Autonomy::Apprentice, true),
+            (crate::risk::Autonomy::Teammate, false),
+            (crate::risk::Autonomy::Yolo, false),
+        ] {
+            let d = crate::risk::Definitions {
+                autonomy: Some(level),
+                ..crate::risk::Definitions::default()
+            };
+            crate::risk::save(dir.path(), &d).unwrap();
+            assert_eq!(autonomy_blocks(dir.path()), blocks, "{level:?}");
         }
     }
     #[test]
