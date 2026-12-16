@@ -6,7 +6,6 @@ use super::*;
 use crate::store::{read_json, write_json, LOCAL};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::TryLockError;
 use std::time::{Duration, Instant};
 
 /// Appended to a ticket or report whose source time is unknown; Yoke's words, not the agent's.
@@ -114,6 +113,21 @@ const REMOTE_EVERY: Duration = Duration::from_secs(30);
 /// reach, or runs a kitchen too old for full status.
 const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
 
+/// Marks a project's activity as being read until dropped.
+struct Capturing<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    thread: String,
+}
+
+impl Drop for Capturing<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.thread);
+    }
+}
+
 impl Threads {
     /// Host-only observation of the project's swarm, on this Mac or over SSH on another; a
     /// project on another Mac is left alone while everything is stopped. A capture failure is
@@ -125,17 +139,10 @@ impl Threads {
         since: Option<u64>,
         stopped: bool,
     ) -> Result<Polled> {
-        let capture = self.capture_activity(bridge, thread, stopped);
+        let capture = self.capture_activity(bridge, thread, stopped, false);
         let mut result = self.poll_since(bridge, thread, since)?;
-        if let Err((host, error)) = capture {
-            let what = if host == LOCAL {
-                "Reading local agent activity".to_string()
-            } else {
-                format!("Reading agent activity on {host}")
-            };
-            result
-                .errors
-                .push((thread.into(), format!("{what}: {error}")));
+        if let Err(error) = capture {
+            result.errors.push((thread.into(), error));
         }
         Ok(result)
     }
@@ -144,60 +151,70 @@ impl Threads {
     /// for every project whether or not a message waits for an answer, so agents talking
     /// among themselves still reach the log. A failure waits for the next chat poll to show.
     pub fn poll_remote_activity(&self, bridge: &KitchenBridge, thread: &str, stopped: bool) {
-        let remote = bridge
-            .store()
-            .load_projects()
-            .ok()
-            .flatten()
-            .is_some_and(|ps| ps.iter().any(|p| p.id == thread && p.kitchen.host != LOCAL));
-        if remote {
-            let _ = self.capture_activity(bridge, thread, stopped);
-        }
+        let _ = self.capture_activity(bridge, thread, stopped, true);
     }
 
+    /// Reads the project's activity into its thread; the error is the line chat shows.
     fn capture_activity(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         stopped: bool,
-    ) -> std::result::Result<(), (String, BridgeError)> {
-        let _capture = match self.audit.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        remote_only: bool,
+    ) -> std::result::Result<(), String> {
+        let Some(_capturing) = self.start_capture(thread) else {
+            return Ok(());
         };
-        let local = |e: BridgeError| (LOCAL.to_string(), e);
-        let Some(project) = bridge
-            .store()
-            .load_projects()
-            .map_err(|e| local(e.into()))?
-            .unwrap_or_default()
-            .into_iter()
-            .find(|p| p.id == thread && !p.kitchen.name.is_empty())
-        else {
+        let project = match bridge.store().load_projects() {
+            Ok(projects) => projects
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == thread && !p.kitchen.name.is_empty()),
+            Err(error) => return Err(format!("Reading local agent activity: {error}")),
+        };
+        let Some(project) = project else {
             return Ok(());
         };
         let host = project.kitchen.host.clone();
-        if host != LOCAL && !self.remote_due(thread, stopped) {
+        if host == LOCAL {
+            if remote_only {
+                return Ok(());
+            }
+            return self
+                .capture_from(bridge, &project, thread)
+                .map_err(|e| format!("Reading local agent activity: {e}"));
+        }
+        if !self.remote_due(thread, stopped) {
             return Ok(());
         }
-        let captured = self.capture_from(bridge, &project, thread);
-        match captured {
-            Err(error) if host != LOCAL => {
-                self.remote_activity
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(thread.into(), Instant::now() + REMOTE_BACKOFF);
-                // An unreachable Mac already shows in the project's own state; saying so on
-                // every poll would only repeat it.
-                if matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
-                    Ok(())
-                } else {
-                    Err((host, error))
-                }
-            }
-            other => other.map_err(|e| (host, e)),
+        let Err(error) = self.capture_from(bridge, &project, thread) else {
+            return Ok(());
+        };
+        self.remote_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.into(), Instant::now() + REMOTE_BACKOFF);
+        eprintln!("yoke: reading agent activity on {host}: {error}");
+        // An unreachable Mac already shows in the project's own state; saying so on every
+        // poll would only repeat it.
+        if matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
+            return Ok(());
         }
+        Err(format!(
+            "Couldn't read the agents' activity on {host}. Yoke tries again in five minutes."
+        ))
+    }
+
+    /// Claims the project for one capture, or None while another poll is reading it.
+    fn start_capture(&self, thread: &str) -> Option<Capturing<'_>> {
+        let mut set = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(thread.to_string()) {
+            return None;
+        }
+        Some(Capturing {
+            set: &self.audit,
+            thread: thread.to_string(),
+        })
     }
 
     /// Whether a project on another Mac may have its activity read now, and if so, when next.
@@ -233,6 +250,10 @@ impl Threads {
         let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
         let mut snapshot = match fetch(cursor) {
             Ok(snapshot) => snapshot,
+            // An expired cursor is refused; a Mac out of reach would only fail again.
+            Err(error @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => {
+                return Err(error)
+            }
             Err(_) if cursor.is_some() => fetch(None)?,
             Err(error) => return Err(error),
         };
@@ -818,6 +839,12 @@ mod polling_tests {
         assert_eq!(t.load(&remote.id).unwrap().len(), 1);
         t.poll_remote_activity(&rig.bridge, &remote.id, false);
         assert_eq!(rig.calls().len(), 1);
+        t.remote_activity
+            .lock()
+            .unwrap()
+            .insert(remote.id.clone(), Instant::now());
+        t.poll_remote_activity(&rig.bridge, &remote.id, false);
+        assert_eq!(rig.calls().len(), 2, "30 seconds on, it reads again");
     }
 
     #[test]
@@ -853,10 +880,8 @@ mod polling_tests {
             .poll_with_activity(&rig.bridge, &old.id, None, false)
             .unwrap();
         assert!(
-            polled
-                .errors
-                .iter()
-                .any(|(_, e)| e.starts_with("Reading agent activity on box")),
+            polled.errors.iter().any(|(_, e)| e
+                == "Couldn't read the agents' activity on box. Yoke tries again in five minutes."),
             "{:?}",
             polled.errors
         );
@@ -865,10 +890,36 @@ mod polling_tests {
             .poll_with_activity(&rig.bridge, &old.id, None, false)
             .unwrap();
         assert_eq!(rig.calls().len(), calls, "a failed read waits five minutes");
-        assert!(again
-            .errors
-            .iter()
-            .all(|(_, e)| !e.contains("agent activity")));
+        assert!(again.errors.iter().all(|(_, e)| !e.contains("activity")));
+        t.remote_activity
+            .lock()
+            .unwrap()
+            .insert(old.id.clone(), Instant::now());
+        t.poll_with_activity(&rig.bridge, &old.id, None, false)
+            .unwrap();
+        assert!(rig.calls().len() > calls, "and then reads again");
+    }
+
+    #[test]
+    fn a_remote_read_in_progress_never_holds_up_a_local_one() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","from":"lead","text":"Local ticket", "queued_at":100}
+        ], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let remote = rig.project("box", "remote", "/");
+        let local = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let reading = t.start_capture(&remote.id).unwrap();
+        t.poll_with_activity(&rig.bridge, &remote.id, None, false)
+            .unwrap();
+        assert!(rig.calls().is_empty(), "one read of a project at a time");
+        t.poll_with_activity(&rig.bridge, &local.id, None, false)
+            .unwrap();
+        assert_eq!(t.load(&local.id).unwrap().len(), 1);
+        drop(reading);
+        t.poll_with_activity(&rig.bridge, &remote.id, None, false)
+            .unwrap();
+        assert_eq!(t.load(&remote.id).unwrap().len(), 1);
     }
 
     /// Supply a real, read-only Kitchen full-status snapshot outside the repo.
