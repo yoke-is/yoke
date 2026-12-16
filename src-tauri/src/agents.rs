@@ -22,7 +22,7 @@ const EXPECT_CHARS: usize = 40;
 /// Longest `--expect` text taken from a prompt's screen.
 const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
-const MAX_LINE: usize = 500;
+pub(crate) const MAX_LINE: usize = 500;
 
 /// Project id → cook name → display name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
