@@ -203,6 +203,8 @@ async function refreshGuest() {
   // What was missed while away comes in frame by frame, and only the last says what still holds. A
   // busy room is never quiet, though, so this waits 10 s at most.
   clearTimeout(telling);
+  // Their copy still has what changed before the host removed them.
+  if (v.removed) return void (tellBy = 0);
   tellBy ||= Date.now() + 10_000;
   telling = setTimeout(() => {
     tellBy = 0;

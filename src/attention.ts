@@ -125,9 +125,9 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
 export function tellAboutTask(thread: string, title: string, body: string) {
   if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
   showNotice(`${title}: ${body}`);
-  // The Board keeps that line in sight. A long chat has it far above what's on screen, and the
-  // other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board") toast(`${title}: ${body}`);
+  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
+  // chat has it far above what's on screen, and the other pages don't have it.
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */

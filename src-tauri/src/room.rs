@@ -2252,9 +2252,11 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let mut picks = None;
     let mut accountable = None;
     if snapshots {
-        picks = sous.picks();
         accountable = sous.accountable();
         let beads = sous.beads();
+        // After the tasks, which can take seconds to read: someone picked before a task changed
+        // is then always among those told.
+        picks = sous.picks();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
         for (kind, v) in [("beads", beads), ("agents", agents)] {
@@ -2777,6 +2779,8 @@ pub(crate) mod tests {
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
         pub beads: RefCell<serde_json::Value>,
+        /// Set: what the host does while `beads` is read.
+        pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
@@ -2851,6 +2855,9 @@ pub(crate) mod tests {
             Ok(self.events.borrow().clone())
         }
         fn beads(&self) -> Result<serde_json::Value, String> {
+            if let Some(act) = &*self.meanwhile.borrow() {
+                act();
+            }
             Ok(self.beads.borrow().clone())
         }
         fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {

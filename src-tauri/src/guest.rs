@@ -4937,6 +4937,21 @@ mod tests {
     }
 
     #[test]
+    fn someone_the_host_adds_while_the_tasks_are_read_is_told() {
+        let mut t = Told::new();
+        let dir = t.dir.path().to_path_buf();
+        let informed = move |names: &[String]| {
+            let who = ["Dan".to_string()];
+            crate::arci_lists::set(&dir, "P", "demo-1", "informed", names, "Dan", &who).unwrap()
+        };
+        informed(&[]);
+        t.look("open");
+        *t.sous.meanwhile.borrow_mut() = Some(Box::new(move || informed(&["Kim".into()])));
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
     fn a_guest_back_after_the_hosts_yoke_restarted_still_gets_the_change() {
         let mut t = Told::new();
         t.look("open");

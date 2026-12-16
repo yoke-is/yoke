@@ -34,7 +34,8 @@ describe("firstLine", () => {
 
 it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
   let front = true;
-  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front });
+  const main = { inert: false };
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
   const news = { title: "Done: Ship it · Proj", body: "You're Accountable for it." };
   const said = ["Done: Ship it · Proj: You're Accountable for it."];
   const tell = () => {
@@ -47,6 +48,10 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   // open in its place.
   state.view = "board";
   expect(tell()).toEqual({ line: [said], note: [], banner: [] });
+  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
+  main.inert = true;
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  main.inert = false;
   state.mode.kind = "settings";
   expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
   front = false;
