@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -78,3 +80,24 @@ it("keeps --all, the check of every scene, away from the bundled release picture
     expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
   }
 }, 30_000);
+
+it("points every scene step at a class the app still draws", async () => {
+  // A class renamed or removed in src/ strands its scene until the next release needs it; the
+  // full capture only runs in a non-required job, so check the names here, in the required one.
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|css)$/.test(f) && !/\.test\.ts$/.test(f));
+  const app = files.map((f) => readFileSync(join(src, f), "utf8")).join("\n");
+  const missing: string[] = [];
+  for (const [id, scene] of Object.entries(SCENES) as [string, { steps?: { at: string }[] }][]) {
+    for (const { at } of scene.steps ?? []) {
+      for (const [, cls] of at.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) {
+        const named = new RegExp(`(^|[^\\w-])${cls}(?![\\w-])`).test(app);
+        // A class built from a template, such as `lane-${col}`, counts by its fixed prefix.
+        const templated = cls.includes("-") && app.includes(`${cls.slice(0, cls.lastIndexOf("-") + 1)}\${`);
+        if (!named && !templated) missing.push(`${id}: .${cls} (${at})`);
+      }
+    }
+  }
+  expect(missing).toEqual([]);
+});
