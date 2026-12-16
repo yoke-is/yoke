@@ -30,6 +30,7 @@ const TITLE: usize = 200;
 /// on every message to the project's agents.
 pub const BRIEF_MAX: usize = 50;
 pub const BRIEF_BYTES: usize = 12 * 1024;
+const UNTITLED_FILE: &str = "Untitled file";
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -336,7 +337,11 @@ impl Library {
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
             // A file's name is the person's own, whatever made the file.
-            titled: (kind == Kind::File || new.titled) && !new.title.trim().is_empty(),
+            titled: if kind == Kind::File {
+                file_titled(&new.title)
+            } else {
+                new.titled && !new.title.trim().is_empty()
+            },
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -395,7 +400,7 @@ impl Library {
                     item.title = if kind == Kind::Audio {
                         "Voice recording".into()
                     } else {
-                        "Untitled file".into()
+                        UNTITLED_FILE.into()
                     };
                 }
                 bytes
@@ -850,7 +855,7 @@ impl Library {
             // A renamed title may keep words made from the item, and Undo may bring them back:
             // only a typed title stays typed. A file's name counts whatever made it.
             next.titled = if next.kind == Kind::File {
-                !next.title.trim().is_empty()
+                file_titled(&next.title)
             } else {
                 next.titled && op == "edit"
             };
@@ -1052,6 +1057,11 @@ fn is_web_address(url: &str) -> bool {
         .or_else(|| url.strip_prefix("http://"));
     matches!(rest, Some(r) if !r.is_empty() && !r.starts_with('/'))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Whether file item title `title` is a name someone gave the file rather than Yoke's default.
+fn file_titled(title: &str) -> bool {
+    !title.trim().is_empty() && title != UNTITLED_FILE
 }
 
 fn host_of(url: &str) -> &str {
@@ -1409,6 +1419,35 @@ mod tests {
         };
         assert!(
             l.undo_edit(&runbook.id, undo, "AD", 12, false)
+                .unwrap()
+                .titled
+        );
+        let unnamed = add_file(&l, "", "application/pdf", b"%PDF");
+        assert_eq!(
+            (unnamed.title.as_str(), unnamed.titled),
+            (UNTITLED_FILE, false)
+        );
+        let named = Edit {
+            title: Some("Spec.pdf".into()),
+            expected: EditVersion {
+                title: Some(UNTITLED_FILE.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(l.edit(&unnamed.id, named, "AD", 13).unwrap().titled);
+        let undo = UndoEdit {
+            before: EditVersion {
+                title: Some(UNTITLED_FILE.into()),
+                ..Default::default()
+            },
+            expected: EditVersion {
+                title: Some("Spec.pdf".into()),
+                ..Default::default()
+            },
+        };
+        assert!(
+            !l.undo_edit(&unnamed.id, undo, "AD", 14, false)
                 .unwrap()
                 .titled
         );
