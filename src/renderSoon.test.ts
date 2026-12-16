@@ -24,6 +24,18 @@ afterEach(() => {
   render();
 });
 
+it("tells the dev-only trace hook about every render, and whether it was a SOON one", () => {
+  const why = vi.fn();
+  (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy = why;
+  try {
+    render();
+    render(SOON);
+  } finally {
+    delete (globalThis as { __renderWhy?: unknown }).__renderWhy;
+  }
+  expect(why.mock.calls).toEqual([[false], [true]]);
+});
+
 it("draws a burst of background reads once, at the next frame", () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const draws = vi.fn();

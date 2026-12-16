@@ -107,13 +107,13 @@ export const SCENES = {
     alt: 'The Board tab’s red count, stepping through the tasks that need you',
     query: 'needs=3',
     steps: [
-      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.app-bar .needs-step' },
+      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.build-bar .needs-step' },
       { text: 'Step through them with Previous and Next, and press Done when you’re finished.', at: ".needs-you-stepper [data-step='next']" },
     ],
     run: async ({ page }) => {
-      await page.locator('.app-bar .needs-step').click();
+      await page.locator('.build-bar .needs-step').click();
       await page.locator('.needs-you-stepper').waitFor();
-      return { selector: '.app-bar .view-toggle', pad: 40 };
+      return { selector: '.needs-you-stepper', pad: 120 };
     },
   },
   'swarm-share': {
@@ -169,15 +169,16 @@ export const SCENES = {
     },
   },
   'build-deploy-shipped': {
-    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board inside Build',
+    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build',
     steps: [
-      { text: 'Build holds Chat and Board. Click either one to switch.', at: '.app-bar .build-seg .build-views' },
+      { text: 'Chat and Board sit under Build. Click either one to switch.', at: '.build-bar .build-views' },
       { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
       { text: 'Shipped is new. For now, it points you to your live previews in Deploy.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      return { selector: '.app-bar .view-toggle', pad: 40 };
+      // Wide enough to take in Chat | Board in Build's bar below the tabs.
+      return { selector: '.app-bar .view-toggle', pad: 80 };
     },
   },
   'memory-sidebar': {
