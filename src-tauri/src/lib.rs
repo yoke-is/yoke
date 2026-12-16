@@ -249,6 +249,8 @@ const HOST_ONLY: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_open",
+    "library_download",
     "library_remove",
     "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
@@ -2692,6 +2694,31 @@ async fn library_content(b: State<'_, Bridge>, id: String, item: String) -> R<li
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
+/// Open an item's saved file in its default app on this Mac.
+#[tauri::command]
+async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = project_library(b, &id)?.openable(&item)?;
+        Ok(links::open_file(&path)?)
+    })
+    .await
+}
+
+/// Save a copy of an item's file in ~/Downloads and show it in Finder. Returns the copy's name.
+#[tauri::command]
+async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<String> {
+    blocking(&b, move |b| {
+        let to = project_library(b, &id)?.download(&item, &store::home().join("Downloads"))?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
+    })
+    .await
+}
+
 /// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
 #[tauri::command]
 async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
@@ -4493,6 +4520,8 @@ pub fn run() {
             library_list,
             library_add,
             library_content,
+            library_open,
+            library_download,
             library_remove,
             library_restore,
             memory_read,
