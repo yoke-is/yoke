@@ -1,5 +1,5 @@
 import "../agents.css";
-import { render, showNotice, state } from "../app";
+import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
@@ -71,13 +71,14 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
+    for (const a of orderAgents(st.agents)) ul.append(withContext(agentItem(p, a), agentContext(p, a)));
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, agentItem));
 }
 
-function row(p: Project, a: AgentState): HTMLElement {
+/** An agent's row: this project's, or a remote Mac's under Remote, which opens, closes and renames the same way. */
+export function agentItem(p: Project, a: AgentState): HTMLElement {
   const r = agentRow(a);
   const kind = kindOf(a.backend);
   const model = modelText(a.model, a.effort);
@@ -187,7 +188,8 @@ function caret(project: string, cook: string, shown: string, opened: boolean): H
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
 function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  const pill = beadChip(bead, project);
+  // A remote Mac's agent's task is on that project's Board.
+  const pill = beadChip(bead, project, { beforeOpen: () => { if (state.selected !== project) select(project); } });
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;

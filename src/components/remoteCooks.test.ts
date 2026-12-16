@@ -38,19 +38,31 @@ async function view(withFacts = true) {
     const { agents } = await import("../agents"); agents.briefs.set(remote.id, brief);
     const { noteBeads } = await import("../chat"); noteBeads(remote.id, beads as never);
   }
-  return (await import("./remoteAgents")).remoteGroup(local as never)!;
+  const { agentItem } = await import("./agentsPanel");
+  return (await import("./remoteAgents")).remoteGroup(local as never, agentItem)!;
 }
 
-it("lists every remote cook under its Mac with backend marks, live state and the correct task pill", async () => {
-  const el = await view();
-  const rows = [...el.querySelectorAll<HTMLElement>('.remote-cook')];
+const rowsOf = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('.remote-cook')];
+
+it("shows each remote agent like the panel's own: closed until opened, then its task; renamed by its name", async () => {
+  let el = await view();
+  let rows = rowsOf(el);
   expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(["ph-1", "ph-2", "ph-3", "ph-4"]);
   expect(rows.map((r) => r.querySelector('.kind')?.getAttribute('title'))).toEqual(expect.arrayContaining([expect.stringContaining("Codex"), expect.stringContaining("Claude")]));
-  expect(rows.map((r) => r.querySelector('.task-pill .pill-id')?.textContent)).toEqual(["task-ph1", "task-ph2", "task-ph3", "task-ph4"]);
   expect(rows[0].classList).toContain('mark-green');
-  expect(rows[2].querySelector('.now')?.textContent).toContain('idle');
-  expect(rows[3].querySelector('.now')?.textContent).toContain('permission prompt');
   expect(rows[3].classList).not.toContain('mark-green');
+  // Closed: the mark and the name, and a held agent's reason, which a person may have to act on.
+  expect(rows.map((r) => r.querySelector('.caret')?.getAttribute('aria-expanded'))).toEqual(["false", "false", "false", "false"]);
+  expect(el.querySelectorAll('.task-pill')).toHaveLength(0);
+  expect(rows[3].querySelector('.now')?.textContent).toContain('permission prompt');
+  // The name renames, as a local agent's does.
+  expect(rows[0].querySelector('button.name')?.getAttribute('title')).toBe("Rename");
+  rows[0].querySelector<HTMLButtonElement>('.caret')!.click();
+  el = await view();
+  rows = rowsOf(el);
+  expect(rows[0].querySelector('.caret')?.getAttribute('aria-expanded')).toBe("true");
+  expect(rows[0].querySelector('.task-pill .pill-id')?.textContent).toBe("task-ph1");
+  expect(rows[1].querySelector('.task-pill')).toBeNull();
   let projectAtOpen = "";
   board.openBead.mockImplementation(() => { projectAtOpen = app.state.selected; });
   rows[0].querySelector<HTMLButtonElement>('.task-pill')!.click();
@@ -64,7 +76,6 @@ it("updates membership and states from a new bridge snapshot without showing sta
   app.state.status.set(remote.id, { kitchen_id: "r", agents: [{ ...cooks[0] }, { ...cooks[1], state: "stopped" }] });
   const el = await view();
   expect(el.querySelectorAll('.remote-cook')).toHaveLength(1);
-  expect(el.querySelector('.remote-cook .now')?.textContent).toContain('stopped');
   expect(el.querySelector('.remote-cook')?.classList).not.toContain('mark-green');
 });
 
@@ -84,7 +95,7 @@ it("loads remote ticket and task facts through existing commands, while guests i
     expect(app.call).toHaveBeenCalledWith('agent_brief', { id: remote.id });
     expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id, known: '' });
   });
-  expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
+  await vi.waitFor(async () => expect((await view(false)).querySelectorAll('.remote-cook .name')).toHaveLength(4));
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';
   await view(false);
   expect(app.call).not.toHaveBeenCalled();
