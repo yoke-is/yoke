@@ -47,7 +47,7 @@ export class GuestRoom {
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false;
+  private frames = Promise.resolve(); private rejoin = false; private asked = false;
   constructor(readonly store: BrowserStore, readonly sub: string, public record: RoomRecord, readonly env: GuestEnv) {}
   async save() { try { await this.store.write(this.sub, this.record); } catch (e) { this.stop(); this.env.stale(); throw e; } }
   async redeem(persist = true) {
@@ -73,7 +73,8 @@ export class GuestRoom {
       const ws = this.env.socket(`${this.record.relay.replace(/^http/, 'ws')}/api/rooms/${this.record.room}/ws`);
       this.socket = ws; this.heard = this.env.now(); this.sent.clear();
       ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.record.last_seq ?? 0 }));
-      ws.onmessage = e => { this.heard = this.env.now(); this.frames = this.frames.then(() => this.onFrame(JSON.parse(String(e.data)))).catch(() => { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); }); };
+      // A frame left over from a socket given up for the key's rejoin waits for the relay's replay.
+      ws.onmessage = e => { this.heard = this.env.now(); this.frames = this.frames.then(() => ws === this.socket ? this.onFrame(JSON.parse(String(e.data))) : undefined).catch(() => { this.problem = 'Messages could not be opened. Ask the host for a new link.'; this.env.changed(); }); };
       ws.onclose = e => { this.socket = null; this.connected = false; clearInterval(this.heartbeat); void this.closed(e.code, e.reason); };
       ws.onerror = () => ws.close();
       this.heartbeat = setInterval(() => {
@@ -114,7 +115,7 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host || (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0))) return;
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
-    if (isKeywrap(String(f.body))) { await this.onKey(String(f.body)); return; }
+    if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
     if (this.waiting()) return;
     const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
@@ -134,22 +135,28 @@ export class GuestRoom {
   }
   /** Whether this guest's link had no room key and the host's app hasn't handed it over yet. */
   waiting() { return !!this.record.key_ask; }
-  /** Without the key only the ask for it goes, once per connection; the host wraps it at Admit. */
+  /** Without the key only the ask for it goes. The host keeps it and wraps the key at Admit, so it
+   * goes once per page: a browser reconnects after a minute's silence, and the relay holds 20 a day. */
   private ask() {
     const { key_ask, key_token, room, member } = this.record;
-    if (!key_ask || !key_token || !member) return;
+    if (this.asked || !key_ask || !key_token || !member || !this.socket) return;
     const body = askBody(key_ask, key_token, room, member);
-    if (body) this.socket?.send(JSON.stringify({ v: 1, type: 'send', body }));
+    if (body) { this.socket.send(JSON.stringify({ v: 1, type: 'send', body })); this.asked = true; }
   }
   /** The room key, wrapped to this guest's one-time key. Another guest's, or one after the key came, is passed over. */
-  private async onKey(body: string) {
+  private async onKey(body: string, seq?: number) {
     const { key_ask, key_token, room, member } = this.record;
-    if (!key_ask || !key_token || !member) return;
+    if (!key_ask || !key_token || !member) {
+      if (!key_ask && typeof seq === 'number') { this.record.last_seq = seq; await this.save(); }
+      return;
+    }
     const key = unwrap(key_ask, key_token, body, room, member);
     if (!key) return;
     this.record.key = key; delete this.record.key_ask; delete this.record.key_token;
     await this.save(); await this.env.persist();
-    this.rejoin = true; this.socket?.close(); this.env.changed();
+    // Frames already queued on this socket are dropped, so `last_seq` stays where the wait began.
+    const old = this.socket; this.socket = null; this.connected = false;
+    this.rejoin = true; old?.close(); this.env.changed();
   }
   async send(text: string, context?: unknown, cook?: string) {
     if (!text.trim()) throw new Error('Say something first.');
