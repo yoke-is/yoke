@@ -1824,8 +1824,16 @@ impl Guest {
         }
     }
 
-    /// Whether a command's arguments name the joined project: its id is one of them, or a value or
-    /// a key inside one.
+    /// Whether this Mac hosts project `id`. An empty id names none, so it counts only while no
+    /// project is joined: it could be that one.
+    pub fn hosts(&self, id: &str) -> bool {
+        let room = self.room.lock().unwrap();
+        let theirs = room.as_deref().is_some_and(|r| id.is_empty() || id == r);
+        !theirs && self.mode() == Mode::Host
+    }
+
+    /// Whether a command's arguments name the joined project: its id, whole, is one of them, or a
+    /// value or a key inside one. An id within longer text isn't found: people write and paste those.
     pub fn names_joined(&self, args: &serde_json::Value) -> bool {
         fn has(v: &serde_json::Value, id: &str) -> bool {
             match v {
@@ -4446,7 +4454,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(guest.projects()[0].name, theirs);
         assert_eq!(
             bridge.store().load_projects().unwrap().unwrap(),
-            [own.clone()]
+            std::slice::from_ref(&own)
         );
         done("sees the shared project next to its own");
 
@@ -5212,7 +5220,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let dir = d.path().join("guest");
         let g = opened(&dir);
         g.connect_saved();
-        assert_eq!(g.mode(), Mode::Guest);
+        let only_joined = (g.mode(), launch_mode(&dir));
+        assert_eq!(only_joined, (Mode::Guest, Mode::Guest));
         g.choose_host().unwrap();
         assert_eq!((g.mode(), g.mode_in(ROOM)), (Mode::Host, Mode::Guest));
         let again = opened(&dir);
@@ -5241,9 +5250,12 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (g, _) = host_that_joined(d.path());
         assert_eq!(g.mode_in(ROOM), Mode::Guest);
         assert_eq!(g.mode_in("01JF0000000000000000000000"), Mode::Host);
-        assert_eq!(g.mode_in(""), Mode::Host);
+        // A page or message with no project could be the joined one's.
+        let hosts = |g: &Guest| ["01JF0000000000000000000000", ROOM, ""].map(|id| g.hosts(id));
+        assert_eq!(hosts(&g), [true, false, false]);
         g.leave_with(Arc::new(|| Err("signed out".into()))).unwrap();
         assert_eq!(g.mode_in(ROOM), Mode::Host, "left: no project is theirs");
+        assert_eq!(hosts(&g), [true; 3]);
 
         // A Mac that hosts nothing is what it is everywhere.
         let fresh = Guest::new(d.path().join("fresh"));
@@ -5253,6 +5265,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         only.connect_saved();
         assert_eq!(only.mode_in(ROOM), Mode::Guest);
         assert_eq!(only.mode_in("01JF0000000000000000000000"), Mode::Guest);
+        assert_eq!(hosts(&only), [false; 3]);
     }
 
     #[test]
