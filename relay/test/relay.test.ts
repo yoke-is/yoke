@@ -1285,6 +1285,66 @@ describe("sockets", () => {
     ]);
   });
 
+  it("appends to a full mixed backlog without reading it", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { storage } = state;
+      const instance = relay as unknown as { sql: Pick<SqlStorage, "exec">; forward(frame: Msg): void };
+      for (let i = 0; i < BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "event", body: "" });
+      for (let i = 0; i < YJS_BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "yjs", body: "" });
+
+      const queries: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      instance.sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = storage.sql.exec<T>(query, ...params);
+          queries.push(cursor);
+          return cursor;
+        },
+      };
+      try {
+        instance.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      } finally {
+        instance.sql = storage.sql;
+      }
+
+      expect(queries.some((query) => query.rowsWritten > 0)).toBe(true);
+      expect(queries.reduce((sum, query) => sum + query.rowsRead, 0)).toBeLessThan(20);
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 0").one())
+        .toEqual({ oldest: 2, n: BACKLOG_MAX });
+      expect(storage.sql.exec("SELECT count(*) AS n FROM frames WHERE yjs = 1").one().n).toBe(YJS_BACKLOG_MAX);
+
+      // A revocation deletes a frame directly, and expiry can remove another after a restart.
+      storage.sql.exec("DELETE FROM frames WHERE seq = ?", BACKLOG_MAX + 1);
+      storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = ?", Date.now() - BACKLOG_MS - 1000, BACKLOG_MAX + 2);
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "u", type: "yjs", body: "after restart" });
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 1").one())
+        .toEqual({ oldest: BACKLOG_MAX + 3, n: YJS_BACKLOG_MAX - 1 });
+    });
+  });
+
+  it("backfills counts and trims an oversized backlog from an older room", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (_: Room, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TRIGGER frames_count_insert; DROP TRIGGER frames_count_delete; DROP TABLE frame_counts; DROP INDEX frames_by_time");
+      const ordinary = BACKLOG_MAX + 2;
+      const last = ordinary + 2;
+      sql.exec(`WITH RECURSIVE numbers(seq) AS (VALUES (1) UNION ALL SELECT seq + 1 FROM numbers WHERE seq < ?1)
+        INSERT INTO frames (seq, ts, frame, yjs) SELECT seq, ?2, '{}', seq > ?3 FROM numbers`, last, Date.now(), ordinary);
+      sql.exec("INSERT INTO meta (k, v) VALUES ('seq', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", String(last));
+
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: ordinary }, { yjs: 1, n: 2 }]);
+      fresh.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      expect(sql.exec("SELECT yjs, min(seq) oldest, count(*) n FROM frames GROUP BY yjs ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, oldest: 4, n: BACKLOG_MAX }, { yjs: 1, oldest: ordinary + 1, n: 2 }]);
+      expect(sql.exec("SELECT yjs, n FROM frame_counts ORDER BY yjs").toArray())
+        .toEqual([{ yjs: 0, n: BACKLOG_MAX }, { yjs: 1, n: 2 }]);
+    });
+  });
+
   it("a room made before yjs had its own budget is upgraded when it starts", async () => {
     const { room } = await createRoom();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));

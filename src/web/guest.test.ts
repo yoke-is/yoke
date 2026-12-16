@@ -3,7 +3,7 @@ import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { GuestRoom, parseLink, takeFragment } from './guest';
-import { encode, seal } from './seal';
+import { encode, open, seal } from './seal';
 const key = new Uint8Array(32), room = 'a'.repeat(32), relay = 'https://yoke.is';
 it('validates relay before sending credentials and strips fragments synchronously', () => {
   const link = `${relay}/join/${room}#k=${encode(key)}&i=secret`;
@@ -50,17 +50,26 @@ for (const code of [4005, 4004, 4003, 4001]) it(`ends joined rooms on ${code}`, 
   await g.closed(code, 'unauthorized'); expect(g.removed).toBe(true); expect(g.deleted).toBe(code === 4005); expect(g.left_org).toBe(code === 4004);
 });
 
-it('authenticates with since, resends held messages after Admit, and applies their ack', async () => {
+it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in this project any more." }])('resends an addressed message after Admit and stops after $status', async (ack) => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const wire: any[] = [];
   const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
   const g = new GuestRoom(store, 'A', { room, relay, key: encode(key), name: 'A', member: 'm', last_seq: 7 }, { fetch, token: async () => 'test-access', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
   await g.connect(); socket.onopen!({} as Event); expect(wire[0]).toEqual({ type: 'auth', token: 'test-access', since: 7 });
   await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: false, access: 'collaborator' });
-  const id = await g.send('held'); expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
+  const id = await g.send('@app review the chart', undefined, 'app'); expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
   await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' }); expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
-  const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack: { status: 'sent' } })));
-  await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 }); expect((await store.rooms('A'))[0].outbox![0].ack?.status).toBe('sent'); g.stop();
+  for (const frame of wire.filter(f => f.type === 'send')) {
+    const decoded = open(key, 'guest', 'send', room, frame.body);
+    expect(decoded.id).toBe(id);
+    expect(JSON.parse(new TextDecoder().decode(decoded.plain))).toEqual({ text: '@app review the chart', cook: 'app' });
+  }
+  const body = seal(key, 'host', 'ack', room, id, new TextEncoder().encode(JSON.stringify({ id, ack })));
+  await g.onFrame({ type: 'ack', from: 'h', body, seq: 8 });
+  expect((await store.rooms('A'))[0].outbox![0].ack).toEqual(ack);
+  await g.onFrame({ type: 'hello', host: 'h', member: 'm', admitted: true, access: 'collaborator' });
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
+  g.stop();
 });
 it('sends a single-use invite to the Mac app, instead of calling its link damaged', () => {
   const link = `${relay}/join/${room}#i=abc&w=${encode(key)}`;
