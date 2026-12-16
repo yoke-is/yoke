@@ -34,7 +34,8 @@ export function isEmail(s: string): boolean {
 }
 
 /** The invite secret (`i=`) of a link to `room`, when the link is an https join link on an
- *  allowed origin with a key (`k=`) and a secret; else null. */
+ *  allowed origin with a key (`k=`) and a secret; else null. The link goes into the email as
+ *  given, so it must be visible ASCII only: no spaces or line breaks to carry the sender's words. */
 export function linkSecret(link: string, room: string, origins: string[]): string | null {
   let u: URL;
   try {
@@ -42,7 +43,7 @@ export function linkSecret(link: string, room: string, origins: string[]): strin
   } catch {
     return null;
   }
-  if (link.length > 2048 || !origins.includes(u.origin) || u.search || u.pathname.replace(/\/$/, "") !== `/join/${room}`) return null;
+  if (link.length > 2048 || !/^[\x21-\x7e]+$/.test(link) || !origins.includes(u.origin) || u.search || u.pathname.replace(/\/$/, "") !== `/join/${room}`) return null;
   const fields = new URLSearchParams(u.hash.slice(1));
   const secret = fields.get("i");
   return fields.get("k") && secret ? secret : null;

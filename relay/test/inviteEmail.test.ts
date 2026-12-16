@@ -43,6 +43,10 @@ describe("invite email", () => {
       `https://yoke.is/join/${ROOM}#i=S`,
       `https://yoke.is/join/${ROOM}#k=K`,
       "not a url",
+      `https://yoke.is/join/${ROOM}#k=K&i=S\nmore words`,
+      `https://yoke.is/join/${ROOM}#k=K&i=S&n=a\tb`,
+      `https://yoke.is/join/${ROOM}#k=K&i=S&n=a b`,
+      `https://yoke.is/join/${ROOM}#k=K&i=S&n=caf\u00e9`,
     ])
       expect(linkSecret(bad, ROOM, o), bad).toBeNull();
   });
