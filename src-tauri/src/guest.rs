@@ -82,7 +82,11 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < s.len() {
         if s.as_bytes()[i] == b'%' {
-            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            // Two hex digits exactly: `from_str_radix` alone would also read `+1`.
+            let hex = s
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
             out.push(s.as_bytes()[i]);
@@ -4493,6 +4497,11 @@ mod tests {
             assert_eq!(join(&dir("c"), &link), "Shared project");
             assert_eq!(join(&dir("d"), &format!("{link}&n=%ZZ")), "Shared project");
             assert_eq!(join(&dir("e"), &format!("{link}&n=%FF")), "Shared project");
+            // `%+1` is no escape to the join page, so it isn't one here either.
+            assert_eq!(
+                join(&dir("f"), &format!("{link}&n=A%+1B")),
+                "Shared project"
+            );
         }
     }
 
