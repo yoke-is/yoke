@@ -182,7 +182,8 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
 
 /// `kitchen clock-out` a cook, working or not. `warned`: the human was told
 /// what retiring it loses; without that, a cook that has work now (the
-/// window's status may be old) is refused, so it can ask again. The sous (the
+/// window's status may be old) is refused, so it can ask again. Kitchen also
+/// checks for newly arrived work when it retires the cook. The sous (the
 /// Concierge) is never retired.
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
@@ -204,7 +205,12 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
         Some(_) => {}
     }
     let k = b.kitchen_of(project)?;
-    b.kitchen_call(&k.host, &k.name, &["clock-out", "--", cook])?;
+    let args: &[&str] = if warned {
+        &["clock-out", "--", cook]
+    } else {
+        &["clock-out", "--idle-only", "--", cook]
+    };
+    b.kitchen_call(&k.host, &k.name, args)?;
     Ok(())
 }
 
@@ -1460,7 +1466,14 @@ mod tests {
         clock_out(&rig.bridge, &p, "eng1", false).unwrap();
         assert_eq!(
             rig.calls().last().unwrap(),
-            &["clock-out", "--kitchen", "chef", "--", "eng1"]
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "eng1"
+            ]
         );
         // Busy or with queued tickets, without the confirmed warning: refused, so the window asks again with it.
         assert!(matches!(
@@ -1483,6 +1496,56 @@ mod tests {
                 &["clock-out", "--kitchen", "chef", "--", cook]
             );
         }
+    }
+
+    #[test]
+    fn clock_out_does_not_retry_without_the_idle_check_on_an_older_kitchen() {
+        for refusal in [
+            "ERR_USAGE error: unexpected argument '--idle-only' found",
+            "ERR_KITCHEN UNSUPPORTED: this kitchen doesn't know the request op \"clock-out-idle\".",
+        ] {
+            let rig = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            std::fs::write(
+                rig.dir.path().join("clock-out-refused"),
+                format!("Warning from the remote shell\n{refusal}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                clock_out(&rig.bridge, &p, "eng1", false),
+                Err(BridgeError::Invalid(
+                    "Update Kitchen on box to use idle-only retirement.".into()
+                )),
+            );
+            assert_eq!(
+                rig.calls()
+                    .iter()
+                    .filter(|args| args[0] == "clock-out")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn clock_out_handles_a_refusal_on_stdout_with_a_warning_on_stderr() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        std::fs::write(
+            rig.dir.path().join("clock-out-refused-out"),
+            "ERR_KITCHEN not_idle: cook eng1 is not idle or has unfinished work",
+        )
+        .unwrap();
+        assert_eq!(
+            clock_out(&rig.bridge, &p, "eng1", false),
+            Err(BridgeError::Invalid(
+                "The agent has work or its status has changed. Check before retiring it.".into(),
+            )),
+        );
     }
 
     /// Stub `claude` and `codex` next to the rig's tools, signed in unless a
