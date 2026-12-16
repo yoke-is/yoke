@@ -449,8 +449,10 @@ pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an a
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
     "Only an Owner or Collaborator the host has let in can change who is Accountable";
-/// Why the host turns down an Accountable change for a task the room doesn't show.
-pub const NOT_A_TASK: &str = "That task isn't one the host has shared";
+/// Why the host turns down an Accountable change for a task not in its task list.
+pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
+/// Why the host turns down an Accountable change before it has read its task list.
+pub const NO_TASKS_YET: &str = "The host's Yoke hasn't read its task list yet; try again";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
     "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
@@ -954,6 +956,9 @@ impl HostRoom {
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
+                OwnerAsk::Accountable { .. } if self.beads.is_none() => {
+                    (Vec::new(), Err(NO_TASKS_YET.into()))
+                }
                 OwnerAsk::Accountable { bead, .. }
                     if !self.beads.as_ref().is_some_and(|b| b.contains(bead)) =>
                 {
