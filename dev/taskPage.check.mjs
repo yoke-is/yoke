@@ -42,8 +42,44 @@ function sameChatBounds(before, after) {
   }
 }
 
+async function checkNarrowTaskId(browser) {
+  const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
+  try {
+    const task = {
+      id: 'yoke-343hi.123456.789012', title: 'Review the draft task window',
+      status: 'open', issue_type: 'task', priority: 1, labels: ['size:S'],
+    };
+    await page.addInitScript(() => localStorage.setItem('yoke.task-panel-width.main', '280'));
+    await page.route('**/dev/beads.local.json*', route => route.fulfill({ json: [task] }));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Board', exact: true }).click();
+    await page.getByRole('button', { name: task.title, exact: true }).click();
+    const drawer = page.locator('.drawer');
+    const header = drawer.locator('.drawer-head');
+    const id = header.getByText('task-343hi.123456.789012', { exact: true });
+    await id.waitFor();
+    assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
+    await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    const layout = await id.evaluate(element => {
+      const style = getComputedStyle(element);
+      return {
+        oneLine: element.getBoundingClientRect().height <= parseFloat(style.lineHeight) + 1,
+        clips: element.scrollWidth > element.clientWidth,
+        ellipsis: style.textOverflow === 'ellipsis',
+      };
+    });
+    assert.deepEqual(layout, { oneLine: true, clips: true, ellipsis: true }, 'the long task ID truncates on one line');
+    await checkHeaderButtons(header);
+    assert.match(await header.locator('.pill-open').getAttribute('aria-label'), /^task-343hi\.123456\.789012 ·/);
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
+  if (check) await checkNarrowTaskId(browser);
   if (check) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);

@@ -107,7 +107,8 @@
 .board-view .task-panel-resize:hover, .board-view .task-panel-resize:focus-visible { background: rgba(21, 20, 15, .12); outline: none; }
 .board-view .drawer-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; container-type: inline-size; }
 .board-view .drawer button.close, .board-view .drawer button.refer { padding: 2px 10px; font-size: 16px; }
-.board-view .drawer-head > .task-id-pill { flex: none; max-width: 40%; overflow: hidden; }
+.board-view .drawer-head > .chip.task-id-pill { flex: none; flex-wrap: nowrap; max-width: 40%; overflow: hidden; }
+.board-view .drawer-head .pill-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-view .drawer-actions { flex: none; display: inline-flex; gap: 6px; white-space: nowrap; }
 .board-view .drawer-actions button { display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
 .board-view .drawer-head .drawer-actions button:is(.close, .refer) { width: 28px; height: 26px; padding: 0; }
