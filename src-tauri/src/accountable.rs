@@ -118,7 +118,7 @@ pub fn member_for_identity<'a>(
 }
 
 /// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
-/// does not identify a member to notify.
+/// does not identify a member to notify, nor does a pick of a name two members share.
 pub fn person_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,
@@ -131,6 +131,7 @@ pub fn person_for<'a>(
     enum Person<'a> {
         Host,
         Member(&'a Member),
+        Unknown,
     }
     static CITED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
@@ -151,7 +152,18 @@ pub fn person_for<'a>(
         }
         line.push(up);
     }
-    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?, None));
+    let eligible = |m: &&Member| m.admitted && m.role != RoomRole::Viewer;
+    let picked = line.iter().find_map(|b| {
+        let name = chosen.get(&b.id)?;
+        let shared = || {
+            members
+                .iter()
+                .filter(eligible)
+                .any(|m| name_key(&m.name) == name_key(name))
+        };
+        person(name, None)
+            .or_else(|| (!name_key(name).is_empty() && shared()).then_some(Person::Unknown))
+    });
     let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
@@ -401,6 +413,23 @@ mod tests {
         };
         let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
         assert_eq!(serde_json::json!(found), shared["accountable"]);
+    }
+
+    #[test]
+    fn a_pick_of_a_name_two_members_share_stands_but_tells_neither() {
+        let sam = |id: &str| Member {
+            id: id.into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [sam("s1"), sam("s2"), member("Ben", RoomRole::Owner, true)];
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Ben"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let pick = |name: &str| BTreeMap::from([("t".to_string(), name.to_string())]);
+        let none = MemberNames::new();
+        let of = |chosen| person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
+        assert!(of(pick("sam")).is_none());
+        assert_eq!(of(pick("Zoe")).map(|m| m.id.as_str()), Some("ben"));
     }
 
     #[test]
