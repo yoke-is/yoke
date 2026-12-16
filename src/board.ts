@@ -357,6 +357,7 @@ class Board {
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
       if (!same) this.render();
+      this.missShared();
     } finally {
       if (this.inflight === token) this.inflight = null;
     }
@@ -370,6 +371,7 @@ class Board {
   }
 
   async open(id: string) {
+    this.sharedItem = null;
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
@@ -859,9 +861,19 @@ class Board {
   }
 
   openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
-    this.sharedItem = { id, kind, onMissing };
+    const target = { id, kind, onMissing };
+    this.sharedItem = target;
     if (this.beads && !this.stale) this.landShared(this.beads);
     else void this.refresh();
+    setTimeout(() => {
+      if (!this.stopped && this.sharedItem === target) this.missShared();
+    }, 10_000);
+  }
+
+  private missShared() {
+    const target = this.sharedItem;
+    this.sharedItem = null;
+    target?.onMissing();
   }
 
   private landShared(beads: Bead[]) {
@@ -2228,6 +2240,7 @@ export function openBead(id: string) {
 
 export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {
   if (current?.project.id === project) current.openShared(id, kind, onMissing);
+  else onMissing();
 }
 
 window.addEventListener("focus", () => current?.refresh());

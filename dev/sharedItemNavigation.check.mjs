@@ -21,7 +21,9 @@ try {
       to: project, label: "AD",
     }));
     localStorage.setItem(`yoke-mock-thread-${project}`, JSON.stringify(events));
-    let next = { project, kind: "message", id: "m20" };
+    let next = new URLSearchParams(location.search).has("sharedTask")
+      ? { project: "01SEEDREMOTE", kind: "task", id: "yoke-ph1" }
+      : { project, kind: "message", id: "m20" };
     let invoke;
     Object.defineProperty((window.__TAURI_INTERNALS__ ??= {}), "invoke", {
       configurable: true,
@@ -51,8 +53,8 @@ try {
 
   const open = (kind, id, targetProject = project) => page.evaluate(
     (destination) => window.openSharedFixture(destination), { project: targetProject, kind, id });
-  const title = async (id, expected) => {
-    const drawer = page.locator(`[data-scroll-scope="task:${project}:${id}"]`);
+  const title = async (id, expected, targetProject = project) => {
+    const drawer = page.locator(`[data-scroll-scope="task:${targetProject}:${id}"]`);
     await drawer.locator(".title-edit").waitFor();
     assert.equal(await drawer.locator(".title-edit").inputValue(), expected);
     return drawer;
@@ -68,6 +70,9 @@ try {
   await open("task", "yoke-7k2.5", "another-project");
   await page.getByText("Open this project before opening the shared item.", { exact: true }).waitFor();
   assert.equal(await epic.isVisible(), true);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&remotecooks=1&sharedTask=1`);
+  await title("yoke-ph1", "Remote work for ph-1", "01SEEDREMOTE");
+  console.log("Launch destination switched from the default project and opened the exact task.");
   assert.deepEqual(errors, []);
   await context.close();
   if (page.video()) console.log(`Recording: ${await page.video().path()}`);

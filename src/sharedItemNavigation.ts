@@ -8,7 +8,7 @@ export type SharedItemDestination = { project: string; kind: "message" | "task" 
 
 /** Navigate inside a project the current account already has open or available. */
 export function openSharedItem({ project, kind, id }: SharedItemDestination): boolean {
-  if (!state.projects.some((p) => p.id === project)) return false;
+  if (state.role === "fresh" || state.setup || !state.projects.some((p) => p.id === project)) return false;
   if (state.role === "guest" && (!state.joined?.admitted || state.joined.removed || state.joined.deleted || state.joined.left_org)) return false;
   select(project);
   const missing = () => toast("This item isn't available in the project.");
