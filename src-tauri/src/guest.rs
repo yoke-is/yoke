@@ -847,6 +847,12 @@ impl GuestRoom {
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
             Ack::Sent { .. } | Ack::Waiting | Ack::Held => return,
         };
+        // The host records a steer under its own project id; the guest's window knows it by the room.
+        if let Some(Ok(Answer::Steered(e))) = &mut a.answer {
+            if let Event::Steered { to, .. } = e.as_mut() {
+                *to = room;
+            }
+        }
     }
 
     /// Forget a message the host refused or that failed.
@@ -1487,7 +1493,7 @@ impl GuestRoom {
         (!host.name.is_empty()).then_some(host)
     }
 
-    /// The thread as the window draws it: every message went to this room's sous, and the host's own
+    /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
     /// go by the name they share now, not the one each was sent under.
     pub fn thread(&self) -> Vec<Event> {
         let host = self.shared_host();
@@ -1496,7 +1502,10 @@ impl GuestRoom {
             .values()
             .cloned()
             .map(|mut e| {
-                if let Event::Sent { to, .. } = &mut e {
+                if let Event::Sent { to, .. }
+                | Event::Steered { to, .. }
+                | Event::Interrupted { to, .. } = &mut e
+                {
                     *to = self.j.room.clone();
                 }
                 if let Event::Sent { author, .. }
@@ -3661,15 +3670,43 @@ pub(crate) mod tests {
             context: None,
             author: crate::chat::Author::guest("m1", "Sam"),
         };
-        *sous.events.borrow_mut() = vec![sent, reply];
+        // The host records an agent's interrupt and steer under its own project id, "P".
+        let host = crate::chat::Author::default();
+        let interrupted = Event::Interrupted {
+            id: "I0".into(),
+            at: 2,
+            to: "P".into(),
+            label: "Builder".into(),
+            cook: "codex-1".into(),
+            author: host.clone(),
+        };
+        let steered = Event::Steered {
+            id: "S0".into(),
+            at: 3,
+            text: "go on".into(),
+            to: "P".into(),
+            label: "Builder".into(),
+            cook: "codex-1".into(),
+            entered: true,
+            author: host,
+        };
+        *sous.events.borrow_mut() = vec![sent, reply, interrupted, steered];
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "b-1", "title": "Blue button"}]);
         let frames = relayed(h.tick(&sous, true), HOST, &mut seq);
         for f in frames.iter().chain(frames.iter()) {
             g.on_frame(f.clone(), now);
         }
         let thread = g.thread();
-        assert_eq!(thread.len(), 2, "replayed events are deduped");
-        assert!(matches!(&thread[0], Event::Sent { to, .. } if to == ROOM));
+        assert_eq!(thread.len(), 4, "replayed events are deduped");
+        // The guest's window knows the project by its room: every destination names the room.
+        let to = |e: &Event| match e {
+            Event::Sent { to, .. } | Event::Interrupted { to, .. } | Event::Steered { to, .. } => {
+                Some(to.clone())
+            }
+            _ => None,
+        };
+        let tos: Vec<_> = thread.iter().filter_map(to).collect();
+        assert_eq!(tos, [ROOM; 3]);
         assert!(
             g.j.outbox.is_empty(),
             "shown in the thread, so out of the outbox"
@@ -5714,10 +5751,15 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let Some(Ok(Answer::Steered(e))) = g.answer(&id) else {
             panic!("not steered");
         };
-        let Event::Steered { author, text, .. } = *e else {
+        let Event::Steered {
+            author, text, to, ..
+        } = *e
+        else {
             panic!("{e:?}");
         };
         assert_eq!(text, "use the v2 API");
+        // The host recorded it under its project id; the guest's window knows it by the room.
+        assert_eq!(to, g.j.room);
         // The host names who steered, from its own member list, never the guest's say.
         assert_eq!(
             (author.id.as_str(), author.role),
