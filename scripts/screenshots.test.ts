@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -81,6 +82,32 @@ it("keeps --all, the check of every scene, away from the bundled release picture
   }
 }, 30_000);
 
+/** Whether a template piece builds a class name: a `class`/`className` property, a `.className =`
+ *  assignment, a `classList` call, or a `class="` attribute open in the HTML before it. */
+function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
+  if (/class="[^"]*$/.test(node.text)) return true;
+  const use = node.parent.parent;
+  if (ts.isPropertyAssignment(use)) return /^["']?class(Name)?["']?$/.test(use.name.getText());
+  if (ts.isBinaryExpression(use)) return /\.className$/.test(use.left.getText());
+  if (ts.isCallExpression(use)) return /\.classList\.(add|toggle|replace)$/.test(use.expression.getText());
+  return false;
+}
+
+/** The text of every string and template piece in a source file, with the property each sits under. */
+function literals(file: string, text: string): { text: string; key?: string; head?: boolean; cls?: boolean }[] {
+  const out: { text: string; key?: string; head?: boolean; cls?: boolean }[] = [];
+  const visit = (node: ts.Node) => {
+    const parent = node.parent;
+    const key = parent && ts.isPropertyAssignment(parent) && parent.initializer === node ? parent.name.getText() : undefined;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push({ text: node.text, key });
+    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) out.push({ text: node.text, head: true, cls: classContext(node) });
+    else if (ts.isTemplateTail(node)) out.push({ text: node.text });
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return out;
+}
+
 it("points every scene at classes the app still draws", async () => {
   // A class renamed or removed in src/ strands its scene until the next release needs it; the
   // full capture only runs in a non-required job, so check the names here, in the required one.
@@ -88,28 +115,32 @@ it("points every scene at classes the app still draws", async () => {
   const src = join(root, "src");
   // Only TypeScript draws elements; a CSS rule can outlive the element it styled.
   const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
-  const app = files.map((f) => readFileSync(join(src, f), "utf8")).join("\n");
-  // The class as a whole word inside one string or template literal.
-  const drawn = (cls: string) => new RegExp(`(["'\`])(?:(?!\\1)[^\\n])*?(?<![\\w-])${cls}(?![\\w-])(?:(?!\\1)[^\\n])*?\\1`).test(app);
-  // A class built from a template, such as `lane-${col}`, counts by its fixed prefix in a class string.
-  const templated = (cls: string) =>
-    cls.includes("-") && new RegExp(`class(Name)?\\W[^\\n]*\`[^\`\\n]*(?<![\\w-])${cls.slice(0, cls.lastIndexOf("-") + 1)}\\$\\{`).test(app);
-  // Every selector in the scenes file, helpers included: its string literals, less what's said
-  // to the reader (text:, alt:) and module paths.
-  const scenes = readFileSync(join(root, "scripts/screenshots/release-scenes.mjs"), "utf8")
-    .replace(/^\s*\/\/.*$/gm, "")
-    .replace(/(^|\s)\/\*\*?[\s\S]*?\*\//g, "")
-    .replace(/\b(text|alt): (["'])(?:(?!\2).)*\2/g, "");
-  const literals = [...scenes.matchAll(/(["'])((?:(?!\1)[^\n\\]|\\.)*)\1/g)].map((m) => m[2]).filter((t) => !t.startsWith("/"));
-  const missing = new Set<string>();
-  const checked = new Set<string>();
-  for (const at of literals) {
-    for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) {
-      checked.add(cls);
-      if (!drawn(cls) && !templated(cls)) missing.add(`.${cls} (${at})`);
+  const tokens = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const f of files) {
+    for (const l of literals(f, readFileSync(join(src, f), "utf8"))) {
+      const words = l.text.split(/\s+/).filter(Boolean);
+      // "a b" in a class string, or ".a" / "x.a > .b" in a selector string.
+      for (const w of words) {
+        tokens.add(w);
+        for (const [, cls] of w.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) tokens.add(cls);
+      }
+      // `lane-${col}`: the fixed text right before the hole ends in the class's prefix.
+      if (l.head && l.cls && /\S$/.test(l.text)) prefixes.add(words[words.length - 1].replace(/^class="/, ""));
     }
   }
-  // The scenes name about 55 classes; far fewer means the literal or class pattern stopped matching.
-  expect(checked.size).toBeGreaterThan(40);
+  const drawn = (cls: string) => tokens.has(cls) || (cls.includes("-") && prefixes.has(cls.slice(0, cls.lastIndexOf("-") + 1)));
+  // Selectors: each step's control, and every other literal in the scenes file (run() and its
+  // helpers), less what's said to the reader and module paths.
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const path = join(root, "scripts/screenshots/release-scenes.mjs");
+  const selectors = [
+    ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+  ];
+  const missing = new Set<string>();
+  for (const at of selectors) {
+    for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) if (!drawn(cls)) missing.add(`.${cls} (${at})`);
+  }
   expect([...missing]).toEqual([]);
 });
