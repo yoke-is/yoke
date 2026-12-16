@@ -6,6 +6,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { isUnreachable, type Project, type UiError } from "./logic";
+import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -153,24 +154,6 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
 }
 
-/** For each message that beads cite, the tasks whose state is its work's: a cited task; a closed
- *  epic itself (it's done); an open epic's tasks, through any epics under it, and the epic too when
- *  it has none or is held itself (blocked, or waiting on its person). */
-export function workOf(beads: readonly Bead[], filed: ReadonlyMap<string, string[]>, columns: ReadonlyMap<string, Column>): Map<string, string[]> {
-  const kids = new Map<string, string[]>();
-  for (const b of beads) if (b.parent) kids.set(b.parent, [...(kids.get(b.parent) ?? []), b.id]);
-  const epics = new Set(beads.filter((b) => b.issue_type === "epic").map((b) => b.id));
-  const expand = (id: string, seen: Set<string>): string[] => {
-    if (!epics.has(id) || columns.get(id) === "done" || seen.has(id)) return [id];
-    seen.add(id);
-    const under = (kids.get(id) ?? []).flatMap((k) => expand(k, seen));
-    return under.length ? [...under, ...(columns.get(id) === "blocked" ? [id] : [])] : [id];
-  };
-  const out = new Map<string, string[]>();
-  for (const [msg, ids] of filed) out.set(msg, [...new Set(ids.flatMap((id) => expand(id, new Set())))]);
-  return out;
-}
-
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
@@ -188,7 +171,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
-  const owners = new Map(beads.flatMap((b) => (b.assignee ? [[b.id, b.assignee] as const] : [])));
+  // A blank assignee is nobody, as on the Board.
+  const owners = new Map(beads.flatMap((b) => (b.assignee?.trim() ? [[b.id, b.assignee.trim()] as const] : [])));
   const oldOwners = chat.beadOwners.get(projectId);
   const work = workOf(beads, filed, columns);
   const oldWork = chat.workFor.get(projectId);
