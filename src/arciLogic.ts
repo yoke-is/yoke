@@ -8,7 +8,7 @@ export type ArciRun = { text: string } | { letter: ArciLetter };
 // A letter stands on its own (after the start, a space or an opening bracket) and comes right
 // before an @mention. Elsewhere "[A]" is more likely an option or a list marker ("[A] ship now
 // [B] wait"), so it stays text.
-const TOKEN = /(?<=^|[\s(])\[([ARCI])\](?=\s*@\w)/g;
+const TOKEN = /(?<=^|[\s(])\[([ARCI])\](?=\s*@[\p{L}\p{N}_])/gu;
 
 export function splitArci(text: string): ArciRun[] {
   const runs: ArciRun[] = [];
