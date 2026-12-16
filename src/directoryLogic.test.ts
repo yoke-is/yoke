@@ -11,10 +11,10 @@ describe("directory", () => {
         { name: "Ana", admitted: true, role: "owner" },
         { name: "Ben", admitted: true },
         { name: "Cy", admitted: false, role: "viewer" },
-        { name: "drodio", admitted: true, role: "owner" },
       ],
       agents: [
-        { name: "AD", role: "sous", state: "idle", owner: owner("DROdio") },
+        // Named for the host, with no sign-in recorded: the host's while nobody is signed in.
+        { name: "AD", role: "sous", state: "idle", owner: { name: "DROdio", this_mac: false } },
         { name: "fern", role: "eng", state: "busy", active: "t-1", on: "Tidy the map", model: "opus", owner: owner("Ana") },
         { name: "cl-1", role: "reviewer", state: "idle" },
         { name: "wren", role: "eng", state: "idle", blocked: "permission prompt", owner: owner("Zed") },
@@ -52,19 +52,25 @@ describe("directory", () => {
     ] };
     const local = { id: "l", name: "Yoke", local: true, remote: false, members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: mac }] };
     const [me, ...rest] = directory("DROdio", "u1", [local, remote]);
-    expect(me.agents.map((a) => a.name)).toEqual(["x", "ap"]);
+    expect(me.agents.map((a) => a.name)).toEqual(["ap"]);
     expect(me.roles.map((r) => r.projectName)).toEqual(["Yoke"]);
-    // On another Mac, its own account is that Mac's person, not the host.
-    expect(rest.map((p) => [p.name, p.agents.map((a) => a.name)])).toEqual([["drodio-mac", ["aq"]]]);
+    // Signed in, a Mac account's name doesn't say who it is; on another Mac it never was the host.
+    expect(rest.map((p) => [p.name, p.agents.map((a) => a.name)])).toEqual([["drodio-mac", ["x", "aq"]]]);
+    expect(directory("DROdio", null, [local])[0].agents.map((a) => a.name)).toEqual(["x"]);
   });
 
   it("only an idle agent is Free; a stopped one says so; rows keep the runtime name to open by", () => {
     const p = { id: "s", name: "S", local: true, remote: false, members: [], agents: [
-      { name: "sous", shown: "AD", role: "sous", state: "idle", word: "idle" },
-      { name: "a1", role: "eng", state: "stopped", word: "stopped" },
-      { name: "a2", role: "eng", state: "idle", blocked: "x", word: "not taking tickets" },
+      { name: "sous", shown: "AD", role: "sous", state: "idle" },
+      { name: "a1", role: "eng", state: "stopped" },
+      { name: "a2", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" },
+      { name: "a3", role: "eng", state: "busy", blocked: "permission prompt", on: "Ship it" },
     ] };
-    expect(directory("H", null, [p])[0].agents.map((a) => [a.key, a.name, a.status])).toEqual([["sous", "AD", "free"], ["a1", "a1", "stopped"], ["a2", "a2", "not taking tickets"]]);
+    expect(directory("H", null, [p])[0].agents.map((a) => [a.key, a.name, a.status, a.on])).toEqual([
+      ["sous", "AD", "free", null], ["a1", "a1", "stopped", null], ["a2", "a2", "not taking tickets", null],
+      // Held mid-task: it says blocked, and doesn't read as still doing the task.
+      ["a3", "a3", "blocked", null],
+    ]);
   });
 
   it("an owner signed in as someone else isn't the host, even with the host's name", () => {
@@ -72,6 +78,19 @@ describe("directory", () => {
     const people = directory("DROdio", "u1", [p]);
     expect(people[0].agents).toEqual([]);
     expect(people.map((p) => [p.name, p.you, p.agents.map((a) => a.name)])).toEqual([["DROdio", true, []], ["DROdio", false, ["x"]]]);
+  });
+
+  it("a guest with the host's name is someone else, with their roles and agents together", () => {
+    const p = { id: "s", name: "S", local: true, remote: false, members: [{ name: "DROdio", admitted: true, role: "owner" }],
+      agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "u2", this_mac: false } }] };
+    const people = directory("DROdio", "u1", [p]);
+    expect(people.map((q) => [q.you, q.roles.map((r) => r.role), q.agents.map((a) => a.name)])).toEqual([[true, ["host"], []], [false, ["owner"], ["x"]]]);
+  });
+
+  it("a Mac account's name makes an agent the host's only while nobody is signed in, as the agents panel says", () => {
+    const p = { id: "s", name: "S", local: true, remote: false, members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] };
+    expect(directory("DROdio", null, [p])[0].agents.map((a) => a.name)).toEqual(["x"]);
+    expect(directory("DROdio", "u1", [p]).map((q) => [q.name, q.agents.map((a) => a.name)])).toEqual([["DROdio", []], ["mac-user", ["x"]]]);
   });
 
   it("with no host name yet, the host is You", () => {

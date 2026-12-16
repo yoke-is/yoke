@@ -5,7 +5,7 @@ const app = vi.hoisted(() => ({
   state: {
     role: "host",
     projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }],
-    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }] }]]),
+    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }] }]]),
   },
   call: vi.fn(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : null)),
   render: vi.fn(),
@@ -39,4 +39,7 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   // The Concierge opens by its runtime name, which the agents panel keys its rows by.
   people[0].querySelector<HTMLButtonElement>(".dir-agent")!.click();
   expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
+  // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
+  const rows = [...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
+  expect(rows).toEqual([["AD", "Free", false], ["wren", "Stopped", false], ["lark", "Not taking tickets", true]]);
 });

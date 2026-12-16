@@ -918,6 +918,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .directory .dir-agent:hover, .directory .dir-agent:focus-visible { background: var(--side); }
 .directory .dir-status { font-size: 11px; color: var(--muted); }
 .directory .dir-status.dir-working { color: var(--ink); font-weight: 600; }
+.directory .dir-status.dir-needs { color: var(--ink); font-weight: 600; text-decoration: underline dotted; }
 .directory .dir-agent-name { font-weight: 600; }
 .directory .dir-does, .directory .dir-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 700px) { .directory .dir-agent { grid-template-columns: 60px 1fr; } .directory .dir-does, .directory .dir-where { grid-column: 2; } }
