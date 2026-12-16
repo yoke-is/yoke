@@ -690,9 +690,10 @@ describe("invites", () => {
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
     // The same role through another invite: nothing about Ada's access moves, but the host's
-    // invite history names which invite she came through, so it is told.
-    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
-    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
+    // invite history names which invite she came through, so it is told which.
+    const third = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role: "owner" } })).json()) as Msg;
+    expect((await redeem(r.room, third.secret, tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner", invite: third.id });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[ada, "owner"]]);
   });
@@ -1143,9 +1144,12 @@ describe("sockets", () => {
     expect((await host.next()).body).toBe("hi");
     for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
-    expect((await redeem(r.room, await invite(r), g.token)).status).toBe(201);
-    // Through another invite: the host hears which, for its invite history.
-    expect(await host.next()).toMatchObject({ type: "member", member: g.member });
+    const again = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: {} })).json()) as Msg;
+    expect((await redeem(r.room, again.secret, g.token)).status).toBe(201);
+    // Through another invite: the host hears which, for its invite history; nothing else moved.
+    const told = await host.next();
+    expect(told).toMatchObject({ type: "member", member: g.member, role: "collaborator", invite: again.id });
+    expect(told.admitted).toBeUndefined();
     gc.send(ask);
     expect((await host.next()).body).toBe(keyAsk.body);
     // Only their own older asks went: not their message, nor anyone else's ask.
@@ -1522,7 +1526,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator" });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String) });
     await ac.quiet();
   });
 
