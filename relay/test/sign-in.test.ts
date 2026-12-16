@@ -60,7 +60,7 @@ describe('the sign-in page with a second Clerk instance', () => {
   const both = { ...config, CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.next.test') };
   const resume = (origin: string) => '?resume=' + encodeURIComponent(`${origin}/oauth/authorize?client_id=x&response_type=code`);
   const served = async (env: Parameters<typeof signInPage>[0], search: string) => {
-    const html = await (signInPage(env, search)).text();
+    const html = await (signInPage(env, undefined, search)).text();
     return { issuer: html.includes('src="https://clerk.next.test/') ? 'next' : html.includes('src="https://clerk.yoke.test/') ? 'main' : 'none', client: html.includes('"desktop-next"') ? 'next' : 'main' };
   };
 
@@ -68,7 +68,7 @@ describe('the sign-in page with a second Clerk instance', () => {
     expect(await served(both, resume('https://clerk.next.test'))).toEqual({ issuer: 'next', client: 'next' });
     expect(await served(both, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toEqual({ issuer: 'next', client: 'next' });
     expect(await served(both, resume('https://accounts.next.test').replace('oauth%2Fauthorize', 'oauth-consent'))).toEqual({ issuer: 'next', client: 'next' });
-    expect((await signInPage(both, resume('https://clerk.next.test')).text())).toContain(both.CLERK_ALT_PUBLISHABLE_KEY);
+    expect((await signInPage(both, undefined, resume('https://clerk.next.test')).text())).toContain(both.CLERK_ALT_PUBLISHABLE_KEY);
     expect(await served(both, resume('https://clerk.yoke.test'))).toEqual({ issuer: 'main', client: 'main' });
   });
 
@@ -82,12 +82,12 @@ describe('the sign-in page with a second Clerk instance', () => {
 
   it("matches a development instance's account portal, and only its own", async () => {
     const dev = { ...config, CLERK_ALT_ISSUER: 'https://brave-fox-1.clerk.accounts.dev', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_test_' + btoa('brave-fox-1.clerk.accounts.dev$').replace(/=+$/, '') };
-    const html = async (origin: string) => (await signInPage(dev, '?redirect_url=' + encodeURIComponent(`${origin}/oauth-consent`)).text()).includes('src="https://brave-fox-1.clerk.accounts.dev/');
+    const html = async (origin: string) => (await signInPage(dev, undefined, '?redirect_url=' + encodeURIComponent(`${origin}/oauth-consent`)).text()).includes('src="https://brave-fox-1.clerk.accounts.dev/');
     expect(await html('https://brave-fox-1.accounts.dev')).toBe(true);
     expect(await html('https://other-cat-2.accounts.dev')).toBe(false);
   });
 
   it("refuses a second instance whose key names another host", () => {
-    expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, resume('https://clerk.next.test')).status).toBe(503);
+    expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, undefined, resume('https://clerk.next.test')).status).toBe(503);
   });
 });

@@ -917,6 +917,16 @@ impl Threads {
             )));
         };
         let label = cook_label(bridge, to, cook)?;
+        let line = steer_line(bridge, thread, to, author, text);
+        if line != text.trim()
+            && line.trim().chars().count() > crate::agents::MAX_LINE
+            && text.trim().chars().count() <= crate::agents::MAX_LINE
+        {
+            return Err(BridgeError::Invalid(format!(
+                "With its Library items spelled out, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                crate::agents::MAX_LINE
+            )));
+        }
         // A line and Enter typed over a question would answer it: a permission the person
         // never read could be granted. A blocked agent isn't working to steer. Best effort: a
         // question drawn after this read and before the typing isn't seen.
@@ -934,7 +944,7 @@ impl Threads {
                 "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
             )));
         }
-        let typed = crate::agents::type_line(bridge, to, cook, text)?;
+        let typed = crate::agents::type_line(bridge, to, cook, &line)?;
         let e = Event::Steered {
             id: crate::store::new_id(),
             at: now_ms(),
@@ -1539,13 +1549,19 @@ impl Threads {
                 }
                 files.push(post.file);
             }
-            {
+            let shown: Vec<(String, String)> = ordinary
+                .iter()
+                .map(|o| (o.file.clone(), o.text.clone()))
+                .collect();
+            let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
+                let events = self.load(thread)?;
+                let fresh = new_posts(&events, ordinary, now_ms());
                 self.append(thread, &fresh)?;
-            }
+                posted_ids(events.iter().chain(&fresh), &shown)
+            };
             // Every file read is recorded now; one a failed move leaves won't show twice.
-            bridge.ack_outbox(project, &files)?;
+            bridge.ack_outbox_noting(project, &files, &ids)?;
         }
         if let Some(error) = failed {
             return Err(error);
@@ -1591,7 +1607,7 @@ impl Threads {
         };
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
-        if let Err(e) = bridge.ack_replies(&project, id, &files) {
+        if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
         failed.map_or(Ok(()), Err)
@@ -1732,6 +1748,27 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
         .collect()
 }
 
+/// (file, message id) for each post shown now, as (file, text): the Posted event recording those
+/// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
+fn posted_ids<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    shown: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
+    for e in events {
+        if let Event::Posted { id, file, text, .. } = e {
+            ids.insert((file.as_str(), text.as_str()), id.as_str());
+        }
+    }
+    shown
+        .iter()
+        .filter_map(|(f, t)| {
+            ids.get(&(f.as_str(), t.as_str()))
+                .map(|id| (f.clone(), (*id).to_string()))
+        })
+        .collect()
+}
+
 fn check_name(thread: &str) -> io::Result<()> {
     if !thread.is_empty() && thread.chars().all(|c| c.is_ascii_alphanumeric()) {
         Ok(())
@@ -1740,6 +1777,25 @@ fn check_name(thread: &str) -> io::Result<()> {
             io::ErrorKind::InvalidInput,
             format!("bad thread id: {thread:?}"),
         ))
+    }
+}
+
+/// A steer's line as typed into an agent on this Mac: the person's words, then each Library
+/// item they name, in brief, from the Library of `thread`'s project. An agent on another Mac,
+/// and an Owner guest's steer, get the words as written, as a queued message does.
+fn steer_line(
+    bridge: &KitchenBridge,
+    thread: &str,
+    to: &Project,
+    author: &Author,
+    text: &str,
+) -> String {
+    if to.kitchen.host != crate::store::LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(bridge.store().dir(), thread) {
+        Ok(library) => library.with_refs_line(text.trim()),
+        Err(_) => text.to_string(),
     }
 }
 
@@ -2139,6 +2195,89 @@ mod tests {
         }
         assert_eq!(t.load(&p.id).unwrap().len(), 2);
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "type").count(), 2);
+    }
+
+    #[test]
+    fn a_steer_spells_out_its_library_items_for_an_agent_on_this_mac_only() {
+        for host in [crate::store::LOCAL, "box"] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            );
+            let p = rig.project(host, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            let lib = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+            let add = |title: &str| {
+                lib.add(
+                    crate::library::NewItem {
+                        kind: Some(crate::library::Kind::Text),
+                        title: title.into(),
+                        text: Some("the plan".into()),
+                        ..Default::default()
+                    },
+                    "AD",
+                    1,
+                )
+                .unwrap()
+            };
+            let item = add("Brief");
+            let text = format!("follow lib-{}", item.id);
+            let e = t.steer_cook(&rig.bridge, &p.id, &p, "eng1", &text).unwrap();
+            let calls = rig.calls();
+            let typed = calls
+                .iter()
+                .find(|c| c[0] == "type")
+                .unwrap()
+                .last()
+                .unwrap();
+            assert!(typed.starts_with(&text), "{host}: {typed}");
+            assert_eq!(
+                typed.contains(&format!("lib-{} is \"Brief\", pasted text at ", item.id)),
+                host == crate::store::LOCAL,
+                "{host}: {typed}"
+            );
+            // The thread keeps the words as written, so people still see the pill.
+            assert!(
+                matches!(&e, Event::Steered { text: t, .. } if *t == text),
+                "{e:?}"
+            );
+            if host != crate::store::LOCAL {
+                continue;
+            }
+            // An Owner guest's steer goes as written, as a guest's queued message does.
+            let guest = Author {
+                role: Role::Guest,
+                name: "Sam".into(),
+                ..Author::default()
+            };
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest)
+                .unwrap();
+            let calls = rig.calls();
+            let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
+            assert_eq!(typed.last().unwrap(), &text);
+            // Spelled out, a steer that no longer fits one line is refused, typing nothing.
+            let long = add(&"x".repeat(150));
+            let text = format!("lib-{} lib-{} lib-{}", item.id, long.id, long.id);
+            let more = add(&"y".repeat(150));
+            let text = format!("{text} lib-{}", more.id);
+            assert!(
+                lib.with_refs_line(&text).chars().count() > crate::agents::MAX_LINE,
+                "the case needs a spelled-out line over one line's length"
+            );
+            let before = rig.calls().iter().filter(|c| c[0] == "type").count();
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
+                .unwrap_err();
+            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert_eq!(
+                rig.calls().iter().filter(|c| c[0] == "type").count(),
+                before
+            );
+            // Words already too long for a line get type_line's own refusal, not the Library's.
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &"z".repeat(501))
+                .unwrap_err();
+            assert!(e.to_string().contains("Type one line"), "{e}");
+        }
     }
 
     #[test]
@@ -2963,6 +3102,47 @@ exit 5
     }
 
     #[test]
+    fn a_sent_outbox_file_and_a_shown_reply_name_their_message_beside_them() {
+        let (rig, p, outbox, _) = plow_rig();
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(outbox.join("note.md"), "Research finished.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let posted = |t: &Threads| -> Vec<String> {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Posted { id, file, .. } if file == "note.md" => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = posted(&t);
+        assert_eq!(first.len(), 1);
+        let note = || fs::read_to_string(outbox.join("sent/note.md.msg")).unwrap();
+        assert_eq!(note(), format!("msg-{}\n", first[0]));
+        // The same name posted again with new words names the new message.
+        fs::write(outbox.join("note.md"), "Research finished, again.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let both = posted(&t);
+        assert_eq!(both.len(), 2);
+        assert_eq!(note(), format!("msg-{}\n", both[1]));
+        // The note isn't an outbox file: the next poll posts nothing more.
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        assert_eq!(posted(&t).len(), 2);
+        // The name reused for something that isn't a posted message drops the old note, so it
+        // can't name a message this file isn't.
+        fs::write(outbox.join("note.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let _ = t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        assert!(outbox.join("sent/note.md").exists());
+        assert_eq!(posted(&t).len(), 2);
+        assert!(!outbox.join("sent/note.md.msg").exists());
+    }
+
+    #[test]
     fn an_unreadable_project_list_holds_back_only_plow_handoffs() {
         let (rig, p, outbox, calls) = plow_rig();
         fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
@@ -3658,6 +3838,11 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
         assert!(replies.join("shown").join(format!("{a}.md")).exists());
+        // Beside it, the message it answers, for the agent to cite.
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{a}.md.msg"))).unwrap(),
+            format!("msg-{a}\n")
+        );
         // Answered and recorded: the next poll doesn't record it again.
         let again = t.poll(&rig.bridge, "T").unwrap();
         assert_eq!(again.events.len(), polled.events.len());

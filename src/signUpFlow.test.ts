@@ -56,9 +56,10 @@ describe('hosted email sign-in', () => {
   });
   it("resumes the iPhone app's sign-in, which shares the client and returns to its own URL scheme", () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
-    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&state=s`;
+    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2F%2Foauth%2Fcallback&state=s`;
     expect(resumeUrl(ios, issuer, 'desktop')).toBe(ios);
-    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('%2Foauth%2Fcallback', '%2Fother'), ios.replace('is.yoke.ios%3A', 'is.yoke.ios%3A%2F%2Fevil.test')])
+    // The last one, with a single slash, is a form Clerk won't register.
+    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('oauth%2Fcallback', 'other'), ios.replace('oauth%2Fcallback', 'evil.test%2Foauth%2Fcallback'), ios.replace('%3A%2F%2F', '%3A%2F')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
   it('resumes the redirect each app that shares the client id actually sends', () => {
@@ -66,7 +67,7 @@ describe('hosted email sign-in', () => {
     const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');
     const ios = /pub const REDIRECT: &str = "([^"]+)";/.exec(source('src-tauri-ios/src/auth.rs'))?.[1];
     const desktop = /let redirect = format!\("([^"]+)"\);/.exec(source('src-tauri/src/auth.rs'))?.[1]?.replace('{port}', '50999');
-    expect([ios, desktop]).toEqual(['is.yoke.ios:/oauth/callback', 'http://127.0.0.1:50999/callback']);
+    expect([ios, desktop]).toEqual(['is.yoke.ios://oauth/callback', 'http://127.0.0.1:50999/callback']);
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
     for (const redirect of [ios!, desktop!]) {
       const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;

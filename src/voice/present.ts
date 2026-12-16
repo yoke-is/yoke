@@ -14,6 +14,7 @@ export interface BarState {
   levels: boolean;
   /** Why a pause won't send in Speak with Auto-send on; empty otherwise. */
   hint?: string;
+  sendNow?: boolean;
   /** How much of the send countdown has run, 0..1, while one runs. */
   progress?: number;
 }
@@ -49,7 +50,7 @@ export function barState(v: VoiceView): BarState {
     if (v.countdown) {
       const progress = 1 - v.countdown.fraction;
       if (v.countdown.paused) return { visible: true, caption: "Paused while you type", tone: "counting", levels: true, hint: "restarts when you stop", progress };
-      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress };
+      return { visible: true, caption: countdownLabel(v.countdown.remainingMs), tone: "counting", levels: true, progress, sendNow: true };
     }
     // Quiet, with words not yet committed: the pause is being transcribed.
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
@@ -81,7 +82,7 @@ function speakHint(v: VoiceView): string {
 }
 
 export function countdownLabel(remainingMs: number): string {
-  return `Sending in ${Math.max(1, Math.ceil(remainingMs / 1000))} s`;
+  return `Sending in ${Math.max(1, Math.ceil(remainingMs / 1000))}s`;
 }
 
 export interface Banner {
