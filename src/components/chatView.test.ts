@@ -228,8 +228,7 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
-      expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
       [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
@@ -328,11 +327,15 @@ describe("reply controls", () => {
     for (const key of ["source", "source#0"]) {
       const message = view.querySelector(`[data-msg="${key}"]`)!;
       const copy = message.querySelector('.copy')!;
-      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      // Reply is its own button right after Copy, then the More menu.
+      const reply = copy.nextElementSibling as HTMLButtonElement;
+      expect([reply.className, reply.getAttribute("aria-label")]).toEqual(["message-reply", "Reply"]);
+      const menu = reply.nextElementSibling as HTMLDetailsElement;
       expect(menu.className).toBe("msg-menu");
       menu.open = true;
       menu.dispatchEvent(new Event("toggle"));
-      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(menu.querySelector(".items")!.firstElementChild?.className).toBe("message-menu-id");
+      expect(menu.querySelector(".message-reply")).toBeNull();
       expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
     }
     const response = view.querySelector('[data-msg="response"]')!;
