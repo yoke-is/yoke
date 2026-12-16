@@ -126,9 +126,41 @@ describe("account menu", () => {
     } finally { app.render.mockReset(); }
   });
 
+  it("keeps focus on the item that had it when a render rebuilds the menu, and arrows still step", async () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      // The name row unfolds its own actions with a render; focus stays on it.
+      (document.activeElement as HTMLElement).click();
+      await Promise.resolve();
+      expect(document.activeElement?.classList.contains("menu-head")).toBe(true);
+      document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement?.textContent).toBe("Remove this Mac");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("signed out, Escape returns focus to the caret; a press outside leaves focus where it landed", () => {
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      expect(document.activeElement?.textContent).toBe("Settings");
+      expect(escapeAccountMenu()).toBe(true);
+      expect(document.activeElement?.classList.contains("account-more")).toBe(true);
+      document.querySelector<HTMLButtonElement>(".account-more")!.click();
+      const outside = document.createElement("main");
+      document.body.append(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(document.querySelector(".account-menu")).toBeNull();
+      expect(document.activeElement?.closest(".account")).toBeNull();
+    } finally { app.render.mockReset(); }
+  });
+
   it("takes a whole character for the avatar, so an emoji name isn't cut in half", () => {
     signin.person = { user_id: "u1", name: "🦊 Fox", email: "f@example.com", org: null, org_name: null };
     expect(draw().querySelector(".avatar")!.textContent).toBe("🦊");
+    signin.person = { ...signin.person, name: "👨‍👩‍👧 Family" };
+    expect(draw().querySelector(".avatar")!.textContent).toBe("👨‍👩‍👧");
   });
 
   it("marks the row while an update is ready", () => {
