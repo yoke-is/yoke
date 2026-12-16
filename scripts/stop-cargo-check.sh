@@ -11,6 +11,25 @@
 set -uo pipefail
 input="$(cat)"
 printf '%s' "$input" | grep -Eq '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && exit 0
+# Without cargo there is nothing to check, and a complaint only sends the agent back to
+# write about the hook.
+command -v cargo >/dev/null 2>&1 || exit 0
+# roborev's review agents run in the author's worktree and so get this hook too. A review
+# changes no code, and the message an agent writes after a hook complaint is what roborev
+# stores as the review, so stay silent there. A roborev daemon among this process's
+# ancestors marks such a session: run directly, or as a script under bash/sh/zsh/env.
+under_roborev() {
+  local pid=$PPID cmd first second _rest
+  while [ "${pid:-0}" -gt 1 ]; do
+    cmd="$(ps -o command= -p "$pid" 2>/dev/null)" || return 1
+    read -r first second _rest <<< "$cmd"
+    [ "${first##*/}" = roborev ] && return 0
+    case "${first##*/}" in bash|sh|zsh|env) [ "${second##*/}" = roborev ] && return 0 ;; esac
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null)"; pid="${pid//[[:space:]]/}"
+  done
+  return 1
+}
+under_roborev && exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 [ -d src-tauri ] || exit 0
 base="$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null)" || exit 0
