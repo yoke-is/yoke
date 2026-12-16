@@ -28,6 +28,8 @@ import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
+import { sentAttachments } from "../attachLogic";
+import { sentAttachmentStrip } from "./attachmentTile";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -366,6 +368,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const mine = isMine(t, chat.viewer);
   // Drag context names someone else with their role, so a guest called "me" isn't read as the viewer.
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
+  // What the message carries shows as thumbnails under its words, not as its list of paths.
+  const files = sentAttachments(t.text);
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -374,7 +378,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+      ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+      files ? sentAttachmentStrip(files.files) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
