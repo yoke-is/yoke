@@ -27,7 +27,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-* and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -63,7 +63,7 @@ one, must include it or the issuer, which Clerk may fill in when the app names
 no resource) and the header `typ: at+jwt`,
 and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
-email) for 5 minutes. A room belongs to one org. Its **host** is the person who
+email, photo address) for 5 minutes. A room belongs to one org. Its **host** is the person who
 created it, and no one else: an org admin who didn't create the room is an
 ordinary member of it.
 
@@ -87,7 +87,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed can't come back through a reusable link (403 `removed`); a single-use invite redeemed after the removal lets them in again, and then reusable links work for them too |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online, role}]}` |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role}]}`; `photo` is `null` for someone without one |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
@@ -97,8 +97,11 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
 
-Member ids are Clerk user ids. Names and emails come from Clerk, never from a
-client; the app still cleans a name before showing it. Invite secrets are
+Member ids are Clerk user ids. Names, emails and photos come from Clerk, never
+from a client; the app still cleans a name before showing it. A `photo` is an
+`https://img.clerk.com/` address, and only for a photo the person has: Clerk
+also gives the address of a picture it draws for someone without one, which the
+relay leaves out. Invite secrets are
 stored as SHA-256 hashes; access tokens are not stored.
 
 Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
@@ -186,6 +189,9 @@ room key, so this frame is plain, and the details sit beside an empty body:
 ```
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
+Someone with a photo also has `photo`, its address. When a recheck of a connected
+member finds another name or photo in Clerk, the host gets the frame again, with the
+role they have and no `admitted`, so a change reaches it within about 5 minutes.
 It is sent again when a member redeems another invite with a different role, and
 that member's open sockets get a new `hello` with the new `access` at once. A role
 that goes up through a single-use invite (Viewer to Collaborator, or to Owner) also
@@ -463,6 +469,27 @@ The Mac checks AI Enabled and project consent before every data request, includi
 custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
 send accounting metadata only. No real provisioning has been run.
+
+### Name and photo
+
+A signed-in person's name and photo are Clerk's own user fields. The app's token
+can't change them, so it asks here, and the relay uses its `CLERK_SECRET_KEY`. The
+relay keeps no copy, apart from what a room knows of its members (above).
+
+| Route | Result |
+|---|---|
+| `GET /api/account` | 200 `{name, photo}`: `name` is empty when the person never set one, `photo` is `null` without one |
+| `PATCH /api/account` `{name}` | 200 `{name, photo}`. 1 to 40 characters, no control characters (400 `bad_name`). The first word is Clerk's first name and the rest its last name |
+| `PUT /api/account/photo` | 200 `{name, photo}`. The body is the JPEG itself, at most 1 MB: 415 `bad_photo`, 413 `photo_too_large`, 411 `length_required` without a `content-length` |
+| `DELETE /api/account/photo` | 200 `{name, photo: null}` |
+
+As with deletion, the verified token's subject is the account, and any id in the URL
+or body is ignored. Reads and edits are each rate-limited per person. 422
+`name_refused` or `photo_refused` means Clerk won't take that value; 503
+`identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
+What Clerk said is never passed on. Browser pages get no CORS access to these.
+
+Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`.
 
 ### Account deletion
 

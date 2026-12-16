@@ -12,7 +12,9 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string; banned?: boolean; locked?: boolean }
+interface Seat { role: string; first: string; last: string; email: string; photo?: string; banned?: boolean; locked?: boolean }
+/** A person's picture fields, as Clerk gives them: without a photo of theirs there is still the address of one it drew. */
+const picture = (s: Seat) => ({ has_image: !!s.photo, image_url: s.photo ?? "https://img.clerk.com/drawn" });
 const clerk = {
   down: false,
   garbled: false,
@@ -93,7 +95,7 @@ beforeEach(() => {
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
-      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, ...picture(person), banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
     }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
@@ -101,7 +103,7 @@ beforeEach(() => {
     const user = url.searchParams.get("user_id")!;
     const seat = org.get(user);
     const data = seat
-      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email } }]
+      ? [{ role: seat.role, organization: { id: m![1], name: clerk.names.get(m![1]) }, public_user_data: { user_id: user, first_name: seat.first, last_name: seat.last, identifier: seat.email, ...picture(seat) } }]
       : [];
     return Response.json({ data, total_count: data.length });
   });
@@ -1401,6 +1403,64 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("gives the host a member's photo when they redeem and in the member list, and none for a picture Clerk drew", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    const ada = seat(r.org, "Ada");
+    clerk.orgs.get(r.org)!.get(ada)!.photo = "https://img.clerk.com/ada";
+    const bo = seat(r.org, "Bo");
+    for (const who of [ada, bo]) expect((await redeem(r.room, await invite(r), await token(who))).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, photo: "https://img.clerk.com/ada" });
+    expect(await host.next()).not.toHaveProperty("photo");
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.photo])).toEqual([[ada, "https://img.clerk.com/ada"], [bo, null]]);
+  });
+
+  it("tells the host when a member's name or photo changes, at their role and without touching their admit", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    const seen = clerk.orgs.get(r.org)!.get(ada.member)!;
+    const recheck = async () => {
+      await ageCache(r.room);
+      await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    };
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    await recheck();
+    await host.quiet();
+    seen.first = "ADA";
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 2, name: "ADA Lovelace" });
+    seen.photo = "https://img.clerk.com/ada";
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 3, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
+    delete seen.photo;
+    await recheck();
+    expect(await host.next()).toEqual({ ...about, seq: 4, name: "ADA Lovelace" });
+    await recheck();
+    await host.quiet();
+    await ac.quiet();
+  });
+
+  it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, ada.token, 1);
+    clerk.orgs.get(r.org)!.get(r.host)!.first = "HAL";
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    await ageCache(r.room);
+    const asked = lookupOf(ada.member);
+    const release = holdClerk(ada.member);
+    const alarm = runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    await asked;
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    release();
+    await alarm;
+    await host.quiet();
+  });
+
   it("a guest can't forge a member announcement", async () => {
     const r = await createRoom();
     const { room } = r;
@@ -1530,6 +1590,22 @@ describe("idle storage", () => {
     expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
+  });
+
+  it("gives a room made before photos its column, and learns the photos of who is already there", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN photo");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const host = await authed(r.room, r.hostToken, 1);
+    await authed(r.room, g.token, 1);
+    clerk.orgs.get(r.org)!.get(g.member)!.photo = "https://img.clerk.com/ada";
+    await ageCache(r.room);
+    await runInDurableObject(stub(r.room), (relay: Room) => relay.alarm());
+    expect(await host.next()).toMatchObject({ type: "member", member: g.member, photo: "https://img.clerk.com/ada" });
   });
 
   it("gives a room made before reusable links their columns; its invites still redeem once and are listed", async () => {
@@ -1922,14 +1998,28 @@ describe("project invitations with an organization owner", () => {
     const response = await redeem(r.room, secret, jwt);
     expect(response.status).toBe(201);
     expect((await response.json() as Msg).name).toBe("NewGuest Lovelace");
+    clerk.orgs.get(own)!.get(outsider)!.photo = "https://img.clerk.com/new";
+    await ageCache(r.room, outsider);
     expect(clerk.orgs.get(r.org)!.has(outsider)).toBe(false);
     expect((await call("/api/rooms", { token: jwt, body: { org: r.org }, from: `198.18.6.${++ip % 250}` })).status).toBe(403);
     expect((await call(`/api/rooms/${r.room}/invites`, { token: jwt })).status).toBe(403);
     const connection = await connect(r.room); connection.send({type:"auth",token:jwt});
     expect((await connection.next()).role).toBe("guest"); connection.ws.close();
+    const list = await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken });
+    expect((await list.json() as Msg).members).toMatchObject([{ id: outsider, photo: "https://img.clerk.com/new" }]);
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
     expect(await removed.closed).toBe(4001);
+  });
+  it("tells the host when someone redeems again under a new name, and they stay admitted", async () => {
+    const r = await project(), own = newOrg(), id = seat(own, "Ada"), jwt = await token(id);
+    expect((await redeem(r.room, await invite(r), jwt)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${id}/admit`, { token: r.hostToken })).status).toBe(204);
+    const host = await authed(r.room, r.hostToken, 1);
+    clerk.orgs.get(own)!.get(id)!.first = "ADA";
+    expect((await redeem(r.room, await invite(r), jwt)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: id, name: "ADA Lovelace", role: "collaborator", admitted: true });
+    await host.quiet();
   });
   it("an invite to one project reaches no other project of the same owner, team member or not", async () => {
     const a = await project();
