@@ -258,6 +258,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invite_email",
     "room_link",
     "room_links",
+    "room_invites",
     "room_link_revoke",
     "room_owned",
     "room_delete",
@@ -4185,11 +4186,17 @@ async fn room_link(
 #[tauri::command]
 async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
     let name = name.unwrap_or_default();
-    on_rooms(r, move |r| {
-        r.links(&id)
-            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
-    })
-    .await
+    on_rooms(r, move |r| r.sharing(&id, &name).map(|v| v.links)).await
+}
+
+/// The project room's secret links, for the role cards, and its invite history: every invite
+/// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
+/// who joined through it. One read of the relay's invites, so the two agree. Each link names
+/// the project `name` for the join page.
+#[tauri::command]
+async fn room_invites(r: RoomsState<'_>, id: String, name: Option<String>) -> R<room::SharingView> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.sharing(&id, &name)).await
 }
 
 /// Revoke one of the project room's secret links, or withdraw an invite to it: nobody else joins
@@ -5425,6 +5432,7 @@ pub fn run() {
             room_invite_email,
             room_link,
             room_links,
+            room_invites,
             room_link_revoke,
             room_act,
             app_mode,
@@ -5984,7 +5992,12 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_delete",
+            "room_links",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {
