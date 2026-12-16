@@ -1439,6 +1439,9 @@ mockIPC(async (cmd, args) => {
       const guest = guestIn(a.id);
       if (guest && cutOff) throw CUT_OFF;
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      // A guest's pictures go to the host's Library; its app lists them as room.rs `with_files` does.
+      const files = guest ? ((args as { files?: string[] }).files ?? []) : [];
+      if (files.length) a.text = [a.text.trimEnd(), `Attached:\n${files.map((f) => `- /Library/files/${f.split("/").pop()}`).join("\n")}`].filter(Boolean).join("\n\n");
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
@@ -2280,6 +2283,8 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
+      // As capture.rs `picture_mime`: a joined project takes pictures only.
+      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures can be attached in a project you joined." };
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
       if (params.get("attach") === "fail-once" && path.includes("/Drawing-") && !attachFailed) {
         attachFailed = true;

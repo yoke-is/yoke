@@ -181,16 +181,9 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_send_for",
     "room_canvas_refuse",
     "room_canvas_cursor",
-    // Attaching reads the host's files and screen.
-    "chat_attach",
+    // Reads the host's files.
     "pdf_pages",
     "reveal_file",
-    "screenshot_access",
-    "screenshot_request_access",
-    "screenshot_take",
-    "screenshot_open_settings",
-    "drawing_save",
-    "sketch_draft",
     "chat_cancel",
     "chat_record",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -353,6 +346,15 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A picture, screenshot or sketch from this Mac's own files and screen; a guest's goes to the
+    // host's Library only when the message is sent, and the host's app checks their role.
+    "chat_attach",
+    "screenshot_access",
+    "screenshot_request_access",
+    "screenshot_take",
+    "screenshot_open_settings",
+    "drawing_save",
+    "sketch_draft",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
@@ -2070,6 +2072,37 @@ async fn chat_history(
     blocking(&b, move |_| Ok(t.history(&id)?)).await
 }
 
+/// Add each picture at `paths` on this Mac to the joined project `id`'s Library through the
+/// host's app, which checks the guest's role; their ids there.
+fn upload_pictures(g: &guest::Guest, id: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    for path in paths {
+        let file = std::path::Path::new(path);
+        let name = file
+            .file_name()
+            .map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
+        let mime = capture::picture_mime(file).map_err(|e| e.to_string())?;
+        let gone = |_| format!("{name} isn't there any more.");
+        if std::fs::metadata(file).map_err(gone)?.len() > library::MAX_BYTES as u64 {
+            return Err(format!(
+                "{name} is too big for the Library (25 MB at most)."
+            ));
+        }
+        let data = std::fs::read(file).map_err(gone)?;
+        let ask = library_room::Ask::Add {
+            kind: library::Kind::File,
+            title: name,
+            mime: mime.into(),
+            url: None,
+        };
+        match g.library(id, &ask, &data)? {
+            (library_room::Reply::Added { item }, _) => ids.push(item.id),
+            _ => return Err(library_room::OTHER_REPLY.into()),
+        }
+    }
+    Ok(ids)
+}
+
 /// The data URL behind an image reference in the window's copy of a thread (`chat_history`
 /// sends images that way so the thread loads without their bytes).
 #[tauri::command]
@@ -2088,6 +2121,7 @@ async fn chat_image(
 /// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 /// `sketches`: the ids of the sketches the host attached, for the project's Library.
+/// `files`: the pictures on this Mac a guest attached, added to the host's Library as it goes.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -2102,6 +2136,7 @@ async fn chat_send(
     steer: Option<bool>,
     group_id: Option<String>,
     sketches: Option<Vec<String>>,
+    files: Option<Vec<String>>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2112,6 +2147,10 @@ async fn chat_send(
     if let Some(why) = steer_refusal(mode, steer, cook.as_deref(), context.as_deref()) {
         return Err(invalid(why));
     }
+    let files = files.unwrap_or_default();
+    if steer && !files.is_empty() {
+        return Err(invalid("Steer sends words only."));
+    }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
@@ -2121,7 +2160,9 @@ async fn chat_send(
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, cook) => {
                 let cook = cook.filter(|c| *c != "sous");
-                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+                let sent = upload_pictures(&g, &id, &files)
+                    .and_then(|files| g.send(&id, &text, context.as_deref(), cook, &files));
+                from_room(sent).map(|()| None)
             }
         })
         .await;
@@ -5176,7 +5217,18 @@ async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String
 
 /// Make a file the person picked readable by `id`'s agents; returns where they can read it.
 #[tauri::command]
-async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
+async fn chat_attach(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    path: String,
+) -> R<capture::Attachment> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return blocking(&b, move |_| {
+            Ok(capture::local_picture(std::path::Path::new(&path))?)
+        })
+        .await;
+    }
     blocking(&b, move |b| {
         Ok(capture::attach(
             b,
@@ -5326,13 +5378,20 @@ fn page_preview_open(
 #[tauri::command]
 async fn sketch_draft(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
     draft: Option<sketch::Draft>,
     clear: bool,
 ) -> R<Option<sketch::Draft>> {
+    // A joined project's draft is kept here too, under its id.
+    let joined = g.mode_in(&id) != guest::Mode::Host;
     blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
-        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+        let project = if joined {
+            id
+        } else {
+            b.store().get_project(&id)?.id
+        };
+        Ok(sketch::draft(b.store().dir(), &project, draft, clear)?)
     })
     .await
 }
@@ -7087,8 +7146,9 @@ mod tests {
 
     #[test]
     fn no_command_that_runs_the_hosts_tools_or_sends_its_data_is_guest_safe() {
-        // Terminals, workers, deploys, CI, 1Password, reviews, screenshots, Memory, Here/Away,
-        // staffing, sign-ins to agent accounts and the host's rooms.
+        // Terminals, workers, deploys, CI, 1Password, reviews, Memory, Here/Away, staffing,
+        // sign-ins to agent accounts and the host's rooms. A screenshot is of this Mac's own
+        // screen, for a message the person sends.
         let host_tools = [
             "terminal_",
             "worker_",
@@ -7099,7 +7159,6 @@ mod tests {
             "env_",
             "op_",
             "knightwatch_",
-            "screenshot_",
             "memory_",
             "presence_",
             "autoscale_",

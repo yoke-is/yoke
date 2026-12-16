@@ -1314,7 +1314,7 @@ pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool
 }
 
 /// A kept attachment's media type, by its name's extension, so the Library previews it.
-fn mime_of(name: &str) -> &'static str {
+pub(crate) fn mime_of(name: &str) -> &'static str {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     match ext.as_deref() {
         Some("png") => "image/png",
