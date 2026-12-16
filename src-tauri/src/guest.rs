@@ -171,9 +171,6 @@ pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
-/// Admitted, but the host's app hasn't handed over the room's key yet (it does when it's online).
-pub const WAITING_FOR_KEY: &str =
-    "Waiting for the host's Yoke to hand over this project's key. It will once the host is online.";
 /// The id the ask for the room key goes by in `outgoing`'s sent set.
 const KEY_ASK_ID: &str = "keyask";
 
@@ -649,10 +646,7 @@ impl GuestRoom {
             }
             .into());
         }
-        if !self.j.admitted {
-            return Err("Wait for the host to let you in first.".into());
-        }
-        self.has_key()?;
+        self.let_in()?;
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -1027,12 +1021,14 @@ impl GuestRoom {
         std::mem::take(&mut self.rejoin)
     }
 
-    /// Err while the room key hasn't come yet, so nothing is sealed without it.
-    fn has_key(&self) -> Result<(), String> {
-        match self.key_ask {
-            Some(_) => Err(WAITING_FOR_KEY.into()),
-            None => Ok(()),
+    /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
+    /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
+    /// sealed without it.
+    fn let_in(&self) -> Result<(), String> {
+        if self.j.admitted && self.key_ask.is_none() {
+            return Ok(());
         }
+        Err("Wait for the host to let you in first.".into())
     }
 
     /// Someone's cursor, as the host passed it on; our own comes back too and is dropped.
@@ -1071,7 +1067,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         c.check()?;
-        if self.connected && self.j.admitted && self.key_ask.is_none() {
+        if self.connected && self.let_in().is_ok() {
             self.cursor_out = Some(crate::canvas_room::seal_cursor(
                 &self.key,
                 Sender::Guest,
@@ -1130,10 +1126,10 @@ impl GuestRoom {
         {
             return Err(format!("{VIEWER_ONLY}."));
         }
-        if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
+        self.let_in()?;
+        if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
-        self.has_key()?;
         let req = crate::library_room::new_req();
         let frames =
             crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
@@ -1248,14 +1244,12 @@ impl GuestRoom {
             name: self.j.name.clone(),
             connected: self.connected,
             host_online: self.host_online(now),
-            admitted: self.j.admitted,
+            admitted: self.let_in().is_ok(),
             access: self.j.access,
             removed: self.j.removed,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
-            problem: self.problem.clone().or_else(|| {
-                (self.j.admitted && self.key_ask.is_some()).then(|| WAITING_FOR_KEY.to_string())
-            }),
+            problem: self.problem.clone(),
             omitted_beads: self
                 .j
                 .beads
@@ -2958,13 +2952,15 @@ mod tests {
             }
         }
         assert!(g.thread().is_empty() && g.j.last_seq == 0, "not lost");
-        assert_eq!(g.view(now).problem.as_deref(), Some(WAITING_FOR_KEY));
+        // In, as far as the relay knows; but the key comes only when the host presses Admit.
+        let v = g.view(now);
+        assert!(!v.admitted && v.problem.is_none(), "{:?}", v.problem);
         assert_eq!(
             g.ask(OwnerAsk::Invite {
                 role: RoomRole::Viewer
             })
             .unwrap_err(),
-            WAITING_FOR_KEY
+            "Wait for the host to let you in first."
         );
         let (frames, r) = h.admit("m1", &sous, &sam());
         r.unwrap();
@@ -2976,7 +2972,7 @@ mod tests {
             g.on_frame(f, now);
         }
         assert_eq!(g.j.key, h.room.key);
-        assert!(g.view(now).problem.is_none());
+        assert!(g.view(now).admitted);
         // The socket reconnects, once, and the relay replays from where the guest was.
         assert!(g.take_rejoin() && !g.take_rejoin());
         g.rejoin = true;
