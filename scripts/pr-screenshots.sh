@@ -1,7 +1,8 @@
 #!/bin/bash
 # Publish screenshots for a PR body: scripts/pr-screenshots.sh PR_NUMBER IMAGE...
 # Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
-# Markdown image line per file to paste into the PR. It never checks anything out or touches
+# Markdown image line per file to paste into the PR. It refuses a number that isn't a PR in the
+# repo (asked with gh) and a file that isn't a PNG, JPEG, GIF or WebP. It never checks anything out or touches
 # your index: it builds the commit in a temporary index and pushes it as a fast-forward.
 # PR_SCREENSHOTS_REMOTE (default origin) and PR_SCREENSHOTS_REPO (default yoke-is/yoke) exist
 # for tests.
@@ -22,7 +23,19 @@ for file in "$@"; do
     echo "rename $file: use only letters, digits, '.', '_' and '-'" >&2
     exit 2
   fi
+  # PNG, JPEG, GIF or WebP, by their first bytes.
+  magic=
+  if [ -f "$file" ]; then magic=$(od -An -tx1 -N12 -- "$file" | tr -d ' \n'); fi
+  case $magic in
+    89504e470d0a1a0a* | ffd8ff* | 47494638* | 52494646????????57454250) ;;
+    *) echo "$file isn't a PNG, JPEG, GIF or WebP image" >&2; exit 2 ;;
+  esac
 done
+# A typo or a probe would otherwise push a folder for a PR that doesn't exist.
+if [ "$(gh pr view "$pr" --repo "$repo" --json number --jq .number 2>/dev/null)" != "$pr" ]; then
+  echo "$repo has no PR #$pr" >&2
+  exit 2
+fi
 
 index=$(mktemp)
 trap 'rm -f "$index"' EXIT
