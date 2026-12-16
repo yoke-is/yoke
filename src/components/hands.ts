@@ -8,9 +8,11 @@ import { splitBeadIds } from "../thread";
 import { beadChip } from "./beadChip";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
+import { tellAboutTask } from "../attention";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
 interface Snapshot { items: HandsItem[]; last_shown: string | null; problem?: string | null }
+interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [], last_shown: null };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, open = false, error = "", markedDay = "", loadedDay = "";
 let shown: HTMLElement | null = null, drawn = "";
@@ -43,10 +45,15 @@ export async function refreshHands(force = false) {
   if (!refreshing && connectionsRunning() && state.role === "host") {
     refreshing = true;
     const scanVersion = version;
-    void call<Snapshot>("hands_refresh").then(next => {
-      if (state.role !== "host" || scanVersion !== version || !next || !Array.isArray(next.items)) return;
-      const changed = JSON.stringify(snapshot) !== JSON.stringify(next);
-      snapshot = next; error = next.problem ?? "";
+    void call<Snapshot & { warnings?: TaskWarning[] }>("hands_refresh").then(next => {
+      if (state.role !== "host" || !next || !Array.isArray(next.items)) return;
+      const { warnings = [], ...checked } = next;
+      if (connectionsRunning()) {
+        for (const { project, title, body } of warnings) tellAboutTask(project, title, body);
+      }
+      if (scanVersion !== version) return;
+      const changed = JSON.stringify(snapshot) !== JSON.stringify(checked);
+      snapshot = checked; error = checked.problem ?? "";
       if (open || changed) render();
     }).catch(() => { if (open) { error = "Some tasks couldn't be checked yet."; render(); } }).finally(() => { refreshing = false; });
   }
