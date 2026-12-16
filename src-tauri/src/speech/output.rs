@@ -559,4 +559,28 @@ mod tests {
         assert_eq!(opens, MAX_REOPENS + 1);
         assert_eq!(seen, [OUTPUT_LOST]);
     }
+
+    #[test]
+    fn stop_while_the_output_is_lost_ends_quietly() {
+        let output = Output {
+            state: Arc::new(Mutex::new(Render::new(1.0))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let sink: Sink = Arc::new(move |_| log.lock().unwrap().push(()));
+        let stopper = output.clone();
+        let mut opens = 0;
+        output.drive(sink, |_: Events, lost: mpsc::Sender<()>| {
+            opens += 1;
+            lost.send(()).unwrap();
+            stopper.stop();
+            Ok(())
+        });
+        assert_eq!(opens, 1);
+        assert!(seen.lock().unwrap().is_empty());
+        let started = Instant::now();
+        assert!(!output.wait(Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 }
