@@ -34,6 +34,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -968,7 +969,7 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
-/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// An Owner guest's invite link for `role`, made by the host's app (it lets one person join:
 /// show it, never log it).
 #[tauri::command]
 async fn guest_invite(
@@ -4103,7 +4104,7 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
-/// (it carries the room key: show it, never log it).
+/// (it lets one person join: show it, never log it).
 #[tauri::command]
 async fn room_invite(
     r: RoomsState<'_>,
