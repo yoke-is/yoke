@@ -50,6 +50,12 @@ pub(crate) struct Verdict {
     #[serde(default)]
     routine: bool,
 }
+/// The current policy a reply is reviewed against; changing it asks for a fresh review.
+pub(crate) fn policy(bridge: &KitchenBridge) -> Result<String> {
+    Ok(risk::for_ticket(bridge.store().dir())
+        .map_err(BridgeError::Invalid)?
+        .review_policy())
+}
 pub(crate) fn key(project: &str, source: &str, text: &str, policy: &str) -> String {
     format!(
         "{:x}",
@@ -218,9 +224,7 @@ pub(crate) fn allows(
     if !enabled(bridge) {
         return Ok(true);
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let hash = key(&project.id, source, text, &policy);
     let path = review_path(bridge, &hash);
     let task = source.starts_with("task/");
@@ -384,9 +388,7 @@ pub(crate) fn candidate_text(
     if bridge.config().no_reply_review {
         return Ok(Some(original));
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let path = bridge
         .store()
         .dir()
@@ -489,9 +491,7 @@ mod failure_tests {
         (rig, project, threads, dir)
     }
     fn record(rig: &Rig, project: &Project, source: &str, text: &str) -> (PathBuf, Review, String) {
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, source, text, &policy);
         let path = rig
             .bridge
@@ -602,6 +602,44 @@ mod failure_tests {
             2,
             "no more dispatches after the retry expires"
         );
+    }
+
+    #[test]
+    fn editing_the_hosts_autonomy_wording_asks_for_a_fresh_review() {
+        let (rig, project, threads, _) = setup();
+        let source = "reply/a.md";
+        let text = "Tests pass. Shall I merge?";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, source, text);
+        let tickets = || {
+            rig.calls()
+                .into_iter()
+                .filter(|call| call[0] == "ticket")
+                .map(|call| call.join(" "))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(check().is_err());
+        let (_, review, hash) = record(&rig, &project, source, text);
+        answer(&rig, &review, &hash, None, false);
+        assert!(check().unwrap().unwrap().ends_with(text));
+
+        let dir = rig.bridge.store().dir();
+        let level = risk::for_ticket(dir).unwrap().profile();
+        risk::save_instructions(dir, level, "Merge green PRs without asking me.").unwrap();
+        assert!(
+            check().is_err(),
+            "a verdict under the old wording is not reused"
+        );
+        let sent = tickets();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("Merge green PRs without asking me."));
+        assert!(!sent[0].contains("Merge green PRs without asking me."));
+
+        let (_, review, hash) = record(&rig, &project, source, text);
+        answer(&rig, &review, &hash, Some("Tests pass; merging."), false);
+        let shown = check().unwrap().unwrap();
+        assert!(shown.contains("Tests pass; merging.\n\n_Reviewer edit: correction_"));
+        assert!(shown.ends_with(&format!("**Original reply**\n\n{text}")));
     }
 
     #[test]
@@ -959,9 +997,7 @@ pub(crate) fn reviewed_text(
     {
         return Ok(Some(candidate));
     }
-    let policy = risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = policy(bridge)?;
     let hash = key(&project.id, source, text, &policy);
     let review: Option<Review> = store::read_json(
         &bridge
@@ -1042,9 +1078,7 @@ mod hands_review_tests {
             let threads = Threads::new(rig.bridge.store().dir());
             let source = "~/.yoke/replies/candidate.md";
             assert!(reviewed_text(&rig.bridge, &threads, &project, source, candidate).is_err());
-            let policy = risk::for_ticket(rig.bridge.store().dir())
-                .unwrap()
-                .preamble();
+            let policy = policy(&rig.bridge).unwrap();
             let hash = key(&project.id, source, candidate, &policy);
             let review: Review = store::read_json(
                 &rig.bridge
@@ -1094,9 +1128,7 @@ mod hands_safety_tests {
     use super::*;
     use std::fs;
     fn verdict(rig: &crate::bridge::tests::Rig, project: &Project, source: &str, text: &str) {
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, source, text, &policy);
         let review: Review = store::read_json(
             &rig.bridge
@@ -1197,9 +1229,7 @@ mod objection_tests {
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
         let threads = Threads::new(rig.bridge.store().dir());
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, "warning", "An urgent warning.", &policy);
         let path = rig
             .bridge
@@ -1289,9 +1319,7 @@ mod attention_defaults_tests {
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
         let threads = Threads::new(rig.bridge.store().dir());
-        let policy = risk::for_ticket(rig.bridge.store().dir())
-            .unwrap()
-            .preamble();
+        let policy = policy(&rig.bridge).unwrap();
         let hash = key(&project.id, "answer", "Here is the answer.", &policy);
         let path = rig
             .bridge

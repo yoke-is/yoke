@@ -452,8 +452,13 @@ const sessionMembers = new Map<string, { name: string; by: string; at: number }[
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
-const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
+const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
+/** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
+type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
+const jobs = new Map<string, MockJob>();
+const jobChanges = new Map<string, MockJob[]>();
+const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -1596,7 +1601,7 @@ mockIPC(async (cmd, args) => {
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
-      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      const { list, names } = args as { list: "consulted" | "informed"; names: import("../src/arciPeople").ArciEntry[] };
       arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
       return "Me";
     }
@@ -1620,6 +1625,24 @@ mockIPC(async (cmd, args) => {
       else accountable.delete(a.bead);
       if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
       return { changed: before !== (name || null), before: before ?? "" };
+    }
+    case "jobs_list":
+      return jobsView();
+    case "jobs_start_over":
+      return null;
+    case "jobs_set": {
+      const { job, after, expect } = args as { job: string; after: MockJob | null; expect: number };
+      const log = jobChanges.get(job) ?? [];
+      if (log.length !== expect) throw { kind: "refused", message: "Someone changed this job since you opened it. Its current rules are shown now" };
+      const before = jobs.get(job);
+      const next = after ?? log[log.length - 1];
+      if (!next) throw { kind: "refused", message: "There's no change to undo" };
+      let n = Math.max(0, ...[...jobs.values()].flatMap((j) => (j.rules ?? []).map((r) => Number(r.id.slice(1)) || 0)));
+      const rules = (next.rules ?? []).map((r) => ({ ...r, id: r.id || `r${++n}` }));
+      const same = JSON.stringify(before?.rules ?? []) === JSON.stringify(rules);
+      jobs.set(job, { ...next, rules, version: (before?.version ?? 0) + (same ? 0 : 1) });
+      jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
+      return jobsView();
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
@@ -1809,14 +1832,15 @@ mockIPC(async (cmd, args) => {
       return mockVoices();
     case "voices_set": {
       const v = mockVoices();
-      const c = a.change as unknown as { kind: string; source?: string; agent?: string | null; voice?: string | null; speed?: number | null };
-      const pick = <T,>(m: { default?: T | null; agents: Record<string, T> }, value: T | null | undefined) => {
-        if (!c.agent) m.default = value ?? null;
-        else if (value == null) delete m.agents[c.agent];
-        else m.agents[c.agent] = value;
-      };
-      if (c.kind === "voice") pick((v.voices[c.source!] ??= { agents: {} }), c.voice);
-      else pick(v.speed, c.speed);
+      // A change sets a default and drops any agent's own choice, as the app does.
+      const c = a.change as unknown as { kind: string; source?: string; voice?: string | null; speed?: number | null };
+      if (c.kind === "voice") (v.voices[c.source!] ??= { agents: {} }).default = c.voice ?? null;
+      else v.speed.default = c.speed ?? null;
+      v.speed.agents = {};
+      for (const [k, src] of Object.entries(v.voices)) {
+        src.agents = {};
+        if (src.default == null) delete v.voices[k];
+      }
       localStorage.setItem(VOICES_KEY, JSON.stringify(v));
       return v;
     }
@@ -2067,8 +2091,8 @@ mockIPC(async (cmd, args) => {
     }
     case "capacity_estimate":
       if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
-      // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
-      if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
+      // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
+      if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
     case "autoscale_kept":
       return null;

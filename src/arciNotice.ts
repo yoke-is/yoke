@@ -2,7 +2,8 @@
  *  its Informed list. This Mac tells its own person, the host. Each guest is told by their own
  *  Yoke, to which the host's app sends the changes that concern them. */
 import { columnOf, openBlockers, type Bead } from "./boardLogic";
-import { accountableFor, accountablePeople, type Member, type MessageAuthor } from "./accountableLogic";
+import { accountableFor, accountablePeople, type AccountableIdentity, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
+import { arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 
 export interface TaskChange {
   id: string;
@@ -13,8 +14,8 @@ export interface TaskChange {
 }
 
 export interface ArciLists {
-  consulted?: string[];
-  informed?: string[];
+  consulted?: ArciEntry[];
+  informed?: ArciEntry[];
 }
 
 /** Tasks (not epics) that are blocked or done in `after` and weren't in `before`. */
@@ -46,13 +47,17 @@ export function hostHears(
   host: string,
   members: readonly Member[],
   messageAuthor?: MessageAuthor,
+  identity?: AccountableIdentity,
 ): "accountable" | "informed" | null {
   const h = host.trim().toLowerCase();
   if (!h) return null;
   const people = accountablePeople(host, members);
   // The same Accountable the task page shows, the chat message the task came from included.
-  if (accountableFor(b, byId, chosen, people, host, messageAuthor).name.toLowerCase() === h) return "accountable";
-  return (lists[b.id]?.informed ?? []).some((n) => n.trim().toLowerCase() === h) ? "informed" : null;
+  const picked = accountableFor(b, byId, chosen, people, host, messageAuthor, identity);
+  if (picked.id ? picked.id === identity?.hostId : picked.name.toLowerCase() === h) return "accountable";
+  const me = arciPerson(host, identity?.hostId);
+  const audience = [me, ...members.filter((m) => m.admitted).map((m) => arciPerson(m.name, m.id))];
+  return (lists[b.id]?.informed ?? []).some((entry) => resolveArci(entry, audience, identity?.priorNames, me) === me) ? "informed" : null;
 }
 
 /** What the host is told of one read's changes: "Done: Title" and why they hear it, or for several
@@ -70,11 +75,16 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
 /** Under Informed, who is really told when the task is blocked or done: the host here, and `guests`,
  *  those let into the project, in their own Yoke. Anyone else who should be (an agent, or someone
  *  who has left) is named as not told yet. */
-export function informedNote(host: string, guests: readonly string[], accountable: string, informed: readonly string[]): string | null {
+export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  const hostTold = !!host.trim() && (same(accountable, host) || informed.some((n) => same(n, host)));
+  const audience = [host, ...guests];
+  const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames, host) }));
+  const hostTold = !!arciName(host).trim() && recipients.some(({ person }) => person === host);
   const others: string[] = [];
-  for (const n of [accountable, ...informed]) if (n.trim() && ![host, ...guests, ...others].some((o) => same(o, n))) others.push(n.trim());
+  for (const { entry, person } of recipients) {
+    const name = arciName(entry).trim();
+    if (!person && name && !others.some((o) => same(o, name))) others.push(name);
+  }
   const named = others.length > 2 ? `${others.slice(0, -1).join(", ")} and ${others.at(-1)}` : others.join(" and ");
   const parts = [
     hostTold ? "You're told here when it's blocked or done." : null,

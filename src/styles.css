@@ -165,9 +165,9 @@ input, select { font: inherit; color: inherit; }
 .whats-new .notes ul { padding-left: 20px; }
 .whats-new .actions { display: flex; justify-content: flex-end; margin-top: 14px; }
 
-/* Toolbar, shared by chat and board */
+/* Toolbar: a project's bar on Chat, Board, Deploy and Shipped; a "Yoke › Page" breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
-.app-bar .settings-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .app-bar .breadcrumb-back { cursor: pointer; }
 .app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
@@ -295,6 +295,18 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+.dialog .jobs-form { max-height: min(70vh, 640px); overflow-y: auto; }
+.dialog .jobs-form .job { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.dialog .jobs-form .job h3, .dialog .jobs-form .job h4 { margin: 0; }
+.dialog .jobs-form .field { display: flex; flex-direction: column; gap: 4px; }
+.dialog .jobs-form .field .check { padding-left: 2px; }
+.dialog .jobs-form .check { display: flex; align-items: center; gap: 6px; }
+.dialog .jobs-form input[type="text"], .dialog .jobs-form textarea, .dialog .jobs-form select { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; }
+.dialog .jobs-form textarea { resize: vertical; }
+.dialog .jobs-form .job-rule { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.dialog .jobs-form .row { display: flex; align-items: center; gap: 12px; }
+.dialog .jobs-form .hire-status:empty { display: none; }
+.dialog .jobs-form .job-rules { margin: 0; padding-left: 20px; }
 .modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .actions { display: flex; align-items: center; gap: 6px; }
 
@@ -316,6 +328,12 @@ input, select { font: inherit; color: inherit; }
 .rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
+/* Where the reader was before a message they sent took them to the end. Gray, unlike the
+   current prompt's amber mark; it fades out on its own (duration and delay set inline). */
+.rail-back { position: absolute; right: 8px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; transform: translate(50%, -50%); cursor: pointer; display: grid; place-items: center; animation-name: rail-back-fade; animation-timing-function: ease-in; animation-fill-mode: forwards; }
+.rail-back::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #b4b1aa; box-shadow: 0 0 0 1.5px var(--faint); }
+.rail-back:focus-visible { outline: 2px solid var(--faint); outline-offset: 0; }
+@keyframes rail-back-fade { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .rail-line i { transition: none; }
 }
@@ -1016,7 +1034,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .arci-i { background: #e0b100; color: #2b2400; }
 
 /* Inbox: what waits on the host across every project. */
-.inbox .inbox-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.inbox .inbox-head { display: flex; justify-content: flex-end; }
 .inbox .inbox-section { margin-top: 18px; }
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
 .inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -1043,6 +1061,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* People and agents: who to ask and what they can do, agents under their person. */
 .directory > * { width: min(860px, 100% - 64px); margin-inline: auto; }
 .directory .dir-person { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.directory .dir-person:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .directory .dir-person h2 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 6px; }
 .directory .dir-person h2 .member-avatar { align-self: center; }
 .directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }

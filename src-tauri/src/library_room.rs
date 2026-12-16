@@ -316,6 +316,13 @@ pub fn is_library(body: &str) -> bool {
     body.starts_with(PREFIX)
 }
 
+/// Reads the request id from a Library part's wire id without opening it, so it is unverified.
+pub fn request_id(body: &str) -> Option<&str> {
+    let (id, _) = body.split_once('.')?;
+    let (req, _) = id.strip_prefix(PREFIX)?.rsplit_once('-')?;
+    Some(req)
+}
+
 /// Opens a sealed Library part from `sender`.
 pub fn open(key: &RoomKey, sender: Sender, room: &str, body: &str) -> Result<Part, String> {
     let (id, plain) = key
@@ -538,7 +545,8 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal_reply(&key, "r1", &new_req(), "m1", true, &header, &bytes).unwrap();
+        let req = new_req();
+        let frames = seal_reply(&key, "r1", &req, "m1", true, &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
             assert_eq!(f.kind, REPLY_KIND);
@@ -546,6 +554,7 @@ mod tests {
             // The relay refuses a body over 256 KB.
             assert!(f.body.as_ref().unwrap().len() < 256 * 1024);
             assert!(is_library(f.body.as_ref().unwrap()));
+            assert_eq!(request_id(f.body.as_ref().unwrap()), Some(req.as_str()));
         }
         let mut a = Assembler::default();
         let now = Instant::now();

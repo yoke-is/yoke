@@ -27,7 +27,7 @@ it("the notifier looks up who wrote a message in that project's own thread", () 
   noteBeads("q", [task]);
   noteBeads("q", [{ ...task, status: "closed" }]);
   const lookup = (tellArci.mock.calls.at(-1) as unknown[])[3] as (id: string) => unknown;
-  expect(lookup("01ANA")).toEqual({ name: "Ana", host: false });
+  expect(lookup("01ANA")).toEqual({ id: "a", name: "Ana", host: false });
   expect(lookup("01BEN")).toBeNull();
   expect(lookup("01NONE")).toBeNull();
 });
