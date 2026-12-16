@@ -544,8 +544,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   root.addEventListener("click", (e) => {
     if (!openCards.has(p.id) || (e.target instanceof Element && e.target.closest(".share-role"))) return;
     openCards.delete(p.id);
-    // A click that submits a form (Email invite, or Enter in its address box) redraws only after
-    // the browser has submitted it: replacing the form first drops the submit.
+    // A click inside any form here waits for the next task to redraw, so a submit it starts (Email
+    // invite, or Enter in its address box, which clicks it) lands first: replacing the form drops it.
     if (e.target instanceof Element && e.target.closest("form")) setTimeout(render);
     else render();
   });
