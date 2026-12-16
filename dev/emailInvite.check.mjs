@@ -1,0 +1,43 @@
+// Headless check of Email invite in the Share dialog: emailed, sent again, and withdrawn.
+//   python3 scripts/check-ui.py -- node dev/emailInvite.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&relay=up&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+  const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
+  await dialog.locator('input.room-email').waitFor();
+  const rows = () => dialog.locator('.share-person.invited').allInnerTexts();
+  const invite = async (email, role) => {
+    await dialog.locator('select.room-role').selectOption(role);
+    await dialog.locator('input.room-email').fill(email);
+    await dialog.getByRole('button', { name: 'Email invite' }).click();
+    await dialog.locator('.share-sent', { hasText: `Emailed to ${email}` }).waitFor();
+  };
+  await page.screenshot({ path: `${out}/1-dialog.png` });
+  await invite('ada@example.com', 'owner');
+  await invite('bo@example.com', 'viewer');
+  await invite('ada@example.com', 'viewer');
+  console.log(await rows());
+  assert.equal((await rows()).length, 3, 'a second invite to one address keeps the first row');
+  const first = dialog.getByRole('button', { name: 'Withdraw the Owner invite to ada@example.com' });
+  await first.hover();
+  await page.screenshot({ path: `${out}/2-emailed.png` });
+  await first.click();
+  await dialog.locator('.room-note', { hasText: 'The Owner invite to ada@example.com no longer works.' }).waitFor();
+  console.log(await rows());
+  assert.deepEqual((await rows()).map((r) => r.includes('Owner')), [false, false], 'the Owner invite went, not the Viewer one');
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: `${out}/3-withdrawn.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok');
+} finally {
+  await browser.close();
+}
