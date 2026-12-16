@@ -928,10 +928,10 @@ pub fn classify(
                 PlanHow::NotYours
             } else if !saved.contains(&account) {
                 PlanHow::Unsaved
-            } else if held.contains(&(c.project.clone(), c.name.clone())) {
-                PlanHow::Held
             } else if !c.running && !limit_paused {
                 PlanHow::NotRunning
+            } else if held.contains(&(c.project.clone(), c.name.clone())) {
+                PlanHow::Held
             } else if p.in_place && (limit_paused || p.idle || !proactive) {
                 PlanHow::InPlace
             } else {
@@ -1484,7 +1484,23 @@ mod tests {
         assert_eq!(plan[4].account, "unsaved");
         // With proactive moves off, a running agent moves only once it pauses on its limit, so it
         // switches in place where the swarm can; where it can't, it is still replaced.
-        let off = classify(&agents[9..], &saved, Some(&me()), &held, false);
+        let named = |names: &[&str]| -> Vec<PlanInput> {
+            agents
+                .iter()
+                .filter(|a| names.contains(&a.cook.name.as_str()))
+                .map(|a| PlanInput {
+                    cook: a.cook.clone(),
+                    ..*a
+                })
+                .collect()
+        };
+        // Neither the watcher nor the button moves an agent that isn't running, held or not.
+        let gone_held = [("p".to_string(), "gone".to_string())].into();
+        assert_eq!(
+            classify(&named(&["gone"]), &saved, Some(&me()), &gone_held, true)[0].how,
+            NotRunning
+        );
+        let off = classify(&named(&["busy", "old"]), &saved, Some(&me()), &held, false);
         let got: Vec<_> = off.iter().map(|p| (p.cook.as_str(), p.how)).collect();
         assert_eq!(got, [("busy", InPlace), ("old", Replaced)]);
         assert!(classify(&agents[7..8], &saved, None, &held, true)
