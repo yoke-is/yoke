@@ -37,7 +37,7 @@ describe("agents panel", () => {
     app.state.status = new Map([
       ["p", { kitchen_id: "k", agents: [
         { name: "sous", role: "sous", state: "idle", active: null },
-        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2 },
+        { name: "app", role: "eng", state: "busy", active: "t1", queued: 2, model: "opus", effort: "high" },
         { name: "rev", role: "reviewer", state: "idle", active: null },
         { name: "ops", role: "eng", state: "idle", active: null, blocked: "login" },
       ] }],
@@ -75,7 +75,8 @@ describe("agents panel", () => {
       expect(JSON.parse(saved.get("yoke.agents-open")!)).toEqual(["p:app"]);
       el = await panel();
       expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
-      expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng");
+      // Open, the role and the model kitchen started it with sit beside the name.
+      expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
       expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
       expect(row(el, "app").querySelector(".peek")).not.toBeNull();
       // Only that agent opened; a new module (as after a restart) reads it back.
@@ -142,6 +143,14 @@ describe("agents panel", () => {
     expect(css).not.toMatch(/\.concierge-mark\.(ok|problem|blocked)\b/);
     expect(css).toMatch(/\.agent \.kind \{[^}]*color: var\(--idle\)/);
     expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
+  });
+
+  it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
+    const el = await panel();
+    expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+    // A narrow panel cuts it short; the whole text is still there on hover.
+    expect(row(el, "app").querySelector(".role")!.getAttribute("title")).toBe("eng · Opus, high effort");
+    expect(row(el, "rev").querySelector(".role")!.textContent).toBe("reviewer");
   });
 
   it("puts the agent's complete task pill below its name; a click opens that card beside Chat", async () => {

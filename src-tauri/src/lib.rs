@@ -1,6 +1,7 @@
 pub mod account_launch;
 pub mod account_signin;
 pub mod accounts;
+pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
@@ -203,6 +204,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_models",
     "agent_move_paused",
     "agent_last_move",
     "agent_move_back",
@@ -1033,6 +1035,9 @@ async fn remove_project(
         }
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
+        if let Err(e) = agent_models::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
         }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
@@ -3737,6 +3742,7 @@ async fn agent_move_back(
 
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn agent_hire(
     b: State<'_, Bridge>,
     id: String,
@@ -3744,8 +3750,11 @@ async fn agent_hire(
     folder: String,
     backend: String,
     account: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
+        let profile = agent_models::profile(&backend, &agent_models::Choice { model, effort })?;
         let hire = agents::hire(
             b,
             &b.store().get_project(&id)?,
@@ -3753,9 +3762,13 @@ async fn agent_hire(
             &folder,
             &backend,
             account.as_deref(),
+            &profile,
         )?;
         // The cook is hired either way: a failed owner write mustn't say it wasn't.
         if hire == agents::Hire::Hired {
+            if let Err(e) = agent_models::remember(b.store(), &id, &backend, &profile) {
+                eprintln!("yoke: couldn't remember {name}'s model: {e}");
+            }
             if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
                 eprintln!("yoke: couldn't record {name}'s owner: {e}");
             }
@@ -3769,6 +3782,15 @@ async fn agent_hire(
             }
         }
         Ok(hire)
+    })
+    .await
+}
+
+/// The models and efforts Add agent offers for `backend`, and the project's last choice.
+#[tauri::command]
+async fn agent_models(b: State<'_, Bridge>, id: String, backend: String) -> R<agent_models::Offer> {
+    blocking(&b, move |b| {
+        Ok(agent_models::offer(b.store(), &id, &backend)?)
     })
     .await
 }
@@ -4492,6 +4514,7 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_models,
             agent_move_paused,
             agent_last_move,
             agent_move_back,
