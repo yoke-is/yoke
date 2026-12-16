@@ -299,9 +299,11 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   find("Email invite")!.click();
   await vi.waitFor(() => expect(sent()).toBe("Mail opened for Ada@Example.com"));
   expect(invited()).toEqual([["bo@example.com", "Owner", "Mail opened", ""], ["Ada@Example.com", "Viewer", "Mail opened", ""]]);
-  // Forget takes a row away.
-  document.querySelector<HTMLButtonElement>("button[aria-label='Forget bo@example.com']")!.click();
-  expect(invited()).toEqual([["Ada@Example.com", "Viewer", "Mail opened", ""]]);
+  // Forget takes a row away; forgetting the latest one also takes its Mail opened line,
+  // rather than showing an older invite as if it had just opened.
+  document.querySelector<HTMLButtonElement>("button[aria-label='Forget Ada@Example.com']")!.click();
+  expect(invited()).toEqual([["bo@example.com", "Owner", "Mail opened", ""]]);
+  expect(sent()).toBeUndefined();
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {

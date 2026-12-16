@@ -323,7 +323,15 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
 /** Email invites opened in the mail app, per project, newest last; the relay keeps no addresses. */
-const emailed = new Map<string, { email: string; role: RoomRole }[]>();
+type Emailed = { email: string; role: RoomRole };
+const emailed = new Map<string, Emailed[]>();
+/** The invite whose Mail opened line shows, per project, until the next one or until it is forgotten. */
+const lastEmailed = new Map<string, Emailed>();
+function forgetEmailed(p: Project, x: Emailed) {
+  emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
+  if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
+  render();
+}
 
 /** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
 function emailInvite(p: Project, bead?: string): HTMLElement {
@@ -348,7 +356,9 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
         const same = email.toLowerCase();
-        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), { email, role }]);
+        const sent = { email, role };
+        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), sent]);
+        lastEmailed.set(p.id, sent);
       }),
     );
   });
@@ -357,7 +367,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
 
 /** The last email invite opened in the mail app, which stays until the next one. */
 function emailSent(p: Project): HTMLElement | null {
-  const last = emailed.get(p.id)?.at(-1);
+  const last = lastEmailed.get(p.id);
   if (!last) return null;
   const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`);
   sent.title = "Whoever opens the link first can join: send it only to them.";
@@ -507,7 +517,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
               h("span", { class: "share-person-name" }, x.email),
               h("span", { class: "share-person-role" }, roleLabel(x.role)),
               h("span", { class: "share-person-role" }, "Mail opened"),
-              iconButton(X, `Forget ${x.email}`, () => (emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x)), render()), "share-forget"),
+              iconButton(X, `Forget ${x.email}`, () => forgetEmailed(p, x), "share-forget"),
             ),
           ),
         )
