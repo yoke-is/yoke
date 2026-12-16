@@ -72,6 +72,8 @@ it("leaves status and body unchanged without granting foreign actual requests CO
     const plain = await SELF.fetch(`https://relay.test${path}`, { method });
     const foreign = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: "https://evil.example" } });
     expect(foreign.status).toBe(plain.status);
+    expect(foreign.statusText).toBe(plain.statusText);
+    expect(foreign.headers.get("vary")).toContain("Origin");
     expect(await foreign.text()).toBe(await plain.text());
     expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
   }

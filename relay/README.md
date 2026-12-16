@@ -285,6 +285,9 @@ app-staging. Unsupported relay values keep only the existing Mac link; they are
 not mapped to a different relay. The key and secret stay in the fragment and the page's network access
 remains blocked. Deploy this browser-first page with the corresponding web app.
 
+From the repository root, rerun the rendered join/CSP check with
+`python3 scripts/check-ui.py -- node dev/joinBrowser.check.mjs`.
+
 ### Read-aloud charges
 
 Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply

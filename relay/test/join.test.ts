@@ -184,3 +184,9 @@ describe("join page", () => {
     }
   });
 });
+it("keeps a preview-host invitation with no named relay on the Mac path", () => {
+  const { w, els } = fakeWindow(`https://custom.example/join/${ROOM}#k=KEY&i=INV`);
+  joinPage(w);
+  expect(els.open.hidden).toBe(true);
+  expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://custom.example`);
+});
