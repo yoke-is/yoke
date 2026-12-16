@@ -121,11 +121,12 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   showBadge();
 }
 
-/** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
- *  the background, a notice in the window while it's in front. */
+/** Something about a task the person should hear: a notice in the window, and while Yoke is in the
+ *  background a banner that opens `thread`. The banner may be off or missed, and a guest has no
+ *  Inbox to find the news in later, so the notice line is set then too, for when they're back. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
   showNotice(`${title}: ${body}`);
+  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
   if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
