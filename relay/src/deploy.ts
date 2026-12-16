@@ -382,6 +382,34 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   return `https://${name}.${subdomain}.workers.dev`;
 }
 
+/** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
+ * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. The preview is named
+ * by the caller's own id, so nobody reaches another person's. */
+async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
+  if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  const name = await scriptName(person.user, project);
+  const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
+  try {
+    // Taking someone's way in back is never held up by the allowlist, the switch or the limiter.
+    if (id) return await meter.removeLink(id) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
+    if (request.method === "GET") return json({ links: await meter.listLinks() }, 200);
+    if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
+    if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
+    if (!env.DEPLOY_LOGIN_ORIGIN) return json({ error: "access_not_configured" }, 503);
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-link:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
+    if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
+    const made = await meter.makeLink(person.user);
+    if (!made.ok) return json({ error: made.error }, made.error === "nothing_live" ? 404 : 409);
+    // In the fragment, which browsers never send, so the secret is in no request address or log.
+    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires }, 200);
+  } catch (e) {
+    console.error("preview links failed", e instanceof Error ? e.message : e);
+    return json({ error: "links_unavailable" }, 502);
+  }
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
  * /api/deploys/<project>/rollback re-points it to the upload before. `<project>` is the project's
@@ -390,6 +418,8 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
+  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64})\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
+  if (shared) return links(request, env, shared, id);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
