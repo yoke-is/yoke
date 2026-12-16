@@ -1127,7 +1127,7 @@ impl Threads {
             .agent_enter(thread, message)
             .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
         let events = self.load(thread)?;
-        let Some((to, text, at, role, to_cook)) = events.iter().find_map(|e| match e {
+        let Some((to, text, at, role, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
@@ -1135,8 +1135,16 @@ impl Threads {
                 at,
                 author,
                 cook,
+                ticket,
                 ..
-            } if id == message => Some((to.clone(), text.clone(), *at, author.role, cook.clone())),
+            } if id == message => Some((
+                to,
+                text,
+                *at,
+                author.role,
+                cook.as_deref(),
+                ticket.as_deref(),
+            )),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
@@ -1159,12 +1167,9 @@ impl Threads {
             };
             return Err(BridgeError::Invalid(why.into()));
         }
-        bridge.cancel_to_sous(
-            &bridge.store().get_project(&to)?,
-            message,
-            &text,
-            to_cook.as_deref(),
-        )?;
+        let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
+        let cook = route.as_ref().map(|r| r.cook.as_str()).or(to_cook);
+        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook)?;
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
@@ -1224,6 +1229,26 @@ impl Threads {
         }
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.append(thread, std::slice::from_ref(e))
+    }
+
+    /// A reserved post still renders as a preview on older guests. Repeating a share after
+    /// a lost answer reuses the recorded post instead of duplicating it in the conversation.
+    pub(crate) fn publish_preview(&self, thread: &str, text: String) -> io::Result<Event> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(event) = self.load(thread)?.into_iter().rev().find(|event| {
+            matches!(event, Event::Posted { file, text: old, .. } if file.starts_with("yoke-preview/") && old == &text)
+        }) {
+            return Ok(event);
+        }
+        let id = ulid::Ulid::new().to_string();
+        let event = Event::Posted {
+            file: format!("yoke-preview/{id}.json"),
+            id,
+            at: now_ms(),
+            text,
+        };
+        self.append(thread, std::slice::from_ref(&event))?;
+        Ok(event)
     }
 
     /// Fetch new replies for the thread's open messages, record them, then move
