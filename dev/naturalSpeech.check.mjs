@@ -7,7 +7,7 @@ const { audioContent } = JSON.parse(await readFile(new URL("../relay/test/fixtur
 const syntheticSecret = ["ghp_", "TEST_ONLY_123456"].join("");
 const thread = [
   { type: "sent", id: "naturalspeech", at: 1000, to: "01SEEDLOCAL", label: "Concierge", text: "Read this." },
-  { type: "reply", id: "naturalspeech", at: 1001, file: "naturalspeech.md", seq: null, is_final: true, text: `First word. ${syntheticSecret} stays private.\n\nSecond paragraph.` },
+  { type: "reply", id: "naturalspeech", at: 1001, file: "naturalspeech.md", seq: null, is_final: true, text: `First word. ${syntheticSecret} stays private. See example.com/private?code=1234 now.\n\nSecond paragraph.` },
 ];
 const browser = await chromium.launch({
   headless: true,
@@ -55,6 +55,7 @@ try {
   await optIn.waitFor();
   assert.equal(await optIn.isChecked(), false);
   await page.getByText(/Yoke sends the prepared reply text to Google/).waitFor();
+  if (process.env.SHOT_DIR) await page.locator("#read-aloud-natural-help").screenshot({ path: `${process.env.SHOT_DIR}/natural-help-${process.env.SHOT_TAG ?? "after"}.png` });
   await optIn.click();
   await page.waitForFunction(() => localStorage.getItem("yoke-mock-natural-voice") === "on");
   await page.evaluate(async () => (await import("/src/app.ts")).setMode(window.__previousMode));
@@ -66,11 +67,13 @@ try {
   const [first, second] = await log("tts_natural");
   assert(!first.text.includes(syntheticSecret));
   assert.match(first.text, /redacted +stays private/);
+  assert.match(first.text, /See link to example\.com now\./);
+  assert(!first.text.includes("code=1234"));
   assert.match(second.text, /Second paragraph/);
   assert.equal((await log("tts_charge")).length, 0);
   assert.equal((await log("tts_speak")).length, 0);
   await reply.getByRole("button", { name: "Listen", exact: true }).waitFor();
-  console.log("Opt-in played two paragraphs and highlighted words. Secret masked. No local charge.");
+  console.log("Opt-in played two paragraphs and highlighted words. Secret masked, a bare address read as its site. No local charge.");
 
   await page.evaluate(() => { window.__naturalSpeech = () => new Promise((resolve) => { window.__finishNatural = resolve; }); });
   await reply.getByRole("button", { name: "Listen", exact: true }).click();

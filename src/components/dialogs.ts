@@ -24,16 +24,16 @@ import { icon } from "./icons";
 import { connectSessionForm, sessionNames } from "./sessionMembers";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
-type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
+type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string } | Instructions | null;
 let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 
-/** `bead`: Invite people opened from that card's canvas, so the link opens on it. */
-export function openDialog(kind: "invite" | "bots", project: string, bead?: string) {
-  open = { kind, project, bead };
+/** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
+export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+  open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
   render();
@@ -90,7 +90,7 @@ export function dialogOverlay(): HTMLElement | null {
       const body = h("div", {});
       invite = { open, body, el: modal(`Share the ${p.name} project`, body) };
     }
-    invite.body.replaceChildren(roomFacts(p, open.bead));
+    invite.body.replaceChildren(roomFacts(p, open.bead, open.canvas));
     return invite.el;
   }
   if (open.kind === "instructions") {

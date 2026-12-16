@@ -6,15 +6,37 @@ import type { ClerkEnv } from "./clerk";
 /** Clerk's bot protection; its hosts also serve on ports other than 443. */
 const protect = "https://*.protect.clerk.com";
 
-export interface SignInEnv extends ClerkEnv { CLERK_PUBLISHABLE_KEY?: string }
+export interface SignInEnv extends ClerkEnv { CLERK_PUBLISHABLE_KEY?: string; CLERK_ALT_PUBLISHABLE_KEY?: string }
+
+/** Clerk's account portal for an issuer, as `accountPortal` in sign-in-client.js works it out. */
+function portal(issuer: URL): string | null {
+  const dev = /^([a-z0-9-]+)\.clerk\.accounts\.dev$/.exec(issuer.hostname);
+  if (dev) return `https://${dev[1]}.accounts.dev`;
+  return issuer.hostname.startsWith("clerk.") ? `https://accounts.${issuer.hostname.slice("clerk.".length)}` : null;
+}
+
+/** The second Clerk instance's settings when the authorization being resumed (`resume`, or the
+ *  `redirect_url` a development instance adds) is on its issuer or account portal; else the first's. */
+function instanceFor(env: SignInEnv, search: string): { issuer?: string; client?: string; publishable?: string } {
+  const first = { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, publishable: env.CLERK_PUBLISHABLE_KEY };
+  if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE || !env.CLERK_ALT_PUBLISHABLE_KEY) return first;
+  const query = new URLSearchParams(search);
+  try {
+    const at = new URL(query.get("resume") ?? query.get("redirect_url") ?? "").origin;
+    const alt = new URL(env.CLERK_ALT_ISSUER);
+    if (at === alt.origin || at === portal(alt))
+      return { issuer: env.CLERK_ALT_ISSUER, client: env.CLERK_ALT_AUDIENCE, publishable: env.CLERK_ALT_PUBLISHABLE_KEY };
+  } catch { /* not an address: the first instance's page */ }
+  return first;
+}
 
 export function authLogo(): Response {
   return new Response(logo, { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } });
 }
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
-export function signInPage(env: SignInEnv, home = "https://yoke.is/"): Response {
-  const { CLERK_ISSUER: issuer, CLERK_AUDIENCE: client, CLERK_PUBLISHABLE_KEY: publishable } = env;
+export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "" }: { home?: string; search?: string } = {}): Response {
+  const { issuer, client, publishable } = instanceFor(env, search);
   let origin: string;
   try {
     const url = new URL(issuer ?? "");

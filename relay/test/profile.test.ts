@@ -16,6 +16,13 @@ let me: Record<string, unknown>;
 let clerk: "works" | "down" | "garbled" | "redirects" | "someone else" | "keeps the old name" | "keeps the first name only" | number;
 const seen: { method: string; url: string; authorization: string | null; json?: unknown; file?: { type: string; bytes: number[] } }[] = [];
 
+/** The same person's sign-in, from the Clerk instance and app named. */
+const signedIn = async (issuer: string, client: string) =>
+  new SignJWT({ client_id: client })
+    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+    .setSubject("user_me").setIssuer(issuer).setExpirationTime("1h")
+    .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+
 beforeEach(async () => {
   settings = { ...env, CLERK_SECRET_KEY: secret, CLERK_API_URL: "https://api.clerk.test", ROOMS_RL: { limit: async () => ({ success: true }) } } as Env;
   me = {
@@ -24,10 +31,7 @@ beforeEach(async () => {
   };
   clerk = "works";
   seen.length = 0;
-  bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
-    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
-    .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
-    .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+  bearer = await signedIn(env.CLERK_ISSUER, env.CLERK_AUDIENCE);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     // Built for real, so an option the Workers runtime refuses fails here as it would when deployed.
     const request = new Request(input as RequestInfo, init);
@@ -230,6 +234,18 @@ describe("every profile route", () => {
   const routes: [string, () => Promise<Response>][] = [
     ["reading", () => call("GET")], ["renaming", () => rename("Adele")], ["uploading", () => upload()], ["removing", () => unphoto()],
   ];
+
+  it.each(routes)("%s asks only the Clerk instance the person signed in with", async (_, send) => {
+    const next = "sk_live_next_fake";
+    Object.assign(settings, { CLERK_ALT_ISSUER: "https://clerk.next.test", CLERK_ALT_AUDIENCE: "yoke-next", CLERK_ALT_JWT_KEY: settings.CLERK_JWT_KEY, CLERK_ALT_SECRET_KEY: next });
+    bearer = await signedIn("https://clerk.next.test", "yoke-next");
+    expect((await send()).status).toBe(200);
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${next}`]);
+    // Its key isn't there: the first instance isn't asked in its place.
+    settings.CLERK_ALT_SECRET_KEY = undefined;
+    expect((await send()).status).toBe(503);
+    expect(seen.length).toBe(1);
+  });
 
   it.each(routes)("%s needs a valid sign-in, a quota and the relay's own Clerk key", async (_, send) => {
     const good = bearer;

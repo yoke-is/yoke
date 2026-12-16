@@ -56,7 +56,7 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -95,7 +95,7 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   let person;
   try {
-    person = await membership(env, org, token.user);
+    person = await membership(env, org, token.user, token.issuer);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
@@ -111,7 +111,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   if (!token) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `own-org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
   try {
-    const org = await ownOrg(env, token.user);
+    const org = await ownOrg(env, token.user, token.issuer);
     return json({ org: org.id, name: org.name });
   } catch (e) {
     if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
@@ -122,7 +122,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
 
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = new URL(request.url);
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
@@ -130,7 +130,7 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
-    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
