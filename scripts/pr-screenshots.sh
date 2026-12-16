@@ -33,22 +33,18 @@ for file in "$@"; do
   esac
 done
 # A typo or a probe would otherwise push a folder for a PR that doesn't exist.
-if ! command -v gh >/dev/null; then
-  echo "needs gh (signed in) to check that PR #$pr exists" >&2
-  exit 1
-fi
-if ! found=$(gh pr view "$pr" --repo "$repo" --json number --jq .number 2>&1); then
-  if [[ $found =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
+gh_err=$(mktemp)
+if ! gh pr view "$pr" --repo "$repo" --json number >/dev/null 2>"$gh_err"; then
+  err=$(cat "$gh_err"); rm -f "$gh_err"
+  # gh's wording for a missing PR. If it changes, a missing PR is still refused, as a gh failure.
+  if [[ $err =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
     echo "$repo has no PR #$pr" >&2
     exit 2
   fi
-  echo "couldn't check PR #$pr with gh: $found" >&2
+  echo "couldn't check PR #$pr with gh: ${err:-gh not found}" >&2
   exit 1
 fi
-if [ "$found" != "$pr" ]; then
-  echo "$repo has no PR #$pr" >&2
-  exit 2
-fi
+rm -f "$gh_err"
 
 index=$(mktemp)
 trap 'rm -f "$index"' EXIT
