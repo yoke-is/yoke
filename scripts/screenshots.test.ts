@@ -86,7 +86,10 @@ it("keeps --all, the check of every scene, away from the bundled release picture
  *  assignment, a `classList` call, or a `class="` attribute open in the HTML before it. */
 function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
   if (/class="[^"]*$/.test(node.text)) return true;
-  const use = node.parent.parent;
+  // From the whole template up through parentheses and ?: to where its value is used.
+  let use: ts.Node = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
+  while (ts.isParenthesizedExpression(use.parent) || ts.isConditionalExpression(use.parent)) use = use.parent;
+  use = use.parent;
   if (ts.isPropertyAssignment(use)) return /^["']?class(Name)?["']?$/.test(use.name.getText());
   if (ts.isBinaryExpression(use)) return /\.className$/.test(use.left.getText());
   if (ts.isCallExpression(use)) return /\.classList\.(add|toggle|replace)$/.test(use.expression.getText());
