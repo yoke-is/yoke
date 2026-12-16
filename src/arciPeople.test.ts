@@ -51,3 +51,13 @@ it("a Viewer sharing a name doesn't keep the one who may be Accountable from bei
   const picked = accountableFor(task, new Map([["t", task]]), {}, ["Dan", "Ana"], "Dan", undefined, { members });
   expect(picked).toEqual({ id: "a", name: "Ana", from: "creator" });
 });
+
+it("a pick of a name two members share still stands, naming no one in particular", () => {
+  const members = [
+    { id: "s1", name: "Sam", admitted: true, role: "collaborator" },
+    { id: "s2", name: "Sam", admitted: true, role: "owner" },
+  ];
+  const task = { id: "t", created_by: "Dan" };
+  const picked = accountableFor(task, new Map([["t", task]]), { t: "sam" }, ["Dan", "Sam"], "Dan", undefined, { members });
+  expect(picked).toEqual({ name: "Sam", from: "chosen" });
+});
