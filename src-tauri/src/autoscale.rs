@@ -1,17 +1,31 @@
 //! Opt-in staffing, bounded once per host and never interrupting a working agent.
-use crate::bridge::{AgentState, KitchenBridge};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::store::{self, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub const EVERY: Duration = Duration::from_secs(60);
 const COOLDOWN: i64 = 300;
 const IDLE: i64 = 600;
 const FILE: &str = "autoscaler.json";
+type ReadinessCache = BTreeMap<String, (Instant, bool)>;
+static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
+    let hit = READINESS.lock().ok().and_then(|m| m.get(&key).copied());
+    if let Some((_, ready)) = hit.filter(|(at, _)| at.elapsed() < Duration::from_secs(300)) {
+        return ready;
+    }
+    let ready = check();
+    if let Ok(mut cache) = READINESS.lock() {
+        cache.insert(key, (Instant::now(), ready));
+    }
+    ready
+}
+
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -124,6 +138,19 @@ fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
     })
 }
 fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
+    for h in hosts {
+        for p in &h.pools {
+            state.managed.retain(|m| {
+                m.change.project != p.project.id
+                    || p.agents.iter().any(|a| {
+                        a.name == m.change.name
+                            && a.backend.as_deref() == Some(m.change.backend.as_str())
+                            && (p.owned.get(&a.name) == Some(&m.owner_since)
+                                || (m.owner_since == 0 && !p.owned.contains_key(&a.name)))
+                    })
+            });
+        }
+    }
     let mut idle = BTreeMap::new();
     for h in hosts {
         for p in &h.pools {
@@ -286,15 +313,19 @@ impl Runner {
         f.sync_all().map_err(|e| e.to_string())
     }
     pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
-        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
-        let mut s = self.state()?;
+        let s = self.state()?;
         if !s.enabled || world.paused() {
             return Ok(());
         }
         if s.pending.is_some() {
-            return Err("A staffing outcome is unknown. Check the swarm before switching automatic staffing off and on.".into());
+            return Ok(());
         }
         let hosts = world.snapshot(&s)?;
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut s = self.state()?;
+        if !s.enabled || s.pending.is_some() || world.paused() {
+            return Ok(());
+        }
         if now < s.observed || now.saturating_sub(s.observed) > 120 {
             s.idle_since.clear();
         }
@@ -306,7 +337,7 @@ impl Runner {
         }
         Ok(())
     }
-    fn apply(&self, world: &dyn World, s: &mut State, c: Change) -> Result<()> {
+    fn apply(&self, world: &dyn World, s: &mut State, c: Change) -> Result<bool> {
         if world.paused() {
             return Err("Automatic staffing is paused by Stop, guest mode, or Autonomy.".into());
         }
@@ -316,14 +347,14 @@ impl Runner {
         self.audit(&c, "attempted")?;
         let result = world.apply(&c);
         match result {
-            Ok(owner_since) => {
+            Ok(applied) => {
                 if !c.work {
                     s.managed
                         .retain(|m| m.change.project != c.project || m.change.name != c.name);
-                    if let Some(owner_since) = owner_since {
+                    if c.hire {
                         s.managed.push(Managed {
                             change: c.clone(),
-                            owner_since,
+                            owner_since: applied.owner_since.unwrap_or(0),
                         });
                     }
                 }
@@ -339,14 +370,33 @@ impl Runner {
                     c.name,
                     c.backend
                 );
+                if applied.follow_up {
+                    s.note
+                        .push_str(". Assignment or a local record needs checking.");
+                }
                 if !c.work {
                     s.last = Some(c.clone());
                 }
                 s.pending = None;
-                self.audit(&c, "confirmed")?;
-                self.save(s)
+                self.audit(
+                    &c,
+                    if applied.follow_up {
+                        "confirmed_needs_check"
+                    } else {
+                        "confirmed"
+                    },
+                )?;
+                self.save(s)?;
+                Ok(true)
             }
-            Err(e) => {
+            Err(ApplyError::Refused(_reason)) => {
+                s.pending = None;
+                s.note = "Staffing skipped because conditions changed; it will check again.".into();
+                self.audit(&c, "refused")?;
+                self.save(s)?;
+                Ok(false)
+            }
+            Err(ApplyError::Unknown(e)) => {
                 s.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
                 self.audit(&c, "unconfirmed")?;
                 self.save(s)?;
@@ -388,7 +438,12 @@ impl Runner {
                 .map(|m| m.owner_since)
         };
         c.at = now;
-        self.apply(world, &mut s, c)?;
+        if !self.apply(world, &mut s, c)? {
+            return Err(
+                "The undo was refused because conditions changed. Check staffing and try again."
+                    .into(),
+            );
+        }
         s.last = None;
         self.save(&s)?;
         Ok(s)
@@ -399,38 +454,81 @@ pub struct Live<'a> {
     pub b: &'a KitchenBridge,
     pub paused: &'a dyn Fn() -> bool,
 }
+#[derive(Default)]
+pub(crate) struct Applied {
+    owner_since: Option<u64>,
+    follow_up: bool,
+}
+#[derive(Debug)]
+pub(crate) enum ApplyError {
+    Refused(String),
+    Unknown(String),
+}
+fn action_error(error: BridgeError) -> ApplyError {
+    if matches!(&error, BridgeError::Invalid(_)) {
+        ApplyError::Refused(error.to_string())
+    } else {
+        ApplyError::Unknown(error.to_string())
+    }
+}
+impl From<String> for ApplyError {
+    fn from(s: String) -> Self {
+        Self::Refused(s)
+    }
+}
+impl From<&str> for ApplyError {
+    fn from(s: &str) -> Self {
+        Self::Refused(s.into())
+    }
+}
 pub(crate) trait World {
     fn paused(&self) -> bool;
     fn snapshot(&self, state: &State) -> Result<Vec<Host>>;
-    fn apply(&self, change: &Change) -> Result<Option<u64>>;
+    fn apply(&self, change: &Change) -> std::result::Result<Applied, ApplyError>;
 }
 impl Live<'_> {
+    fn readiness_key(&self, p: &Project, kind: &str) -> String {
+        format!(
+            "{:?}",
+            (self.b.store().dir(), &p.kitchen.host, &p.folder, kind)
+        )
+    }
     fn runtime_ready(&self, p: &Project, backend: &str) -> bool {
         if self.paused() {
             return false;
         }
-        let script = format!(
-            "set -- {} {} ''\n{}",
-            crate::quote::sh_quote(backend),
-            crate::quote::sh_quote(&p.folder),
-            crate::agents::HIRE_CHECK
-        );
-        self.b
-            .run_script(&p.kitchen.host, &script)
-            .is_ok_and(|o| o.success())
+        cached_readiness(self.readiness_key(p, backend), || {
+            let script = format!(
+                "set -- {} {} ''\n{}",
+                crate::quote::sh_quote(backend),
+                crate::quote::sh_quote(&p.folder),
+                crate::agents::HIRE_CHECK
+            );
+            self.b
+                .run_script(&p.kitchen.host, &script)
+                .is_ok_and(|o| o.success())
+        })
     }
-
-    fn work_ready(&self, p: &Project) -> Result<bool> {
-        let script = format!(
-            r#"cd {} || exit 1
+    fn work_ready(&self, p: &Project, fresh: bool) -> Result<bool> {
+        if self.paused() {
+            return Ok(false);
+        }
+        let check = || {
+            let script = format!(
+                r#"cd {} || exit 1
 u=$(git remote get-url origin 2>/dev/null || true)
 case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#,
-            crate::quote::sh_quote(&p.folder)
-        );
-        self.b
-            .run_script(&p.kitchen.host, &script)
-            .map(|o| o.success())
-            .map_err(|e| e.to_string())
+                crate::quote::sh_quote(&p.folder)
+            );
+            self.b
+                .run_script(&p.kitchen.host, &script)
+                .is_ok_and(|o| o.success())
+        };
+        Ok(if fresh {
+            check()
+        } else {
+            cached_readiness(self.readiness_key(p, "github"), check)
+        })
     }
     fn ticket(&self, p: &Project, name: &str) -> Result<()> {
         self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|()).map_err(|e|e.to_string())
@@ -500,6 +598,9 @@ impl World for Live<'_> {
                 };
                 let kitchens = self.b.list_kitchens(&host).map_err(|e| e.to_string())?;
                 for k in kitchens.into_iter().filter(|k| k.running) {
+                    if self.paused() {
+                        return Err("Staffing is paused".into());
+                    }
                     if !seen_kitchens.insert(k.id.clone()) {
                         return Err("This Mac is already counted under another connection".into());
                     }
@@ -534,10 +635,10 @@ impl World for Live<'_> {
                         continue;
                     }
                     let p = matches[0];
-                    if !self.work_ready(p)? {
+                    if !self.work_ready(p, false)? {
                         continue;
                     }
-                    let beads = crate::beads::list(self.b, p).map_err(|e| e.to_string())?;
+                    let beads = crate::beads::ready_work(self.b, p).map_err(|e| e.to_string())?;
                     let mut reserved: BTreeSet<_> = roster
                         .agents
                         .iter()
@@ -591,7 +692,7 @@ impl World for Live<'_> {
         }
         Ok(hosts)
     }
-    fn apply(&self, c: &Change) -> Result<Option<u64>> {
+    fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
         if self.paused() {
             return Err("Staffing is paused".into());
         }
@@ -621,12 +722,12 @@ impl World for Live<'_> {
             if self.paused() {
                 return Err("Staffing is paused".into());
             }
-            self.ticket(&p, &c.name)?;
-            return Ok(None);
+            self.ticket(&p, &c.name).map_err(ApplyError::Unknown)?;
+            return Ok(Applied::default());
         }
         if c.hire {
             // Work on a GitHub checkout needs that Mac's own GitHub sign-in; plain folders do not.
-            if !self.work_ready(&p)? {
+            if !self.work_ready(&p, true)? {
                 return Err("This Mac needs its GitHub sign-in before taking work.".into());
             }
             if self.paused() {
@@ -634,31 +735,37 @@ impl World for Live<'_> {
             }
             let profile = crate::agents::Profile::default();
             match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
-                .map_err(|e| e.to_string())?
+                .map_err(action_error)?
             {
                 crate::agents::Hire::Hired => {}
-                crate::agents::Hire::Problem { message, .. } => return Err(message),
+                crate::agents::Hire::Problem { message, .. } => {
+                    return Err(ApplyError::Refused(message))
+                }
             }
-            crate::owners::hired(
+            // Once hire succeeds, later bookkeeping or ticket failures cannot erase that fact.
+            let mut follow_up = crate::owners::hired(
                 self.b.store(),
                 &p.id,
                 &c.name,
                 crate::owners::current(self.b),
             )
-            .map_err(|e| e.to_string())?;
-            crate::hired_on::hired(self.b.store(), &p.id, &c.name, None)
-                .map_err(|e| e.to_string())?;
-            let since = crate::owners::load(self.b.store())
-                .map_err(|e| e.to_string())?
-                .projects
-                .get(&p.id)
-                .and_then(|m| m.get(&c.name))
-                .map(|o| o.since)
-                .ok_or("Agent started but its owner could not be confirmed")?;
+            .is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
+                owners
+                    .projects
+                    .get(&p.id)
+                    .and_then(|m| m.get(&c.name))
+                    .map(|o| o.since)
+            });
+            follow_up |= since.is_none();
             if !self.paused() {
-                self.ticket(&p, &c.name)?;
+                follow_up |= self.ticket(&p, &c.name).is_err();
             }
-            Ok(Some(since))
+            Ok(Applied {
+                owner_since: since,
+                follow_up,
+            })
         } else {
             let roster = self.b.status(&p).map_err(|e| e.to_string())?;
             if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
@@ -667,9 +774,12 @@ impl World for Live<'_> {
             if self.paused() {
                 return Err("Staffing is paused".into());
             }
-            crate::agents::clock_out(self.b, &p, &c.name, false).map_err(|e| e.to_string())?;
-            crate::owners::retired(self.b.store(), &p.id, &c.name).map_err(|e| e.to_string())?;
-            Ok(None)
+            crate::agents::clock_out(self.b, &p, &c.name, false).map_err(action_error)?;
+            let follow_up = crate::owners::retired(self.b.store(), &p.id, &c.name).is_err();
+            Ok(Applied {
+                owner_since: None,
+                follow_up,
+            })
         }
     }
 }
@@ -689,12 +799,15 @@ mod tests {
         fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
             Ok(vec![host()])
         }
-        fn apply(&self, c: &Change) -> Result<Option<u64>> {
+        fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
             self.calls.borrow_mut().push(c.clone());
             if self.fail {
-                Err("uncertain".into())
+                Err(ApplyError::Unknown("uncertain".into()))
             } else {
-                Ok(Some(42))
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
             }
         }
     }
@@ -716,7 +829,7 @@ mod tests {
         w.paused.set(false);
         assert!(r.tick(&w, 100).is_err());
         assert_eq!(w.calls.borrow().len(), 1);
-        assert!(r.tick(&w, 1000).is_err());
+        r.tick(&w, 1000).unwrap();
         assert_eq!(w.calls.borrow().len(), 1);
         assert!(r.state().unwrap().pending.is_some());
         assert!(
@@ -878,6 +991,281 @@ mod tests {
                 .unwrap()
                 .contains("confirmed")
         );
+    }
+    #[test]
+    fn a_known_busy_refusal_does_not_leave_an_unknown_pending_action() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"busy","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        r.apply(
+            &Live {
+                b: &rig.bridge,
+                paused: &|| false,
+            },
+            &mut State::default(),
+            c,
+        )
+        .unwrap();
+        assert!(r.state().unwrap().pending.is_none());
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "clock-out")));
+    }
+    #[test]
+    fn switching_off_does_not_wait_for_a_remote_snapshot() {
+        struct Waiting {
+            began: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl World for Waiting {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                self.began.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                panic!("Off must be rechecked after the snapshot")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = std::sync::Arc::new(Runner::new(d.path()));
+        r.set(true).unwrap();
+        let (began, seen) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let tick = std::thread::spawn(move || {
+            runner.tick(
+                &Waiting {
+                    began,
+                    release: wait,
+                },
+                100,
+            )
+        });
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, observed) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let setter = std::thread::spawn(move || {
+            let result = runner.set(false);
+            done.send(result.is_ok()).unwrap();
+        });
+        let immediate = observed.recv_timeout(Duration::from_secs(2)).ok();
+        release.send(()).unwrap();
+        setter.join().unwrap();
+        let result = tick.join();
+        assert_eq!(
+            immediate,
+            Some(true),
+            "Off was blocked by a remote snapshot"
+        );
+        result.unwrap().unwrap();
+        assert!(!r.state().unwrap().enabled);
+    }
+    #[test]
+    fn a_confirmed_hire_remains_managed_and_undoable_when_its_ticket_needs_retry() {
+        struct Partial {
+            calls: std::cell::RefCell<Vec<Change>>,
+        }
+        impl World for Partial {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                let mut h = host();
+                if let Some(c) = self.calls.borrow().first() {
+                    h.pools[0].agents.push(agent(&c.name, &c.backend));
+                    h.pools[0].owned.insert(c.name.clone(), 42);
+                }
+                Ok(vec![h])
+            }
+            fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.calls.borrow_mut().push(c.clone());
+                Ok(Applied {
+                    owner_since: if c.hire { Some(42) } else { None },
+                    follow_up: c.hire,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let w = Partial {
+            calls: Default::default(),
+        };
+        r.tick(&w, 100).unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("needs checking"));
+        let s = r.undo(&w, 200).unwrap();
+        assert!(!s.enabled);
+        assert!(s.last.is_none());
+        assert_eq!(w.calls.borrow().len(), 2);
+        assert!(!w.calls.borrow()[1].hire);
+    }
+    #[test]
+    fn a_replaced_or_absent_agent_loses_its_stale_staffing_record() {
+        let mut s = State::default();
+        let mut h = host();
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].owned.insert("Atlas".into(), 43);
+        pick(&mut s, &[h.clone_for_test()], 100);
+        assert!(s.managed.is_empty());
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].agents.clear();
+        pick(&mut s, &[h], 200);
+        assert!(s.managed.is_empty());
+    }
+    #[test]
+    fn readiness_checks_are_cached_for_five_minutes_without_holding_the_cache_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let key = d.path().display().to_string();
+        let calls = std::cell::Cell::new(0);
+        assert!(cached_readiness(key.clone(), || {
+            calls.set(calls.get() + 1);
+            true
+        }));
+        assert!(cached_readiness(key.clone(), || panic!(
+            "readiness should be cached"
+        )));
+        READINESS.lock().unwrap().insert(
+            key.clone(),
+            (Instant::now() - Duration::from_secs(301), false),
+        );
+        assert!(cached_readiness(key, || {
+            calls.set(calls.get() + 1);
+            true
+        }));
+        assert_eq!(calls.get(), 2);
+    }
+    #[test]
+    fn live_hire_keeps_its_record_when_the_fake_remote_ticket_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(rig.dir.path().join("ticket-fails"), "temporary refusal").unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Finch".into(),
+            backend: "codex".into(),
+            hire: true,
+            work: false,
+            owner_since: None,
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        r.apply(
+            &Live {
+                b: &rig.bridge,
+                paused: &|| false,
+            },
+            &mut State::default(),
+            c,
+        )
+        .unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("needs checking"));
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "hire")));
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+    }
+    #[test]
+    fn live_work_rechecks_the_idle_owner_before_ticketing_the_fake_cli() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: true,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        }
+        .apply(&c)
+        .unwrap();
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "hire" || arg == "clock-out")));
+    }
+    #[test]
+    fn missing_remote_metrics_skip_a_host_and_autonomy_or_stop_pauses_live_staffing() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.project("down", "chef", "/work/chef");
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        assert!(live.snapshot(&State::default()).unwrap().is_empty());
+        assert!(!live.paused());
+        let policy = crate::risk::Definitions {
+            ask_before_acting_at: Some(crate::risk::Level::Medium),
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &policy).unwrap();
+        assert!(live.paused());
+        assert!(Live {
+            b: &rig.bridge,
+            paused: &|| true
+        }
+        .paused());
     }
     fn agent(name: &str, backend: &str) -> AgentState {
         AgentState {
