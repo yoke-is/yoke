@@ -15,11 +15,11 @@ try {
   const card = page.locator('.board-view [data-bead="yoke-7k2.6"]');
   await card.waitFor();
   await card.click();
-  const pick = page.locator('.drawer select.accountable-pick');
-  await pick.waitFor();
-  const first = await pick.locator('option').first().textContent();
-  console.log({ first });
-  assert.match(first, /\(asked in chat\)$/);
+  const chip = page.locator('.drawer .accountable-label .task-people-picker .arci-person');
+  await chip.waitFor();
+  const accountable = await chip.textContent();
+  console.log({ accountable });
+  assert.match(accountable, /\(asked in chat\)$/);
   await page.locator('.drawer').screenshot({ path: `${out}/accountable-asked.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

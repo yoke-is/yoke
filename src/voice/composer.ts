@@ -347,6 +347,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Once Push to talk is the mode, hold its button to talk, for when a hand isn't on the keyboard.
   // A click (shorter than a hold) talks to no one, so it never sends the draft.
   const pttBtn = modeBtns[MODES.indexOf("ptt")];
+  // Holding it is the whole interaction: its recording state must show while it is held.
+  pttBtn.dataset.noPressHold = "";
   let pressedAt = 0;
   pttBtn.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || controller.view().mode !== "ptt" || disabled) return;
