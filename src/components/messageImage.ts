@@ -1,12 +1,14 @@
 import { h } from "../dom";
 import { imageData, imageRef, loadedImage } from "../chatImages";
+import { openViewer } from "./attachmentViewer";
 
 /** Fetch each referenced image once it comes within a screen of view. */
 const MARGIN = "600px";
 let watcher: IntersectionObserver | null = null;
 const showing = new WeakMap<Element, () => void>();
 
-function whenNear(el: Element, show: () => void) {
+/** Run `show` once `el` comes within a screen of view. */
+export function whenNear(el: Element, show: () => void) {
   if (typeof IntersectionObserver === "undefined") return show();
   watcher ??= new IntersectionObserver((entries) => {
     for (const e of entries) {
@@ -44,23 +46,7 @@ export function messageImage(src: string, alt: string, tools?: ImageTools, index
     });
   } else if (missing) img.addEventListener("error", missing, { once: true });
   button.addEventListener("click", () => {
-    if (shown === null) return;
-    if (document.querySelector(".image-scrim")) return;
-    const close = () => {
-      document.removeEventListener("keydown", key, true);
-      scrim.remove();
-      button.focus();
-    };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(); } };
-    const dismiss = h("button", { type: "button", class: "btn", "aria-label": "Close image" }, "Close");
-    dismiss.addEventListener("click", close);
-    const dialog = h("div", { class: "image-dialog", role: "dialog", "aria-modal": "true", "aria-label": alt || "Image" }, dismiss, h("img", { src: shown, alt }));
-    const scrim = h("div", { class: "image-scrim" }, dialog);
-    scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
-    dialog.addEventListener("keydown", (e) => { if (e.key === "Tab") { e.preventDefault(); dismiss.focus(); } });
-    document.addEventListener("keydown", key, true);
-    document.body.append(scrim);
-    dismiss.focus();
+    if (shown !== null) openViewer({ name: alt || "Image", picture: shown }, button);
   });
   return h("div", { class: "message-media" }, button, tools?.({ src, alt, index, img }) ?? null, alt ? h("span", { class: "media-caption" }, alt) : null);
 }

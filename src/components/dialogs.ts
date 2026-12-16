@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
@@ -259,12 +259,14 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   };
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
   const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
+  const model = modelPicker(p, backend);
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
     h("label", {}, h("span", {}, "Name"), name),
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
     account?.el ?? null,
+    model.el,
     h("div", { class: "actions" }, add),
     out,
   );
@@ -281,14 +283,16 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
       const on = account?.chosen() ?? null;
-      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}) });
+      const chosen = model.chosen();
+      const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}), ...chosen });
+      const how = modelText(chosen.model, chosen.effort);
       if (r.state === "hired") {
         // Added on purpose: auto-retire leaves it be until the human says otherwise.
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
         name.value = nextCookName(taken);
-        say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
+        say(`Added ${n}${on ? ` on ${on.text}` : ""}${how ? ` (${how})` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
         reserved.delete(n);
         out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
@@ -301,6 +305,25 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     }
   });
   return { el: form, startSignin: () => account?.start() };
+}
+
+/** Add agent's model and effort: the runtime's own default unless the person picks one. The
+ * project's last choice for this runtime is picked to start with. */
+function modelPicker(p: Project, backend: HireBackend): { el: HTMLElement; chosen: () => { model?: string; effort?: string } } {
+  const model = h("select", { name: "model", "aria-label": "Model" }, h("option", { value: "" }, "Default"));
+  const effort = h("select", { name: "effort", "aria-label": "Effort" }, h("option", { value: "" }, "Default"));
+  void call<ModelOffer | null>("agent_models", { id: p.id, backend })
+    .then((o) => {
+      if (!o || !Array.isArray(o.models) || !Array.isArray(o.efforts)) return;
+      model.append(...o.models.map((m) => h("option", { value: m }, modelLabel(m))));
+      effort.append(...o.efforts.map((e) => h("option", { value: e }, effortLabel(e))));
+      if (o.saved.model && o.models.includes(o.saved.model)) model.value = o.saved.model;
+      if (o.saved.effort && o.efforts.includes(o.saved.effort)) effort.value = o.saved.effort;
+    })
+    // Without the list the runtime's defaults are still offered.
+    .catch(() => {});
+  const el = h("div", { class: "row model-pick" }, h("label", {}, h("span", {}, "Model"), model), h("label", {}, h("span", {}, "Effort"), effort));
+  return { el, chosen: () => ({ ...(model.value ? { model: model.value } : {}), ...(effort.value ? { effort: effort.value } : {}) }) };
 }
 
 /** Agents with work on each account, across this Mac's kitchens as last refreshed. */
