@@ -688,8 +688,9 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
-    /// How many removals and Admits this app has made since it opened the room: a member list
-    /// read without the room held counts someone as back only if neither came in between.
+    /// How many removals, Admits and returnees' leaves this app has seen since it opened the
+    /// room: a member list read without the room held counts someone as back only if none came
+    /// in between.
     removals: u64,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
@@ -2394,6 +2395,7 @@ impl HostRoom {
         if self.room.returned.iter().any(|r| r == id) {
             self.room.returned.retain(|r| r != id);
             self.room.revoked.push(id.into());
+            self.removals += 1;
         }
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
@@ -5069,6 +5071,10 @@ pub(crate) mod tests {
         );
         assert!(h.room.members.is_empty() && h.room.returned.is_empty());
         assert_eq!(h.room.revoked, vec!["m1"]);
+        // A list read from before they left can't bring them back.
+        let before = h.removals() - 1;
+        h.merge_read(sam_back().0, before);
+        assert!(h.room.members.is_empty() && h.room.revoked == vec!["m1"]);
     }
 
     #[test]
