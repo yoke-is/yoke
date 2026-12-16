@@ -188,7 +188,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
     search.dispose();
-    focusSearch = null;
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";

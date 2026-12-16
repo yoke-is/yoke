@@ -61,6 +61,16 @@ it("Escape clears a query and brings the sections back; with the box empty it go
     expect(t.nav.hidden).toBe(false);
     expect(t.buttons()).toEqual([]);
     expect(t.key(t.input, "Escape").defaultPrevented).toBe(false);
+
+    // With the shortcut sheet (or any dialog or menu) over Settings, Escape is for it.
+    t.type("google");
+    const sheet = document.createElement("div");
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-modal", "true");
+    document.body.append(sheet);
+    expect(t.key(t.input, "Escape").defaultPrevented).toBe(false);
+    expect(t.input.value).toBe("google");
+    sheet.remove();
   } finally { t.done(); }
 });
 
