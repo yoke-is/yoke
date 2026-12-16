@@ -1,5 +1,6 @@
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker, { type Env } from "../src/index";
 import { JOIN_HTML, joinPage } from "../src/join";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
@@ -22,7 +23,7 @@ describe("join page", () => {
     const staging = "https://relay-staging.yoke.is";
     for (const webRelay of ["", "https://yoke.is"]) {
       const { w, els } = fakeWindow(`${staging}/join/${ROOM}#k=KEY&i=INV&r=viewer`);
-      joinPage(w, webRelay);
+      joinPage(w, webRelay, "https://app.yoke.is");
       expect(els.open.hidden).toBe(true);
       expect(els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#k=KEY&i=INV&r=viewer&relay=${staging}` });
     }
@@ -32,11 +33,21 @@ describe("join page", () => {
     for (const [relay, app] of [["https://yoke.is", "https://app.yoke.is"], ["https://relay-staging.yoke.is", "https://app-staging.yoke.is"]]) {
       const fragment = "k=KEY&i=INV&n=Arcanist&r=viewer&b=task";
       const { w, els, replaced } = fakeWindow(`${relay}/join/${ROOM}#${fragment}`);
-      joinPage(w, relay);
+      joinPage(w, relay, app);
       expect(els.open.href).toBe(`${app}/join/${ROOM}#${fragment}&relay=${relay}`);
       expect(els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}&relay=${relay}`);
       expect(replaced).toEqual([`/join/${ROOM}`]);
     }
+  });
+
+  it.each([
+    [undefined, "", ""],
+    ['https://untrusted.example/"', "", ""],
+    ["https://yoke.is", "https://yoke.is", "https://app.yoke.is"],
+    ["https://relay-staging.yoke.is", "https://relay-staging.yoke.is", "https://app-staging.yoke.is"],
+  ])("serves only a configured official browser destination (%s)", async (webRelay, relay, app) => {
+    const res = await worker.fetch(new Request(`https://yoke.is/join/${ROOM}`), { ...env as Env, WEB_JOIN_RELAY: webRelay });
+    expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
   it("is served for a room id with no outside scripts, no analytics and no network access", async () => {
@@ -95,14 +106,14 @@ describe("join page", () => {
   it("keeps an explicit staging relay unchanged while choosing its matching web app", () => {
     const fragment = "k=KEY&i=INV&r=viewer&relay=HTTPS://RELAY-STAGING.YOKE.IS/";
     const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
-    joinPage(w, "https://relay-staging.yoke.is");
+    joinPage(w, "https://relay-staging.yoke.is", "https://app-staging.yoke.is");
     expect(els.open.href).toBe(`https://app-staging.yoke.is/join/${ROOM}#${fragment}`);
   });
 
   it.each(["https://custom.example", "https%3A%2F%2Frelay-staging.yoke.is", "https://relay-staging.yoke.is:443", "https://relay-staging.yoke.is/path"])("keeps an unsupported relay on the existing Mac path: %s", relay => {
     const fragment = `k=KEY&i=INV&r=viewer&relay=${relay}`;
     const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
-    joinPage(w, "https://yoke.is");
+    joinPage(w, "https://yoke.is", "https://app.yoke.is");
     expect(els.open.hidden).toBe(true);
     expect(els.open.href).toBe("#");
     expect(els.mac.hidden).toBe(false);
@@ -163,7 +174,7 @@ describe("join page", () => {
   it("names collaboration or viewing from the link's role hint", () => {
     for (const [role, wording] of [["owner", "collaborate on"], ["collaborator", "collaborate on"], ["viewer", "view"], ["", "join"], ["unknown", "join"]]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=Arcanist&r=${role}`);
-      joinPage(w, "https://yoke.is");
+      joinPage(w, "https://yoke.is", "https://app.yoke.is");
       expect(els.invitation.textContent).toBe(`You're invited to ${wording}`);
       expect(els.name.textContent).toBe("Arcanist");
       expect(`${els.invitation.textContent} ${els.name.textContent}`).toBe(`You're invited to ${wording} Arcanist`);
