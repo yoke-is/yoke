@@ -18,7 +18,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, reviewNotice, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -452,12 +452,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       continue;
     }
     const who = r.from || name;
+    const review = reviewNotice(r.text);
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), review ? h("span", { class: "review-badge", title: review }, "Unreviewed") : null, r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );

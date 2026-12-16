@@ -899,3 +899,5 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .inbox .inbox-ago { font-size: 11px; white-space: nowrap; }
 @media (max-width: 700px) { .inbox .inbox-item { grid-template-columns: 1fr auto; } .inbox .inbox-who, .inbox .inbox-text { grid-column: 1 / -1; } }
 .inbox > * { width: min(860px, 100% - 64px); margin-inline: auto; }
+
+.msg .who .review-badge { border: 1px solid var(--line, #ddd); border-radius: 4px; padding: 1px 5px; font-size: 10.5px; }

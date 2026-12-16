@@ -257,7 +257,7 @@ describe("answers marked as room conversation", () => {
   it("hides the marker and leaves other text alone", () => {
     expect(isRoomConversation(marked)).toBe(true);
     expect(stripMarkers(marked)).toBe("Sounds like a phone call; ignoring it.");
-    expect(stripMarkers("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
+    expect(stripMarkers("Done. " + ROOM_MARKER)).toBe("Done. ");
     expect(isRoomConversation("Done.")).toBe(false);
   });
 
@@ -413,7 +413,14 @@ describe("messages that wait on the person's answer", () => {
     expect(stripMarkers(ask)).toBe("Which account should I bill?");
     expect(stripMarkers(`${ROOM_MARKER}\n${ask}`)).toBe("Which account should I bill?");
     expect(needsAnswer(`${ROOM_MARKER}\n${ask}`)).toBe(true);
-    expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(false);
+    expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(true);
+  });
+
+  it("strips every internal marker after a paused review notice or between words", () => {
+    const text = `_Unreviewed: reply review is paused._\n\nBody ${ROOM_MARKER} text <!-- yoke:agent-chat -->${NEEDS_ANSWER_MARKER}`;
+    expect(needsAnswer(text)).toBe(true);
+    expect(isRoomConversation(text)).toBe(true);
+    expect(stripMarkers(text)).toBe("Body  text ");
   });
 
   it("names which agent each waiting question came from: the cook asked, else the Concierge", () => {

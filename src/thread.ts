@@ -309,30 +309,22 @@ export function eventKey(e: ChatEvent): string {
   return `sent|${e.id}`;
 }
 
-/** A reply that begins with this is the agent saying the message it answers was room
+/** A reply containing this is the agent saying the message it answers was room
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
-export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
+export const isRoomConversation = (text: string) => text.includes(ROOM_MARKER);
 
-/** An agent's message that begins with this asks the person something it can't go on without.
+/** An agent's message containing this asks the person something it can't go on without.
  *  Until they write in the thread again, it waits on them. It never shows. */
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
-export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+export const needsAnswer = (text: string) => text.includes(NEEDS_ANSWER_MARKER);
 
-/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
-function leadingMarkers(text: string): { markers: string[]; rest: string } {
-  const markers: string[] = [];
-  let rest = text;
-  for (;;) {
-    const s = rest.trimStart();
-    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
-    if (!m) return { markers, rest };
-    markers.push(m);
-    rest = s.slice(m.length).trimStart();
-  }
-}
-
-export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+/** The two notices emitted by reply_review are metadata, including in saved quotes. */
+const REVIEW_NOTICE = /^_?(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_?\s*$/m;
+export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text)?.[1];
+/** Internal markers can follow a review notice or sit between paragraphs. */
+export const stripMarkers = (text: string) => text.replace(/<!--\s*yoke:[\s\S]*?-->/g, "")
+  .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
