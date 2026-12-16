@@ -15,10 +15,6 @@ export const SOURCE = "system";
 
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-export function agentKey(project: string, agent: string): string {
-  return `${project}/${agent}`;
-}
-
 /** Siri's natural voices are listed by macOS but don't speak through AVSpeechSynthesizer. */
 export function pickableVoices(list: MacVoice[]): MacVoice[] {
   return list.filter((v) => !v.id.startsWith("com.apple.siri.natural."));
@@ -56,40 +52,21 @@ function source(c: VoiceChoices) {
   return c.voices[SOURCE] ?? { agents: {} };
 }
 
-/** The agent's voice, else the default, skipping voices no longer on this Mac; null is the
- *  system voice. */
-export function resolveVoice(c: VoiceChoices, key: string, list: MacVoice[]): MacVoice | null {
-  const s = source(c);
-  for (const id of [s.agents[key], s.default]) {
-    const found = id ? list.find((v) => v.id === id) : undefined;
-    if (found) return found;
-  }
-  return null;
+/** The default voice, unless it is no longer on this Mac; null is the system voice. Per-agent
+ *  choices an earlier version saved in voices.json are ignored: nothing can show or clear them. */
+export function resolveVoice(c: VoiceChoices, list: MacVoice[]): MacVoice | null {
+  const id = source(c).default;
+  return (id && list.find((v) => v.id === id)) || null;
 }
 
 /** Held to 0.75x–2x, since voices.json can be edited by hand. */
-export function resolveSpeed(c: VoiceChoices, key: string): number {
-  const s = c.speed.agents[key] ?? c.speed.default ?? 1;
+export function resolveSpeed(c: VoiceChoices): number {
+  const s = c.speed.default ?? 1;
   return Number.isFinite(s) ? Math.min(SPEEDS[SPEEDS.length - 1], Math.max(SPEEDS[0], s)) : 1;
 }
 
 export function speedLabel(speed: number): string {
   return `${speed}x`;
-}
-
-export function defaultVoiceLabel(c: VoiceChoices, list: MacVoice[]): string {
-  const id = source(c).default;
-  const v = id ? list.find((x) => x.id === id) : undefined;
-  return `Default (${v?.name ?? "Mac voice"})`;
-}
-
-/** "Voice: Daniel · 1.25x" for what the agent has of its own; null when it follows the defaults. */
-export function rowVoiceLine(c: VoiceChoices, key: string, list: MacVoice[]): string | null {
-  const id = source(c).agents[key];
-  const voice = id ? list.find((v) => v.id === id)?.name : undefined;
-  const speed = c.speed.agents[key];
-  const parts = [voice, speed !== undefined ? speedLabel(speed) : undefined].filter(Boolean);
-  return parts.length ? `Voice: ${parts.join(" · ")}` : null;
 }
 
 /** Read-aloud is part of AI Enabled: offered unless AI Enabled is known to be off. The choices

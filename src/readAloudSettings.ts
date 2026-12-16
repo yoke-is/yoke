@@ -1,5 +1,5 @@
-// Settings > Read aloud: the default voice and speed every agent follows unless its ⋯ menu
-// picks its own, and where to get better Mac voices. Shown only while AI Enabled is on.
+// Settings > Read aloud: the voice and speed every agent's replies are read with, and where to
+// get better Mac voices. Shown only while AI Enabled is on.
 import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
@@ -43,7 +43,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     saving = saving.then(async () => {
       try {
         choices = await call<VoiceChoices>("voices_set", { change });
-        // The agent menus read the same store; keep them on the new default.
+        // The player reads the same store; keep it on the new choice.
         voices.choices = choices;
         message = "";
       } catch {
@@ -58,7 +58,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     element.hidden = !choices || !list.length || !play || ai?.enabled !== true;
     if (element.hidden || !choices) return element.replaceChildren();
     const current = choices.voices[SOURCE]?.default ?? "";
-    const rate = resolveSpeed(choices, "");
+    const rate = resolveSpeed(choices);
 
     const voice = h("select", { "aria-label": "Default voice" }, h("option", { value: "" }, "Mac voice (system setting)"));
     for (const g of groupVoices(list)) voice.append(h("optgroup", { label: g.label }, ...g.voices.map((v) => h("option", { value: v.id }, v.name))));
@@ -84,7 +84,6 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       h("label", { class: "field" }, "Default reading speed", speed),
       settingsHelp("Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
-      settingsHelp("To give one agent its own voice or speed, use the ⋯ menu on its row."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
     );
   }
