@@ -1263,6 +1263,37 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_preconnect_holds_the_callback_up_for_one_read_budget_only() {
+        // A browser may open a connection it never sends on, before the real callback.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let browser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                s,
+                "GET /callback?code=c-8&state=s8 HTTP/1.1\r\nHost: x\r\n\r\n"
+            )
+            .unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+        });
+        let start = Instant::now();
+        let wait = start + Duration::from_secs(20);
+        let code = await_callback(&l, "s8", wait, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(code, "c-8");
+        // One 5 s budget plus the short drain; reading headers on its own timeout took 10 s.
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            start.elapsed()
+        );
+        browser.join().unwrap();
+        drop(idle);
+    }
+
+    #[test]
     fn a_callback_with_the_wrong_state_is_refused() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
