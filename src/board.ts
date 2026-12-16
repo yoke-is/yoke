@@ -11,6 +11,7 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
+import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -166,8 +167,14 @@ class Board {
   /** Each card's latest read started. bd may take minutes, so an older read can answer after
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
-  /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
-  private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
+  /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
+  private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
+  /** Bead id → the person the host chose as Accountable; the rest use the default. */
+  private accountable: Record<string, string> = {};
+  /** Tasks whose Accountable is being saved: their picker waits. */
+  private readonly accounting = new Set<string>();
+  /** Bumped when a pick starts and when its save settles: a list read that overlapped either is dropped. */
+  private accountableGen = 0;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
   private inflight: object | null = null;
@@ -229,6 +236,8 @@ class Board {
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
     private readonly startReason: () => string | null = () => null,
     readonly presentation?: DetailPresentation,
+    /** The project's agents by name, read at each render: who besides people can be Responsible. */
+    private readonly roster: () => string[] = () => [],
   ) {
     if (presentation) {
       this.el.classList.add("task-panel", "panel");
@@ -391,13 +400,16 @@ class Board {
 
   /** Read again at each card: someone may have joined the room since. */
   private async loadPeople() {
-    const [host, room, relayUp] = await Promise.all([
+    const gen = this.accountableGen;
+    const [host, room, relayUp, chosen] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
-      this.call<{ members?: { name: string; admitted: boolean }[] } | null>("room_view", { id: this.project.id }).catch(() => null),
+      this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
+      this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
+    if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (this.detail) this.render();
   }
 
@@ -426,16 +438,23 @@ class Board {
 
   private assigneePicker(b: Bead): HTMLElement {
     const p = this.people;
-    const { people, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite);
+    const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
     const INVITE = "\u0000invite";
+    const options = (names: string[]) => names.map((name) => h("option", { value: name }, name));
     const pick = h(
       "select",
-      { class: "assignee-pick", "aria-label": "Assignee" },
+      { class: "assignee-pick", "aria-label": "Responsible" },
       h("option", { value: "" }, "Nobody"),
-      ...people.map((name) => h("option", { value: name }, name)),
+      ...(agents.length || others.length
+        ? [
+            h("optgroup", { label: "People" }, ...options(people)),
+            agents.length ? h("optgroup", { label: "Agents" }, ...options(agents)) : null,
+            others.length ? h("optgroup", { label: "Other" }, ...options(others)) : null,
+          ]
+        : options(people)),
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
-    const current = people.find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
     pick.value = current;
     pick.disabled = this.assigning.has(b.id);
     pick.addEventListener("change", () => {
@@ -446,7 +465,57 @@ class Board {
       }
       void this.assign(b, pick.value);
     });
-    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Assignee"), pick);
+    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
+  }
+
+  /** Who is Accountable for `b`, picked by the host among the project's people. A guest's board
+   *  doesn't hold the host's choice, so it shows no row rather than a guess. */
+  private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement | null {
+    const p = this.people;
+    if (this.room || !p) return null;
+    const host = p.host;
+    const people = accountablePeople(host, p.members);
+    const chosen = this.accountable;
+    const label = h("span", { class: "muted" }, "Accountable");
+    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
+    const pick = h(
+      "select",
+      { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
+      h("option", { value: "" }, defaultLabel(fallback)),
+      ...people.map((name) => h("option", { value: name }, name)),
+    );
+    pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
+    pick.disabled = this.accounting.has(b.id);
+    pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
+    return h("label", { class: "assignee-label accountable-label" }, label, pick);
+  }
+
+  /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
+  private async makeAccountable(b: Bead, to: string) {
+    const before = this.accountable[b.id] ?? "";
+    if (to === before || this.accounting.has(b.id)) return;
+    const set = (who: string) => {
+      const next = { ...this.accountable };
+      if (who) next[b.id] = who;
+      else delete next[b.id];
+      this.accountable = next;
+    };
+    this.accounting.add(b.id);
+    this.accountableGen++;
+    set(to);
+    this.render();
+    let ok = true;
+    try {
+      await this.call<string>("accountable_set", { id: this.project.id, bead: b.id, name: to });
+    } catch (e) {
+      ok = false;
+      this.toast(`Couldn't change who is Accountable for ${b.id}: ${asUiError(e).message}`);
+    }
+    this.accounting.delete(b.id);
+    this.accountableGen++;
+    if (!ok) set(before);
+    this.render();
+    if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
@@ -1375,7 +1444,7 @@ class Board {
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h("div", { class: "task-assignee" }, risk, this.assigneeRow(assignee), this.startAvailability(assignee)),
+        h("div", { class: "task-assignee" }, risk, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
         this.detailDisclosure(b.id, "Details", h(
           "dl",
           {},
@@ -1818,10 +1887,11 @@ export function boardView(
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
   presentation?: DetailPresentation,
+  roster?: () => string[],
 ): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster);
     current.start();
   } else current.chatChanged();
   return current.el;
