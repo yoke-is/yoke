@@ -82,7 +82,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   expect(showNotice).not.toHaveBeenCalled();
   front = true;
   listeners.get("w:focus")!();
-  const both = "Done: Ship it · Proj: You're Accountable for it.; Blocked: Test it · Proj: You're on its Informed list.";
+  const both = "Done: Ship it · Proj: You're Accountable for it. Blocked: Test it · Proj: You're on its Informed list.";
   expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both]]]);
   // Said once.
   listeners.get("visibilitychange")!();

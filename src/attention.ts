@@ -143,7 +143,7 @@ function say(line: string) {
 /** Yoke is in front again: say what only a banner told meanwhile, each once, all on one line. */
 function sayUnsaid() {
   if (!unsaid.length || !inFront()) return;
-  say([...new Set(unsaid.splice(0))].join("; "));
+  say([...new Set(unsaid.splice(0))].join(" "));
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
