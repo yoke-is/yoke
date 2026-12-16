@@ -340,7 +340,7 @@ function withdrawEmailed(p: Project, x: Emailed) {
       emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
       if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
       const invite = `The ${roleLabel(x.role)} invite to ${x.email}`;
-      notes.set(p.id, used ? `${invite} was already used. Whoever used it stays until you remove them.` : `${invite} no longer works.`);
+      notes.set(p.id, used ? `${invite} was already used. To take out whoever used it, use Remove under People.` : `${invite} no longer works.`);
     }),
   );
 }

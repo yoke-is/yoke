@@ -4016,7 +4016,7 @@ async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Ve
 }
 
 /// Revoke one of the project room's secret links, or withdraw an invite to it: nobody else joins
-/// through it. True for an invite someone had already used, who stays until the host removes them.
+/// through it. True for an invite someone had already used: this doesn't take them out.
 #[tauri::command]
 async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool> {
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
