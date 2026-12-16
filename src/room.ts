@@ -212,7 +212,7 @@ function inviteHistory(p: Project): HTMLElement | null {
     error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => (historyErrors.delete(p.id), void loadHistory(p)), "link")) : null,
     all?.length ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
   ) as HTMLDetailsElement;
-  fold.open = historyOpen.has(p.id) || (!!error && !all?.length);
+  fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
   return fold;
 }

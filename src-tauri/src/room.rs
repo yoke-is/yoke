@@ -671,6 +671,13 @@ impl HostRoom {
         if let Some(by) = by {
             self.room.invited_by.insert(id.into(), by.into());
         }
+        // Only invites the room still holds keep their maker.
+        let Room {
+            invites,
+            invited_by,
+            ..
+        } = &mut self.room;
+        invited_by.retain(|id, _| invites.contains(id));
         self.persist();
     }
 
@@ -4242,6 +4249,10 @@ pub(crate) mod tests {
             saved.room.invited_by.get("i1").map(String::as_str),
             Some("user_ana")
         );
+        // Once the room no longer holds it, its maker is forgotten at the next invite.
+        h.room.invites.retain(|i| i != "i1");
+        h.add_invite_by("i3", Some("user_ana"));
+        assert_eq!(h.room.invited_by.keys().collect::<Vec<_>>(), ["i3"]);
     }
 
     #[test]

@@ -537,6 +537,6 @@ it("reads the history again when it changed during a read, and says so when it c
   answer([]);
   await vi.waitFor(() => expect(reads).toBe(2));
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
-  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
+  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(false);
   expect(document.querySelector(".share-history .room-note")?.textContent).toContain("Sharing is busy right now.");
 });
