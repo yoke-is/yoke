@@ -19,7 +19,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { authoredMentions, cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, recipientMentions, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
@@ -492,8 +492,18 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     // What the message carries shows as thumbnails under its words, not as its list of paths.
     const files = sentAttachments(t.text);
     const body = files ? files.body : t.text;
-    const written = new Set(authoredMentions(body));
-    const shownMentions = (t.author.role === "guest" ? knownMentions(p, "guest") : known).filter(({ handle }) => written.has(handle.toLowerCase()));
+    const roster = t.author.role === "guest" ? knownMentions(p, "guest") : known;
+    // Mark whole source mentions before Markdown splits adjacent text into separate runs.
+    let marker = "\uE000";
+    for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
+    const handles: string[] = [];
+    const marked = splitMentions(body, roster).map((run) => {
+      if (!run.mention) return run.text;
+      return `${marker}${handles.push(run.text) - 1}${marker}`;
+    }).join("");
+    const paint = withArci((run) => run.split(marker).flatMap((part, i) => (
+      i % 2 ? [h("span", { class: "mention" }, handles[Number(part)])] : agentRuns(p, unwrapPills(beadRuns(p, part)))
+    )));
     // The host's own window, for a file the host attached: a guest can name any path.
     const hostFiles = state.role === "host" && t.author.role === "host";
     // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
@@ -508,7 +518,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       h(
         "div",
         { class: "bubble" },
-        ...markdown(body, withArci((run) => splitMentions(run, shownMentions).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text)))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+        ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(files.files, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
         mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,

@@ -137,8 +137,8 @@ describe("routes", () => {
     const named = (p: Project) => p.id === "Y"
       ? [...cooks(p), { name: "my_agent_x", label: "My agent" }, { name: "ph-3", label: "PH" }]
       : cooks(p);
-    expect(routes(text, yoke, all, undefined, named).map((t) => t.label)).toEqual(["My agent", "PH"]);
-    expect(routes(">5 tasks: @AP check the count.", yoke, all, undefined, cooks).map((t) => t.label)).toEqual(["AP"]);
+    expect(routes(text, yoke, all, undefined, named).map((t) => "label" in t ? t.label : null)).toEqual(["My agent", "PH"]);
+    expect(routes(">5 tasks: @AP check the count.", yoke, all, undefined, cooks).map((t) => "label" in t ? t.label : null)).toEqual(["AP"]);
   });
 
   it("keeps a leading Plow alias exclusive and ignores nonleading Plow aliases", () => {
