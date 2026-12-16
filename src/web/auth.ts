@@ -75,9 +75,12 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   let access: { token: string; renewAt: number } | null = null;
   let person: Person | null = null;
   let refreshing: Promise<string> | null = null;
+  /** Bumped by every sign-out, so a token call that started before one can't sign the tab back in. */
+  let epoch = 0;
   const listeners: ((sub: string, here: boolean) => void)[] = [];
 
-  /** An OAuth endpoint's answer, or its `error` code alone: the body may echo a token. */
+  /** An OAuth endpoint's answer, or its `error` code alone: the body may echo a token. An answer
+   *  with no OAuth error (a 5xx, a proxy page) is a failure, never a reason to sign out. */
   async function oauth(path: string, form: Record<string, string>) {
     let r: Response;
     try {
@@ -86,7 +89,10 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       throw fail("unreachable", "can't reach the sign-in service");
     }
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw fail("auth", String(body?.error ?? `HTTP ${r.status}`).replace(/[^A-Za-z0-9_]/g, "").slice(0, 40));
+    if (!r.ok) {
+      if (typeof body?.error !== "string") throw fail("failed", `the sign-in service answered ${r.status}`);
+      throw fail("auth", body.error.replace(/[^A-Za-z0-9_]/g, "").slice(0, 40));
+    }
     return body as { access_token: string; expires_in?: number; refresh_token?: string };
   }
 
@@ -94,12 +100,14 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     if (t.refresh_token) env.session.setItem(REFRESH, t.refresh_token);
     const sub = claims(t.access_token)?.sub;
     if (typeof sub === "string") env.session.setItem(SUB, sub);
+    else env.session.removeItem(SUB);
     const life = t.expires_in ?? 3600;
     access = { token: t.access_token, renewAt: env.now() + (life - Math.min(300, life / 2)) * 1000 };
     return t.access_token;
   }
 
   function forget() {
+    epoch += 1;
     access = null;
     person = null;
     env.session.removeItem(REFRESH);
@@ -117,8 +125,14 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     return (refreshing ??= (async () => {
       const rt = env.session.getItem(REFRESH);
       if (!rt) throw fail("auth", SIGNED_OUT);
+      const started = epoch;
       try {
-        return adopt(await oauth("/oauth/token", { grant_type: "refresh_token", refresh_token: rt, client_id: cfg.clientId }));
+        const t = await oauth("/oauth/token", { grant_type: "refresh_token", refresh_token: rt, client_id: cfg.clientId });
+        if (epoch !== started) {
+          void revoke(t.refresh_token ?? null);
+          throw fail("auth", SIGNED_OUT);
+        }
+        return adopt(t);
       } catch (e) {
         if ((e as UiError).message === "invalid_grant") {
           forget();
@@ -139,7 +153,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       if ((e as UiError).message === SIGNED_OUT) return null;
       throw e;
     }
-    const r = await env.fetch(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
+    const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
     if (!r.ok) throw fail("auth", "unreadable profile");
     const i = (await r.json()) as { sub: string; name?: string; given_name?: string; family_name?: string; email?: string };
     const name = i.name?.trim() ? i.name : [i.given_name, i.family_name].filter(Boolean).join(" ");
@@ -159,7 +173,12 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   async function finishSignIn(url: URL): Promise<Person> {
     const saved = env.session.getItem(PENDING);
     env.session.removeItem(PENDING);
-    const pending = saved ? (JSON.parse(saved) as { verifier: string; state: string }) : null;
+    let pending: { verifier: string; state: string } | null = null;
+    try {
+      pending = saved ? JSON.parse(saved) : null;
+    } catch {
+      /* unreadable: no sign-in started here */
+    }
     const p = url.searchParams;
     if (!pending || p.get("state") !== pending.state) throw fail("auth", "This sign-in didn't start in this tab. Sign in again.");
     const code = p.get("code");
@@ -175,13 +194,26 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
    *  network, and the revoke comes last. */
   async function signOut() {
     const rt = env.session.getItem(REFRESH);
+    ended();
+    await revoke(rt);
+  }
+
+  /** Forget the session here, then purge this person's local state and tell their other tabs. */
+  function ended() {
     const sub = env.session.getItem(SUB);
     forget();
-    if (sub) {
-      for (const l of listeners) l(sub, true);
-      env.channel?.postMessage({ type: "signed-out", sub });
+    if (!sub) return;
+    for (const l of listeners) l(sub, true);
+    env.channel?.postMessage({ type: "signed-out", sub });
+  }
+
+  /** `fetch`, with a network failure as an `unreachable` error. */
+  async function reach(url: string, init: RequestInit) {
+    try {
+      return await env.fetch(url, init);
+    } catch {
+      throw fail("unreachable", "can't reach the sign-in service");
     }
-    await revoke(rt);
   }
 
   if (env.channel) {
@@ -199,9 +231,10 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     const who = await whoIs();
     if (!who) throw fail("auth", SIGNED_OUT);
     if (who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
-    const r = await env.fetch(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
     if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
-    forget();
+    // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
+    ended();
   }
 
   /** The `auth_*` commands, as the desktop app answers them. */
