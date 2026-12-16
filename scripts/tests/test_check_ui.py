@@ -285,7 +285,13 @@ server.serve_forever()
 
     def test_base_runs_the_check_again_against_the_refs_files_and_cleans_up(self):
         git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
-        git("init", "-q")
+        # Its own temporary root, so other runs' folders can't hide a leftover.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
         (self.repo / "page.txt").write_text("old")
         git("add", "server.py", "page.txt")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
@@ -293,9 +299,6 @@ server.serve_forever()
         code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
                 'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
                 'raise SystemExit(3 if tag == "before" else 0)')
-        # Its own temporary root, so other runs' folders can't hide a leftover.
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
         with patch.object(ui.tempfile, "tempdir", scratch.name):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
                                 server_command=self.command, startup_timeout=5)
