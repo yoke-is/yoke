@@ -75,7 +75,7 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
-import { forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
+import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -160,6 +160,8 @@ class Board {
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   /** The open card's latest read failed while its last good copy stays shown. */
   private detailError: UiError | null = null;
+  /** The open card is being read: a copy shown meanwhile says so, and Try again waits. */
+  private detailReading = false;
   /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
   private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
   private timer: number | undefined;
@@ -343,6 +345,9 @@ class Board {
 
   /** Read an open card; a failure keeps a copy already shown and says so beside it. */
   private async readDetail(id: string) {
+    if (this.detailReading) return;
+    this.detailReading = true;
+    if (this.detail?.id === id && this.detail.data) this.render();
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       keepDetail(this.project, id, d);
@@ -351,11 +356,19 @@ class Board {
         this.detailError = null;
       }
     } catch (e) {
+      const err = asUiError(e);
+      // Only a slow or unreachable bd leaves the copy standing; any other answer may mean the
+      // task is gone.
+      if (!isUnreachable(err)) forgetDetail(this.project, id);
       if (this.detail?.id === id) {
-        const err = asUiError(e);
-        if (this.detail.data && !("kind" in this.detail.data)) this.detailError = err;
-        else this.detail.data = err;
+        if (isUnreachable(err) && this.detail.data && !("kind" in this.detail.data)) this.detailError = err;
+        else {
+          this.detail.data = err;
+          this.detailError = null;
+        }
       }
+    } finally {
+      this.detailReading = false;
     }
     this.render();
   }
@@ -1387,7 +1400,10 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const note = this.detailError && data && !("kind" in data) ? this.taskRefreshNote(id, this.detailError) : null;
+    const held = !this.room && data && !("kind" in data);
+    const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
+      : held && this.detailReading ? h("p", { class: "task-updating", role: "status" }, "Updating…")
+      : null;
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     closesOnEscape(panel, () => void this.close());
@@ -1677,7 +1693,8 @@ class Board {
   }
 
   private taskRefreshNote(id: string, e: UiError): HTMLElement {
-    const retry = h("button", { type: "button" }, "Try again");
+    const retry = h("button", { type: "button" }, this.detailReading ? "Trying…" : "Try again");
+    retry.disabled = this.detailReading;
     retry.addEventListener("click", () => void this.readDetail(id));
     return h("p", { class: "task-refresh-note", role: "status", title: e.message }, `Couldn't refresh this task (${refreshReason(e, this.project.kitchen.host)}). Showing the last copy. `, retry);
   }
