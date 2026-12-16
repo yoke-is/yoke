@@ -1038,6 +1038,10 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    (
+        "set_front_desk",
+        "Choose a front desk after resuming the swarm.",
+    ),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
@@ -1199,6 +1203,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_projects",
     "rename_project",
     "set_chief",
+    "front_desks",
     "set_remote_agent",
     "remove_project",
     "list_kitchens",
