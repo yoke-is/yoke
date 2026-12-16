@@ -837,10 +837,13 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
   const key = thumbnailKey(p.id, i);
   const show = async (requested = false) => {
     const picture = await readThumbnail(p, i, requested);
-    if (!picture?.startsWith("data:image/png;base64,") || !box.isConnected) return;
+    if (!picture?.startsWith("data:image/png;base64,")) return;
     const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
-    try { await img.decode(); } catch { return; }
-    if (!box.isConnected) return;
+    try { await img.decode(); } catch {
+      if (thumbnails.get(key) === picture) thumbnails.set(key, null);
+      return;
+    }
+    // Cached previews can fill their new card before it is mounted.
     box.classList.replace("none", "image");
     box.replaceChildren(img);
   };
