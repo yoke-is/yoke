@@ -6,6 +6,7 @@ import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
+import { inviteRoom } from "../../src/invitePath";
 import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
@@ -188,7 +189,7 @@ const handler = {
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") {
+    if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {
       const stagingInvites = origin === "https://yoke.is" && env.WEB_STAGING_INVITES === "true";
       return joinResponse(env.WEB_JOIN_RELAY || (stagingInvites ? "https://relay-staging.yoke.is" : undefined));
     }
