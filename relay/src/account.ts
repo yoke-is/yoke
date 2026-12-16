@@ -50,8 +50,11 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("previews_takedown_failed", 502);
   }
   try {
-    // Their shared item links go too: once the account is gone, no one could revoke them.
-    for (const { room } of await env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user)).rooms()) {
+    // Their shared item links go too: once the account is gone, no one could revoke them. The
+    // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+    await directory.markDeleted();
+    for (const { room } of await directory.rooms()) {
       await env.ROOMS.get(env.ROOMS.idFromName(room)).closeItemShares(person.user);
     }
   } catch {

@@ -853,6 +853,7 @@ describe("sidebar", () => {
     const el = await side();
     const ask = el.querySelector(".ask-del")!;
     expect(ask.textContent).toContain("Forget Yoke?");
+    expect(ask.textContent).toContain("Links you shared from it stop working.");
     expect(ask.textContent).toContain("takes down any previews with the account that deployed them");
     expect(ask.textContent).toContain("retries on launch or sign-in");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);

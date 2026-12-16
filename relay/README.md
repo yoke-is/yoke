@@ -602,8 +602,11 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the item links shared from every room the person made are revoked, and each
-   of those rooms refuses new ones from then on, as a token can outlive the account.
+3. Next, the person's directory is marked deleted, and the item links shared from every
+   room it lists are revoked. A room it doesn't list (made before quotas, or one whose
+   deletion stopped after freeing its slot) checks the mark before it serves or takes a
+   shared item, and closes its items the first time it finds it. From then on no room of
+   theirs takes a new item, as a token can outlive the account.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,

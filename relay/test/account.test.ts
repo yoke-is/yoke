@@ -155,24 +155,59 @@ describe("DELETE /api/account", () => {
     ]);
   });
 
-  it("turns off the person's shared item links before deleting their Clerk user, and no new one can be made", async () => {
-    const room = crypto.randomUUID().replaceAll("-", "");
-    const owned = env.ROOMS.get(env.ROOMS.idFromName(room));
-    await owned.init("org_me", "user_me", { role: "org:admin", name: "Me", email: "me@example.com", issuer: env.CLERK_ISSUER }, "project", room, true);
-    expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName("user_me")).claimRoom(room, "org_me", "project", 1_000)).toBe(true);
-    const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
-    const publish = (id: string) => owned.fetch(at(id), {
-      method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+  describe("shared item links", () => {
+    const directory = () => env.DIRECTORY.get(env.DIRECTORY.idFromName("user_me"));
+    // A room of the person's: listed in their directory (`claim`) and set up (`init`), or not.
+    const owned = async ({ claim = true, init = true } = {}) => {
+      const room = crypto.randomUUID().replaceAll("-", "");
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+      const setUp = () => stub.init("org_me", "user_me", { role: "org:admin", name: "Me", email: "me@example.com", issuer: env.CLERK_ISSUER }, "project", room, true);
+      if (claim) expect(await directory().claimRoom(room, "org_me", "project", 1_000)).toBe(true);
+      if (init) await setUp();
+      const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
+      const publish = (id: string) => stub.fetch(at(id), {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+      });
+      const read = (id: string) => stub.fetch(at(id)).then((r) => r.status);
+      return { room, stub, setUp, at, publish, read };
+    };
+    // The deletion marker outlives a test here, like the rest of Durable Object storage.
+    beforeEach(() => runInDurableObject(directory(), (_, state) => state.storage.delete("account_deleted")));
+
+    it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {
+      const r = await owned();
+      expect((await r.publish("a")).status).toBe(201);
+      expect(await r.read("a")).toBe(200);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a"), "an Anyone link stops working").toBe(404);
+      // The deleted person's access token can still be within its lifetime.
+      expect((await r.publish("b")).status).toBe(404);
+      expect(await r.read("b")).toBe(404);
+      // A revoke from the app still gets its answer.
+      expect((await r.stub.fetch(r.at("a"), { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } })).status).toBe(204);
     });
-    expect((await publish("a")).status).toBe(201);
-    expect((await owned.fetch(at("a"))).status).toBe(200);
-    expect((await call()).status).toBe(204);
-    expect((await owned.fetch(at("a"))).status, "an Anyone link stops working").toBe(404);
-    // The deleted person's access token can still be within its lifetime.
-    expect((await publish("b")).status).toBe(404);
-    expect((await owned.fetch(at("b"))).status).toBe(404);
-    // A revoke from the app still gets its answer.
-    expect((await owned.fetch(at("a"), { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } })).status).toBe(204);
+
+    it("stop working in a room made before quotas, which the person's directory doesn't list", async () => {
+      const r = await owned({ claim: false });
+      expect((await r.publish("a")).status).toBe(201);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a")).toBe(404);
+    });
+
+    it("stop working in a room whose deletion freed its slot but stopped before erasing it", async () => {
+      const r = await owned();
+      expect((await r.publish("a")).status).toBe(201);
+      await directory().releaseRoom(r.room);
+      expect((await call()).status).toBe(204);
+      expect(await r.read("a")).toBe(404);
+    });
+
+    it("can't be made in a room claimed before the deletion and set up after it", async () => {
+      const r = await owned({ init: false });
+      expect((await call()).status).toBe(204);
+      await r.setUp();
+      expect((await r.publish("a")).status).toBe(404);
+    });
   });
 
   it("retries a failed purge before touching Clerk", async () => {

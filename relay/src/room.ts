@@ -304,6 +304,16 @@ export class Room extends DurableObject<RoomEnv> {
     });
   }
 
+  /** Whether the owner deleted their account; the first time this room sees it, its shared items close. */
+  private async ownerDeleted(): Promise<boolean> {
+    const owner = this.meta("owner");
+    if (!owner) return false;
+    if (this.meta("shares_closed")) return true;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    await this.closeItemShares(owner);
+    return true;
+  }
+
   async deployOrganization(owner: string): Promise<string | null> {
     return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
   }
@@ -388,6 +398,7 @@ export class Room extends DurableObject<RoomEnv> {
   private async sharedItem(request: Request, id: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const method = request.method;
+    if ((method === "GET" || method === "POST") && await this.ownerDeleted()) return error("not_found", 404);
     if (method === "GET") return this.readItemShare(request, id);
     if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
     const actor = await this.shareActor(request, false);
