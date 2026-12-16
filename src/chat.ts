@@ -5,7 +5,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
-import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
+import { sizeOf, beadMark, citedMessages, statusColumn, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -153,7 +153,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   if (noted.get(projectId) === beads) return false;
   noted.set(projectId, beads);
   const byId = new Map(beads.map((b) => [b.id, b]));
-  const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
+  const columns = new Map(beads.map((b) => [b.id, statusColumn(b, beads, byId)]));
   const counts = lightCounts(beads);
   const filed = citedMessages(beads);
   const old = chat.beadColumns.get(projectId);
