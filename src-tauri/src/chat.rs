@@ -594,6 +594,8 @@ pub struct Threads {
     held_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// A failed remote read the every-project poll made, kept for the next chat poll to show.
+    remote_errors: Mutex<HashMap<String, String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -613,6 +615,7 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            remote_errors: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
         }

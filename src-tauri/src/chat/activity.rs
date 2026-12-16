@@ -140,8 +140,13 @@ impl Threads {
         stopped: bool,
     ) -> Result<Polled> {
         let capture = self.capture_activity(bridge, thread, stopped, false);
+        let earlier = self
+            .remote_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread);
         let mut result = self.poll_since(bridge, thread, since)?;
-        if let Err(error) = capture {
+        if let Some(error) = capture.err().or(earlier) {
             result.errors.push((thread.into(), error));
         }
         Ok(result)
@@ -149,9 +154,14 @@ impl Threads {
 
     /// Reads the activity of a project on another Mac when it is due, for the poll that runs
     /// for every project whether or not a message waits for an answer, so agents talking
-    /// among themselves still reach the log. A failure waits for the next chat poll to show.
+    /// among themselves still reach the log. A failure is kept for the next chat poll to show.
     pub fn poll_remote_activity(&self, bridge: &KitchenBridge, thread: &str, stopped: bool) {
-        let _ = self.capture_activity(bridge, thread, stopped, true);
+        if let Err(error) = self.capture_activity(bridge, thread, stopped, true) {
+            self.remote_errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(thread.into(), error);
+        }
     }
 
     /// Reads the project's activity into its thread; the error is the line chat shows.
@@ -162,9 +172,6 @@ impl Threads {
         stopped: bool,
         remote_only: bool,
     ) -> std::result::Result<(), String> {
-        let Some(_capturing) = self.start_capture(thread) else {
-            return Ok(());
-        };
         let project = match bridge.store().load_projects() {
             Ok(projects) => projects
                 .unwrap_or_default()
@@ -176,10 +183,13 @@ impl Threads {
             return Ok(());
         };
         let host = project.kitchen.host.clone();
+        if host == LOCAL && remote_only {
+            return Ok(());
+        }
+        let Some(_capturing) = self.start_capture(thread) else {
+            return Ok(());
+        };
         if host == LOCAL {
-            if remote_only {
-                return Ok(());
-            }
             return self
                 .capture_from(bridge, &project, thread)
                 .map_err(|e| format!("Reading local agent activity: {e}"));
@@ -898,6 +908,30 @@ mod polling_tests {
         t.poll_with_activity(&rig.bridge, &old.id, None, false)
             .unwrap();
         assert!(rig.calls().len() > calls, "and then reads again");
+    }
+
+    #[test]
+    fn a_failed_read_by_the_every_project_poll_shows_on_the_next_chat_poll() {
+        // The default rig's status is compact, as a kitchen without full status answers.
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_remote_activity(&rig.bridge, &p.id, false);
+        let shown = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
+        assert_eq!(
+            shown.errors,
+            [(
+                p.id.clone(),
+                "Couldn't read the agents' activity on box. Yoke tries again in five minutes."
+                    .to_string()
+            )]
+        );
+        let again = t
+            .poll_with_activity(&rig.bridge, &p.id, None, false)
+            .unwrap();
+        assert!(again.errors.is_empty(), "shown once");
     }
 
     #[test]
