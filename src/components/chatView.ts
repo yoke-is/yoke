@@ -11,7 +11,7 @@ import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
@@ -224,7 +224,9 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
 
 /** "Agents exchanged N messages · Open log": a stretch of agent traffic the log holds. */
 function agentRun(p: Project, id: string, count: number): HTMLElement {
-  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", button("Open log", () => openAgentChatLog(p.id), "link"));
+  // A redraw replaces the row; the key hands keyboard focus to the new Open log (dom.ts keepingFocus).
+  const open = focusKeyed(button("Open log", () => openAgentChatLog(p.id), "link"), `agent-run:${p.id}:${id}`);
+  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", open);
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
