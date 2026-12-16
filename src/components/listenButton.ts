@@ -14,6 +14,7 @@ import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
+import { setSpeechPlaying } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -53,6 +54,7 @@ export function shared(): Player {
   p.bindKeys(document);
   onStop(() => p.stop());
   document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
+  p.subscribe(s => setSpeechPlaying(s.status === "playing"));
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
