@@ -31,7 +31,6 @@ import { liveOverlay } from "./components/liveView";
 import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar, withBuildBar } from "./components/toolbar";
-import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
@@ -52,7 +51,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -106,7 +105,6 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
-  else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)
     main = h(
       "main",
@@ -119,7 +117,7 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
-  else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
+  else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
@@ -134,7 +132,6 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
-  if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);

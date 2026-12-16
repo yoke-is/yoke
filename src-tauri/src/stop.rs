@@ -1018,6 +1018,7 @@ impl Stop {
 pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
+    ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
@@ -1028,6 +1029,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("chat_interrupt", "interrupt an agent"),
     ("agent_answer", "send to an agent"),
     ("agent_paste_image", "send to an agent"),
     ("canvas_send", "send a canvas to agents"),
@@ -1042,6 +1044,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
@@ -1097,6 +1100,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_open",
+    "library_download",
     "library_remove",
     "library_restore",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
@@ -1114,6 +1119,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
+    "autoscale_state",
+    "autoscale_set",
+    "autoscale_kept",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "presence_state",
     "presence_set",
@@ -1181,6 +1189,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_guidelines",
     "set_allocation",
     "set_risk_levels",
+    "set_autonomy_instructions",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "set_replacements",

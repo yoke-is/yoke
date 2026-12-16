@@ -39,17 +39,21 @@ function silentWav(): string {
   return btoa(String.fromCharCode(...b));
 }
 
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string }): unknown {
+/** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; guest: { name: string; access: string } | null }): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
+  const g = opts.guest;
+  if (g && (cmd === "library_remove" || cmd === "library_restore")) throw { kind: "invalid", message: "Only the host can take items out of the Library." };
+  if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
     case "library_list":
       return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
     case "library_add": {
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: "AD", added_at: Date.now() };
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now() };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
@@ -69,6 +73,13 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
       return { mime: s.item.mime, data: s.data };
+    }
+    // The real ones open the file on the host Mac, or copy it into ~/Downloads and return its name.
+    case "library_open":
+    case "library_download": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
+      return cmd === "library_open" ? null : s.item.title;
     }
     case "library_remove": {
       const at = shelf.findIndex((x) => x.item.id === a.item);

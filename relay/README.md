@@ -27,7 +27,8 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/credits*, /api/health, /join/*, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
+                                       # /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
+                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/* and /api/preview-* (see wrangler.toml)
 ```
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),

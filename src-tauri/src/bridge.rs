@@ -177,6 +177,16 @@ pub struct Sent {
     pub ticket: String,
 }
 
+impl Sent {
+    /// The id kitchen gave the ticket, as `kitchen status --full` lists it; None when it
+    /// printed something else.
+    pub fn ticket_id(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(self.ticket.trim()).ok()?;
+        let id = v.get("ticket")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+}
+
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
 /// Library item it names, from the Library of `thread`'s project. A guest's message, and any
 /// message to an agent on another Mac, goes as written: guests don't see the Library, and the
@@ -1548,6 +1558,24 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+        self.no_guest()?;
+        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing presence: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
@@ -2043,6 +2071,15 @@ for f in "$c"/*.md; do
 done
 "#;
 
+/// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
+t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
+printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
+"#;
+
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 for n; do
@@ -2435,7 +2472,7 @@ fn pause_reason<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-fn parse_status(stdout: &str) -> Result<KitchenStatus> {
+pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
         #[serde(default)]
@@ -2476,6 +2513,31 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_id_is_read_from_what_kitchen_printed() {
+        let sent = |out: &str| Sent {
+            message_id: "m".into(),
+            ticket: out.into(),
+        };
+        assert_eq!(
+            sent(r#"{"status":"queued","ticket":"t1"}"#)
+                .ticket_id()
+                .as_deref(),
+            Some("t1")
+        );
+        let pretty = "{\n  \"status\": \"queued\",\n  \"ticket\": \"8dec2bd0\"\n}\n";
+        assert_eq!(sent(pretty).ticket_id().as_deref(), Some("8dec2bd0"));
+        for other in [
+            "",
+            "queued",
+            r#"{"status":"queued"}"#,
+            r#"{"ticket":""}"#,
+            r#"{"ticket":7}"#,
+        ] {
+            assert_eq!(sent(other).ticket_id(), None, "{other}");
+        }
+    }
 
     #[test]
     fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {
@@ -2659,6 +2721,33 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |json: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let d = home.path().join(".yoke");
+        write(r#"{"mode":"away","automatic":true}"#);
+        write(r#"{"mode":"here","automatic":false}"#);
+        assert_eq!(
+            fs::read_to_string(d.join("presence.json")).unwrap(),
+            "{\"mode\":\"here\",\"automatic\":false}\n"
+        );
+        let names: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["presence.json"]);
     }
 
     #[test]
@@ -3232,7 +3321,9 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
-  list) [ -e {dir}/list.json ] && exec cat {dir}/list.json
+  # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
+  list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
+    [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
@@ -3276,6 +3367,8 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
+                // Most fixtures test transport, not the asynchronous reply reviewer.
+                no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
             };
@@ -3283,6 +3376,10 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             let store = Store::new(d.join("support"));
             let bridge = KitchenBridge::with_config(store, config, d.join("control"));
             Rig { dir, bridge }
+        }
+
+        pub(crate) fn review_replies(&self) {
+            self.bridge.config.lock().unwrap().no_reply_review = false;
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -5008,6 +5105,20 @@ esac
             crate::beads::list(&rig.bridge, &down),
             Err(BridgeError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn a_bead_list_that_takes_45s_is_waited_for_not_killed_at_the_call_timeout() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "45").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        let beads = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(45));
+        assert!(started.elapsed() > CALL_TIMEOUT);
+        assert_eq!(beads[0].title, "Remote bead");
     }
 
     #[test]

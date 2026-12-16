@@ -1,6 +1,5 @@
 [
   { "id": "settings", "accel": "Cmd+,", "label": "Settings", "group": "App" },
-  { "id": "swarms", "accel": "Cmd+Shift+S", "label": "Swarms", "group": "Go", "menu": "Go" },
   { "id": "project-1", "accel": "Cmd+1", "label": "Project 1 in the sidebar", "group": "Go" },
   { "id": "project-2", "accel": "Cmd+2", "label": "Project 2", "group": "Go" },
   { "id": "project-3", "accel": "Cmd+3", "label": "Project 3", "group": "Go" },

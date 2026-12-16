@@ -99,6 +99,27 @@ export function webAddress(typed: string): string | null {
   }
 }
 
+/** How long a removed item's file is kept, so Undo can bring it back (the core's KEEP_REMOVED_MS). */
+export const KEEP_REMOVED_MS = 24 * 60 * 60 * 1000;
+
+/** An item taken out of the Library, and when. */
+export interface Removal {
+  item: LibraryItem;
+  at: number;
+}
+
+/** The removals Undo can still bring back, oldest first: each within the day its file is kept.
+ *  Undo brings back the last, then the one before it. */
+export function undoable(removals: readonly Removal[], now: number): Removal[] {
+  return removals.filter((r) => now - r.at < KEEP_REMOVED_MS);
+}
+
+/** After a failed Undo of `id`: it goes behind the others, so Undo reaches them first and tries it last. */
+export function setAside(removals: readonly Removal[], id: string): Removal[] {
+  const failed = removals.filter((r) => r.item.id === id);
+  return [...failed, ...removals.filter((r) => r.item.id !== id)];
+}
+
 /** mm:ss for a recording's length. */
 export function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -108,6 +129,14 @@ export function clock(ms: number): string {
 /** The recording's title: when it was made, in the person's own clock. */
 export function recordingTitle(at: Date): string {
   return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+}
+
+/** What someone may do in a project's Library: the host everything; a guest as their role
+ *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
+ *  The host's app checks the role again on every guest add. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
+  if (role === "host") return { add: true, remove: true };
+  return { add: access === "owner" || access === "collaborator", remove: false };
 }
 
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
