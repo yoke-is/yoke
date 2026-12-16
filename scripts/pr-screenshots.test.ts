@@ -136,6 +136,24 @@ it("names both identical screenshots and pushes nothing", () => {
   expect(git(remote, "branch", "--list")).toBe("");
 });
 
+it("names both screenshots in a filename collision and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  mkdirSync(join(dir, "narrow"));
+  mkdirSync(join(dir, "wide"));
+  const narrow = join(dir, "narrow", "after.png");
+  const wide = join(dir, "wide", "after.png");
+  writeFileSync(narrow, png("narrow screenshot"));
+  writeFileSync(wide, png("wide screenshot"));
+
+  expect(() => run(work, remote, "12", narrow, wide)).toThrow(
+    expect.objectContaining({
+      status: 2,
+      stderr: expect.stringContaining(`${narrow} and ${wide} to the same path (12/after.png)`),
+    }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
 it("accepts JPEG, GIF and WebP as well as PNG", () => {
   const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "a.jpg"), Buffer.from("ffd8ffe000104a464946000101", "hex"));
