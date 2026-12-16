@@ -78,27 +78,26 @@ pub fn point(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         let _ = fs::remove_file(&claude);
         return Err(couldnt("write"));
     }
-    let a = ProjectAction {
-        id: crate::store::new_id(),
-        at: crate::chat::now_ms(),
-        project: p.id.clone(),
-        kind: ActionKind::ClaudePointer,
-        summary: format!(
+    let mut a = crate::team::action(
+        &p.id,
+        ActionKind::ClaudePointer,
+        format!(
             "Wrote {} with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.",
             claude.display()
         ),
-        before: None,
-        after: p.kitchen.clone(),
-        file: Some(claude.display().to_string()),
-        undone: false,
-        dismissed: false,
-    };
+        None,
+        p.kitchen.clone(),
+    );
+    a.file = Some(claude.display().to_string());
     // Unlogged, the file would have no Undo: take it back out.
     if let Err(e) = b.store().log_action(&a) {
+        eprintln!("yoke: logging the CLAUDE.md pointer: {e}");
         if is_pointer(&claude) {
             let _ = fs::remove_file(&claude);
         }
-        return Err(e.into());
+        return Err(BridgeError::Invalid(
+            "Yoke couldn't record this change, so it took CLAUDE.md back out.".into(),
+        ));
     }
     Ok(a)
 }
@@ -120,15 +119,19 @@ pub fn undo(a: &ProjectAction) -> Result<()> {
     let Some(claude) = a.file.as_deref().map(Path::new) else {
         return Err(BridgeError::Invalid("there's nothing to undo".into()));
     };
-    match fs::symlink_metadata(claude) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        _ if !is_pointer(claude) => {
+    match fs::read_to_string(claude) {
+        Err(e) if e.kind() == ErrorKind::NotFound && absent(claude) => return Ok(()),
+        Err(e) => {
+            eprintln!("yoke: reading {}: {e}", claude.display());
+            return Err(couldnt("read"));
+        }
+        Ok(t) if t.trim_end() != POINTER.trim_end() => {
             return Err(BridgeError::Invalid(
                 "CLAUDE.md has changed since Yoke wrote it, so Yoke won't delete it. Edit or delete it yourself."
                     .into(),
             ))
         }
-        _ => {}
+        Ok(_) => {}
     }
     fs::remove_file(claude).map_err(|e| {
         eprintln!("yoke: deleting {}: {e}", claude.display());
