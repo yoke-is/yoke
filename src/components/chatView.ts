@@ -6,6 +6,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
+import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
@@ -17,7 +18,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -415,6 +416,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   // What the message carries shows as thumbnails under its words, not as its list of paths.
   const files = sentAttachments(t.text);
+  // The host's own window, for a file the host attached: a guest can name any path.
+  const hostFiles = state.role === "host" && t.author.role === "host";
+  // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
+  const keepable = hostFiles && p.kitchen.host === "local";
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -425,7 +430,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       { class: "bubble" },
       ...markdown(files ? files.body : t.text, withArci((run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text)))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       // A guest's message names its files itself: the host's Finder never goes where a guest points it.
-      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
+      files ? sentAttachmentStrip(files.files, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -452,7 +457,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
@@ -579,13 +584,15 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = state.role === "guest" && mine && target ? queuedBehind(threadTurns(target.id), t, chat.viewer, Date.now()) : null;
+  // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
+  const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
   const lead = ahead
     ? `Queued behind ${authorName(ahead.author)}'s message`
-    : sous?.state === "busy"
-      ? `${name} is working on it`
-      : sous
-        ? `Waiting for ${name} to pick it up`
-        : `Waiting for ${name}`;
+    : !sous || doubted
+      ? `Waiting for ${name}`
+      : sous.state === "busy"
+        ? `${name} is working on it`
+        : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }

@@ -449,6 +449,11 @@ impl Threads {
         serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
     }
 
+    /// The ticket request `id` became in its recipient's swarm, when the receipt names one.
+    pub(super) fn dispatch_ticket(&self, id: &str) -> Option<String> {
+        Some(self.receipt(id)?.get("ticket")?.as_str()?.to_string())
+    }
+
     pub(super) fn dispatch_confirmed(&self, id: &str) -> bool {
         match self.receipt(id) {
             Some(serde_json::Value::Bool(ok)) => ok,
