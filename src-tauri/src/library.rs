@@ -62,7 +62,7 @@ pub struct Item {
     pub(crate) inline_text: bool,
     /// Added on this Mac, not over a room, and never changed over one since. Agents read only
     /// these items unprompted; older entries have no recorded origin.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) host_added: bool,
 }
 
@@ -193,11 +193,38 @@ impl Library {
     }
 
     /// The agents' index ([`AgentItem`]) while it lists an item: until then there is nothing for
-    /// agents to read unprompted. Read without the lock: the index is only ever replaced whole.
+    /// agents to read unprompted. Read without the lock, since it is only ever replaced whole;
+    /// one missing beside the Library's index is rebuilt from it under the lock.
     pub fn agents_index(&self) -> Option<PathBuf> {
         let path = self.agents_path();
+        if !path.exists() && self.index_path().is_file() {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if !path.exists() {
+                self.write_agents(&self.read().ok()?);
+            }
+        }
         let items: Vec<AgentItem> = read_json(&path).ok().flatten()?;
         (!items.is_empty()).then_some(path)
+    }
+
+    /// Writes the agents' list from `index`; the caller holds the lock.
+    fn write_agents(&self, index: &Index) {
+        let agents: Vec<AgentItem> = index
+            .items
+            .iter()
+            .filter(|i| i.host_added && !i.url.as_deref().is_some_and(may_carry_a_secret))
+            .map(|i| AgentItem {
+                id: i.id.clone(),
+                kind: i.kind,
+                title: i.title.clone(),
+                mime: i.mime.clone(),
+                size: i.size,
+                url: i.url.clone(),
+                file: i.file.clone(),
+            })
+            .collect();
+        let path = self.agents_path();
+        clear_on_failure(&path, write_json(&path, &agents));
     }
 
     fn files(&self) -> PathBuf {
@@ -221,23 +248,14 @@ impl Library {
         index.removed = kept;
         let (stale, kept): (Vec<_>, Vec<_>) = index.replaced.into_iter().partition(|r| old(r.at));
         index.replaced = kept;
+        // The agents' list goes first, so a crash between the two writes leaves none for
+        // `agents_index` to rebuild rather than one that names what the index no longer holds.
+        match fs::remove_file(self.agents_path()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         write_json(&self.index_path(), &index)?;
-        let agents: Vec<AgentItem> = index
-            .items
-            .iter()
-            .filter(|i| i.host_added && !i.url.as_deref().is_some_and(may_carry_a_secret))
-            .map(|i| AgentItem {
-                id: i.id.clone(),
-                kind: i.kind,
-                title: i.title.clone(),
-                mime: i.mime.clone(),
-                size: i.size,
-                url: i.url.clone(),
-                file: i.file.clone(),
-            })
-            .collect();
-        let path = self.agents_path();
-        clear_on_failure(&path, write_json(&path, &agents));
+        self.write_agents(&index);
         let files = gone
             .into_iter()
             .filter_map(|r| r.item.file)
@@ -998,33 +1016,40 @@ fn is_web_address(url: &str) -> bool {
 
 /// Whether link `url` may carry a credential an agent would pass on to its model provider: a
 /// sign-in before the host, a fragment (a room invite keeps its key and secret there), or a query
-/// parameter named like a key or token. Such a link reaches an agent only when a message names it.
+/// parameter whose decoded name suggests one. An address that doesn't parse counts as one too.
+/// Such a link reaches an agent only when a message names it.
 fn may_carry_a_secret(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    if authority.contains('@') || url.contains('#') {
-        return true;
-    }
-    const NAMES: [&str; 13] = [
+    // Matched anywhere in a name.
+    const WITHIN: [&str; 12] = [
         "key",
         "token",
         "secret",
-        "sig",
+        "signature",
         "auth",
         "pass",
-        "pwd",
         "code",
         "session",
         "credential",
-        "jwt",
-        "otp",
         "ticket",
+        "grant",
+        "jwt",
     ];
-    let query = rest.split_once('?').map_or("", |(_, q)| q);
-    query.split('&').any(|pair| {
-        let name = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
-        NAMES.iter().any(|n| name.contains(n))
-    })
+    // Matched only as a whole part of a name, as in `sig` or `x_otp`: short enough to occur
+    // inside ordinary words.
+    const PARTS: [&str; 3] = ["sig", "otp", "pwd"];
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return true;
+    };
+    !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || parsed.query_pairs().any(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            WITHIN.iter().any(|w| name.contains(w))
+                || name
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|part| PARTS.contains(&part))
+        })
 }
 
 fn host_of(url: &str) -> &str {
@@ -1308,15 +1333,76 @@ mod tests {
         add("https://example.com/cb?access_token=abc");
         add("https://us02web.zoom.us/j/123?pwd=abc");
         add("https://example.com/docs#setup");
+        add("https://example.com/cb?access_to%6Ben=abc");
+        add("https://p1.preview.yoke.is/?grant=abc");
+        add("https://example.com/api?jwt=abc");
+        add("https://example.com/login?x_otp=abc");
+        add("https://cas.example.com/?service_ticket=abc");
         let plain = add("https://example.com/docs?page=2&q=deploy");
+        let footprint = add("https://example.com/map?footprint=wide&hotpath=1");
         let agents = fs::read_to_string(l.agents_index().unwrap()).unwrap();
         for secret in ["ROOMKEY", "INVITESECRET", "hunter2", "abc", "#setup"] {
             assert!(!agents.contains(secret), "{secret}: {agents}");
         }
-        let listed: Vec<AgentItem> = read_json(&l.agents_path()).unwrap().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, plain.id);
-        assert_eq!(l.list().unwrap().len(), 7, "the Library keeps them all");
+        let mut listed: Vec<String> = read_json::<Vec<AgentItem>>(&l.agents_path())
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        listed.sort();
+        let mut expected = vec![plain.id, footprint.id];
+        expected.sort();
+        assert_eq!(listed, expected, "a short name only counts as a whole part");
+        assert_eq!(l.list().unwrap().len(), 13, "the Library keeps them all");
+    }
+
+    #[test]
+    fn a_missing_agents_list_is_rebuilt_from_the_librarys_index() {
+        let (_d, l) = lib();
+        let brief = add_text(&l, "Brief", "the plan");
+        // A crash after the list was taken away and before the index was written.
+        fs::remove_file(l.agents_path()).unwrap();
+        let listed = || -> Vec<String> {
+            let path = l.agents_index();
+            read_json::<Vec<AgentItem>>(&l.agents_path())
+                .unwrap()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|i| i.id)
+                .filter(|_| path.is_some())
+                .collect()
+        };
+        assert_eq!(listed(), vec![brief.id.clone()]);
+        // The same crash while removing the item: the committed index no longer has it.
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
+        index["items"] = serde_json::json!([]);
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        fs::remove_file(l.agents_path()).unwrap();
+        assert_eq!(listed(), Vec::<String>::new());
+        assert!(
+            l.agents_path().is_file(),
+            "an empty list is kept, so it isn't rebuilt again"
+        );
+    }
+
+    #[test]
+    fn the_index_keeps_whether_an_item_is_the_hosts_only_when_it_is() {
+        let (_d, l) = lib();
+        add_text(&l, "Brief", "the plan");
+        l.add_from_room(
+            NewItem {
+                kind: Some(Kind::Text),
+                text: Some("guest words".into()),
+                ..Default::default()
+            },
+            "Sam",
+            2,
+        )
+        .unwrap();
+        let index = fs::read_to_string(l.index_path()).unwrap();
+        assert_eq!(index.matches("\"host_added\"").count(), 1, "{index}");
     }
 
     #[test]
@@ -1328,7 +1414,9 @@ mod tests {
         assert!(path.is_file(), "a list written in full stays");
         clear_on_failure(&path, Err(io::Error::other("disk full")));
         assert!(!path.exists());
-        assert_eq!(l.agents_index(), None);
+        // The next lookup rebuilds it from the Library's index, under the lock.
+        assert_eq!(l.agents_index(), Some(path.clone()));
+        fs::remove_file(&path).unwrap();
         // A second failure with nothing left to delete is fine.
         clear_on_failure(&path, Err(io::Error::other("disk full")));
     }

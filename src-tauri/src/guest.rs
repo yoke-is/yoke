@@ -2511,7 +2511,13 @@ mod tests {
         }
         // A Viewer lists and opens items.
         let (r, _) = library_round(&mut h, &mut g, &viewer, Ask::List {}, &[]).unwrap();
-        assert!(matches!(r, Reply::Items { items } if items == [kept.clone()]));
+        // A guest gets the item without whether it is still the host's own.
+        let shared = crate::library::Item {
+            host_added: false,
+            ..kept.clone()
+        };
+        assert!(kept.host_added);
+        assert!(matches!(r, Reply::Items { items } if items == [shared]));
         let get = Ask::Get {
             item: kept.id.clone(),
         };

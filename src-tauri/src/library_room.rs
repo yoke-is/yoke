@@ -106,6 +106,25 @@ pub enum Reply {
     },
 }
 
+impl Reply {
+    /// The reply as a guest receives it: without whether an item is still the host's own
+    /// ([`crate::library::Item::host_added`]), which only the host's agents use.
+    pub fn for_guests(self) -> Self {
+        let local = |mut item: crate::library::Item| {
+            item.host_added = false;
+            item
+        };
+        match self {
+            Reply::Items { items } => Reply::Items {
+                items: items.into_iter().map(local).collect(),
+            },
+            Reply::Added { item } => Reply::Added { item: local(item) },
+            Reply::Changed { item } => Reply::Changed { item: local(item) },
+            other => other,
+        }
+    }
+}
+
 /// One part of a Library message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -405,6 +424,35 @@ fn decode(data: &str) -> Result<Message, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::library::Library::of(dir.path(), "P1").unwrap();
+        let item = lib
+            .add(
+                crate::library::NewItem {
+                    kind: Some(crate::library::Kind::Url),
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                "Pat",
+                1,
+            )
+            .unwrap();
+        assert!(item.host_added);
+        for reply in [
+            Reply::Items {
+                items: vec![item.clone()],
+            },
+            Reply::Added { item: item.clone() },
+            Reply::Changed { item: item.clone() },
+        ] {
+            let sent = serde_json::to_string(&reply.for_guests()).unwrap();
+            assert!(!sent.contains("host_added"), "{sent}");
+            assert!(sent.contains("https://example.com"), "{sent}");
+        }
+    }
     use crate::seal::RoomKey;
 
     fn parts_of(key: &RoomKey, sender: Sender, frames: &[Frame]) -> Vec<Part> {
