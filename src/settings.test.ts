@@ -205,7 +205,7 @@ describe("Settings: Memory", () => {
       expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents. Send Search's chat and agent conversations to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
-      expect(el.textContent).toContain("It sends only when someone opens Memory.");
+      expect(el.textContent).toContain("tickets and reports, only when someone opens Memory.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();

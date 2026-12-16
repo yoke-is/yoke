@@ -5,7 +5,9 @@ import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
 import { ownProfile } from "./profile";
-import { joinResponse } from "./join";
+import { joinResponse, webAppForRelay } from "./join";
+import { inviteRoom } from "../../src/invitePath";
+import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
 import { previewAccess, previewLogin } from "./deployAccess";
@@ -27,6 +29,7 @@ export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
+  WEB_STAGING_INVITES?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -125,7 +128,11 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
 
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    const { pathname, search } = new URL(request.url);
+    const { origin, pathname, search } = new URL(request.url);
+    const sharedItem = pathname.match(/^\/s\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
+    if (sharedItem && request.method === "GET") return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY));
+    const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
+    if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2]);
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
@@ -182,7 +189,10 @@ const handler = {
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse(env.WEB_JOIN_RELAY);
+    if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {
+      const stagingInvites = origin === "https://yoke.is" && env.WEB_STAGING_INVITES === "true";
+      return joinResponse(env.WEB_JOIN_RELAY || (stagingInvites ? "https://relay-staging.yoke.is" : undefined));
+    }
 
     return json({ error: "not_found" }, 404);
   },

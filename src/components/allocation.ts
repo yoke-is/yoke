@@ -1,12 +1,13 @@
 // The share of agents each project gets: a % badge beside each project's name in the sidebar
 // (only with two or more projects), and a dialog with one bar split by draggable dividers. The
 // agent total is the Macs' estimated capacity, so the dialog asks nothing but the split.
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { SOON } from "../renderSoon";
 import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
 import { type Allocation, type CapacityAnswer, type Shares, badgeText, moveDivider, nextCapacity, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
 import { closeX } from "./closeX";
+import { ownProjects } from "../role";
 
 const KEY = "yoke.allocation";
 // Light fills, so the ink % on each segment stays readable.
@@ -23,7 +24,7 @@ let asks = 0;
 let commitOpen: (() => void) | null = null;
 
 function projects() {
-  return state.projects.filter((p) => !isRemoteAgent(p));
+  return ownProjects().filter((p) => !isRemoteAgent(p));
 }
 
 function load(): Allocation {
@@ -49,7 +50,7 @@ let sent = "";
 /** Give the host's Mac the split as it stands (the default equal one included), so each
  * project's Concierge starts agents and hands out work within its share. Sends only changes. */
 export function syncAllocation() {
-  if (state.role === "guest" || !state.projects.length) return;
+  if (!ownProjects().length) return;
   const next = JSON.stringify({ shares: currentShares(), agents: load().agents });
   if (next === sent) return;
   sent = next;
@@ -61,13 +62,14 @@ export function currentShares(): Shares {
   return sharesFor(projects().map((p) => p.id), load().shares);
 }
 
-/** The badge after a project's name, or null with fewer than two projects. */
+/** The badge after a project's name, or null with fewer than two projects to split agents between
+ *  and on the one this Mac joined, whose agents aren't its to split. */
 export function allocationBadge(id: string): HTMLElement | null {
-  if (projects().length < 2) return null;
+  const p = projects().find((x) => x.id === id);
+  if (!p || projects().length < 2) return null;
   const share = currentShares()[id] ?? 0;
-  const name = projects().find((p) => p.id === id)?.name ?? "";
   const b = button(badgeText(share), () => openAllocation(), "alloc-badge");
-  b.setAttribute("aria-label", `${name}: ${share}% of agents. Change the split`);
+  b.setAttribute("aria-label", `${p.name}: ${share}% of agents. Change the split`);
   b.setAttribute("title", "Share of agents. Click to change the split");
   return b;
 }

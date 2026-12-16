@@ -1,20 +1,24 @@
 //! Handing a guest the room key without the relay reading it.
 //!
 //! A single-use invite link carries no room key. It carries a one-time token instead (`&w=`),
-//! which, like the rest of the fragment, never reaches a server; the host's app keeps it with the
-//! invite. The guest's Yoke makes a one-time X25519 key pair when it joins and sends the host its
-//! public half with a MAC under the token (`ask_body`), so the relay can neither forge an ask nor
-//! swap in its own key. When the host admits that member, the host's app wraps the room key to
-//! it (`wrap`): an ephemeral X25519 exchange, HKDF-SHA256 salted with the token over the shared
-//! secret and bound to the room, the member and both public keys, then ChaCha20-Poly1305. The
-//! guest unwraps it with its secret and the token (`unwrap`), so a wrap the relay made up doesn't
-//! open. The relay carries both bodies and can read neither the key nor anything sealed with it.
+//! which, like the rest of the fragment, never reaches a server (unless the relay emails the link,
+//! below); the host's app keeps it with the invite. The guest's Yoke makes a one-time X25519 key
+//! pair when it joins and sends the host its public half with a MAC under the token (`ask_body`),
+//! so the relay can neither forge an ask nor swap in its own key. When the host admits that
+//! member, the host's app wraps the room key to it (`wrap`): an ephemeral X25519 exchange,
+//! HKDF-SHA256 salted with the token over the shared secret and bound to the room, the member and
+//! both public keys, then ChaCha20-Poly1305. The guest unwraps it with its secret and the token
+//! (`unwrap`), so a wrap the relay made up doesn't open. The relay carries both bodies and can
+//! read neither the key nor anything sealed with it.
 //!
 //! What this does not stop: anyone who reads the link (the mail providers of an emailed one) can
 //! redeem it first and ask for the key; the host then sees a member they didn't expect waiting
 //! for Admit, and the real guest's single-use link fails. Someone who runs the relay and has read
 //! a link that isn't used up yet can do more: ask in the name of anyone in the room, and get the
-//! key at the host's next Admit of them, with nothing to show for it on either side.
+//! key at the host's next Admit of them, with nothing to show for it on either side. A relay that
+//! emails a link has read it, and one altered to do it could read any link opened on the join page
+//! it serves. So the host's app wraps the key only at an Admit pressed after the ask
+//! (`HostRoom::on_key_ask`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -74,7 +78,9 @@ impl GuestSecret {
         *PublicKey::from(&self.0).as_bytes()
     }
 
-    /// The body of the guest's ask for the key, under the invite's `token`.
+    /// The body of the guest's ask for the key, under the invite's `token`. The relay takes one from
+    /// a Viewer only in exactly this shape (`KEY_ASK` in relay/src/room.ts; both sides are tested
+    /// against test-fixtures/key-ask.json).
     pub fn ask_body(&self, token: &str, room: &str, member: &str) -> Option<String> {
         let pk = self.public();
         let mac = ask_mac(&decode32(token)?, room, member, &pk);
@@ -350,6 +356,25 @@ mod tests {
             .unwrap()
             .ask_body(&a.token, &a.room, &a.member);
         assert_eq!(body.as_deref(), Some(a.body.as_str()));
+    }
+
+    #[test]
+    fn a_wrap_the_browser_guest_reads_opens_here_too() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            secret: String,
+            token: String,
+            room: String,
+            member: String,
+            key: String,
+            body: String,
+        }
+        // src/web/keywrap.test.ts unwraps the same body.
+        let f: Fixture =
+            serde_json::from_str(include_str!("../../test-fixtures/key-wrap.json")).unwrap();
+        let secret = GuestSecret::decode(&f.secret).unwrap();
+        let key = unwrap(&secret, &f.token, &f.body, &f.room, &f.member).unwrap();
+        assert_eq!(key.encode(), f.key);
     }
 
     #[test]

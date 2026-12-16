@@ -1,4 +1,5 @@
 import { call, render, state } from "../app";
+import { roleIn } from "../role";
 import { chat, replaceThread } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -14,7 +15,7 @@ export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAc
   if (!id) return {};
   const publications = publishedPages(chat.threads.get(id) ?? []);
   const project = state.projects?.find(p => p.id === id);
-  return { publications, ...(!guest && state.role === "host" && project?.kitchen.host === "local"
+  return { publications, ...(!guest && roleIn(id) === "host" && project?.kitchen.host === "local"
     ? { deploy: (page: PageMedia) => deployPage(project, page) } : {}) };
 }
 
@@ -50,7 +51,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         const keeps = value.live && value.access !== "ungated" && value.pack?.state !== "down";
         facts.replaceChildren(
           h("p", {}, value.site === null ? "No built site found. Build the project before deploying." : `Publishes ${value.site || "the project folder"}. This shares uploaded files, not the dev server.`),
-          h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
+          h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members, and anyone who used a link from Shipped, can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
           h("p", {}, packLine(value.pack, !!value.live).text));
         status.textContent = value.local ? "" : "Deploy this project from its host Mac.";
       } catch { status.textContent = "Couldn't read preview settings. Refresh to try again."; }

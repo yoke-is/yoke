@@ -13,6 +13,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
+import { isGuestIn } from "../role";
 import { ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
@@ -23,7 +24,7 @@ import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { openInstructions } from "./dialogs";
+import { openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentChatLogButton } from "./agentChatLogPanel";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
@@ -48,7 +49,7 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role === "guest") {
+    if (isGuestIn(p.id)) {
       // The host's tickets stay the host's: the room's agents name each task by its bead,
       // and the Board the room shares has the bead's title.
       const last = beadsReadFor.get(p.id);
@@ -70,12 +71,18 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
+    const ordered = orderAgents(st.agents);
+    const hasLead = ordered[0]?.role === "sous";
+    for (const a of ordered) {
+      const agent = row(p, a);
+      if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+      ul.append(withContext(agent, agentContext(p, a)));
+    }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
-  const log = state.role === "guest" ? null : agentChatLogButton(p);
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p), remoteGroup(p, remoteAgentRow));
+  const log = isGuestIn(p.id) ? null : agentChatLogButton(p);
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, remoteAgentRow));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
@@ -86,6 +93,7 @@ export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
 
 function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const r = agentRow(a);
+  const guest = isGuestIn(p.id);
   const kind = kindOf(a.backend);
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
@@ -100,10 +108,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const watchable = state.role !== "guest" && !remote;
+  const watchable = !guest && !remote;
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -122,17 +130,20 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
-  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
-  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const tone = agentTone(a);
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
+  const status = !opened && tone === "ok"
+    ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
+    : null;
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
-  const host = state.role !== "guest" && !sous && !remote;
+  const host = !guest && !sous && !remote;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
@@ -171,7 +182,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -219,10 +230,19 @@ export function countdownRing(share: number): HTMLElement {
   const left = Math.min(1, Math.max(0, share));
   const f = left && Math.max(left, RING_FLOOR);
   const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  // Only numbers computed here go into the markup.
-  ring.innerHTML = f
-    ? `<svg viewBox="0 0 22 22"><circle class="arc" cx="11" cy="11" r="${RING_R}" stroke-dasharray="${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}" transform="rotate(-90 11 11)"/></svg>`
-    : "";
+  if (f) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 22 22");
+    const arc = document.createElementNS(svg.namespaceURI, "circle");
+    arc.setAttribute("class", "arc");
+    arc.setAttribute("cx", "11");
+    arc.setAttribute("cy", "11");
+    arc.setAttribute("r", String(RING_R));
+    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
+    arc.setAttribute("transform", "rotate(-90 11 11)");
+    svg.append(arc);
+    ring.append(svg);
+  }
   return ring;
 }
 
@@ -259,7 +279,7 @@ function roleText(text: string): HTMLElement {
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
-  if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
+  if (isGuestIn(p.id)) return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);
   pencil.classList.add("pencil");

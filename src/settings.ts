@@ -17,7 +17,7 @@ import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
-import { state } from "./app";
+import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
@@ -214,7 +214,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs?.();
   const macs = macsSection(call);
   stopMacs = macs.stop;
-  const knightwatch = knightwatchSection(call, () => state.projects);
+  const knightwatch = knightwatchSection(call, ownProjects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
@@ -502,7 +502,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
     });
 
-    const sendBoxes = state.projects.map((p) => {
+    const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
@@ -582,10 +582,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, only when someone opens Memory. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
-        momentNoise(call, state.projects),
+        momentNoise(call, ownProjects()),
         otherMemory(call),
       ),
       knightwatch,

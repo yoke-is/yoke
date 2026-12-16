@@ -7,6 +7,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } f
 import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
+import { ExportIcon, iconButton } from "../components/icons";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -38,12 +39,11 @@ export interface LivePanel {
 }
 
 const SAVED = "Saved in the project folder.";
-const SHARED = "Shared live with the project. The host's Mac keeps the file.";
+const SHARED = "Shared live with the project. The project owner's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
 /** A picture that takes longer is skipped: the canvas is kept without one. */
 const PICTURE_MS = 10_000;
-const NEW = "Draw, then add it to the task to keep it.";
 
 export interface CanvasOptions {
   /** Which of the bead's canvases this is. */
@@ -132,7 +132,7 @@ export class CanvasPanel {
     this.canvas = opts.canvas;
     this.attached = opts.attached;
     this.live = opts.live ?? null;
-    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : NEW;
+    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : "";
     this.unheard = this.live?.problems((m) => this.say(m)) ?? (() => {});
     this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
     this.add.hidden = this.attached;
@@ -148,8 +148,8 @@ export class CanvasPanel {
     });
     this.share.hidden = !this.shares();
     this.share.addEventListener("click", () => this.opts.onShare?.());
-    const exportButton = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
-    exportButton.addEventListener("click", () => this.showExportMenu(this.exportMenu.hidden));
+    const exportButton = iconButton(ExportIcon, "Export", () => this.showExportMenu(this.exportMenu.hidden), "export-canvas");
+    exportButton.setAttribute("aria-haspopup", "menu");
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -159,8 +159,8 @@ export class CanvasPanel {
       this.exportMenu.append(item);
     }
     this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
-    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox);
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
+    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox, this.add, this.send, this.discard);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
@@ -350,13 +350,13 @@ export class CanvasPanel {
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
   private async ask(askHost: () => Promise<void>) {
-    this.status.textContent = "Asking the host to send it to agents…";
+    this.status.textContent = "Asking the project owner to send it to agents…";
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
       await askHost();
-      this.status.textContent = "Asked the host to send it to agents. Your message in the chat shows how it went.";
+      this.status.textContent = "Asked the project owner to send it to agents. Your message in the chat shows how it went.";
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");

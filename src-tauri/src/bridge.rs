@@ -263,6 +263,7 @@ pub struct KitchenBridge {
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -328,6 +329,7 @@ impl KitchenBridge {
             split_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
+            preview_writes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -418,6 +420,18 @@ impl KitchenBridge {
                 .or_default(),
         )
     }
+
+    /// Keep each project's preview changes and their log entries in order.
+    pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.preview_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(project.to_string())
+                .or_default(),
+        )
+    }
+
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
             .lock()
@@ -459,7 +473,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "a guest runs no tools: this Mac only joins a room".into(),
+                "Only the host's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -956,6 +970,75 @@ impl KitchenBridge {
         self.kitchen_call_within(host, kitchen, args, CALL_TIMEOUT)
     }
 
+    /// `kitchen_call`, given up as soon as `cancelled` says so; on another Mac the SSH call is
+    /// killed then, and the answer is a failure.
+    pub(crate) fn kitchen_call_until(
+        &self,
+        host: &str,
+        kitchen: &str,
+        args: &[&str],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        let stopped = || BridgeError::Failed("Everything is stopped.".into());
+        if cancelled() {
+            return Err(stopped());
+        }
+        if host == LOCAL {
+            return self.kitchen_call(host, kitchen, args);
+        }
+        let (sub, rest) = args.split_first().expect("subcommand");
+        let mut argv = vec![self.tool(host, "kitchen")?, sub.to_string()];
+        if cancelled() {
+            return Err(stopped());
+        }
+        if !kitchen.is_empty() {
+            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
+        }
+        argv.extend(rest.iter().map(|s| s.to_string()));
+        let ssh = self
+            .config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into());
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let script = login_script(&remote_script("/", &argv));
+        let (out, _) = self.ssh_resolving(host, CALL_TIMEOUT, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|e| match e {
+                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                other => BridgeError::Unreachable(format!("{host}: {other}")),
+            })?
+            .ok_or_else(stopped)
+        })?;
+        if out.code == Some(STALE_TOOL) {
+            // The cached path went stale: look it up again on the next call.
+            let mut c = self.config.lock().unwrap();
+            c.remote_tools.remove(host);
+            let _ = self.save_config(&c);
+            return Err(BridgeError::MissingTool(format!(
+                "kitchen on {host} (moved or removed)"
+            )));
+        }
+        if !out.success() {
+            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
+        }
+        Ok(out.stdout)
+    }
+
     fn kitchen_call_within(
         &self,
         host: &str,
@@ -1285,6 +1368,18 @@ impl KitchenBridge {
         threads: &crate::chat::Threads,
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
+        self.send_review_to(project, agent, id, text, threads)
+    }
+
+    pub(crate) fn send_review_to(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
+        crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
             name: "Yoke automatic review".into(),
@@ -1523,6 +1618,12 @@ impl KitchenBridge {
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
+        }
+        // Only agents on this Mac can read the Library's files; another Mac's get items when named.
+        if project.kitchen.host == LOCAL {
+            scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
+                .ok()
+                .and_then(|l| l.agents_brief());
         }
         scope
     }
@@ -1957,6 +2058,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         share: None,
+        library: None,
     }
 }
 
@@ -2607,6 +2709,16 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn preview_writes_only_wait_for_their_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let lock = bridge.preview_write("P1");
+        let _held = lock.lock().unwrap();
+        assert!(bridge.preview_write("P1").try_lock().is_err());
+        assert!(bridge.preview_write("P2").try_lock().is_ok());
+    }
+
+    #[test]
     fn a_ticket_id_is_read_from_what_kitchen_printed() {
         let sent = |out: &str| Sent {
             message_id: "m".into(),
@@ -3173,6 +3285,52 @@ HOME={root} exec /bin/sh -s
             matches!(&err, BridgeError::Failed(m) if m == "Worker setup stopped."),
             "{err}"
         );
+    }
+
+    #[test]
+    fn stop_ends_a_remote_kitchen_read_in_flight() {
+        let rig = Rig::new();
+        let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
+        let started = Instant::now();
+        let stop_after = |t: Duration| move || started.elapsed() > t;
+        let err = rig
+            .bridge
+            .kitchen_call_until(
+                "slow",
+                "k",
+                &["status", "--full"],
+                &stop_after(Duration::from_millis(300)),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the SSH call was killed, not waited out"
+        );
+        let err = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| true)
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(rig.calls().is_empty(), "nothing starts while stopped");
+        let out = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| false)
+            .unwrap();
+        assert!(!out.is_empty());
+        assert_eq!(rig.calls()[0][..3], ["status", "--kitchen", "k"]);
     }
 
     #[test]
@@ -4051,6 +4209,66 @@ esac
     }
 
     #[test]
+    fn only_agents_on_this_mac_are_pointed_at_a_library_the_host_kept_items_in() {
+        // The lead and an agent addressed directly are both the project's agents on this Mac.
+        for (host, agent) in [(LOCAL, "sous"), (LOCAL, "ash"), ("box", "sous")] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let send = || {
+                    rig.bridge
+                        .send_ticket_with_id(&p, agent, "hi", None, &author, &store::new_id())
+                        .unwrap();
+                    let calls = rig.calls();
+                    calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+                };
+                assert!(!send().contains("This project's Library"), "empty Library");
+                let library = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+                library
+                    .add_from_room(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://guest.example".into()),
+                            ..Default::default()
+                        },
+                        "Sam",
+                        1,
+                    )
+                    .unwrap();
+                assert!(
+                    !send().contains("This project's Library"),
+                    "only a guest's item"
+                );
+                library
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://example.com".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let listed = library.agents_brief().unwrap();
+                let body = send();
+                let pointed = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains(&listed),
+                    pointed,
+                    "{host} {agent} {role:?}: {body}"
+                );
+                assert!(!body.contains("guest.example"), "{host} {agent} {role:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_library_reference_is_expanded_only_for_a_persons_message_to_an_agent_on_this_mac() {
         for host in [LOCAL, "box"] {
             for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
@@ -4160,7 +4378,7 @@ esac
             sh_quote(folder.to_str().unwrap()),
             sh_quote(bd.to_str().unwrap())
         );
-        let out = std::process::Command::new("/bin/sh")
+        let out = git_fixture_command("/bin/sh")
             .arg("-c")
             .arg(&script)
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
@@ -4180,8 +4398,29 @@ esac
             .collect()
     }
 
+    fn git_fixture_command(program: &str) -> std::process::Command {
+        static CHECKOUT_VARIABLES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = CHECKOUT_VARIABLES.get_or_init(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--local-env-vars"])
+                .output()
+                .expect("run git to list checkout variables");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut command = std::process::Command::new(program);
+        for name in names {
+            command.env_remove(name);
+        }
+        command
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = git_fixture_command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -4840,7 +5079,12 @@ esac
         rig.bridge.set_guest(true);
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for host in [LOCAL, "box"] {
-            assert!(rig.bridge.list_kitchens(host).is_err());
+            let error = crate::UiError::from(rig.bridge.list_kitchens(host).unwrap_err());
+            assert_eq!(error.kind, "failed");
+            assert_eq!(
+                error.message,
+                "command failed: Only the host's Mac can run these tools."
+            );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
         assert!(rig.calls().is_empty(), "nothing ran");

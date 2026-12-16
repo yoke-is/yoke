@@ -1,0 +1,120 @@
+import { browserEnv, type WebAuthConfig } from "./auth";
+import { createWebClient, takeSignInInvite } from "./client";
+import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
+import { installBridge } from "./tauri";
+import "./shell.css";
+
+const callbackPath = "/oauth/callback";
+const callback = location.pathname === callbackPath ? new URL(location.href) : null;
+const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
+if (callback) history.replaceState(null, "", "/");
+
+function notice(message: string) {
+  const p = document.createElement("p");
+  p.className = "web-start-notice";
+  p.setAttribute("role", "alert");
+  p.textContent = message;
+  document.getElementById("app")!.before(p);
+}
+
+function browserFile(args: Record<string, unknown>) {
+  const name = String(args.name);
+  const body = typeof args.png === "string"
+    ? Uint8Array.from(atob(args.png), c => c.charCodeAt(0))
+    : String(args.scene ?? "");
+  const type = typeof args.png === "string" ? "image/png" : "application/json";
+  const object = URL.createObjectURL(new Blob([body], { type }));
+  const a = document.createElement("a");
+  a.href = object;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(object), 1000);
+  return name;
+}
+
+async function bootWeb() {
+  const response = await fetch("/web-config.json", { redirect: "error" });
+  if (!response.ok) throw new Error("Web configuration unavailable");
+  const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
+  const env = browserEnv();
+  const transport = {
+    fetch: env.fetch,
+    socket: (url: string) => new WebSocket(url),
+    now: () => Date.now(),
+    persist: async () => navigator.storage?.persist?.(),
+    changed: () => {},
+  };
+  const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, initialInvite);
+  let sharedItem = initialSharedItem;
+  const takePendingSharedItem = () => {
+    const pending = env.session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
+    env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
+    return parseSharedItem(pending);
+  };
+  client.auth.onSignedOut(() => {
+    takePendingSharedItem();
+    location.replace("/");
+  });
+
+  let resumeJoin = false;
+  if (callback) {
+    const invite = takeSignInInvite(env.session);
+    const item = takePendingSharedItem();
+    try {
+      await client.finishSignIn(callback);
+      resumeJoin = !!invite;
+      sharedItem = invite ? null : item;
+    } catch {
+      notice("Sign-in didn't finish. Try signing in again.");
+    }
+    client.restoreInvite(invite);
+  }
+
+  installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
+    switch (cmd) {
+      case "web_shared_item": {
+        const item = sharedItem;
+        if (args.signedIn) sharedItem = null;
+        return item as T;
+      }
+      case "auth_sign_in": {
+        takePendingSharedItem();
+        if (sharedItem) env.session.setItem(SHARED_ITEM_AFTER_SIGN_IN, sharedItemFragment(sharedItem));
+        try { return await client.invoke<T>(cmd, args); }
+        catch (error) { takePendingSharedItem(); throw error; }
+      }
+      case "auth_cancel_sign_in": {
+        sharedItem = null;
+        takePendingSharedItem();
+        return client.invoke<T>(cmd, args);
+      }
+      case "web_resume_join": {
+        const resume = resumeJoin;
+        resumeJoin = false;
+        return resume as T;
+      }
+      case "open_url": {
+        const url = new URL(String(args.url));
+        if (url.protocol !== "https:" && url.protocol !== "http:") throw { kind: "invalid", message: "Use an HTTPS or HTTP link." };
+        window.open(url.href, "_blank", "noopener,noreferrer");
+        return undefined as T;
+      }
+      case "canvas_export": return browserFile(args) as T;
+      case "set_badge": {
+        const count = Number(args.count);
+        document.title = count > 0 ? `(${count}) Yoke` : "Yoke";
+        return undefined as T;
+      }
+      case "web_forget": {
+        const signedIn = !!env.session.getItem("yoke.sub");
+        const forgotten = await client.invoke<boolean>(cmd, args);
+        if (forgotten && !signedIn) location.replace("/");
+        return forgotten as T;
+      }
+      default: return client.invoke<T>(cmd, args);
+    }
+  } });
+  await import("../main");
+}
+
+void bootWeb().catch(() => notice("Yoke couldn't start in this browser. Reload to try again."));

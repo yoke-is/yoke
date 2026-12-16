@@ -1,0 +1,206 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { gitFixtureEnv } from "./git-fixture-env";
+import { pick, rustFilters } from "./test-affected.mjs";
+
+// Put together here, because a test with either of them in its text counts as reading folders, and always runs.
+const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
+
+/** A small repository: path → text. */
+const REPO: Record<string, string> = {
+  "src/price.ts": "export const price = 1;",
+  "src/cart.ts": 'import { price } from "./price";',
+  "src/shop.ts": 'import { cart } from "./cart";',
+  "src/price.test.ts": 'import { price } from "./price";',
+  "src/cart.test.ts": 'import { cart } from "./cart";',
+  "src/shop.test.ts": 'import { shop } from "./shop";',
+  "src/pill.css": ".pill {}",
+  "src/pill.ts": 'import "./pill.css";',
+  "src/pill.test.ts": 'const pill = await import("./pill");',
+  "src/names.ts": 'import names from "../src-tauri/agent-names.txt?raw";',
+  "src/names.test.ts": 'import { names } from "./names";',
+  "src/commands.test.ts": 'const root = readFileSync("src-tauri/src/lib.rs");',
+  "src/colors.test.ts": `for (const f of ${READ_FOLDER}("src")) check(f);`,
+  "src-tauri/agent-names.txt": "iris",
+  "scripts/clean.py": "def clean(): ...",
+  "scripts/tests/test_clean.py": 'SCRIPT = Path(__file__).parents[1] / "clean.py"',
+  "scripts/clean.test.ts": 'run("python3", ["scripts/tests/test_clean.py"]);',
+  "scripts/slot.sh": "echo held",
+  "scripts/tests/slot.test.sh": 'bash "$root/scripts/slot.sh"',
+  "scripts/build.sh": '"$here/slot.sh" -- make',
+  "scripts/tests/build.test.sh": 'echo > "$tmp/src/lib.rs"; bash "$here/../build.sh"',
+  "scripts/tests/notary.test.sh": "echo notary",
+  "scripts/tests/ci.test.sh": `for t in ${SHELL_TESTS}; do echo $t; done`,
+  "relay/src/room.ts": "export const room = 1;",
+  "relay/test/room.test.ts": 'import { room } from "../src/room"; import { gate } from "../../hosting/gate";',
+  "hosting/gate.ts": "export const gate = 1;",
+  "src/shortcuts.json": "{}",
+  "docs/guide.md": "# Guide",
+  "src-tauri/src/lib.rs": 'mod chat;\nmod store;\n#[cfg(feature = "voice")]\nmod speech;\nfn run() { chat::send(); store::read(); team::list(); speech::say(); }\n#[cfg(test)] mod tests {\n #[test]\n fn opens() {}\n #[tokio::test]\n #[ignore]\n async fn every_command_is_listed() {}\n}',
+  "src-tauri/src/store.rs": "pub fn read() {}",
+  "src-tauri/src/chat.rs": "mod activity;\nuse crate::{store::read, seal};",
+  "src-tauri/src/chat/activity.rs": "use super::super::team::list;",
+  "src-tauri/src/team.rs": "// chat::send is another module's\npub fn list() {}",
+  "src-tauri/src/rooms.rs": "fn join() { crate::chat::send() }",
+  "src-tauri/src/links.rs": "fn open() { rooms::join() }\n#[cfg(test)]\nmod tests {\n use crate::team;\n const RULES: &str = include_str!(\"../../docs/guide.md\");\n}",
+  "src-tauri/src/pinned.rs": "fn pin() { links::open() }",
+  "src-tauri/src/seal.rs": 'const KEYS: &str = include_str!("../../src/shortcuts.json");',
+  "src-tauri/src/speech.rs": "use crate::store;",
+  "src-tauri/src/bin/probe.rs": "fn main() {}",
+  "src-tauri-ios/src/store.rs": "use crate::chat;",
+};
+const read = (f: string) => REPO[f] ?? "";
+const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
+/** The UI tests picked besides the one that reads folders, which always is. */
+const ui = (...changed: string[]) => (picked(...changed).ui as string[]).filter((f) => f !== "src/colors.test.ts");
+
+describe("the UI tests a change can break", () => {
+  it("are the changed one, and those up to two uses away", () => {
+    expect(ui("src/cart.test.ts")).toEqual(["src/cart.test.ts"]);
+    expect(ui("src/cart.ts")).toEqual(["src/cart.test.ts", "src/shop.test.ts"]);
+    expect(ui("src/price.ts")).toEqual(["src/cart.test.ts", "src/price.test.ts"]);
+  });
+  it("follow styles, raw text and imports made while running", () => {
+    expect(ui("src/pill.css")).toEqual(["src/pill.test.ts"]);
+    expect(ui("src-tauri/agent-names.txt")).toEqual(["src/names.test.ts"]);
+  });
+  it("follow the files that tests and scripts name", () => {
+    expect(ui("scripts/clean.py")).toEqual(["scripts/clean.test.ts"]);
+    expect(ui("src-tauri/src/lib.rs")).toEqual(["src/commands.test.ts"]);
+  });
+  it("include those that read folders, whatever changed", () => {
+    expect(picked("docs/guide.md").ui).toEqual(["src/colors.test.ts"]);
+  });
+  it("are all of them when a package or the test setup changed", () => {
+    for (const f of ["package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", ".nvmrc", "scripts/vitest-slot.mjs"]) expect(picked(f).ui, f).toBe("all");
+  });
+  it("still include the users of a deleted file", () => {
+    const { "src/cart.ts": _, ...left } = REPO;
+    expect(pick([...Object.keys(left), "src/cart.ts"], (f: string) => left[f as keyof typeof left] ?? "", ["src/cart.ts"]).ui).toContain("src/shop.test.ts");
+  });
+});
+
+describe("the Rust modules a change can break", () => {
+  it("are the changed ones and those that name them, however they write it, up to two away", () => {
+    expect(picked("src-tauri/src/store.rs").rust).toEqual(["chat", "lib", "rooms", "store"]);
+    expect(picked("src-tauri/src/team.rs").rust).toEqual(["chat", "lib", "links", "rooms", "team"]);
+    expect(picked("src-tauri/src/chat/activity.rs").rust).toEqual(["chat", "lib", "links", "rooms"]);
+  });
+  it("don't come through the crate's root, which names every module", () => {
+    expect(picked("src-tauri/src/lib.rs").rust).toEqual(["lib"]);
+    expect(ui("src-tauri/src/team.rs")).toEqual([]);
+  });
+  it("count an embedded file as part of its module", () => {
+    expect(picked("src/shortcuts.json").rust).toEqual(picked("src-tauri/src/seal.rs").rust);
+    expect(picked("src/shortcuts.json").rust).toEqual(["chat", "lib", "rooms", "seal"]);
+  });
+  it("stop at a module whose tests alone use the change", () => {
+    expect(picked("src-tauri/src/links.rs").rust).toEqual(["links", "pinned"]);
+    expect(picked("src-tauri/src/team.rs").rust).not.toContain("pinned");
+    expect(picked("docs/guide.md").rust).toEqual(["links"]);
+  });
+  it("are none for a change that no Rust uses, and all for a build setting", () => {
+    expect(picked("src/price.ts").rust).toEqual([]);
+    for (const f of ["src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/build.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/main.json", ".cargo/config.toml"]) expect(picked(f).rust, f).toBe("all");
+  });
+  it("keep the ones that need the voice build apart: run when changed, else named as left to CI", () => {
+    expect(picked("src-tauri/src/speech.rs")).toMatchObject({ rust: ["lib"], voice: ["speech"], voiceLeftToCi: [] });
+    expect(picked("src-tauri/src/store.rs")).toMatchObject({ voice: [], voiceLeftToCi: ["speech"] });
+  });
+  it("become name filters, with the crate root's own tests by name and the source scans always", () => {
+    expect(rustFilters(["chat", "lib"], read)).toEqual(["chat::", "tests::opens", "every_"]);
+    expect(rustFilters(["chat"], read)).toEqual(["chat::", "every_"]);
+  });
+});
+
+it("picks the shell tests that read the folder, or name a changed script from the repository's root or their own folder", () => {
+  expect(picked("scripts/slot.sh").shell).toEqual(["scripts/tests/build.test.sh", "scripts/tests/ci.test.sh", "scripts/tests/slot.test.sh"]);
+  // build.test.sh writes a lib.rs too, but in a folder of its own.
+  expect(picked("src-tauri/src/lib.rs").shell).toEqual(["scripts/tests/ci.test.sh"]);
+});
+
+it("tells apart the relay, the binaries and the phone", () => {
+  expect(picked("relay/src/room.ts")).toMatchObject({ ui: ["src/colors.test.ts"], rust: [], relay: true, binaries: false, phone: false });
+  expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
+  expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
+  expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+});
+
+it("names the changed files it found no test for", () => {
+  expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
+});
+
+describe("on a real checkout", () => {
+  const made: string[] = [];
+  afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+  const git = (dir: string, ...args: string[]) => execFileSync("git", [
+    "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", ...args,
+  ], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitFixtureEnv() });
+  const write = (dir: string, files: Record<string, string>) => {
+    for (const [f, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), text, { mode: f.endsWith(".sh") ? 0o755 : 0o644 });
+    }
+  };
+  function checkout(more: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "affected-"));
+    made.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    write(dir, { ...REPO, ...more });
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "start");
+    git(dir, "switch", "-q", "-c", "work");
+    return dir;
+  }
+  const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
+  const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+
+  it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
+    const dir = checkout();
+    expect(list(dir).stdout).toContain("Nothing changed since main");
+    write(dir, { "src/shop.ts": "export const shop = 2;" });
+    git(dir, "commit", "-q", "-am", "shop");
+    git(dir, "switch", "-q", "main");
+    write(dir, { "src/pill.ts": "export const pill = 2;" });
+    git(dir, "commit", "-q", "-am", "main moves on");
+    git(dir, "switch", "-q", "work");
+    write(dir, { "src/new.test.ts": "", "scripts/slot.sh": "echo waiting", "src/price.ts": "export const price = 2;" });
+    git(dir, "add", "scripts/slot.sh");
+    git(dir, "rm", "-q", "src/cart.test.ts", "src/pill.css");
+    const { stdout, status } = list(dir);
+    expect(status).toBe(0);
+    expect(stdout).toContain("6 files changed since main");
+    expect(stdout).toMatch(/UI test files: 5 of \d+: src\/colors\.test\.ts src\/new\.test\.ts src\/pill\.test\.ts src\/price\.test\.ts src\/shop\.test\.ts$/m);
+    expect(stdout).toMatch(/Script tests: 3 of 4: /);
+    expect(stdout).toContain("Rust modules: 0 of");
+  });
+
+  it("runs what it picked, and fails by name when a part fails or can't run", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}" });
+    const good = run();
+    expect(good.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
+    expect(good.stdout).toContain("\nscripts/tests/ci.test.sh\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features dev-tools,update-e2e -- --quiet links:: pinned:: tests::opens every_\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features voice,dev-tools -- --quiet speech:: every_\n");
+    expect(good.stdout).toContain("\nEverything picked passed.\n");
+    expect(good.status).toBe(0);
+    write(dir, { "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "exit 3" });
+    const bad = run({ CARGO_STATUS: "101" });
+    expect(bad.stdout).toContain("run `npm ci` in relay/");
+    expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
+    expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("stops, and says what to do, when there is nothing to compare with", () => {
+    const { stderr, status } = list(checkout(), "origin/main");
+    expect(status).toBe(2);
+    expect(stderr).toContain("pass --base REF");
+  });
+});

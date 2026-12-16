@@ -32,6 +32,17 @@ cargo="${YOKE_CARGO:-cargo}"
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
 
+# A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
+# now rather than after the slot wait.
+if [ -z "${YOKE_CARGO:-}" ] && ! command -v cargo >/dev/null 2>&1; then
+  if [ -x "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  else
+    echo "cargo-slot: cargo is not on PATH or in ~/.cargo/bin; install Rust with rustup (https://rustup.rs)." >&2
+    exit 127
+  fi
+fi
+
 # slot.sh runs this script again once it has a slot, so copying crates waits its turn too.
 if [ "${1:-}" = --holding-slot ]; then
   shift

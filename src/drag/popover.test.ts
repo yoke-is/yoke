@@ -35,6 +35,20 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("looks up what an answer names as its own project's", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const at = Date.now() + 1000;
+    chat.threads.set("p", [
+      { type: "sent", id: "m0", at, text: "Is PR #12 in?", to: "p", label: "Concierge", context: "[Selected] pr" },
+      { type: "reply", id: "m0", at: at + 1, file: "m0.md", seq: null, is_final: true, text: "PR #34 replaced it." },
+    ]);
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] pr", () => {});
+    await vi.waitFor(() => expect((app.call.mock.calls as unknown[][]).filter((c) => c[0] === "pull_request").map((c) => c[1])).toEqual([expect.objectContaining({ id: "p" })]));
+    await pop.close();
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");
@@ -131,6 +145,43 @@ describe("selection popover", () => {
     await pop.close();
     await composerSend!("half-dictated words");
     expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("waits for a screenshot attachment and sends nothing if closed during preparation", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    vi.useFakeTimers();
+    let finish!: (message: string) => void;
+    const prepare = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const pop = openPopover(p, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected] screenshot", () => {}, prepare);
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS);
+    expect(prepare).toHaveBeenCalledWith("Tell me about this.");
+    expect(sent).not.toHaveBeenCalled();
+    await pop.close();
+    finish("Tell me about this.\n\nAttached:\n- /tmp/screenshot.png");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("shows the screenshot in Ask without exposing its attachment path", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover } = await import("./popover");
+    const context = "[Selected] screenshot attachment";
+    const picture = "data:image/png;base64,cGljdHVyZQ==";
+    chat.threads.set(p.id, [{
+      type: "sent", id: "screenshot-ask", at: Date.now() + 1000, to: p.id, label: "Concierge", context,
+      text: `Tell me about this.\n\nAttached:\n- /tmp/yoke-shots/Drawing-2.png\n\n![Screenshot-1.png](${picture})`,
+    }]);
+    const pop = openPopover(p, { left: 0, top: 0, right: 10, bottom: 10 }, context, () => {}, async (text) => text);
+    try {
+      expect(pop.el.textContent).toContain("Tell me about this.");
+      expect(pop.el.textContent).not.toContain("/tmp/yoke-shots/");
+      expect(pop.el.querySelector<HTMLImageElement>('img[alt="Screenshot-1.png"]')?.src).toBe(picture);
+    } finally {
+      await pop.close();
+      chat.threads.delete(p.id);
+    }
   });
 
   it("says so when the opening question can't be sent", async () => {

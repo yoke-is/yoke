@@ -1,24 +1,48 @@
-import { BrowserStore } from './store';
+import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './store';
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
+import { newSecret } from './keywrap';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
-export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[]) {
+export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[],
+  channel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('yoke-room-forgotten') : undefined) {
   let room: GuestRoom | null = null;
   const recoveries = new Map<string, GuestRoom>();
   const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
   const emit = (name: string, payload?: unknown) => listeners.get(name)?.forEach(fn => fn({ payload }));
-  const roomEnv = (person: string): GuestEnv => ({ ...env, changed: () => { env.changed(); emit('guest-changed'); }, stale: () => { if (sub() === person) env.stale(); } });
-  const thread = () => Object.entries(room?.record.events ?? {})
+  const matchesRoom = (id: unknown) => id == null || id === room?.record.room;
+  const commandRoom = (id: unknown) => {
+    if (!matchesRoom(id)) throw { kind: 'room_changed', message: 'The project changed. Open the intended project and try again.' };
+    return room;
+  };
+  const forgotten = (id: string, joinId?: string) => {
+    const open = room?.record.room === id ? room : recoveries.get(id);
+    if (open && open.record.join_id !== joinId) return;
+    if (open === room) room = null;
+    open?.stop();
+    recoveries.delete(id);
+    emit('guest-forgotten', { room: id });
+    emit('guest-changed');
+  };
+  const roomEnv = (person: string): GuestEnv => ({
+    ...env,
+    changed: () => { env.changed(); emit('guest-changed'); },
+    canvasChanged: source => { if (room === source && sub() === person) emit('guest-canvas'); },
+    stale: () => { if (sub() === person) env.stale(); },
+    forgotten: (id, joinId) => { if (sub() === person) forgotten(id, joinId); },
+  });
+  const thread = (record: RoomRecord | undefined) => Object.entries(record?.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
     .map(([, value]) => {
       const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
-      const host = event.author?.role === 'host' ? room!.sharedHost() : null;
-      const named = host ? { ...event, author: { ...event.author, name: host.name } } : event;
-      return named.type === 'sent' ? { ...named, to: room!.record.room } : named;
+      const name = (record?.agents as { host?: { name?: unknown } } | undefined)?.host?.name;
+      const named = event.author?.role === 'host' && typeof name === 'string' && name.trim() ? { ...event, author: { ...event.author, name } } : event;
+      return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
   const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true) {
-    if (room?.record.room === record.room && room.sub === person) return room;
+    if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted relay. Ask the host for a new link.');
+    if (room && room.sub === person && sameJoin(room.record, record)) return room;
     let opened = recoveries.get(record.room);
+    if (opened && !sameJoin(opened.record, record)) { opened.stop(); recoveries.delete(record.room); opened = undefined; }
     const fresh = !opened;
     if (!opened) { opened = new GuestRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
     if (select) {
@@ -30,62 +54,126 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   }
   async function recoverPending() {
     const person = sub();
-    for (const record of await store.rooms(person)) if (record.secret) await openStored(record, person, !room);
+    for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room);
   }
-  async function notifyLeave(leaving: GuestRoom) {
-    const { relay, room, member, admitted } = leaving.record;
-    if (!member || admitted || sub() !== leaving.sub) return;
+  async function notifyLeave(person: string, record: RoomRecord) {
+    const { relay, room, member, admitted } = record;
+    if (!member || admitted || sub() !== person) return;
     const token = await env.token();
-    if (!await store.valid(leaving.sub) || sub() !== leaving.sub) return;
+    if (!await store.valid(person) || sub() !== person) return;
     await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
   }
-  async function check() { if (!await store.valid(sub())) { drop(); env.stale(); } }
+  function verifyRooms(records: RoomRecord[]) {
+    for (const open of [room, ...recoveries.values()]) {
+      if (open && !records.some(saved => sameJoin(saved, open.record))) forgotten(open.record.room, open.record.join_id);
+    }
+  }
+  async function check() {
+    const person = sub();
+    if (!await store.valid(person)) { drop(); env.stale(); return; }
+    const records = await store.rooms(person);
+    if (person === sub()) verifyRooms(records);
+  }
+  if (channel) channel.onmessage = ({ data }) => {
+    if (typeof data?.room !== 'string' || (data.join_id !== undefined && typeof data.join_id !== 'string')) return;
+    const person = sub();
+    void store.rooms(person).then(records => {
+      if (sub() !== person || !person) return;
+      const open = room?.record.room === data.room ? room : recoveries.get(data.room);
+      const saved = records.find(record => record.room === data.room);
+      if (saved && saved.join_id === data.join_id) return;
+      if (!saved || (open && open.record.join_id === data.join_id)) forgotten(data.room, data.join_id);
+    }).catch(() => {});
+  };
   const lifecycle = () => void check();
   if (typeof window !== 'undefined') { window.addEventListener('pageshow', lifecycle); document.addEventListener('visibilitychange', lifecycle); }
   async function invoke<T = unknown>(cmd: string, args: Record<string, any> = {}): Promise<T> {
     let result: unknown;
-    if (room && room.sub !== sub()) drop();
-    if (room && !await store.valid(sub())) { drop(); env.stale(); }
-    const records = await store.rooms(sub());
+    const person = sub();
+    if (room && room.sub !== person) drop();
+    const records = await store.rooms(person);
+    if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+    if (room && !records.length && !await store.valid(person)) {
+      if (person === sub()) { drop(); env.stale(); }
+      throw { kind: 'auth', message: 'Sign in again.' };
+    }
+    verifyRooms(records);
+    const requested = args.id == null || args.id === room?.record.room ? room?.record
+      : records.find(saved => saved.room === args.id && saved.member && !saved.secret && trusted.includes(saved.relay));
+    const need = <T>(snapshot: T | undefined, kind: string) => {
+      if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
+      return snapshot;
+    };
     switch (cmd) {
       case 'app_mode': result = { mode: 'guest', room: room?.view() ?? null }; break;
       case 'guest_join': {
-        const record = { ...parseLink(args.link, relay, trusted), name: String(args.name ?? '') };
-        const person = sub();
-        const saved = await store.stageJoin(person, record);
-        if (saved?.member || saved?.secret) {
+        const link = parseLink(args.link, relay, trusted, true);
+        const { record, existing } = await store.stageJoin(person, { ...link, ...(link.key_token ? { key_ask: newSecret() } : {}), name: String(args.name ?? '') });
+        if (existing) {
           // A pending POST may have landed: hello recovers it before any retry of the invite.
-          result = (await openStored(saved, person)).view(); break;
+          result = (await openStored(record, person)).view(); break;
         }
         const joined = new GuestRoom(store, person, record, roomEnv(person));
         // Redeem without touching an existing room or its live connection on refusal.
-        await joined.redeem(false);
-        drop(); joined.record = await store.commitJoin(person, joined.record); room = joined;
-        await env.persist(); await room.connect(); result = room.view(); break;
+        await joined.redeem();
+        if (person !== sub()) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+        drop(); room = joined;
+        await room.connect(); result = room.view(); break;
       }
       case 'guest_open': {
-        const record = records.find(r => r.room === args.room);
+        const record = records.find(r => r.room === args.room && r.member && !r.secret);
         if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
-        result = (await openStored(record, sub())).view(); break;
+        result = (await openStored(record, person)).view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
-      case 'list_projects': result = records.filter(r => r.member && !r.secret).map(r => ({ id: r.room, name: 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
-      case 'guest_leave': {
-        if (!room) break;
-        const leaving = room;
-        drop();
-        await store.write(leaving.sub, leaving.record.room);
-        // The browser has already forgotten the project, even if the relay is offline.
-        void notifyLeave(leaving).catch(() => {});
+      case 'guest_canvas_take': {
+        result = commandRoom(args.id)?.takeCanvas() ?? { parts: [], resync: false, cursors: [] };
         break;
       }
-      case 'chat_send': if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' }; if (!room) throw new Error('Open a project first.'); await room.send(args.text, args.context, args.cook); result = null; break;
-      case 'chat_history': result = thread(); break;
-      case 'chat_poll': case 'chat_outbox': result = { events: thread(), errors: [], agent_requests: [], cursor: null, full: true }; break;
-      case 'beads_list': result = (room?.record.beads as any)?.beads ?? []; break;
-      case 'has_beads': result = !!(room?.record.beads as any)?.beads?.length; break;
-      case 'kitchen_status': result = room?.record.agents ?? { agents: [] }; break;
-      case 'guest_dismiss': if (room) { room.record.outbox = room.record.outbox?.filter(p => p.id !== args.msg || !['refused', 'failed'].includes(p.ack?.status ?? '')); await room.save(); emit('guest-changed'); } break;
+      case 'guest_canvas_send': {
+        await commandRoom(args.id)?.sendCanvas(args.parts);
+        break;
+      }
+      case 'guest_canvas_cursor': {
+        await commandRoom(args.id)?.sendCanvasCursor(args.cursor);
+        break;
+      }
+      case 'list_projects': result = records.filter(r => r.member && !r.secret && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
+      case 'guest_leave': {
+        const leaving = commandRoom(args.id);
+        if (!leaving) break;
+        try {
+          const record = await store.removeRoom(leaving.sub, leaving.record);
+          channel?.postMessage({ room: record.room, join_id: record.join_id });
+          if (room === leaving) { room = null; leaving.stop(); emit('guest-changed'); }
+          void notifyLeave(leaving.sub, record).catch(() => {});
+        } catch (error) {
+          if (!(error instanceof RoomChangedError)) throw error;
+          forgotten(leaving.record.room, leaving.record.join_id);
+        }
+        // The browser has already forgotten the project, even if the relay is offline.
+        break;
+      }
+      case 'chat_send': {
+        if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' };
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        await destination.send(args.text, args.context, args.cook);
+        result = null;
+        break;
+      }
+      case 'chat_history': result = thread(requested); break;
+      case 'chat_poll': case 'chat_outbox': result = { events: thread(requested), errors: [], agent_requests: [], cursor: null, full: true }; break;
+      case 'beads_list': result = need((requested?.beads as any)?.beads, 'task list'); break;
+      case 'has_beads': result = need<unknown[]>((requested?.beads as any)?.beads, 'task list').length > 0; break;
+      // A first look records the boundary; later alerts wait until the person is at this tab.
+      case 'room_task_changes': result = matchesRoom(args.id) && room?.record.beads && (args.first || document.hasFocus()) ? (room.record.beads as any).changes ?? [] : null; break;
+      case 'kitchen_status': result = need(requested?.agents, 'agent activity'); break;
+      case 'guest_dismiss': {
+        const destination = commandRoom(args.id);
+        if (destination) await destination.dismiss(args.msg);
+        break;
+      }
       case 'relay_up': {
         try { const response = await env.fetch(`${relay}/api/health`); result = response.ok && (await response.json()).protocol === 2; } catch { result = false; } break;
       }
@@ -96,7 +184,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     }
     return result as T;
   }
-  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
+  return { invoke, drop, check, recoverPending, listen: async (name: string, fn: (e: { payload: unknown }) => void) => { const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(fn); return () => { set.delete(fn); }; }, dispose: () => { drop(); channel?.close(); if (typeof window !== 'undefined') { window.removeEventListener('pageshow', lifecycle); document.removeEventListener('visibilitychange', lifecycle); } } };
 }
 
 type Bridge = ReturnType<typeof createGuestBridge>;
@@ -110,4 +198,9 @@ export async function invoke<T = unknown>(cmd: string, args?: Record<string, unk
 export async function listen<T = unknown>(event: string, callback: (event: { payload: T }) => void) {
   if (!active) throw { kind: 'not_in_browser', message: 'The browser client has not started.' };
   return active.listen(event, callback as (e: { payload: unknown }) => void);
+}
+
+/** The web window doesn't open native file pickers. */
+export async function open(): Promise<never> {
+  throw { kind: 'not_in_browser', message: 'Open files on the Mac app.' };
 }

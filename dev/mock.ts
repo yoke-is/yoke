@@ -1,6 +1,128 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
-// can be exercised. `?unreachable=1` makes remote hosts unreachable.
+// can be exercised.
+//
+// URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
+// adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
+// mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
+//   access=ROLE         a guest's role (mode=guest; default collaborator)
+//   accounts            Settings lists saved Claude and Codex accounts, with limit meters
+//   agentactivity       routine agent activity in chat, collapsible, plus a permission question
+//   agentchats          an agent-to-agent exchange among the human-facing messages
+//   agentcontrols       two @AP requests, one whose delivery is uncertain
+//   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
+//   apps=missing        Add agent: neither the Codex nor the Grok desktop app is installed
+//   arci                a reply addressing people with all four ARCI letters
+//   asked               task-7k2.6 was filed from a chat message: Accountable defaults to the host
+//   asks                a Concierge question needing an answer (DROdio's project with shared)
+//   attach              the next message has a file and a screenshot attached
+//   attach=fail-once    the first drawing's attach fails, to show the retry
+//   autonomy-unreadable Settings can't read the saved autonomy instructions
+//   calm                HIDES every blocked agent from status, so a blocked agent looks gone
+//                       and can't be routed to or listed in @-menus
+//   capacity-unavailable  no Mac's agent capacity could be read
+//   chats=empty|noplow|signedout|error  Add agent's Plow chat list
+//   checks=failing|pending  the Deploy tab's checks for the checked-out commit
+//   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
+//   claude-md           every local project already points CLAUDE.md at AGENTS.md
+//   code                a Concierge post with inline code and a code block
+//   credits=N           the person's credit balance (default 100)
+//   credits-unavailable the relay can't say the credit balance
+//   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   deploy=1            mounts the deploy-tab mock instead of the app
+//   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
+//   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
+//   epics               more epics to rank, short and long titles
+//   filed               a task filed from a chat message names that message
+//   firstsignin         the person is DROdio in a 'Yoke project' organization
+//   folder              a Claude login in its own folder, not yet asked about your projects
+//   grok                a Plow alias for Grok is configured
+//   hands               the Hands list has items
+//   hire=signedout|missing|error  Add agent's Claude and Codex tiles; default: the agent is hired
+//   hooli               Hooli's tasks and moments replace the sample tasks
+//   instructions=old    app, mock and reviewer can't take changed instructions
+//   invite              the Join form starts with an invite link
+//   joined              this Mac has already joined Sam's room
+//   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
+//   knightwatch=unreadable  Knightwatch's settings can't be read
+//   kwmode=MODE         a project's Knightwatch mode (default automatic)
+//   kwsetup             Knightwatch isn't installed yet
+//   library=demo        the Library starts with demo items
+//   lifecycle           history from a short-lived agent that is gone
+//   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
+//   limitpause          every agent but the Concierge is paused on a spend limit
+//   links=two|fail      a room's reusable links: two used ones, or the read fails
+//   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   media               a reply carries pictures
+//   members=N           the first room is open with N admitted people and one waiting; the Share
+//                       dialog also needs relay=up, and update=none keeps the update toast away
+//   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   mode=fresh          a first run: no projects until Host setup opens one
+//   mode=guest          this Mac is a guest in every project
+//   movefail            moving a limit-paused agent to another account fails
+//   needs=N             N more needs-you tasks, for a wide count in the app bar
+//   noauto              automatic updates are off
+//   nobatch             background reads redraw at the next frame (benchmarks)
+//   nocred              Plow has no agent credential on this Mac
+//   nokey               Memory has no saved global Sparkle key
+//   noname              the person never set a name
+//   noscreen            Screen Recording isn't granted until the person grants it
+//   nosignin            Yoke isn't signed in
+//   noteam              the person has no organization
+//   notpickedup         a message and an agent's request that nobody has picked up
+//   one-mac             agent capacity comes from this Mac alone
+//   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   othermemory         Memory files from two other accounts are on this Mac
+//   ownphoto            the signed-in person has a photo
+//   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
+//   pdf=fail            a dropped PDF isn't on this Mac
+//   people              the People page as a host sees it, with two guests in the first room
+//   photos              every other room member has a photo
+//   posted              the local Concierge posts unasked, as from its outbox
+//   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
+//                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
+//   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
+//   project=NAME        the name of the room a guest sees
+//   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
+//   prompts=N           the local thread starts with N answered prompts
+//   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   quota=full          sharing a project fails: 50 are shared already
+//   realthread          the local thread is read from dev/thread.local.jsonl
+//   relay=up            the relay answers, so Share and Invite people show
+//   release=VERSION     What's new shows the bundled release notes for VERSION
+//   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
+//                       local-key, login, refused, dns or swarm-down; otherwise no route to host
+//   remote-recovery     a remote permission recovery, with no network calls
+//   remotecooks         the remote project shows AP and four agents
+//   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   shared              a second local project, DROdio's
+//   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
+//   shipping=error|unknown  how the project ships can't be read, or isn't known
+//   signedin            starts signed in
+//   signin=fail|noemail Add agent's account sign-in fails, or asks for a name
+//   silent              STOPS every canned chat reply and progress note: no agent ever answers
+//   site=live|paused|several  the local project's preview site
+//   slow                kitchen_status takes 1.5 s and add_project 4 s
+//   solo                the first account is the only Claude account (with accounts)
+//   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   unreachable         remote hosts are unreachable
+//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   updated             the page reloaded after an update (the mock sets it)
+//   visual-work         the production media renderer fixture
+//   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
+//                       the person's or not checked
+//   waiting=NAME:N,...  N people waiting to join each project, beside anyone members admitted;
+//                       with members, waiting=viewer makes the waiting person a Viewer
+//   worker-cleanup-pending  Worker setup: a cleanup needs attention
+//   worker-code-fail    Worker setup: the Claude code exchange fails once
+//   worker-history-unreadable  Worker setup: its cleanup history can't be read
+//   worker-low-disk     Worker setup: the worker is low on disk
+//   worker-no-macs      Worker setup finds no other Macs
+//   worker-one-mac      Worker setup finds one other Mac
+//   worker-slow         Worker setup: sign-in answers take 3 s
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
@@ -16,21 +138,42 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { itemShareMock } from "./mockItemShare";
+import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
-import type { SavedMemory } from "../src/memoryLogic";
+import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
+/** The project's deployment note once one is saved in the Deploy tab. */
+let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
-/** Each project's secret links, as `room_links` lists them. */
+const previewOnline = new Map<string, boolean>();
+const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
+const siteMode = params.get("site");
+const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
+const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
+function namedProducts(project: string) {
+  const demo = { id: demoPreview(project), name: "Metrics dashboard", folder: "dashboard" };
+  const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
+  return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
+}
+/** Each private product's links. `?links=two`: one used, one not; `?links=fail`: they can't be read. */
+const productLinks = new Map<string, { id: string; used: number | null; name: string }[]>();
+function linksOf(product: string) {
+  const some = params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
+  if (!productLinks.has(product)) productLinks.set(product, some);
+  return productLinks.get(product)!;
+}
+/** Each project's secret links, as `room_invites` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
 // (as a Viewer with `&waiting=viewer`).
@@ -68,6 +211,12 @@ let shots = 0;
 let mockCiOpen = false;
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
+const mockOpenPulls = [
+  { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", author: "wren", hours: 2 },
+  { number: 131, title: "Log slow queries", head: "c92d8104e1", author: "ada", hours: 25 },
+  { number: 129, title: "Cache the index", head: "f03b2c19d4", author: "wren", hours: 72 },
+  { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", author: "sam", hours: 120 },
+].map(({ hours, ...pull }) => ({ ...pull, created_at: new Date(Date.now() - hours * 3_600_000).toISOString() }));
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -199,6 +348,8 @@ const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.strin
 type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
 const feedbackLog = (project: string): MockFeedback[] => JSON.parse(localStorage.getItem(`yoke-mock-feedback-${project}`) ?? "[]");
 const dismissedFinds = (project: string) => [...new Map(feedbackLog(project).map((action) => [action.moment, action])).values()].filter((action) => action.dismissed);
+const libraryFinds = new Map<string, Moment[]>();
+const foundMoments = (project: string) => [...hooliMoments(), ...(libraryFinds.get(project) ?? [])];
 
 const hooli = params.has("hooli");
 let attachFailed = false;
@@ -349,6 +500,13 @@ const hostCursors: { from: string; name: string; cursor: { doc: string | null; x
   hostCursors.push({ from: name === "Host" ? "host" : name, name, cursor: { doc, x, y, sel } });
   void emit("guest-canvas", "");
 };
+/** `window.__hostFrame(n)`: a frame from the host's app reached the guest's Yoke, with the first `n`
+ *  of two tasks that became done and blocked, and concern the guest. */
+let hostChanges = 0;
+(window as unknown as { __hostFrame: (n: number) => void }).__hostFrame = (n) => {
+  hostChanges = n;
+  void emit("guest-changed", null);
+};
 let host: Promise<{ room: CanvasRoom }> | null = null;
 function mockHost() {
   host ??= (async () => {
@@ -384,6 +542,8 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+/** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
+const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
 let ownerLinks: { id: string; role: string; url: string; created: number; joined: number | null }[] = [
   { id: "mock-collaborator", role: "collaborator", url: "https://yoke.is/join/mock#k=mock&i=collaborator&n=Yoke", created: 0, joined: 2 },
@@ -393,12 +553,16 @@ let ownerGuests = [
   { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer", ...photoOf(2) },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
-/** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
-let joined = false;
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+/** Set once the Join form's link is redeemed: from then on a first run answers as Sam's room, and a Mac
+ *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
+let joined = params.has("joined");
+const INVITED = "a".repeat(32);
+/** Whether this Mac is a guest in project `id`. */
+const guestIn = (id: unknown) => params.get("mode") === "guest" || (joined && id === INVITED);
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
-const asRead = (events: ChatEvent[]): ChatEvent[] =>
-  params.get("mode") !== "guest" ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
+const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
+  !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -645,6 +809,20 @@ if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAME
   record(p, { type: "reply", id: "01NAMEDCEDAR", at: at + 90_000, file: "cedar.md", seq: null, is_final: true, text: "Both checks passed. Finch is reviewing the change." });
 }
 
+/** What Sam's room holds when a Mac with projects of its own joins it: its host's thread and tasks. */
+const invitedBeads = [
+  { id: "launch-1", title: "Write the launch page", status: "in_progress", issue_type: "task", assignee: "app" },
+  { id: "launch-2", title: "Pick a launch day", status: "open", issue_type: "task" },
+  { id: "launch-3", title: "Draw the logo", status: "closed", issue_type: "task" },
+];
+function fillInvited() {
+  if (thread(INVITED).length) return;
+  const at = Date.now() - 10 * 60_000;
+  record(INVITED, { type: "sent", id: "01INVITED", at, text: "Who is on the launch page?", to: INVITED, label: "AD" });
+  record(INVITED, { type: "reply", id: "01INVITED", at: at + 60_000, file: "01INVITED.md", seq: null, is_final: true, text: "app is writing it now, as launch-1. The launch day, launch-2, is still open." });
+}
+if (joined) fillInvited();
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
@@ -762,7 +940,8 @@ function mockAbout(block: string): string {
 }
 
 /** Every ticket body the mock "sent", message text after the preamble, for headless checks. */
-const tickets: { to: string; body: string }[] = [];
+const tickets: { to: string; body: string; cook?: string }[] = [];
+let sentMessageCount = 0;
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
 // `?mode=fresh`: a first run, with no projects until Host setup opens one. Its projects stay in
@@ -774,7 +953,7 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
-const find = (id: unknown) => load().find((p) => p.id === id);
+const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
 const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
@@ -843,6 +1022,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
@@ -928,8 +1108,40 @@ mockIPC(async (cmd, args) => {
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
-    const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
-    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+    const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest };
+    const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
+    if (cmd === "library_memory_available") return available();
+    if (cmd === "library_make_memories") {
+      if (!available()) throw { kind: "invalid", message: "Turn on AI and Memory for this project." };
+      if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to find memories." };
+      const items = libraryMock("library_list", a, opts) as LibraryItem[];
+      const item = items.find((i) => i.id === a.item);
+      if (!item || !isMemorySource(item)) {
+        throw { kind: "invalid", message: "Choose a pasted note or a .txt, .md or .pdf file." };
+      }
+      if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
+      const { data } = libraryMock("library_content", a, opts) as { data: string };
+      let text: string;
+      if (item.file && isMemoryPdfFile(item.file, item.size)) {
+        // The mock simulates PDFKit only for the explicit browser fixture.
+        if (data !== btoa("%PDF-1.4\n% Yoke mock: selectable text\n")) {
+          throw { kind: "invalid", message: "This PDF has no selectable text." };
+        }
+        text = "Send the signed release checklist to the project owner.";
+      } else {
+        text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      }
+      if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
+      const id = `library-moment-${item.id}-${item.file}`;
+      const found = libraryFinds.get(a.id) ?? [];
+      if (!found.some((moment) => moment.id === id)) {
+        found.push({ id, kind: "memory", title: null, text: text.trim().split("\n")[0], speaker: { key: "person:AD", name: "AD" }, at: Date.now(), turn_ids: [], library_item: item.id });
+        libraryFinds.set(a.id, found);
+      }
+      return 1;
+    }
+    return libraryMock(cmd, a, opts);
   }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
@@ -993,8 +1205,14 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
-      if (params.get("mode") === "guest" || joined) return { mode: "guest", room: guestView() };
-      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
+      if (params.has("pause-app-mode")) {
+        await new Promise<void>((resume) => {
+          window.addEventListener("release-mock-app-mode", () => resume(), { once: true });
+          document.documentElement.dataset.appModePaused = "";
+        });
+      }
+      if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
+      return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
       return params.get("mode") === "guest" || joined ? guestView() : null;
     // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
@@ -1003,13 +1221,17 @@ mockIPC(async (cmd, args) => {
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
       joined = true;
+      fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
       return guestView();
     }
+    case "guest_leave":
+      joined = false;
+      return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
-      const link = params.has("invite") && !inviteTaken ? `yoke://join/${"a".repeat(32)}#k=mock-key&i=mock-secret` : null;
+      const link = params.has("invite") && !inviteTaken ? `yoke://join/${INVITED}#k=mock-key&i=mock-secret` : null;
       inviteTaken = true;
       return link;
     }
@@ -1024,9 +1246,9 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      if (params.get("mode") === "guest" || joined)
-        return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
-      return p;
+      const shared = (id: string) => ({ id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false });
+      if (params.get("mode") === "guest" || (joined && firstRun)) return [shared(p[0].id)];
+      return joined ? [...p, shared(INVITED)] : p;
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
@@ -1170,7 +1392,7 @@ mockIPC(async (cmd, args) => {
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
-        if (params.get("mode") !== "guest") return x;
+        if (!guestIn(a.id)) return x;
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
@@ -1191,7 +1413,7 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return wire("chat_history", referImages(a.id, asRead(thread(a.id))));
+      return wire("chat_history", referImages(a.id, asRead(a.id, thread(a.id))));
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
@@ -1199,30 +1421,34 @@ mockIPC(async (cmd, args) => {
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
-      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      const listing = remoteSample(a.to) ? remoteStatus : status;
+      if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (params.get("mode") === "guest" && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
-        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
+        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
         return s;
       }
-      // As a guest (?mode=guest), the host's app records it as Sam's.
-      const author = params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...author };
+      // In a joined project the host's app records it as Sam's.
+      const guest = guestIn(a.id);
+      if (guest && cutOff) throw CUT_OFF;
+      const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
-      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
+      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
       return e;
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
       const { id, to, cook } = args as { id: string; to: string; cook: string };
-      if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      if (guestIn(id)) throw { kind: "invalid", message: "Only the project owner can interrupt an agent." };
       const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
       if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
       if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
@@ -1240,11 +1466,11 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, asRead(due(a.id)), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return agentSnapshot("chat_outbox", a.id, asRead(thread(a.id)), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_outbox", a.id, asRead(a.id, thread(a.id)), (args as { since?: unknown }).since);
     case "chat_agent_action": {
-      if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
+      if(guestIn(a.id))throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
       const snapshot=agentSnapshot("chat_agent_action", input.id, thread(input.id));
       const request=snapshot.agent_requests.find(r=>r.id===input.message);
@@ -1281,6 +1507,7 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+      if (a.id === INVITED) return invitedBeads.map(bead);
       if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
       {
         const version = typeof a.known === "string" ? await beadsVersion() : null;
@@ -1352,6 +1579,8 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "session_helper_path":
+      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
@@ -1372,16 +1601,24 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "room_task_changes":
+      return [
+        { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
+        { at: 2, title: "Hold Space to talk", to: "blocked", tell: { user_sam: "informed" } },
+      ].slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
-      return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
+      return guestIn(a.id) ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
       const before = accountable.get(a.bead) ?? null;
+      const expect = (args as { expect?: string }).expect;
+      if (expect !== undefined && expect.toLowerCase() !== (before ?? "").toLowerCase())
+        throw { kind: "invalid", message: `Someone changed who is Accountable since: it's ${before ?? "the default"} now` };
       if (name) accountable.set(a.bead, name);
       else accountable.delete(a.bead);
       if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
-      return "Me";
+      return { changed: before !== (name || null), before: before ?? "" };
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
@@ -1471,7 +1708,7 @@ mockIPC(async (cmd, args) => {
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
     case "room_invite_email":
-      return null;
+      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // Secret links: one per role per project, the same link until it is revoked.
@@ -1485,11 +1722,24 @@ mockIPC(async (cmd, args) => {
       }
       return link;
     }
-    case "room_links":
-      return mockLinks.get(a.id) ?? [];
+    // The secret links, and the invite history: those links, and with ?members=N a past that
+    // shows each state.
+    case "room_invites": {
+      const day = 86_400_000;
+      const now = Date.now();
+      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }));
+      const past = params.has("members") && a.id === "01SEEDLOCAL"
+        ? [
+            { id: "h1", role: "owner", reusable: false, created: now - 2 * day, expires: now + 5 * day, status: "used", revoked: null, by: "host", revoked_by: null, people: ["mw"] },
+            { id: "h2", role: "collaborator", reusable: true, created: now - 4 * day, expires: null, status: "revoked", revoked: now - day, by: { owner: "m0" }, revoked_by: { owner: "m0" }, people: ["m1", "m2"] },
+            { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
+          ]
+        : [];
+      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created) };
+    }
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
-      return null;
+      return false;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":
@@ -1522,6 +1772,7 @@ mockIPC(async (cmd, args) => {
     }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
+      if (cutOff) throw CUT_OFF;
       await new Promise((r) => setTimeout(r, 300));
       return null;
     // As a guest (?mode=guest), the mock plays the host: every task has two canvases, each
@@ -1680,7 +1931,10 @@ mockIPC(async (cmd, args) => {
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       v.agent_projects = v.agent_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
-      if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+      if (!a.on) {
+        localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
+        libraryFinds.delete(a.id);
+      }
       return v.projects;
     }
     case "allow_memory_agents": {
@@ -1722,7 +1976,7 @@ mockIPC(async (cmd, args) => {
     }
     case "memory_noise": {
       const rows = new Map<string, { kind: string; fires: number; dismissed: number }>();
-      for (const project of sparkle().projects) for (const moment of hooliMoments()) {
+      for (const project of sparkle().projects) for (const moment of foundMoments(project)) {
         const row = rows.get(moment.kind) ?? { kind: moment.kind, fires: 0, dismissed: 0 };
         row.fires += 1;
         row.dismissed += Number(dismissedFinds(project).some((action) => action.moment === moment.id));
@@ -1739,7 +1993,7 @@ mockIPC(async (cmd, args) => {
     case "memory_feedback": {
       const project = String(a.id);
       if (!sparkle().projects.includes(project)) throw { kind: "invalid", message: "Memory is off for this project." };
-      if (!hooliMoments().some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
+      if (!foundMoments(project).some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
       const actions = feedbackLog(project);
       const latest = [...actions].reverse().find((action) => action.moment === a.moment);
       if (!a.dismissed && latest?.action !== Number(a.expected)) throw { kind: "invalid", message: "This dismissal changed. Reload Memory before undoing it." };
@@ -1754,19 +2008,20 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
       const askAgents = !v.agent_projects.includes(a.id);
+      const moments = foundMoments(a.id);
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, notice };
+      if (notice) return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, notice };
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, key: "own" };
+      if (params.get("memory") === "own") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: moments.filter((m) => m.kind !== "memory"), feedback: dismissedFinds(a.id), missing: ["memory"], ask_agents: askAgents };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, reading: true };
-      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents };
+      if (params.get("memory") === "reading") return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents, reading: true };
+      return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
@@ -1827,6 +2082,20 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    case "hands_list":
+    case "hands_refresh": return hands();
+    case "hands_set_done": {
+      const next = hands();
+      const item = next.items.find(i => i.id === a.id);
+      if (item) item.done = Boolean(a.done);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
+    case "hands_seen": {
+      const next = hands(); next.last_shown = String(a.day);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -1969,9 +2238,12 @@ mockIPC(async (cmd, args) => {
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
-    case "plugin:dialog|open":
-      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
+    case "plugin:dialog|open": {
+      const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    }
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
       return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
@@ -1982,6 +2254,8 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
+    case "selection_capture":
+      return mockThumb();
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2035,35 +2309,78 @@ mockIPC(async (cmd, args) => {
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
       return null;
-    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard.
     case "site_deploy_state":
     {
-      const live = params.get("site") === "live" || params.get("site") === "paused";
-      const pack = { state: params.get("site") === "paused" ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
-      const url = "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev";
+      const id = String(a.id);
+      const project = id.split(".", 1)[0];
+      const named = id === project ? null : namedProducts(project).find(product => product.id === id);
+      const live = previewOnline.get(id) ?? (id === project ? ["live", "paused", "several"].includes(siteMode ?? "") : !!named);
+      const paused = live && (siteMode === "paused" || siteMode === "several" && id === demoPreview(project)) && !previewOnline.has(id);
+      const pack = { state: paused ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
+      const url = previewUrl(id);
       const now = Date.now() / 1000;
       const history = live ? [
         { at: now - 4 * 60, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "3f2a9c4" },
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: true, access: previewAccess.get(String(a.id)) ?? "permissioned", site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [] };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      const project = String(a.project);
+      if (siteMode === "several" || namedPreviews.size) {
+        const own = previewOnline.get(project) ?? (siteMode === "live" || siteMode === "several");
+        const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
+        return products.map(({ id, name }) => {
+          const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+        });
+      }
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
+    case "product_links":
+      if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };
+      return [...linksOf(String(a.id))];
+    case "product_link_make": {
+      const random = () => crypto.randomUUID().replace(/-/g, "");
+      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
+      return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
+    }
+    case "product_link_remove":
+      productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
+      return null;
     case "product_thumbnail": {
-      const kind = SHIPPED.findIndex(([project]) => project === a.project);
+      const sample = SHIPPED.findIndex(([id]) => id === a.id);
+      const kind = sample === -1 && (siteMode === "several" || namedPreviews.size) ? String(a.id).includes(".") ? 0 : 1 : sample;
       return kind < 0 ? null : `data:image/svg+xml;utf8,${encodeURIComponent(shippedThumb(kind))}`;
     }
-    case "site_deploy":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
+    case "site_deploy": {
+      let id = String(a.id);
+      const product = a.product as unknown as { name: string; folder: string } | undefined;
+      if (product) {
+        const prefix = `${find(id)?.folder}/`;
+        const { folder } = product, name = product.name.trim();
+        const normalized = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+        if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+        if ([find(id)?.name ?? "", ...namedProducts(id).map(product => product.name)].some(used => normalized(used) === normalized(name))) {
+          throw { kind: "invalid", message: "Pick a different product name." };
+        }
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${normalized(name)}`));
+        const key = [...new Uint8Array(hash, 0, 8)].map(n => n.toString(16).padStart(2, "0")).join("");
+        id = `${id}.${key}`;
+        namedPreviews.set(id, { id, name, folder: folder.slice(prefix.length) });
+      }
+      previewOnline.set(id, true);
+      return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
     case "site_roll_back":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
+      previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
     case "starter_ci_state": {
@@ -2079,12 +2396,9 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
     // `?kwsetup=1`: the CLI isn't installed yet; `?kwmode=off|on-request`. A review asked for runs for 20 s.
     case "knightwatch_pulls":
-      return { mode: params.get("kwmode") ?? "automatic", pulls: [
-        { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", review: null },
-        { number: 131, title: "Log slow queries", head: "c92d8104e1", review: null },
-        { number: 129, title: "Cache the index", head: "f03b2c19d4", review: null },
-        { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", review: null },
-      ].map((p) => ({ ...p, review: Date.now() - (mockReviews.get(p.number) ?? 0) < 20_000 ? "running" : null })) };
+      return { mode: params.get("kwmode") ?? "automatic", pulls: mockOpenPulls.map(({ number, title, head }) => ({
+        number, title, head, review: Date.now() - (mockReviews.get(number) ?? 0) < 20_000 ? "running" : null,
+      })) };
     case "knightwatch_review":
       mockReviews.set(Number(a.pr), Date.now());
       return null;
@@ -2093,15 +2407,22 @@ mockIPC(async (cmd, args) => {
     case "install_knightwatch":
       mockKwInstalled = true;
       return { ready: true, installed: true, missing: [] };
+    // The note the person typed in the Deploy tab, as .yoke/deploy.md would hold it.
+    case "deploy_note_save":
+      mockDeployNote = String(a.text).trim();
+      return null;
+    case "deploy_merged_count":
+      return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
         repository: params.get("shipping") === "unknown" ? null : "hooli/search",
+        open_pulls: params.get("shipping") === "unknown" ? null : mockOpenPulls,
         methods: params.get("shipping") === "unknown" ? [] : [
           { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
-        instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        instructions: mockDeployNote, warnings: [], needs_instructions: params.get("shipping") === "unknown" && !mockDeployNote,
         // `?checks=failing|pending|none|unknown`: the head's GitHub checks (passing by default).
         head_checks: params.get("shipping") === "unknown" ? null : {
           sha: "c92d8104e1b7a3f5d60c4e9a8b21f37d5e0a6c11",
@@ -2123,7 +2444,7 @@ mockIPC(async (cmd, args) => {
 /** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
 const opened = Date.now() / 1000;
 
-/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+/** Sample products: preview id, name, description, relay state and access, who deployed it, seconds ago. */
 const SHIPPED: [string, string, string, string, string, string, number][] = [
   ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
   ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
@@ -2231,4 +2552,13 @@ if (params.has("attach")) {
   setTimeout(() => {
     for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
   }, 1500);
+}
+
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[]; last_shown: string | null } {
+  const saved = localStorage.getItem("yoke-mock-hands");
+  if (saved) return JSON.parse(saved);
+  return { last_shown: null, items: params.has("hands") ? [
+    { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
+  ] : [] };
 }

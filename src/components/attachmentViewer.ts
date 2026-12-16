@@ -1,6 +1,9 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
+import { Copy, Download, MessageSquare, SquarePen } from "lucide";
 import { h } from "../dom";
+import { icon, iconButton, ShareBoxIcon, type Icon } from "./icons";
+import { createViewerAnnotation } from "./viewerAnnotation";
 
 export interface Viewed {
   name: string;
@@ -8,6 +11,16 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+}
+
+export interface ViewerActions {
+  /** Each action receives the image currently displayed in the viewer. */
+  copy: (picture: string) => Promise<void>;
+  /** True after saving the image, false when the person dismisses the picker. */
+  download: (picture: string) => Promise<boolean>;
+  /** Opens Chat after the image viewer closes. */
+  chat: (picture: string) => void;
+  requiresAnnotationToChat?: boolean;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -21,10 +34,10 @@ interface Pages {
 }
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-/** The backend and who this window is, loaded only when a PDF needs more pages. */
+/** The backend and who this window is in the project on screen, loaded only when a PDF needs more pages. */
 let backend = async (): Promise<{ call: Call; host: boolean }> => {
-  const app = await import("../app");
-  return { call: app.call as Call, host: app.state.role === "host" };
+  const [app, { roleIn }] = await Promise.all([import("../app"), import("../role")]);
+  return { call: app.call as Call, host: roleIn(app.state.selected) === "host" };
 };
 /** Test hook: where a PDF's pages come from. */
 export function useViewerBackend(b: typeof backend) {
@@ -33,52 +46,136 @@ export function useViewerBackend(b: typeof backend) {
 
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
  *  (or to what it returns then, for an opener a redraw may have replaced). */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null)): HTMLElement | null {
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions): HTMLElement | null {
   if (document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
   const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
-  const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name });
+  const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
-  const note = h("p", { class: "viewer-note", role: "status", hidden: "" });
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, note);
+  const note = h("p", { class: "viewer-note", role: "status" });
+  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut()) : null;
+  note.hidden = !tools;
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, tools?.bar, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
+  let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
+  const say = (message: string) => { note.textContent = message; };
+
+  function startAnnotation() {
+    if (!tools || annotation) return;
+    first.hidden = tools.bar.hidden = true;
+    annotation = createViewerAnnotation(first, finishAnnotation, say);
+    dialog.insertBefore(annotation.el, note);
+    annotation.mount();
+  }
+
+  function finishAnnotation(picture?: string) {
+    const finished = annotation;
+    if (!tools || !finished) return;
+    annotation = null;
+    finished.dispose();
+    finished.el.remove();
+    if (picture) first.src = picture;
+    first.hidden = tools.bar.hidden = false;
+    tools.updateChat();
+    tools.annotate.focus();
+  }
+
   const shut = () => {
     document.removeEventListener("keydown", key, true);
     watcher?.disconnect();
+    annotation?.dispose();
+    annotation = null;
     scrim.remove();
     (typeof opener === "function" ? opener() : opener)?.focus();
   };
   const key = (e: KeyboardEvent) => {
     // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
-    if (!scrim.isConnected) return document.removeEventListener("keydown", key, true);
+    if (!scrim.isConnected) {
+      annotation?.dispose();
+      annotation = null;
+      return document.removeEventListener("keydown", key, true);
+    }
     if (e.key === "Escape") {
+      if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      shut();
+      if (annotation) finishAnnotation();
+      else shut();
     }
   };
   close.addEventListener("click", shut);
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // Focus stays in the viewer: Close, and the pages when there are some to scroll.
+  // Focus stays in the viewer, including the action buttons or scrollable PDF pages.
+  const viewerStops: HTMLElement[] = v.pdf ? [close, body] : [close, ...(tools?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab") return;
+    if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
-    const stops: HTMLElement[] = v.pdf ? [close, body] : [close];
+    const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, [tabindex]",
+    )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] : viewerStops;
     const at = stops.indexOf(document.activeElement as HTMLElement);
-    stops[(at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
+    const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+    stops[next].focus();
   });
   document.addEventListener("keydown", key, true);
   document.body.append(scrim);
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
+}
+
+function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void) {
+  let busy = false;
+  const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
+    if (busy) return;
+    busy = true;
+    const controls = [copy, download, annotate];
+    for (const button of controls) button.setAttribute("aria-disabled", "true");
+    note.textContent = "";
+    try {
+      if (await act()) note.textContent = success;
+    } catch {
+      note.textContent = failure;
+    } finally {
+      busy = false;
+      for (const button of controls) button.removeAttribute("aria-disabled");
+    }
+  };
+  const copy = iconButton(Copy, "Copy", () => void run(async () => {
+    await actions.copy(image.src);
+    return true;
+  }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
+  const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
+  const annotate = iconButton(SquarePen, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const unavailable = (node: Icon, name: string) => h("button", {
+    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
+  }, icon(node));
+  const original = image.src;
+  const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
+  const chat = iconButton(MessageSquare, "Chat", () => {
+    if (!canChat()) return;
+    const picture = image.src;
+    close();
+    actions.chat(picture);
+  }, "viewer-action");
+  const updateChat = () => {
+    const available = canChat();
+    const explanation = "No text or labeled items in this selection.";
+    chat.title = available ? "Chat" : explanation;
+    if (available) chat.removeAttribute("aria-disabled");
+    else chat.setAttribute("aria-disabled", "true");
+    note.textContent = available ? "" : explanation;
+  };
+  updateChat();
+  const buttons = [copy, download, annotate, unavailable(ShareBoxIcon, "Share"), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page
@@ -96,7 +193,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
   if (!path) return partial("The PDF isn't on this Mac.");
   const { call, host } = await backend();
   if (!open()) return;
-  if (!host) return partial("The PDF is on the host's Mac.");
+  if (!host) return partial("The PDF is on the project owner's Mac.");
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
   const add = (got: Pages) => {

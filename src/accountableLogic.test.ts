@@ -96,6 +96,6 @@ describe("accountableFor", () => {
 
   it("the default's label says where it comes from", () => {
     expect(defaultLabel({ name: "Ana", from: "epic" })).toBe("Ana (from the epic)");
-    expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project host)");
+    expect(defaultLabel({ name: "DROdio", from: "host" })).toBe("DROdio (project owner)");
   });
 });

@@ -8,6 +8,8 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
+  /** The id of the sketch this is the picture of, which the Library keeps once it is sent. */
+  sketch?: string;
 }
 
 /** The message as sent: the person's words (if any), then each attachment's path on a line of its own. */
@@ -43,6 +45,15 @@ const isPdf = (name: string) => /\.pdf$/i.test(name);
 /** What a file at `path` is called: its file name, without the prefix a copy on another Mac gets. */
 export function fileName(path: string): string {
   return (path.split("/").pop() ?? path).replace(REMOTE_COPY, "");
+}
+
+/** The paths kept by the Screenshot button and by capture.rs when it copies one to another Mac. */
+export function isCapturedScreenshot(file: SentFile): boolean {
+  const path = file.path;
+  if (!path || !file.picture || file.pdf) return false;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (/\/yoke-shots\/Screenshot-[0-9A-HJKMNP-TV-Z]+\.png$/.test(path)) return true;
+  return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
 }
 
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac

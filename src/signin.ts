@@ -2,10 +2,11 @@
 // Join pass through, and the account actions the sidebar's account menu offers.
 // Hosting projects on this Mac never asks for it.
 
-import { call, render } from "./app";
+import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { browserGuest } from "./platform";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -104,7 +105,7 @@ async function signIn() {
 }
 
 function cancel() {
-  if (waiting) void call("auth_cancel_sign_in").catch(() => {});
+  if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
   pending = null;
   error = null;
   render();
@@ -152,7 +153,10 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this." +
+              (browserGuest
+                ? " It signs you out and deletes this browser's project history and any unsent messages."
+                : " It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac."),
           )
         : h(
             "p",
@@ -231,8 +235,15 @@ export function signInOverlay(): HTMLElement | null {
 }
 
 export async function signOut() {
-  await call("auth_sign_out").catch(() => {});
-  person = null;
+  try {
+    await call("auth_sign_out");
+    person = null;
+  } catch (e) {
+    // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
+    await rereadPerson();
+    // Only an account error is worded for people; anything else gets plain words.
+    if (person) showNotice((e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.");
+  }
   welcomeName = null;
   render();
 }

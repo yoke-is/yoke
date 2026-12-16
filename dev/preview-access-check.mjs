@@ -40,6 +40,6 @@ try {
   assert.equal(await select.inputValue(), "public");
   await page.screenshot({ path: out + "/public.png", fullPage: true });
   await select.selectOption("permissioned");
-  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members"));
+  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members, and anyone who used a link from Shipped, can open it."));
   console.log("PASS mock Deploy tab: Permissioned → asked → Public → Permissioned; screenshots " + out);
 } finally { await browser.close(); }

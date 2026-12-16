@@ -1,5 +1,6 @@
 // The plan-limit banner across the top of every screen, from the same readings as
 // Settings → Accounts. It polls once a minute on a host, and not while everything is stopped.
+import { X } from "lucide";
 import { call, refreshProject, render, setMode, state } from "../app";
 import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
@@ -7,13 +8,16 @@ import { button, focusKeyed, h } from "../dom";
 import { announcement, type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
+import { iconButton } from "./icons";
 
 const POLL_MS = 60_000;
 const FAILURE_FOR_SEC = 24 * 3600;
+const DISMISSED_MOVE_KEY = "yoke.dismissed-limit-move";
 type HandoffFailure = { at: number; detail: string };
 let accounts: AccountView[] = [];
 let latestAccountsRead = 0;
 let lastMove: LastMove | null = null;
+let dismissedMove: string | null = null;
 let held: HeldCook[] = [];
 let failures: HandoffFailure[] = [];
 let switchAt: number | null = null;
@@ -77,11 +81,14 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const stopped = Boolean(stop.state?.stopped);
   const paused = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
   const usage = limitBanner(accounts, nowSec, switchAt, stopped);
-  const moved = movedLine(lastMove, nowSec);
-  const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
+  const key = lastMove ? moveKey(lastMove) : null;
+  const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec) : null;
+  const back = moved && lastMove && key
+    ? h("div", { class: "limit-moved" }, h("span", {}, moved), moveActions(lastMove, key))
+    : null;
   const handoffs = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC).map(({ detail }) => detail);
   const problems = [...new Set(handoffs)];
-  const manual = problem;
+  const manual = problem && (!problem.move || (moved && problem.move === key)) ? problem.text : null;
   if (manual && !problems.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) problems.unshift(manual);
   announce(paused?.text ?? announcement(usage), moved, problems);
   if (!usage) expanded = false;
@@ -129,10 +136,10 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
 
 let moving = false;
 /** Why the latest press of Move paused agents or Move back failed, shown under the buttons. */
-let problem: string | null = null;
+let problem: { text: string; move?: string } | null = null;
 
 /** One press of either button: once at a time, its failure in plain words under the buttons. */
-async function runMove(command: string, args?: Record<string, unknown>): Promise<void> {
+async function runMove(command: string, args?: Record<string, unknown>, move?: string): Promise<void> {
   if (moving) return;
   moving = true;
   problem = null;
@@ -140,7 +147,7 @@ async function runMove(command: string, args?: Record<string, unknown>): Promise
   try {
     await (args ? call(command, args) : call(command));
   } catch (e) {
-    problem = moveProblem(e);
+    problem = { text: moveProblem(e), move };
   } finally {
     moving = false;
     // Moved agents read as working again only once their projects' status is read anew.
@@ -149,11 +156,33 @@ async function runMove(command: string, args?: Record<string, unknown>): Promise
   }
 }
 
-/** Undoes the latest move: the agent goes back to the account it left. */
-function backButton(last: LastMove): HTMLElement {
-  const b = button("Move back", () => void runMove("agent_move_back", { project: last.project, cook: last.cook }), "btn limit-back");
-  b.disabled = moving;
-  return b;
+function moveKey(move: LastMove): string {
+  return JSON.stringify([move.at, move.project, move.cook, move.from, move.to, move.renamed]);
+}
+
+function moveDismissed(key: string): boolean {
+  if (dismissedMove === key) return true;
+  try { return localStorage.getItem(DISMISSED_MOVE_KEY) === key; } catch { return false; }
+}
+
+function moveActions(last: LastMove, key: string): HTMLElement {
+  const details = focusKeyed(h("a", { href: "#settings-usage-limits", class: "limit-move-details" }, "Details"), "limit-move-details");
+  details.addEventListener("click", (event) => {
+    event.preventDefault();
+    setMode({ kind: "settings" });
+    focusSettingsSection("Usage limits");
+  });
+  const back = focusKeyed(
+    button("Move back", () => void runMove("agent_move_back", { project: last.project, cook: last.cook }, key), "btn limit-back"),
+    "limit-back",
+  );
+  back.disabled = moving;
+  const dismiss = focusKeyed(iconButton(X, "Dismiss move notice", () => {
+    dismissedMove = key;
+    try { localStorage.setItem(DISMISSED_MOVE_KEY, key); } catch { /* still dismissed in this window */ }
+    render();
+  }, "limit-move-dismiss"), "limit-move-dismiss", "limit-chip");
+  return h("div", { class: "limit-moved-actions" }, details, back, dismiss);
 }
 
 /** Moves the paused agents now instead of waiting for Yoke's next minute-long check. */

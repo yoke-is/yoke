@@ -5,6 +5,7 @@ type Session = { name: string; by: string; at: number };
 let connected: Session[] = [];
 let refuse: string | null = null;
 const call = vi.fn(async (cmd: string, args: { name?: string } = {}) => {
+  if (cmd === "session_helper_path") return "/Applications/Ada's Yoke.app/Contents/MacOS/yoke-session";
   if (cmd === "session_connect") {
     if (refuse) throw { kind: "invalid", message: refuse };
     connected = [...connected, { name: args.name!, by: "Me", at: 1 }];
@@ -16,11 +17,11 @@ const app = {
   call,
   render: vi.fn(),
   showNotice: vi.fn(),
-  state: { role: "host" },
+  state: { role: "host", joined: null as { room: string } | null },
 };
 vi.mock("../app", () => app);
 
-const p = { id: "p", name: "Yoke" } as never;
+const p = { id: "p", name: "Yoke", folder: "/projects/yoke", kitchen: { host: "local", name: "yoke" } };
 const settle = () => new Promise((r) => setTimeout(r));
 const press = (el: HTMLElement, label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
 
@@ -31,30 +32,62 @@ describe("connected sessions", () => {
     connected = [];
     refuse = null;
     app.state.role = "host";
+    app.state.joined = null;
     document.body.replaceChildren();
   });
   const load = () => import("./sessionMembers");
   /** The panel's group once the list has been read. */
   async function group() {
     const { sessionGroup } = await load();
-    sessionGroup(p);
+    sessionGroup(p, vi.fn());
     await settle();
-    return sessionGroup(p);
+    return sessionGroup(p, vi.fn());
   }
 
-  it("connects the typed name, says what that does, and Undo disconnects it", async () => {
+  it("offers the command for either client after connecting, and removes it on Undo", async () => {
     const { connectSessionForm } = await load();
+    const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     const form = connectSessionForm(p);
     document.body.append(form);
     form.querySelector("input")!.value = " Dragon ";
     form.requestSubmit();
     await settle();
     expect(call).toHaveBeenCalledWith("session_connect", { id: "p", name: "Dragon" });
-    expect(form.querySelector(".hire-status")!.textContent).toBe("Connected Dragon. It can message agents here, and they can message it as @Dragon. Undo");
+    expect(call).toHaveBeenCalledWith("session_helper_path", { project: "p" });
+    expect(form.querySelector(".hire-status")!.textContent).toContain("Connected Dragon.");
+    const lines = () => [...form.querySelectorAll("code")].map((el) => el.textContent);
+    const helper = "/Applications/Ada'\\''s Yoke.app/Contents/MacOS/yoke-session";
+    expect(lines()).toEqual([`claude mcp add --transport stdio 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`]);
+    const client = form.querySelector("select")!;
+    client.value = "codex";
+    client.dispatchEvent(new Event("change"));
+    const command = `codex mcp add 'yoke-p-dragon' -- '${helper}' --project 'p' --name 'Dragon'`;
+    expect(lines()).toEqual([command]);
+    form.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click();
+    await settle();
+    expect(copy).toHaveBeenCalledWith(command);
+    copy.mockRestore();
     press(form, "Undo");
     await settle();
     expect(call).toHaveBeenCalledWith("session_disconnect", { id: "p", name: "Dragon" });
     expect(form.querySelector(".hire-status")!.textContent).toBe("Disconnected Dragon.");
+    expect(lines()).toEqual([]);
+  });
+
+  it("shows the setup again from an existing session and names the remote Mac", async () => {
+    connected = [{ name: "Dragon", by: "Me", at: 1 }];
+    const { sessionGroup, sessionSetup } = await load();
+    const remote = { ...p, kitchen: { host: "studio", name: "yoke" } };
+    const open = vi.fn();
+    sessionGroup(remote, open);
+    await settle();
+    sessionGroup(remote, open)!.querySelector<HTMLButtonElement>(".more-btn")!.click();
+    press(sessionGroup(remote, open)!, "Setup command");
+    expect(open).toHaveBeenCalledWith("Dragon");
+    const setup = sessionSetup(remote, "Dragon");
+    expect(setup.textContent).toContain("on studio");
+    expect(setup.querySelector("code")!.textContent).toContain("'/Applications/Yoke.app/Contents/MacOS/yoke-session'");
+    expect(call.mock.calls.some(([cmd]) => cmd === "session_helper_path")).toBe(false);
   });
 
   it("shows why a name was refused and keeps what was typed", async () => {
@@ -81,15 +114,15 @@ describe("connected sessions", () => {
     expect(el.querySelector("li")!.className).toBe("agent");
     const { sessionGroup } = await load();
     el.querySelector<HTMLButtonElement>(".more-btn")!.click();
-    press(sessionGroup(p)!, "Disconnect");
+    press(sessionGroup(p, vi.fn())!, "Disconnect");
     await settle();
-    const left = sessionGroup(p)!;
+    const left = sessionGroup(p, vi.fn())!;
     expect(left.querySelector(".name")).toBeNull();
     expect(left.textContent).toContain("Disconnected Dragon.");
     press(left, "Undo");
     await settle();
-    expect([...sessionGroup(p)!.querySelectorAll(".name")].map((n) => n.textContent)).toEqual(["Dragon"]);
-    expect(sessionGroup(p)!.textContent).not.toContain("Disconnected");
+    expect([...sessionGroup(p, vi.fn())!.querySelectorAll(".name")].map((n) => n.textContent)).toEqual(["Dragon"]);
+    expect(sessionGroup(p, vi.fn())!.textContent).not.toContain("Disconnected");
   });
 
   it("says so when an Undo is refused, and still offers it", async () => {
@@ -97,20 +130,20 @@ describe("connected sessions", () => {
     const el = (await group())!;
     const { sessionGroup } = await load();
     el.querySelector<HTMLButtonElement>(".more-btn")!.click();
-    press(sessionGroup(p)!, "Disconnect");
+    press(sessionGroup(p, vi.fn())!, "Disconnect");
     await settle();
     refuse = "Everything is stopped.";
-    press(sessionGroup(p)!, "Undo");
+    press(sessionGroup(p, vi.fn())!, "Undo");
     await settle();
     expect(app.showNotice).toHaveBeenCalledWith("Couldn't connect Dragon: Everything is stopped.");
-    expect(sessionGroup(p)!.textContent).toContain("Disconnected Dragon.");
+    expect(sessionGroup(p, vi.fn())!.textContent).toContain("Disconnected Dragon.");
   });
 
   it("keeps a session connected while the first read was still on its way", async () => {
     const { connectSessionForm, sessionGroup } = await load();
     let answer!: (list: Session[]) => void;
     call.mockImplementationOnce(() => new Promise<Session[]>((done) => (answer = done)));
-    sessionGroup(p);
+    sessionGroup(p, vi.fn());
     const form = connectSessionForm(p);
     document.body.append(form);
     form.querySelector("input")!.value = "Dragon";
@@ -118,7 +151,7 @@ describe("connected sessions", () => {
     await settle();
     answer([]);
     await settle();
-    expect(sessionGroup(p)!.querySelector(".name")!.textContent).toBe("Dragon");
+    expect(sessionGroup(p, vi.fn())!.querySelector(".name")!.textContent).toBe("Dragon");
   });
 
   it("never reads or shows them to a guest", async () => {
@@ -126,5 +159,18 @@ describe("connected sessions", () => {
     connected = [{ name: "Dragon", by: "Me", at: 1 }];
     expect(await group()).toBeNull();
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it("offers setup only in the owned project when the Mac also joined a project", async () => {
+    const { sessionGroup } = await load();
+    app.state.joined = { room: "other" };
+    const joined = { ...p, id: "other" };
+    connected = [{ name: "Dragon", by: "Me", at: 1 }];
+    expect(sessionGroup(joined, vi.fn())).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+    sessionGroup(p, vi.fn());
+    await settle();
+    expect(sessionGroup(p, vi.fn())!.querySelector(".name")!.textContent).toBe("Dragon");
+    expect(call).toHaveBeenCalledWith("session_members", { id: "p" });
   });
 });

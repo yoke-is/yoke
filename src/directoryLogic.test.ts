@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CAN, directory } from "./directoryLogic";
+import { CAN, directory, roleLabel } from "./directoryLogic";
 
 const owner = (name: string) => ({ name, this_mac: false, user_id: name.toLowerCase() });
 
@@ -124,4 +124,13 @@ describe("directory", () => {
   it("with no host name yet, the host is You", () => {
     expect(directory("", null, [])[0]).toEqual({ name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
   });
+});
+
+it("names every role Owner, Collaborator or Viewer; the person who runs the project is its Owner", () => {
+  expect(["host", "owner", "collaborator", "viewer"].map((r) => `${roleLabel(r)} in Yoke: ${CAN[r]}`)).toEqual([
+    "Owner in Yoke: runs the project from this Mac and approves what ships",
+    "Owner in Yoke: invites people, steers agents and edits the Library",
+    "Collaborator in Yoke: messages the agents and adds to the Library",
+    "Viewer in Yoke: can look, not act",
+  ]);
 });
