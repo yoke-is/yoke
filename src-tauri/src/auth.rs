@@ -6,7 +6,6 @@
 use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read as _, Write};
@@ -150,33 +149,26 @@ pub struct Keychain {
     pub service: String,
 }
 
-/// `errSecItemNotFound`.
-const NOT_FOUND: i32 = -25300;
-
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match passwords::get_generic_password(&self.service, "refresh") {
-            Ok(bytes) => String::from_utf8(bytes)
+        match crate::keychain::get(&self.service, "refresh") {
+            Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| "the Keychain item isn't text".into()),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+            Ok(None) => Ok(None),
+            Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
         if token.is_empty() {
             return self.clear();
         }
-        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
-            .map_err(|e| format!("Keychain write failed ({})", e.code()))
+        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+            .map_err(|code| format!("Keychain write failed ({code})"))
     }
     fn clear(&self) -> Result<(), String> {
-        match passwords::delete_generic_password(&self.service, "refresh") {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        }
+        crate::keychain::delete(&self.service, "refresh")
+            .map_err(|code| format!("Keychain delete failed ({code})"))
     }
 }
 

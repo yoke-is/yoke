@@ -60,9 +60,10 @@ command per block; flag such a step where an in-app button would do.
 
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
 `cargo test` and `cargo clippy -D warnings` for both feature sets. On a pull request only
-the Linux jobs and Rust formatting run: the macOS build, test and clippy jobs first run in
-the merge queue (see the comment at the top of `jobs:`). So a green PR says nothing about
-Rust. When the diff touches `src-tauri/`, and above all when it adds
+the Linux jobs run, Rust formatting and Linux clippy among them: the macOS build, test and
+clippy jobs first run in the merge queue (see the comment at the top of `jobs:`). So a green
+PR says the Rust builds and lints outside macOS-only code and the voice feature, and nothing
+about its tests. When the diff touches `src-tauri/`, and above all when it adds
 `#[cfg(target_os = "macos")]` tests, run the Rust test and lint commands in `AGENTS.md`
 (CI's own, through `scripts/cargo-slot.sh`) on the PR head locally and cite the result,
 adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust

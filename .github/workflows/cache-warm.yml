@@ -2,8 +2,8 @@ name: Cache warm-up
 
 # Merge groups run on temporary refs whose caches no later run can restore, and GitHub delays or
 # drops scheduled runs on this repository, so main's caches are warmed here: after each merge
-# group passes CI, for only the macOS legs whose cache on main is missing or stale. This runs no
-# tests; CI already tested the commit.
+# group passes CI, for only the legs (macOS, and Linux clippy) whose cache on main is missing or
+# stale. This runs no tests; CI already tested the commit.
 on:
   workflow_run:
     workflows: [CI]
@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       legs: ${{ steps.plan.outputs.legs }}
+      linux: ${{ steps.plan.outputs.linux }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,8 +40,9 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" > caches.json
           changed=$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd -- src-tauri/Cargo.lock src-tauri/Cargo.toml)
-          legs=$(scripts/ci/cache-warm-plan.sh caches.json "${changed:-1970-01-01T00:00:00Z}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TMUX_KEY")
-          echo "legs=$legs" | tee -a "$GITHUB_OUTPUT"
+          all=$(scripts/ci/cache-warm-plan.sh caches.json "${changed:-1970-01-01T00:00:00Z}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TMUX_KEY")
+          echo "legs=$(jq -c 'map(select(.linux | not))' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
+          echo "linux=$(jq 'any(.linux)' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
 
   # The job id and key match CI's build-and-test legs, so rust-cache saves under the key CI restores.
   build-and-test:
@@ -82,3 +84,26 @@ jobs:
           cargo build --locked ${{ matrix.features }}
           cargo test --locked --no-run ${{ matrix.features }}
           cargo clippy --locked --all-targets ${{ matrix.features }}
+
+  # CI's rust-clippy-linux restores this cache by its shared-key.
+  clippy-linux:
+    name: warm (linux clippy)
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri's Linux libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e
