@@ -43,6 +43,7 @@ it("a Collaborator sees the host's choice and changes it through the host's app"
   acc()!.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "room", bead: "demo-1", name: "Sam" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
+  expect(call.mock.calls.some(([cmd]) => cmd === "accountable_history")).toBe(false);
   expect(call.mock.calls.some(([cmd]) => cmd === "accountable_list")).toBe(false);
 });
 
