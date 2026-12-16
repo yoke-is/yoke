@@ -129,12 +129,13 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       try {
         const t = await oauth("/oauth/token", { grant_type: "refresh_token", refresh_token: rt, client_id: cfg.clientId });
         if (epoch !== started) {
-          void revoke(t.refresh_token ?? null);
+          void revoke(t.refresh_token ?? rt);
           throw fail("auth", SIGNED_OUT);
         }
         return adopt(t);
       } catch (e) {
-        if ((e as UiError).message === "invalid_grant") {
+        // A refusal of a token signed out meanwhile says nothing about the session now in storage.
+        if ((e as UiError).message === "invalid_grant" && epoch === started) {
           forget();
           throw fail("auth", SIGNED_OUT);
         }
@@ -146,6 +147,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   /** Who is signed in, read once from /oauth/userinfo; null when signed out. */
   async function whoIs(): Promise<Person | null> {
     if (person) return person;
+    const started = epoch;
     let token: string;
     try {
       token = await getAccessToken();
@@ -157,6 +159,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     if (!r.ok) throw fail("auth", "unreadable profile");
     const i = (await r.json()) as { sub: string; name?: string; given_name?: string; family_name?: string; email?: string };
     const name = i.name?.trim() ? i.name : [i.given_name, i.family_name].filter(Boolean).join(" ");
+    if (epoch !== started) return null;
     return (person = { user_id: i.sub, name, email: i.email ?? "", ...org(token) });
   }
 
