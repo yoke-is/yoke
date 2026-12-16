@@ -1,4 +1,5 @@
-//! Resolve PR references through the project's origin and the host's GitHub CLI.
+//! Resolve PR references through the project's origin, or the clones in its folder, and the host's
+//! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
 use serde::Serialize;
@@ -203,7 +204,8 @@ mod tests {
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
 
-    /// A project folder called `yoke` that is no repository itself and holds these clones.
+    /// A project folder called `yoke` that holds these clones. It is a repository itself only when
+    /// one is named "".
     fn folder_with(clones: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, origin) in clones {
@@ -256,6 +258,23 @@ mod tests {
             // Not a repository there, so its owner would be a guess.
             assert_eq!(found(Some("tools")), None, "{host}");
         }
+    }
+
+    #[test]
+    fn a_folders_own_github_origin_wins_over_the_clones_inside_it() {
+        let dir = folder_with(&[
+            ("", "https://github.com/team/app.git"),
+            ("clone", "https://github.com/someone/app.git"),
+        ]);
+        let own = |repo| Some(format!("https://github.com/{repo}/pull/952"));
+        assert_eq!(found(LOCAL, &dir, None), own("team/app"));
+        assert_eq!(found(LOCAL, &dir, Some("app")), own("team/app"));
+        // An origin somewhere other than GitHub has no pull requests to open.
+        let dir = folder_with(&[
+            ("", "https://example.com/team/app.git"),
+            ("clone", "https://github.com/someone/app.git"),
+        ]);
+        assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
     }
 
     #[test]
