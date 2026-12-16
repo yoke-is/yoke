@@ -126,8 +126,11 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
   render();
   try {
     const added = await call<LibraryItem>("library_add", { id: p.id, item });
-    if (Array.isArray(s.items)) s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
-    else void load(p);
+    if (Array.isArray(s.items)) {
+      s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
+      // A list read already under way may predate this add: it mustn't drop the item.
+      s.reads.applied = s.reads.started;
+    } else void load(p);
     return added;
   } catch (e) {
     s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
