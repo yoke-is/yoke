@@ -64,5 +64,9 @@ describe("an ask's work state", () => {
     const filed = new Map([["m1", ["t", "e"]], ["m2", ["lone"]], ["m3", ["held", "e", "e.1"]]]);
     const columns = new Map([["held", "blocked" as const]]);
     expect(Object.fromEntries(workOf(beads, filed, columns))).toEqual({ m1: ["t", "e.1", "e.2"], m2: ["lone"], m3: ["held.1", "held", "e.1", "e.2"] });
+    // A closed epic is done, whatever its stragglers; an epic under an epic is opened too.
+    const nested = [b("top", { issue_type: "epic" }), b("sub", { issue_type: "epic", parent: "top" }), b("sub.1", { parent: "sub" }), b("top.1", { parent: "top" }), b("shut", { issue_type: "epic", status: "closed" }), b("shut.1", { parent: "shut" })];
+    const shutCols = new Map([["shut", "done" as const]]);
+    expect(Object.fromEntries(workOf(nested, new Map([["m", ["top", "shut"]]]), shutCols))).toEqual({ m: ["sub.1", "top.1", "shut"] });
   });
 });
