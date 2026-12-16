@@ -11,6 +11,7 @@ import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
+import { escapeAccountMenu } from "./components/accountMenu";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -155,7 +156,7 @@ function closePanel(e: KeyboardEvent): boolean {
     render();
     return true;
   }
-  if (escapeReport() || escapeWhatsNew()) return true;
+  if (escapeReport() || escapeWhatsNew() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;

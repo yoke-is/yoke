@@ -7,7 +7,7 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 function fakeWindow(url: string) {
   const u = new URL(url);
   const els: Record<string, { hidden: boolean; href: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "name", "mark"]) els[id] = { hidden: true, href: "#", textContent: "" };
+  for (const id of ["invite", "missing", "open", "name", "mark", "invitation"]) els[id] = { hidden: true, href: "#", textContent: "" };
   const replaced: string[] = [];
   const w = {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
@@ -103,8 +103,19 @@ describe("join page", () => {
     expect(els.mark.hidden).toBe(false);
   });
 
+  it("names collaboration or viewing from the link's role hint", () => {
+    for (const [role, wording] of [["owner", "collaborate on"], ["collaborator", "collaborate on"], ["viewer", "view"], ["", "join"], ["unknown", "join"]]) {
+      const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=Arcanist&r=${role}`);
+      joinPage(w);
+      expect(els.invitation.textContent).toBe(`You're invited to ${wording}`);
+      expect(els.name.textContent).toBe("Arcanist");
+      expect(`${els.invitation.textContent} ${els.name.textContent}`).toBe(`You're invited to ${wording} Arcanist`);
+      expect(els.open.href).toContain(`&r=${role}`);
+    }
+  });
+
   it("offers only Open in Yoke and Download, with no paste-the-link instructions", () => {
-    expect(JOIN_HTML).toContain("You're invited to:");
+    expect(JOIN_HTML).toContain("You're invited to join");
     expect(JOIN_HTML).toContain("Open in Yoke");
     expect(JOIN_HTML).toContain("Download Yoke for Mac");
     expect(JOIN_HTML).not.toMatch(/does nothing|Join with a link|Paste this link|id="link"/);
