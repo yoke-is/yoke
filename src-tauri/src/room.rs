@@ -1047,7 +1047,7 @@ impl HostRoom {
                 &self.room.project,
                 action,
                 id,
-                role,
+                Some(role),
                 undo,
                 Some(member),
             );
@@ -1542,6 +1542,19 @@ impl HostRoom {
         self.room.invites.retain(|x| x != id);
         self.persist();
         Ok(Some(l))
+    }
+
+    /// Withdraw a single-use invite, so its link lets nobody in. False when this room has none
+    /// by that id, as after it was withdrawn.
+    pub fn withdraw(&mut self, id: &str, members: &dyn Members) -> Result<bool, String> {
+        if !self.room.invites.iter().any(|x| x == id) {
+            return Ok(false);
+        }
+        members.drop_invite(id)?;
+        self.room.invites.retain(|x| x != id);
+        self.room.key_tokens.remove(id);
+        self.persist();
+        Ok(true)
     }
 
     fn link_view(&self, l: &SecretLink, joined: Option<u32>) -> LinkView {

@@ -1,19 +1,23 @@
 //! Handing a guest the room key without the relay reading it.
 //!
 //! A single-use invite link carries no room key. It carries a one-time token instead (`&w=`),
-//! which, like the rest of the fragment, never reaches a server; the host's app keeps it with the
-//! invite. The guest's Yoke makes a one-time X25519 key pair when it joins and sends the host its
-//! public half with a MAC under the token (`ask_body`), so the relay can neither forge an ask nor
-//! swap in its own key. When the host admits that member, the host's app wraps the room key to
-//! it (`wrap`): an ephemeral X25519 exchange, HKDF-SHA256 salted with the token over the shared
-//! secret and bound to the room, the member and both public keys, then ChaCha20-Poly1305. The
-//! guest unwraps it with its secret and the token (`unwrap`), so a wrap the relay made up doesn't
-//! open. The relay carries both bodies and can read neither the key nor anything sealed with it.
+//! which, like the rest of the fragment, never reaches a server (unless the relay emails the link,
+//! below); the host's app keeps it with the invite. The guest's Yoke makes a one-time X25519 key
+//! pair when it joins and sends the host its public half with a MAC under the token (`ask_body`),
+//! so the relay can neither forge an ask nor swap in its own key. When the host admits that
+//! member, the host's app wraps the room key to it (`wrap`): an ephemeral X25519 exchange,
+//! HKDF-SHA256 salted with the token over the shared secret and bound to the room, the member and
+//! both public keys, then ChaCha20-Poly1305. The guest unwraps it with its secret and the token
+//! (`unwrap`), so a wrap the relay made up doesn't open. The relay carries both bodies and can
+//! read neither the key nor anything sealed with it.
 //!
 //! What this does not stop: anyone who reads the link (the mail providers of an emailed one) can
 //! redeem it first and ask for the key; the host then sees a member they didn't expect waiting
 //! for Admit, and the real guest's single-use link fails. Only someone holding both the link and
-//! the relay could sit between the host and the real guest.
+//! the relay could sit between the host and the real guest. For a link the relay emails, the relay
+//! is that someone: altered to do it, it could pass off its own key as the guest's while the host
+//! admits them, and pass the room key on, with nothing showing on either side. So the host's app
+//! wraps the key only at an Admit pressed after the ask (`HostRoom::on_key_ask`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;

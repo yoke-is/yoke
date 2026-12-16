@@ -1343,7 +1343,7 @@ mockIPC(async (cmd, args) => {
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
     case "room_invite_email":
-      return "sent";
+      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // Secret links: one per role per project, the same link until it is revoked.
