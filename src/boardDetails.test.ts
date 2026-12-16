@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
 import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer } from "./boardTestFixtures";
 
@@ -279,6 +279,34 @@ it("draws a task the list holds while bd is slow to show it, and keeps it when t
   expect(el.querySelector(".drawer .error")).toBeNull();
   expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value ?? el.querySelector(".drawer h2")?.textContent).toBe(title);
   document.body.replaceChildren();
+});
+
+it("tries the open task again at each poll, even while the list read fails too, and shows it once bd answers", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let slow = true;
+    let shows = 0;
+    const timeout = { kind: "timeout", message: "timed out: bd: timed out after 180s" };
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") { if (shows > 0 && slow) throw timeout; return beads; }
+      if (cmd === "bead_show") { shows += 1; if (slow) throw timeout; return { bead: beads[0], comments: [{ author: "ops", text: "Read at last.", created_at: null }] }; }
+      return null;
+    });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+    await openBead(beads[0].id);
+    await vi.waitFor(() => expect(el.querySelector(".drawer .task-missing")?.textContent).toContain("Couldn't load"));
+    await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+    await vi.waitFor(() => expect(shows).toBe(2));
+    slow = false;
+    await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+    await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Read at last."));
+    expect(el.querySelector(".drawer .task-missing")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  }
 });
 
 it("folds secondary task text while keeping approval scope and actions outside disclosures", async () => {

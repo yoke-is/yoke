@@ -19,22 +19,22 @@ try {
     await page.getByRole('button', { name: 'Board', exact: true }).first().click();
     const card = page.locator('.board-view .card').first();
     await card.waitFor();
-    const title = ((await card.locator('.title, h3, .card-title').first().textContent().catch(() => null)) ?? '').trim();
+    const title = ((await card.locator('button.t').textContent()) ?? '').trim();
     // From now on bd times out. A task opened now can't be shown by bd.
     await page.evaluate(() => { window.__bdTimeout = true; });
     await card.click();
     await page.locator('.drawer').waitFor();
-    await page.locator('.drawer .task-missing, .drawer .error').waitFor({ timeout: 15000 }).catch(() => {});
+    // Before the fix the page shows only the error, so in SHOTS_ONLY it waits for either.
+    await page.locator(check ? '.drawer .task-missing' : '.drawer .task-missing, .drawer .error').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: `${out}/task-${width}.png` });
     if (check) {
       assert.equal(await page.locator('.drawer .task-missing').textContent(), "Couldn't load this task's comments just now. Trying again.");
       assert.equal(await page.locator('.drawer .error').count(), 0);
-      const shown = (await page.locator('.drawer .title-edit').inputValue().catch(() => null)) ?? (await page.locator('.drawer h2').textContent());
-      if (title) assert.equal(shown?.trim(), title);
+      assert.equal((await page.locator('.drawer .title-edit').inputValue()).trim(), title);
     }
     await page.locator('.drawer .close').click();
     // The board polls every 4 s; its next poll times out too.
-    await page.locator('.board-problem, .board-state').first().waitFor({ timeout: 30000 }).catch(() => {});
+    await page.locator(check ? '.board-problem' : '.board-problem, .board-state').first().waitFor({ timeout: 30000 });
     await page.waitForTimeout(500);
     await page.screenshot({ path: `${out}/board-${width}.png` });
     if (check) {

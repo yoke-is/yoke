@@ -295,13 +295,14 @@ class Board {
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
-      // With tasks on screen, a failed poll (bd slow or busy) keeps them and says so in a line;
-      // the next poll tries again.
-      if (this.beads) {
+      // With tasks on screen, a poll that failed because bd was slow, busy or out of reach keeps
+      // them and says so in a line; the next poll tries again, and the open task with it.
+      if (this.beads && passing(err)) {
         this.listed = null;
         const was = this.refreshProblem;
         this.refreshProblem = err;
         if (was?.message !== err.message) this.render();
+        if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
         return;
       }
       // A list bd can't confirm isn't offered to the next board either.
@@ -413,8 +414,13 @@ class Board {
     return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Assignee"), pick);
   }
 
+  /** A read of the open card in flight: a slow bd gets one at a time, not one per poll. */
+  private reloading = false;
+
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
+    if (this.reloading) return;
+    this.reloading = true;
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (this.detail?.id !== id || JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
@@ -422,6 +428,8 @@ class Board {
       this.render();
     } catch {
       /* the last good copy stays; the next poll tries again */
+    } finally {
+      this.reloading = false;
     }
   }
 
@@ -824,7 +832,7 @@ class Board {
     const open = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
-    if (this.refreshProblem && !this.presentation) nodes.push(h("p", { class: "board-updating board-problem", role: "status" }, "Couldn't refresh the tasks just now. These are the last ones read; trying again."));
+    if (this.refreshProblem) nodes.push(h("p", { class: "board-updating board-problem", role: "status" }, "Couldn't refresh the tasks just now. These are the last ones read; trying again."));
     else if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(known.map((b) => [b.id, b]));
@@ -1318,7 +1326,7 @@ class Board {
     // of it and says what's still missing, rather than a blank or an error alone.
     const listed = this.room ? undefined : this.beads?.find((x) => x.id === id);
     let missing: HTMLElement | null = null;
-    if (listed && (data === null || "kind" in data)) {
+    if (listed && (data === null || ("kind" in data && passing(data)))) {
       missing = data === null
         ? h("p", { class: "muted task-missing", role: "status" }, "Loading comments…")
         : h("p", { class: "muted task-missing", role: "status" }, "Couldn't load this task's comments just now. Trying again.");
@@ -1704,6 +1712,11 @@ class Board {
     if (isUnreachable(e)) return this.state(`Can't reach ${this.project.kitchen.host}.`, e.message, retry);
     return this.state("Can't read this project's tasks.", e.message, retry);
   }
+}
+
+/** A failure that the next read may not have: bd slow, busy, or its Mac out of reach. */
+function passing(e: UiError): boolean {
+  return isUnreachable(e) || /database is locked/i.test(e.message);
 }
 
 function when(iso: string): string {
