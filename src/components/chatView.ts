@@ -18,7 +18,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, reviewNotice, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -27,6 +27,7 @@ import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { withArci } from "./arciPill";
+import { reviewBadge } from "./reviewBadge";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
@@ -299,7 +300,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
-  const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text)));
+  const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), reviewBadge(e.text), copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text)));
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
@@ -313,7 +314,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   }
   const summary = row.querySelector("summary")!;
   summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
-    ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)));
+    ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)), ...[reviewBadge(e.text)].filter((n): n is HTMLElement => n !== null));
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
   const draw = () => body.replaceChildren(header(), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
@@ -452,13 +453,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       continue;
     }
     const who = r.from || name;
-    const review = reviewNotice(r.text);
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), review ? h("span", { class: "review-badge", title: review }, "Unreviewed") : null, r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), reviewBadge(r.text), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );

@@ -37,6 +37,8 @@ describe("copy on hover", () => {
     const { replyQuote } = await import("./replyQuote");
     const { prepareSpeech } = await import("../speech/prepare");
     const { chat } = await import("../chat");
+    const { reviewBadge } = await import("./reviewBadge");
+    expect(reviewBadge("An ordinary reply.")).toBeNull();
     const el = await view();
     expect(needsAnswer(reply)).toBe(true);
     expect(waitingOnYou(chat.threads.get("p")!, HOST, new Set())).toBe(1);
