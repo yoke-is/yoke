@@ -42,6 +42,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       if (phone) {
         assert.equal(await side.isVisible(), false);
         assert.equal(await agents.isVisible(), false);
+        await projectsToggle.focus();
+        await page.evaluate(async () => (await import('/src/app.ts')).render());
+        assert.equal(await projectsToggle.evaluate(el => el === document.activeElement), true);
         await composer.fill('Draft kept while switching panes');
         await agentsToggle.tap();
         assert.equal(await agentsToggle.getAttribute('aria-expanded'), 'true');
@@ -78,6 +81,10 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         assert.equal(await projectsToggle.getAttribute('aria-expanded'), 'true');
         await side.locator('.proj[aria-current="true"]').click();
         await chat.waitFor();
+        await projectsToggle.click();
+        await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+        await page.locator('main.board').waitFor();
+        await page.getByRole('button', { name: 'Chat', exact: true }).click();
         await projectsToggle.click();
         await shot('projects');
       }
