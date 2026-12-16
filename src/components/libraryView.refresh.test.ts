@@ -71,7 +71,7 @@ describe("the Library list while it's on screen", () => {
   });
 
   it("waits for a slow read instead of starting another", async () => {
-    let answer: (v: unknown) => void = () => {};
+    let answer: (v: typeof listed) => void = () => {};
     app.call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
     const before = lists();
     await vi.advanceTimersByTimeAsync(30_000);
