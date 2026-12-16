@@ -3,7 +3,8 @@
 
 /** The Mac voice reports one RMS reading per 20 ms of output (`speech/output.rs`). */
 export const LEVEL_WINDOW_S = 0.02;
-/** A relay clip carries at most 1,000 characters, about a minute of speech and well under this;
+/** A relay clip carries at most 1,000 characters (`MAX_GOOGLE_TEXT_CHARS` in `relay/src/googleTts.ts`),
+ *  about a minute of speech and well under this;
  *  anything larger skips measurement rather than hold a long decoded copy in memory. */
 const MAX_CLIP_BYTES = 2 * 1024 * 1024;
 /** WebKit's lowest accepted OfflineAudioContext rate; plenty for a speech envelope. */
