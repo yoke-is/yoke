@@ -61,15 +61,16 @@ fn estimate(text: &str) -> Option<u32> {
 
 /// How many agents a Mac can run at once, from its cores and memory alone (not today's load):
 ///
-///   capacity = max(1, min(floor((memory GiB - 8) / 3), logical cores * 2))
+///   capacity = max(1, min(floor((memory GiB - 8) / 4), logical cores))
 ///
-/// 8 GiB stays with macOS, Yoke and the person's own apps. Each agent is budgeted 3 GiB and half
-/// a core: measured on an 18-core, 128 GiB Mac running 22 agents (2026-12-15), each agent's own
-/// process held about 260 MiB, and everything it starts (language servers, test runners, dev
-/// servers) brought the whole Mac to 77 GiB resident, about 3.5 GiB per agent all in. Most of
-/// an agent's time is waiting on the model, so half a core each; builds queue on their own slots.
-/// (The headroom estimate above budgets a quarter core against idle CPU measured right now;
-/// this counts every core, busy or not, so it budgets more per agent.)
+/// 8 GiB stays with macOS, Yoke and the person's own apps. Each agent is budgeted 4 GiB and one
+/// core. Measured on an 18-core, 128 GiB Mac (2026-12-15, 55 samples 30 s apart): at 25-27
+/// agents it was saturated, with load averaging 110 (peaks over 450), 98 GiB in use and swap
+/// growing. All in (the agent, its builds, test runners and headless browsers), that is about
+/// 3.7 GiB and half a core per agent on average, with builds bursting far above it; one core
+/// each leaves room for those bursts. So this Mac reads 18, about 70% of the count that
+/// saturated it. (The headroom estimate above budgets a quarter core against idle CPU measured
+/// right now; this counts every core, busy or not, so it budgets more per agent.)
 ///
 /// Only the first two numbers are read, so a missing load sample doesn't hide the capacity.
 fn capacity(text: &str) -> Option<u32> {
@@ -79,8 +80,8 @@ fn capacity(text: &str) -> Option<u32> {
         return None;
     }
     let gib = bytes / 1_073_741_824.0;
-    let by_memory = ((gib - 8.0) / 3.0).floor().max(0.0);
-    Some((by_memory.min(cores * 2.0) as u32).max(1))
+    let by_memory = ((gib - 8.0) / 4.0).floor().max(0.0);
+    Some((by_memory.min(cores) as u32).max(1))
 }
 
 pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
@@ -140,18 +141,18 @@ mod tests {
         let mac = |cores: u32, gib: u64, free: u32, idle: u32| {
             capacity(&format!("{cores}\n{}\n{free}\n{idle}\n", gib * GIB))
         };
-        // This Mac: 18 cores, 128 GiB; cores bind first.
-        assert_eq!(mac(18, 128, 75, 90), Some(36));
+        // This Mac: 18 cores, 128 GiB; cores bind first ((128 - 8) / 4 = 30).
+        assert_eq!(mac(18, 128, 75, 90), Some(18));
         // Busy now, same answer: capacity ignores today's load.
-        assert_eq!(mac(18, 128, 5, 0), Some(36));
-        // Memory binds: (64 - 8) / 3 = 18.67.
-        assert_eq!(mac(12, 64, 50, 50), Some(18));
+        assert_eq!(mac(18, 128, 5, 0), Some(18));
+        // Memory binds: (64 - 8) / 4 = 14 of 16 cores.
+        assert_eq!(mac(16, 64, 50, 50), Some(14));
         assert_eq!(mac(8, 16, 50, 50), Some(2));
         // Never below one agent.
         assert_eq!(mac(8, 8, 50, 50), Some(1));
         // The load sample doesn't matter, even when it's missing.
-        assert_eq!(capacity("18 137438953472"), Some(36));
-        assert_eq!(capacity("18 137438953472 75 NaN"), Some(36));
+        assert_eq!(capacity("18 137438953472"), Some(18));
+        assert_eq!(capacity("18 137438953472 75 NaN"), Some(18));
         assert_eq!(capacity("0 137438953472"), None);
         assert_eq!(capacity("18"), None);
     }
