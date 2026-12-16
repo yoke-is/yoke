@@ -2244,9 +2244,11 @@ async fn memory_feedback(
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
@@ -2273,18 +2275,15 @@ async fn memory_read(
         }
         let p = b.store().get_project(&id)?;
         let (events, ask_agents) = config.sparkle_events(&id, t.load(&id)?);
-        let hold_capture = |change: &mut dyn FnMut() -> Result<(), String>| {
+        // A sign-out or account change mid-read must not write into, or delete from, the
+        // folder it left; the identity is held steady while each change is made.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
-        let events = memory_events(
-            &config,
-            &id,
-            events,
-            &dir,
-            chat::now_ms(),
-            &hold_capture,
-            || screens_of(b, &p),
-        );
+        let now = chat::now_ms();
+        let events = memory_events(&config, &id, events, &dir, now, &hold, || {
+            screens_of(b, &p, now, &|| stop.is_stopped())
+        });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
         let host = b.host_author().name;
         let asking = |mut state: sparkle::MemoryState| {
@@ -2315,11 +2314,6 @@ async fn memory_read(
             Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
-        // A sign-out or account change mid-read must not write into, or delete from, the
-        // folder it left; the identity is held steady while each change is made.
-        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
-            auth::while_user(&who, change).map_err(|e| e.to_string())
-        };
         let state = memory_read_in(
             credential.api(),
             &|| credential.missing(),
@@ -2361,14 +2355,17 @@ fn memory_events(
         return events;
     }
     if transcripts::due(dir, id, now) {
-        let kept = screens().and_then(|screens| {
-            let mut screens = Some(screens);
-            hold(&mut || {
-                let screens = screens.take().unwrap_or_default();
-                transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
-            })
+        // A read that fails counts too, so an unreachable swarm isn't asked on every open.
+        let (read, failed) = match screens() {
+            Ok(screens) => (screens, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let mut read = Some(read);
+        let kept = hold(&mut || {
+            let screens = read.take().unwrap_or_default();
+            transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
         });
-        if let Err(e) = kept {
+        if let Some(e) = failed.or(kept.err()) {
             applog::write(&format!(
                 "Memory: agents' sessions for {id} weren't read: {e}"
             ));
@@ -2383,14 +2380,24 @@ fn memory_events(
 const SCREENS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Each of the project's agents and its whole screen, one after another for up to
-/// `SCREENS_FOR`; one that can't be read in time is left for the next read.
-fn screens_of(b: &KitchenBridge, p: &store::Project) -> Result<Vec<(String, Vec<String>)>, String> {
+/// `SCREENS_FOR` and until everything is stopped; one not reached is left for the next read.
+/// Each minute starts at a different agent, so slow ones early in the list can't keep the rest
+/// from ever being read.
+fn screens_of(
+    b: &KitchenBridge,
+    p: &store::Project,
+    now: u64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<(String, Vec<String>)>, String> {
     let until = std::time::Instant::now() + SCREENS_FOR;
-    let status = b.status(p).map_err(|e| e.to_string())?;
-    Ok(status
-        .agents
+    let mut agents = b.status(p).map_err(|e| e.to_string())?.agents;
+    if !agents.is_empty() {
+        let start = (now / transcripts::MIN_GAP_MS) as usize % agents.len();
+        agents.rotate_left(start);
+    }
+    Ok(agents
         .iter()
-        .take_while(|_| std::time::Instant::now() < until)
+        .take_while(|_| std::time::Instant::now() < until && !stopped())
         .filter_map(|a| {
             agents::peek(b, p, &a.name, true)
                 .ok()
@@ -4036,6 +4043,25 @@ mod tests {
             "ok".into(),
         ];
         read_memory(config, dir, 1_000, &screen)
+    }
+
+    #[test]
+    fn a_swarm_that_cant_be_read_is_asked_again_only_a_minute_later() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let tries = std::cell::Cell::new(0);
+        let read = |now| {
+            super::memory_events(&config, "p1", Vec::new(), d.path(), now, &|c| c(), || {
+                tries.set(tries.get() + 1);
+                Err("ssh: timed out".into())
+            })
+        };
+        read(1_000);
+        read(30_000);
+        assert_eq!(tries.get(), 1);
+        read(61_000);
+        assert_eq!(tries.get(), 2);
     }
 
     #[test]

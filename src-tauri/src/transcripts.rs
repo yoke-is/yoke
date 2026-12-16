@@ -107,6 +107,7 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
         .zip(screen.iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
+    let (full_seen, full_screen) = (seen, screen);
     let (seen, screen) = (&seen[..seen.len() - same], &screen[..screen.len() - same]);
     let w = WINDOW.min(seen.len());
     if w == 0 {
@@ -123,11 +124,22 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
         return screen.to_vec();
     };
     let mut before = seen[seen_after..].iter().peekable();
-    screen[screen_after..]
+    let mut fresh: Vec<String> = screen[screen_after..]
         .iter()
         .filter(|line| before.next_if(|b| b == line).is_none())
         .cloned()
-        .collect()
+        .collect();
+    // The bottom lines set aside were output after all, not a footer, when the screen shows them
+    // again right after the last read: then they aren't new, and the screen's own last lines are.
+    let (seen_tail, screen_tail) = (
+        &full_seen[full_seen.len() - same..],
+        &full_screen[full_screen.len() - same..],
+    );
+    if same > 0 && fresh.starts_with(seen_tail) {
+        fresh.drain(..same);
+        fresh.extend_from_slice(screen_tail);
+    }
+    fresh
 }
 
 /// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read.
@@ -140,6 +152,9 @@ pub fn due(dir: &Path, project: &str, now: u64) -> bool {
 
 /// A line at least this long that is the screen's widest may be one the terminal wrapped.
 const MIN_WRAP: usize = 40;
+/// After a line that already ends in a key, the next line's first word is taken as the rest of
+/// it only from this long.
+const MIN_REST: usize = 8;
 
 /// Each line redacted, and a key the terminal wrapped onto the next line too: where a line that
 /// fills the screen's width ends in a word that, with the next line's first word, looks like a
@@ -163,13 +178,18 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
         if crate::secrets::redact(&joined) == joined {
             continue;
         }
-        // A fragment that was a secret on its own is already the marker.
-        if !alone(tail) {
+        // After a key that was one on its own, a short word is the next word, not the key's rest.
+        if alone(tail) && head.len() < MIN_REST {
+            continue;
+        }
+        // A part that was a secret on its own is already the marker; one an earlier pair
+        // rewrote no longer ends or starts with it.
+        if !alone(tail) && out[i - 1].ends_with(tail) {
             let keep = out[i - 1].len() - tail.len();
             out[i - 1].truncate(keep);
             out[i - 1].push_str(crate::secrets::MARKER);
         }
-        if !alone(head) {
+        if !alone(head) && out[i].starts_with(head) {
             out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][head.len()..]);
         }
     }
@@ -188,7 +208,8 @@ pub fn capture(
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(dir, project);
-    let mut log = read_json::<Log>(&file)?.unwrap_or_default();
+    // A log that can't be read is started again rather than stopping every later read.
+    let mut log = read_json::<Log>(&file).ok().flatten().unwrap_or_default();
     log.read_at = now;
     for (cook, raw) in screens {
         // Redacted first, so neither what is kept to compare with nor a chunk holds a secret.
@@ -208,10 +229,15 @@ pub fn capture(
                 chars <= MAX_CHUNK_CHARS
             })
             .count();
-        if keep == 0 {
-            continue;
-        }
-        let lines = fresh[fresh.len() - keep..].to_vec();
+        let lines = match (keep, fresh.last()) {
+            (_, None) => continue,
+            // The newest line alone is too long: its end.
+            (0, Some(last)) => {
+                let n = last.chars().count();
+                vec![last.chars().skip(n - MAX_CHUNK_CHARS).collect()]
+            }
+            _ => fresh[fresh.len() - keep..].to_vec(),
+        };
         log.chunks.push(Chunk {
             id: crate::store::new_id(),
             at: now,
@@ -304,6 +330,11 @@ mod tests {
             new(&["a", "b", "c", "d", "e"], &["c", "d", "e", "f"]),
             ["f"]
         );
+        // New output that ends the way the old screen did isn't mistaken for a footer.
+        assert_eq!(
+            new(&["a", "b", "ok"], &["a", "b", "ok", "c", "ok"]),
+            ["c", "ok"]
+        );
         // Nothing of the last read is left (a new session): the whole screen.
         assert_eq!(new(&["a", "b", "c"], &["p", "q"]), ["p", "q"]);
         assert_eq!(new(&[], &["p"]), ["p"]);
@@ -382,6 +413,16 @@ mod tests {
             "ok",
         ]));
         assert_eq!(out[2], "ok");
+        // The widest line ends in a key: the next line's short word is left.
+        let out = redacted(lines(&[
+            "the deploy key here is ghp_abcdefghijklmnopqrstuvwxyz",
+            "ok",
+        ]));
+        assert_eq!(out[1], "ok");
+        // A full-width line that is one word, between two others: no offset goes wrong.
+        let long = "ghp_".to_string() + &"a1".repeat(30);
+        let out = redacted(vec![long.clone(), long.clone(), "tail".into()]);
+        assert!(out.iter().all(|l| !l.contains("a1a1")), "{out:?}");
         // Ordinary words split across lines are left alone.
         assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
     }
@@ -399,6 +440,19 @@ mod tests {
         assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
         assert!(text.ends_with(&format!("line 399 {}", "x".repeat(60))));
         assert!(!text.contains("line 000"));
+    }
+
+    #[test]
+    fn a_single_line_longer_than_a_turn_keeps_its_end_and_a_broken_log_is_started_again() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("memory")).unwrap();
+        std::fs::write(path(d.path(), "P"), "not json").unwrap();
+        let line = format!("{}END", "word ".repeat(2_000));
+        capture(d.path(), "P", vec![("eng1".into(), vec![line])], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+            unreachable!()
+        };
+        assert!(text.ends_with("END") && text.chars().count() <= 8_000);
     }
 
     #[test]
