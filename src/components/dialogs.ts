@@ -12,6 +12,8 @@ import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
+import { noteLatest } from "./team";
+import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
@@ -271,6 +273,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     out,
   );
   if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
+  if (backend === "claude" && p.kitchen.host === "local") void offerClaudePointer(p, form);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -305,6 +308,32 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     }
   });
   return { el: form, startSignin: () => account?.start() };
+}
+
+/** For a Claude agent in a folder with only AGENTS.md: one button writes a CLAUDE.md pointing at it,
+ * logged in the project's chat with Undo. Shown only when Yoke finds that folder so. */
+async function offerClaudePointer(p: Project, form: HTMLElement) {
+  try {
+    if (!(await call<boolean>("claude_pointer_offer", { id: p.id }))) return;
+  } catch {
+    return;
+  }
+  const note = h("p", { class: "help" }, CLAUDE_POINTER.why);
+  const write = button(CLAUDE_POINTER.button, async () => {
+    write.disabled = true;
+    write.textContent = CLAUDE_POINTER.busy;
+    try {
+      await call<ProjectAction>("point_claude_md", { id: p.id });
+      row.replaceChildren(h("p", { class: "notice" }, CLAUDE_POINTER.done));
+      void noteLatest(p.id);
+    } catch (e) {
+      note.textContent = message(e);
+      write.disabled = false;
+      write.textContent = CLAUDE_POINTER.button;
+    }
+  }, "btn");
+  const row = h("div", { class: "claude-pointer" }, note, h("div", { class: "actions" }, write));
+  form.querySelector(".actions")?.before(row);
 }
 
 /** Add agent's model and effort: the runtime's own default unless the person picks one. The
