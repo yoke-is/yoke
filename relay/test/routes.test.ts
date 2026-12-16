@@ -92,7 +92,17 @@ describe("shared item page routing", () => {
     expect(page.headers.get("referrer-policy")).toBe("no-referrer");
     expect(page.headers.get("x-robots-tag")).toContain("noindex");
     expect(page.headers.get("content-security-policy")).not.toContain(issuer);
-    expect(await page.text()).toContain(`/api/rooms/${id}/shares/${id}`);
+    const html = await page.text();
+    expect(html).toContain(`/api/rooms/${id}/shares/${id}`);
+    expect(html).toContain('data-web-app=""');
+  });
+
+  it("advertises the browser handoff only for an enabled web app origin", async () => {
+    const request = () => new Request(`${origin}/s/${id}/${id}`);
+    const read = async (WEB_JOIN_RELAY: string) => (await worker.fetch(request(), { ...configured, WEB_JOIN_RELAY })).text();
+    expect(await read(origin)).toContain('data-web-app="https://app.yoke.is"');
+    expect(await read("https://relay-staging.yoke.is")).toContain('data-web-app="https://app-staging.yoke.is"');
+    expect(await read("https://other.example")).toContain('data-web-app=""');
   });
 
   it("pins the Clerk completion URL to the configured relay origin", async () => {
