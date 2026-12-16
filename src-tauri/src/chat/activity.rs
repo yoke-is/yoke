@@ -117,10 +117,10 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
     ulid::Ulid::from_bytes(digest[..16].try_into().unwrap()).to_string()
 }
 
-/// How often a project on another Mac has its agent activity read: each read is an SSH call,
-/// and the chat poll that triggers it runs every few seconds.
+/// How often a project's agent activity is read outside the chat poll of a swarm on this Mac:
+/// on another Mac each read is an SSH call, and the polls run every few seconds.
 const REMOTE_EVERY: Duration = Duration::from_secs(30);
-/// How long to leave a Mac alone after reading its activity failed: it is asleep, out of
+/// How long the paced reads leave a project alone after one failed: its Mac is asleep, out of
 /// reach, or runs a kitchen too old for full status.
 const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
 
@@ -235,6 +235,10 @@ impl Threads {
             "yoke: reading agent activity on {host} failed ({})",
             error_kind(&error)
         );
+        self.remote_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.into(), Instant::now() + REMOTE_BACKOFF);
         if !remote {
             errors.insert(
                 thread.into(),
@@ -242,10 +246,6 @@ impl Threads {
             );
             return;
         }
-        self.remote_activity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(thread.into(), Instant::now() + REMOTE_BACKOFF);
         // An unreachable Mac already shows in the project's own state.
         if matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
             return;
