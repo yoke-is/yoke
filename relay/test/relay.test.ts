@@ -2179,3 +2179,32 @@ describe("room quota", () => {
     expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
   });
 });
+
+describe("a 4 MB request body", () => {
+  const huge = JSON.stringify({ name: "x".repeat(4 * 1024 * 1024) });
+  const post = (path: string, tok: string, method = "POST") =>
+    SELF.fetch(BASE + path, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "cf-connecting-ip": `203.0.113.${++ip % 250}` }, body: huge });
+
+  it("is refused as too large on every small JSON route, before any of it is used", async () => {
+    const r = await createRoom();
+    const control = await createControlRoom();
+    const g = await token(seat(r.org, "Gil"));
+    for (const [path, tok] of [
+      ["/api/rooms", r.hostToken],
+      [`/api/rooms/${r.room}/invites`, r.hostToken],
+      [`/api/rooms/${r.room}/redeem`, g],
+      [`/api/rooms/${control.room}/devices`, control.hostToken],
+      ["/api/speech/charge", g],
+      ["/api/memory/authorize", g],
+      ["/api/mail/macs", g],
+      ["/api/mail/grants", g],
+    ] as const) {
+      const res = await post(path, tok);
+      expect(`${path} ${res.status}`).toBe(`${path} 413`);
+      expect(await res.json()).toEqual({ error: "body_too_large" });
+    }
+    // Nothing was made from it: the room still has no invites.
+    const invites = await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken });
+    expect(((await invites.json()) as Msg).invites ?? []).toEqual([]);
+  });
+});
