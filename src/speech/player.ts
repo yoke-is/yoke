@@ -80,7 +80,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       return;
     }
     resumeOffset = offset;
-    set({ ...state, status: speaker.waitsForStart ? "charging" : "playing", paragraph: index, word: null });
+    // Once started, the reply stays active through paragraph gaps and mute restarts.
+    set({ ...state, status: speaker.waitsForStart && state.status !== "playing" ? "charging" : "playing", paragraph: index, word: null });
     const fail = () => {
       if (gen !== generation) return;
       generation++;
