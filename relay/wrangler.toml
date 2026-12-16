@@ -16,6 +16,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
 #   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS).
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
+# While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
+#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY), with its secret key in
+#   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:

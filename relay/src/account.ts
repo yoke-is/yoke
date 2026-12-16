@@ -1,4 +1,4 @@
-import { verifyToken } from "./clerk";
+import { secretFor, verifyToken } from "./clerk";
 import { CloudflareError, takeDownAll } from "./deploy";
 import type { Env } from "./index";
 
@@ -47,9 +47,12 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("previews_takedown_failed", 502);
   }
   try {
+    // The person's own instance: during a move between two, the one their token came from.
+    const key = await secretFor(env, person.user);
+    if (!key) return answer("account_deletion_failed", 502);
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
       method: "DELETE", redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` },
+      headers: { authorization: `Bearer ${key}` },
     });
     // Already gone counts as done: a retry after a lost response must not fail forever.
     if (!removed.ok && removed.status !== 404) return answer("account_deletion_failed", 502);
