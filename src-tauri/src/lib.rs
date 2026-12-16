@@ -254,8 +254,7 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
-    // Opening or downloading a Library file acts on the host's Mac; taking items out of a
-    // project's Library, and Undo, are the host's too.
+    // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
     "library_download",
     // Sending a chat to Sparkle and its key are the host's choice.
