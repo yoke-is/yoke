@@ -331,3 +331,20 @@ it("drops Undo once the note is no longer the one the person's change left", asy
  expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
  expect(deployView(p).textContent).not.toContain("Deployment note saved.");
 });
+it("says why Undo of a clear didn't go through", async () => {
+ const p = {...project,id:"note-undo-fails"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  if (cmd === "deploy_note_save") {
+   if (file === null) throw { message: "Couldn't write .yoke/deploy.md in the project folder." };
+   file = (a as {text:string}).text ? file : null; return null;
+  }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-clear")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-clear")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undo")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-undo")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
+});
