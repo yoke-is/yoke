@@ -505,7 +505,7 @@ impl Presence {
             let Some(item) = job.feedback(events) else {
                 continue;
             };
-            let Ok(media) = Media::from_markdown(&self.dir, feedback_markers(&item.text).2) else {
+            let Ok(media) = Media::from_markdown(&self.dir, &copy_text(&item.text)) else {
                 continue;
             };
             let first = media
@@ -630,7 +630,7 @@ impl Presence {
                 let item = job.feedback(&events).ok_or_else(|| {
                     BridgeError::Invalid("This update is no longer in the saved chat.".into())
                 })?;
-                let media = Media::from_markdown(&self.dir, &item.text)?;
+                let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -762,6 +762,43 @@ fn host_response(e: &Event) -> Option<u64> {
 }
 /// A reply holding this says the message it answers was room conversation, not for the agent.
 const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
+/// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
+/// src/thread.ts decides.
+const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
+/// What an Away copy says: without the markers for Yoke, which agents write at its start or on
+/// lines of their own (after a review notice, say). A marker quoted in a code block stays.
+fn copy_text(text: &str) -> Cow<'_, str> {
+    let rest = feedback_markers(text).2;
+    let mut fence: Option<&str> = None;
+    let mut dropped = false;
+    let kept: Vec<&str> = rest
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+                return true;
+            }
+            if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+                return true;
+            }
+            let marker = t.starts_with("<!-- yoke:") && t.ends_with("-->");
+            dropped |= marker;
+            !marker
+        })
+        .collect();
+    if !dropped {
+        return rest.into();
+    }
+    let mut out = kept.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string().into()
+}
 
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
 /// decides: a review notice may come before it, and a marker quoted in code is only an example.
@@ -810,7 +847,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
         }
-        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
         _ => None,
     }
@@ -1036,6 +1073,14 @@ mod tests {
         // Inline code can't span a line break, so the marker on the next line still counts.
         assert!(!copied(&format!("a ` that never closes\n{marker}")));
         assert!(copied("Done."));
+        // An ask still needs the person after a notice and the marker; one quoted in code doesn't.
+        let ask = "<!-- yoke:needs-answer -->";
+        assert!(copied(&format!(
+            "_Unreviewed: reply review is paused._\n\n{marker}\n{ask}\nCan I ship it?"
+        )));
+        assert!(!copied(&format!(
+            "{marker}\nMark an ask with:\n\n```\n{ask}\n```"
+        )));
     }
 
     #[test]
@@ -1668,6 +1713,64 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(tick(&s, 21 * MINUTE, true).mode, Mode::Here);
         assert!(tick(&s, 31 * MINUTE, true).automatic);
         assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
+        let s = setup();
+        post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        // An ask the agent also marked as room conversation still needs the person, as in Chat.
+        host_says(&s, "m1", 5_000);
+        let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
+            "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
+        add(&s, &reply);
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .contains("The release needs an immediate decision."),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent[1]
+                .1
+                .contains("_Unreviewed: reply review is paused._\n\nCan I ship it?"),
+            "{}",
+            sent[1].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("<!-- yoke:")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn an_away_copy_drops_marker_lines_but_keeps_notices_and_code() {
+        let ask = "<!-- yoke:needs-answer -->";
+        let room = "<!-- yoke:room-conversation -->";
+        for notice in [
+            "_Shown before review._",
+            "_Unreviewed: reply review is paused._",
+            "_Unreviewed: its reviewer is unavailable._",
+        ] {
+            assert_eq!(
+                copy_text(&format!("{notice}\n\n{room}\n{ask}\nShip it?")),
+                format!("{notice}\n\nShip it?")
+            );
+        }
+        assert_eq!(
+            copy_text(&format!("{room}\nDone.\n\n  {ask}  \n\nShip it?")),
+            "Done.\n\nShip it?"
+        );
+        let example = format!("Mark an ask with:\n\n```\n{ask}\n```");
+        assert_eq!(copy_text(&example), example);
+        assert_eq!(copy_text("Plain."), "Plain.");
+        assert_eq!(copy_text(&format!("Ship it?\n\n{ask}\n")), "Ship it?");
     }
 
     #[test]
