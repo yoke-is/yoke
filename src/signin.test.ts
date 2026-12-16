@@ -362,6 +362,17 @@ describe("sign-in", () => {
     click(personChip()!, "Sign out");
     await settle();
     expect(app.showNotice).toHaveBeenLastCalledWith("Couldn't sign out. Try again.");
+    // The backend can't say who is signed in either: the row keeps what it showed, with the notice.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "account", message: KEPT };
+      if (cmd === "auth_person") throw { kind: "auth", message: "unreachable" };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(app.showNotice).toHaveBeenLastCalledWith(KEPT);
     // A failure after the session was already gone signs out quietly.
     app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
       if (cmd === "auth_sign_out") throw { kind: "network", message: "offline" };
