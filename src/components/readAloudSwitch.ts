@@ -49,8 +49,8 @@ function say(text: string | null, spoken = false) {
   if (!spoken) announce(text);
   const settings = text === AI_OFF_NOTICE || text === NO_CREDITS_NOTICE
     ? button("Open Settings", () => { say(null); setMode({ kind: "settings" }); }) : null;
-  const el = h("div", { class: "toast speak-refusal", role: "region", "aria-label": "Reply audio paused" },
-    h("span", {}, text), settings, button("Dismiss", () => say(null)));
+  const el = h("div", { class: "speak-refusal", role: "region", "aria-label": "Reply audio notice" },
+    h("span", {}, spoken ? `Last playback attempt: ${text}` : text), settings, button("Dismiss", () => say(null)));
   document.body.append(el);
   notice = { el, fromStatus: !spoken };
 }
@@ -94,6 +94,7 @@ function watch() {
   subscribed = true;
   shared().subscribe((s) => {
     const was = reading;
+    if (s.status === "playing" && notice && !notice.fromStatus) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped && was) {
