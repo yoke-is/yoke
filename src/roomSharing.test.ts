@@ -293,9 +293,9 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   );
   // A member listed before roles existed reads as Collaborator; only one still waiting can be admitted.
   expect(people).toEqual([
-    ["Ada", "Viewer", "Remove"],
-    ["Bo", "Owner", "Admit Bo", "Remove"],
-    ["Cy", "Collaborator", "Remove"],
+    ["A", "Ada", "Viewer", "Remove"],
+    ["B", "Bo", "Owner", "Admit Bo", "Remove"],
+    ["C", "Cy", "Collaborator", "Remove"],
   ]);
   expect(controlContext).toHaveBeenCalledWith("Admit Bo as Owner", p);
 });
