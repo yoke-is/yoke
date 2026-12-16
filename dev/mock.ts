@@ -269,6 +269,8 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
+const accountable = new Map<string, string>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -1226,6 +1228,14 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "accountable_list":
+      return Object.fromEntries(accountable);
+    case "accountable_set": {
+      const name = String((args as { name?: string }).name ?? "").trim();
+      if (name) accountable.set(a.bead, name);
+      else accountable.delete(a.bead);
+      return "Me";
+    }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;

@@ -21,6 +21,8 @@ export interface Bead {
   created_at: string | null;
   updated_at: string | null;
   closed_at: string | null;
+  /** Who created it, as bd recorded them: a person or an agent. */
+  created_by?: string | null;
   /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
 }
