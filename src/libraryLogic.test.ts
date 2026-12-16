@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -75,12 +75,19 @@ describe("library logic", () => {
     expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
   });
 
+  it("uses the saved MIME first when deciding which files get a local thumbnail", () => {
+    expect(localThumbnailKind(item({ file: "1.bin", mime: "image/heic" }))).toBe("image");
+    expect(localThumbnailKind(item({ file: "1.PNG", mime: "text/plain" }))).toBeNull();
+    expect(localThumbnailKind(item({ file: "1.PDF", mime: "application/octet-stream" }))).toBe("pdf");
+    expect(localThumbnailKind(item({ file: "1.svg", mime: "image/svg+xml" }))).toBeNull();
+  });
+
   it("reads content only when the preview needs more than the list has", () => {
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "short", size: 5 }))).toBe(false);
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
     expect(loadsContent(item({ kind: "url" }))).toBe(false);
     expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
-    // A PDF isn't drawn yet, so its bytes aren't read.
+    // The local thumbnail path handles PDFs separately from full-content reads.
     expect(loadsContent(item({ mime: "application/pdf" }))).toBe(false);
   });
 
