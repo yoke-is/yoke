@@ -261,7 +261,32 @@ describe("copying in the app's webview, which allows a write only within the cli
     await settle();
     expect(copied).toEqual([]);
     const text = ownerPeople(yoke, "m1").textContent;
-    expect(text).toContain("Couldn't copy the link. Try again.");
+    expect(text).toContain("Couldn't copy the invite link.");
     expect(text).not.toContain("not allowed");
+  });
+
+  it("keeps a refused one-time invite link in the note, at the end, so it isn't lost", async () => {
+    const { click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link", false);
+    await settle();
+    expect(ownerPeople(yoke, "m1").textContent?.trim()).toMatch(/Couldn't copy the invite link[^]*https:\/\/relay\/join\/r#k=K&i=I&n=Yoke$/);
+  });
+
+  it("says plainly when Copy link is refused, or there's no clipboard at all", async () => {
+    const { click } = strictClipboard();
+    const viewer = { id: "l1", role: "viewer", url: "https://relay/join/r#k=K&i=V&n=Yoke", created: 1, joined: 0 };
+    app.call.mockResolvedValueOnce([viewer]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    click(ownerLinks(yoke), "Copy Viewer link", false);
+    await settle();
+    expect(ownerLinks(yoke).textContent).toContain("Couldn't copy the link. Try again.");
+    vi.stubGlobal("navigator", {});
+    click(ownerLinks(yoke), "Copy Viewer link");
+    await settle();
+    const text = ownerLinks(yoke).textContent;
+    expect(text).toContain("Couldn't copy the link. Try again.");
+    expect(text).not.toMatch(/undefined|not allowed/);
   });
 });
