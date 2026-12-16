@@ -32,11 +32,12 @@ const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
-// `?members=N`: the first project's room is open with N admitted people and one still waiting.
+// `?members=N`: the first project's room is open with N admitted people and one still waiting
+// (as a Viewer with `&waiting=viewer`).
 if (params.has("members")) {
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false, ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -44,6 +45,16 @@ if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], 
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+// `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
+(window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
+  for (const [id, r] of rooms) {
+    const room = r as { members: { id: string; admitted: boolean }[]; held: { member: string }[] };
+    if (!room.members.some((m) => m.id === member && !m.admitted)) continue;
+    room.members = room.members.filter((m) => m.id !== member);
+    room.held = room.held.filter((m) => m.member !== member);
+    void emit("room-changed", id);
+  }
+};
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
@@ -280,13 +291,16 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Project id → the outside sessions connected to it. */
+const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
+const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
-  ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
+  ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
 if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
@@ -1312,6 +1326,17 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return peopleDemo ? "Ana Lee" : "Me";
+    case "session_members":
+    case "session_connect":
+    case "session_disconnect": {
+      const { id, name = "" } = args as { id: string; name?: string };
+      const list = sessionMembers.get(id) ?? [];
+      const same = (s: { name: string }) => s.name.toLowerCase() === name.toLowerCase();
+      if (cmd === "session_connect" && list.some(same)) throw { kind: "invalid", message: `${name} is already used or reserved here: choose another name.` };
+      if (cmd === "session_connect") sessionMembers.set(id, [...list, { name, by: "Me", at: Date.now() }]);
+      if (cmd === "session_disconnect") sessionMembers.set(id, list.filter((s) => !same(s)));
+      return sessionMembers.get(id) ?? [];
+    }
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
@@ -1323,10 +1348,14 @@ mockIPC(async (cmd, args) => {
       return Object.fromEntries(accountable);
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
+      const before = accountable.get(a.bead) ?? null;
       if (name) accountable.set(a.bead, name);
       else accountable.delete(a.bead);
+      if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
       return "Me";
     }
+    case "accountable_history":
+      return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
@@ -1487,9 +1516,14 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
-    case "room_act":
+    case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
+      // Admit lets a waiting member in; Remove takes them out.
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       return rooms.get(a.id) ?? null;
+    }
     case "voices_get":
       return mockVoices();
     case "voices_set": {
