@@ -1,5 +1,5 @@
 import { env, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { JOIN_HTML, joinPage } from "../src/join";
 
@@ -7,14 +7,23 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 
 function fakeWindow(url: string) {
   const u = new URL(url);
-  const els: Record<string, { hidden: boolean; href: string; className: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" };
+  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string }> = {};
+  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
+    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" });
   const replaced: string[] = [];
-  const w = {
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    focused: true,
+    hasFocus() { return this.focused; },
+    getElementById: (id: string) => els[id] ?? null,
+  });
+  const w = Object.assign(new EventTarget(), {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
     history: { replaceState: (_: unknown, __: string, to: string) => replaced.push(to) },
-    document: { getElementById: (id: string) => els[id] ?? null },
-  };
+    document,
+    setTimeout,
+    clearTimeout,
+  });
   return { w, els, replaced };
 }
 
@@ -216,6 +225,64 @@ describe("join page", () => {
     }
   });
 });
+
+describe("Mac launch fallback", () => {
+  const relay = "https://relay-staging.yoke.is";
+  const app = "https://app-staging.yoke.is";
+  const invite = `${relay}/join/${ROOM}#k=KEY&i=INV`;
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it.each([true, false])("offers the available next step after two seconds (browser: %s)", (browser) => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w, browser ? relay : "", browser ? app : "");
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1999);
+    expect(els["mac-status"].textContent).toBe("");
+    vi.advanceTimersByTime(1);
+    expect(els["mac-status"].textContent).toBe(browser
+      ? "Yoke for Mac didn’t open? Join in your browser."
+      : "Yoke for Mac didn’t open? Download it, then open this invite again.");
+    expect(els.open.hidden).toBe(!browser);
+    expect(els.download.hidden).toBe(browser);
+    if (!browser) expect(els.download.className).toBe("button");
+  });
+
+  it.each(["visibilitychange", "pagehide"])("cancels a launch attempt on %s", (event) => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    if (event === "visibilitychange") {
+      w.document.hidden = true;
+      w.document.dispatchEvent(new Event(event));
+      w.document.hidden = false;
+    } else w.dispatchEvent(new Event(event));
+    vi.advanceTimersByTime(1000);
+    w.dispatchEvent(new Event("focus"));
+    expect(els["mac-status"].textContent).toBe("");
+  });
+
+  it("gives a second click a fresh timeout and offers help when focus returns", () => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    expect(els["mac-status"].textContent).toBe("");
+    w.document.focused = false;
+    vi.advanceTimersByTime(1000);
+    expect(els["mac-status"].textContent).toBe("");
+    w.document.focused = true;
+    w.dispatchEvent(new Event("focus"));
+    expect(els["mac-status"].textContent).toContain("Download it");
+    els.mac.dispatchEvent(new Event("click"));
+    expect(els["mac-status"].textContent).toBe("");
+    expect(els.download.className).toBe("mac");
+  });
+});
+
 it("keeps a preview-host invitation with no named relay on the Mac path", () => {
   const { w, els } = fakeWindow(`https://custom.example/join/${ROOM}#k=KEY&i=INV`);
   joinPage(w);
