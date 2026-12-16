@@ -457,33 +457,69 @@ pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
 /// The longest deployment note the person can write here: `inspect` reads no more than this.
 pub const NOTE_MAX: usize = 32 * 1024;
 
-/// The script that writes `text` as the project's `.yoke/deploy.md`, only while it has none: never
-/// over an existing note and never through a link out of the project. The text travels
-/// base64-encoded, so nothing in it reaches the shell.
-pub fn save_note_script(folder: &str, text: &str) -> Result<String, String> {
-    use base64::Engine;
+/// The script that writes `text` as the project's `.yoke/deploy.md`, never through a link out of
+/// the project. Without `previous` it writes only while the project has no note. With `previous`,
+/// the note the person was shown, it replaces that note, or removes it when `text` is empty, and
+/// only while the file still holds exactly `previous`: a note changed meanwhile stays. Both texts
+/// travel base64-encoded, so nothing in them reaches the shell.
+pub fn save_note_script(
+    folder: &str,
+    text: &str,
+    previous: Option<&str>,
+) -> Result<String, String> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() && previous.is_none() {
         return Err("Write how this project ships first.".into());
     }
     if text.len() > NOTE_MAX {
         return Err("That note is too long: keep it under 32 KB.".into());
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{text}\n"));
-    // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
+    let new = if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text}\n")
+    };
+    let cd = format!("cd {} || exit 4", sh_quote(folder));
+    let Some(previous) = previous else {
+        // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
+        return Ok(format!(
+            "{cd}; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] && exit 0; if [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; exit 4",
+            decode(&new)
+        ));
+    };
+    let write = if new.is_empty() {
+        "rm -f .yoke/deploy.md || exit 4".to_string()
+    } else {
+        format!(
+            "{} > \"$t\" 2>/dev/null || exit 4; mv -f \"$t\" .yoke/deploy.md || exit 4",
+            decode(&new)
+        )
+    };
+    // The file must be the one the person saw: still there, not a link, and byte for byte the same.
     Ok(format!(
-        "cd {} || exit 4; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {{ printf %s {} | base64 -D 2>/dev/null || printf %s {} | base64 -d; }} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] && exit 0; if [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; exit 4",
-        sh_quote(folder),
-        sh_quote(&b64),
-        sh_quote(&b64)
+        "{cd}; if [ -L .yoke ] || [ -L .yoke/deploy.md ] || [ ! -f .yoke/deploy.md ]; then exit 5; fi; p=.yoke/deploy.md.yoke-was; t=.yoke/deploy.md.yoke-new; trap 'rm -f \"$p\" \"$t\"' EXIT; {} > \"$p\" 2>/dev/null || exit 4; cmp -s \"$p\" .yoke/deploy.md || exit 5; {write}",
+        decode(previous)
     ))
 }
 
-/// Write the deployment note the person typed, on the project's host, when it has none. It needs no
-/// log or undo of its own: it is a plain file in the person's project, typed by them, removed like
-/// the note the Concierge writes (delete `.yoke/deploy.md`), and visible to git.
-pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Result<(), String> {
-    let script = save_note_script(&project.folder, text)?;
+/// Shell that prints `text`, sent as base64 so none of it is read as shell.
+fn decode(text: &str) -> String {
+    use base64::Engine;
+    let b64 = sh_quote(&base64::engine::general_purpose::STANDARD.encode(text));
+    format!("{{ printf %s {b64} | base64 -D 2>/dev/null || printf %s {b64} | base64 -d; }}")
+}
+
+/// Write the deployment note the person typed, on the project's host: a new one when it has none,
+/// or, given the note they were shown, a replacement for it or (with empty text) its removal. It
+/// needs no log of its own: it is a plain file in the person's project, typed by them and visible to
+/// git, and the tab offers Undo after a change or a removal.
+pub fn save_note(
+    bridge: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let script = save_note_script(&project.folder, text, previous)?;
     let out = bridge
         .run_script(&project.kitchen.host, &script)
         .map_err(|_| {
@@ -493,6 +529,7 @@ pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Resul
     match out.code {
         Some(0) => Ok(()),
         Some(3) => Err("This project already has .yoke/deploy.md, or its .yoke folder is a link. Refresh to see it.".into()),
+        Some(5) => Err("The deployment note changed since it was shown here, so it was left as it is. Refresh to see it.".into()),
         _ => Err("Couldn't write .yoke/deploy.md in the project folder. Check that the folder is there and has room, then try again.".into()),
     }
 }
@@ -515,11 +552,11 @@ mod tests {
         let folder = d.path().to_str().unwrap();
         let text =
             "Ships through https://github.com/o/r/actions/workflows/release.yml '$(rm -rf ~)' `x`";
-        assert!(sh(&save_note_script(folder, text).unwrap()));
+        assert!(sh(&save_note_script(folder, text, None).unwrap()));
         let note = std::fs::read_to_string(d.path().join(".yoke/deploy.md")).unwrap();
         assert_eq!(note, format!("{text}\n"), "written as typed, nothing run");
         assert!(
-            !sh(&save_note_script(folder, "other").unwrap()),
+            !sh(&save_note_script(folder, "other", None).unwrap()),
             "never over a note"
         );
         assert_eq!(
@@ -529,9 +566,12 @@ mod tests {
         let e = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), e.path().join(".yoke")).unwrap();
-        assert!(!sh(
-            &save_note_script(e.path().to_str().unwrap(), "x").unwrap()
-        ));
+        assert!(!sh(&save_note_script(
+            e.path().to_str().unwrap(),
+            "x",
+            None
+        )
+        .unwrap()));
         assert!(
             !outside.path().join("deploy.md").exists(),
             "never through a link"
@@ -551,21 +591,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let gone = d.path().join("gone");
         assert_eq!(
-            code(&save_note_script(gone.to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(gone.to_str().unwrap(), "x", None).unwrap()),
             Some(4)
         );
         std::fs::write(d.path().join(".yoke"), "a file").unwrap();
         assert_eq!(
-            code(&save_note_script(d.path().to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(d.path().to_str().unwrap(), "x", None).unwrap()),
             Some(4)
         );
         let e = tempfile::tempdir().unwrap();
         assert_eq!(
-            code(&save_note_script(e.path().to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(e.path().to_str().unwrap(), "x", None).unwrap()),
             Some(0)
         );
         assert_eq!(
-            code(&save_note_script(e.path().to_str().unwrap(), "y").unwrap()),
+            code(&save_note_script(e.path().to_str().unwrap(), "y", None).unwrap()),
             Some(3)
         );
         assert!(
@@ -576,8 +616,55 @@ mod tests {
 
     #[test]
     fn an_empty_or_oversized_note_is_refused_before_anything_runs() {
-        assert!(save_note_script("/p", "  \n ").is_err());
-        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1)).is_err());
+        assert!(save_note_script("/p", "  \n ", None).is_err());
+        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1), None).is_err());
+        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1), Some("x")).is_err());
+    }
+
+    #[test]
+    fn a_shown_note_is_replaced_or_cleared_only_while_it_is_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().to_str().unwrap();
+        let file = d.path().join(".yoke/deploy.md");
+        assert_eq!(
+            code(&save_note_script(folder, "first", Some("first\n")).unwrap()),
+            Some(5),
+            "no note to replace"
+        );
+        assert!(sh(&save_note_script(folder, "first", None).unwrap()));
+        let text = "Ships via https://github.com/o/r/actions '$(touch pwned)' `x`";
+        assert_eq!(
+            code(&save_note_script(folder, text, Some("stale\n")).unwrap()),
+            Some(5),
+            "changed meanwhile"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+        assert!(sh(&save_note_script(folder, text, Some("first\n")).unwrap()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{text}\n"));
+        assert!(!d.path().join("pwned").exists(), "nothing in the text ran");
+        assert!(sh(&save_note_script(
+            folder,
+            " ",
+            Some(&format!("{text}\n"))
+        )
+        .unwrap()));
+        assert!(!file.exists(), "cleared");
+        let left: Vec<_> = std::fs::read_dir(d.path().join(".yoke")).unwrap().collect();
+        assert!(left.is_empty(), "no temp file left");
+        // Undo of the clear is a new note again.
+        assert!(sh(&save_note_script(folder, text, None).unwrap()));
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("deploy.md"), "x\n").unwrap();
+        let e = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), e.path().join(".yoke")).unwrap();
+        assert_eq!(
+            code(&save_note_script(e.path().to_str().unwrap(), "", Some("x\n")).unwrap()),
+            Some(5)
+        );
+        assert!(
+            outside.path().join("deploy.md").exists(),
+            "never through a link"
+        );
     }
     use serde_json::json;
 
