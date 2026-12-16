@@ -53,7 +53,7 @@ decide() {
     ([.[] | select(.created_at > $review.created_at and (.body | contains($m) | not)
                    and (.user.login == $author or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))))
           | .body | select(startswith("KnightWatch round:"))
-          | scan("(?m)^([0-9]+)\\. (?:Fixed in |Declined:|Deferred:)") | .[0]])
+          | scan("(?m)^([0-9]+)\\. (?:Fixed in [0-9a-f]{7,}|Declined: *\\S|Deferred: *\\S)") | .[0]])
     | join(", ")' <<<"$comments")
   if [ -z "$missing" ]; then
     printf '%s\tsuccess\tEvery KnightWatch finding above low has an answer\n' "$head"
