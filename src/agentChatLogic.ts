@@ -50,11 +50,15 @@ export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable
  *  lines it has. A human-facing event, or an agent line still waiting on the viewer, ends it. */
 export interface AgentRun { id: string; at: number; count: number }
 
-/** The project chat's summary rows for the agent lines `shown` leaves out, in thread order. */
-export function agentChatRuns(events: ChatEvent[], shown: ReadonlySet<string>): AgentRun[] {
+/** The project chat's summary rows for the agent lines `shown` leaves out, in thread order.
+ *  Only lines from `from` up to (not including) `to` count: the span of the turns drawn, so a
+ *  row never stands for traffic beside turns hidden under Show earlier or later. A roster change
+ *  (an agent added or stopped) isn't a message and isn't counted. */
+export function agentChatRuns(events: ChatEvent[], shown: ReadonlySet<string>, from = -Infinity, to = Infinity): AgentRun[] {
   const runs: AgentRun[] = [];
   let run: AgentRun | null = null;
   for (const e of events) {
+    if (e.type === "agent_chat" && (e.at < from || e.at >= to || e.activity === "hired" || e.activity === "clocked_out")) continue;
     if (e.type !== "agent_chat" || shown.has(e.id)) {
       run = null;
       continue;

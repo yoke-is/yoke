@@ -295,3 +295,14 @@ it("opens the agent-to-agent chat log from a summary row, and leaves it open whe
   expect(log.agentChatLogOpen("p")).toBe(true);
   log.toggleAgentChatLog("p");
 });
+
+it("sums only the agent lines beside the turns drawn, not those under Show earlier", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, CHAT_PAGE } = await import("./chatView");
+  const old = Array.from({ length: 5 }, (_, i) => ({ type: "agent_chat" as const, id: `old${i}`, at: 1 + i, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Earlier" }));
+  const asks = Array.from({ length: CHAT_PAGE + 2 }, (_, i) => ({ type: "sent" as const, id: `q${i}`, at: 100 + i * 10, to: "p", label: "AD", text: `Question ${i}` }));
+  const recent = { type: "agent_chat" as const, id: "recent", at: 100 + (CHAT_PAGE + 1) * 10 + 5, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Now" };
+  chat.threads.set("p", [...old, ...asks, recent]);
+  const rows = [...chatView(p as never).querySelectorAll<HTMLElement>(".agent-chat-summary")].map((r) => r.firstChild?.textContent);
+  expect(rows).toEqual(["Agents exchanged 1 message"]);
+});

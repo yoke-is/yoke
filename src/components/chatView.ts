@@ -171,10 +171,12 @@ export function chatView(p: Project): HTMLElement {
  *  below it any turn of `waiting` past the window: a question still waiting on the person is
  *  never left undrawn. */
 function windowed(p: Project, turns: Turn[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
-  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts);
+  // Agent traffic is summed only beside the turns drawn: none before Show earlier, none past later ones.
+  const since = start > 0 ? turns[start]?.at ?? -Infinity : -Infinity;
+  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts, since, Infinity);
   const wait = new Set(waiting);
   const beyond = turns.slice(end).filter((t) => wait.has(t.id));
-  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts);
+  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts, since, turns[end].at);
   const from = new Set(beyond.map((t) => t.id));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
@@ -182,7 +184,7 @@ function windowed(p: Project, turns: Turn[], start: number, end: number, waiting
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
-function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[], from = -Infinity, to = Infinity): Node[] {
   const rows: { at: number; node: Node; start: boolean }[] = [];
   const roster = rosterOf(p);
   const world = worldKey(p, known, roster);
@@ -213,13 +215,13 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   const withAsks = interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) as Node, start: true })));
   // The rest shows as a row per stretch of agent traffic, so the person sees agents coordinating.
-  const runs = agentChatRuns(stored, new Set(asks.map((e) => e.id))).sort((a, b) => a.at - b.at);
+  const runs = agentChatRuns(stored, new Set(asks.map((e) => e.id)), from, to).sort((a, b) => a.at - b.at);
   return placeRuns(withAsks, runs).map((r) => ("count" in r ? agentRun(p, r.id, r.count) : r.node));
 }
 
 /** "Agents exchanged N messages · Open log": a stretch of agent traffic the log holds. */
 function agentRun(p: Project, id: string, count: number): HTMLElement {
-  return h("div", { class: "msg agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", button("Open log", () => openAgentChatLog(p.id), "link"));
+  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", button("Open log", () => openAgentChatLog(p.id), "link"));
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */

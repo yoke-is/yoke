@@ -23,6 +23,11 @@ describe("agent chat summary rows", () => {
       { id: "x4", at: 7, count: 2 },
     ]);
   });
+  it("counts only lines within the span of the turns drawn, and no roster changes", () => {
+    const events: ChatEvent[] = [line("old", 1), sent, line("x1", 5), { ...line("hire", 6), activity: "hired" }, line("x2", 7), line("late", 20)];
+    expect(agentChatRuns(events, new Set(), 4, 10)).toEqual([{ id: "x1", at: 5, count: 2 }]);
+    expect(agentChatRuns([{ ...line("hire", 6), activity: "hired" }], new Set())).toEqual([]);
+  });
   it("has no row without agent lines, or when every one is shown", () => {
     expect(agentChatRuns([sent, reply], new Set())).toEqual([]);
     expect(agentChatRuns([line("x", 1)], new Set(["x"]))).toEqual([]);
