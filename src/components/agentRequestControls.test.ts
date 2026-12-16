@@ -14,7 +14,7 @@ afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals()});
 async function setup(status:AgentRequestState|null=request()){
   const {chat}=await import("../chat");
   const log=await import("./agentChatLogPanel");
-  if(!log.agentChatLogOpen("p"))log.toggleAgentChatLog("p");
+  log.openAgentChatLog("p");
   chat.threads.set("p",[event]);chat.agentRequests.set("p",status?[status]:[]);
   const draw=()=>{document.body.replaceChildren(log.agentChatLogPanel(p as never)!)};app.render.mockImplementation(draw);draw();
   const row=document.querySelector<HTMLDetailsElement>('details.agent-chat')!;row.open=true;row.dispatchEvent(new Event("toggle"));

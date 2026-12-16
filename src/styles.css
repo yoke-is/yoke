@@ -46,6 +46,7 @@ input, select { font: inherit; color: inherit; }
 /* A closable side panel on the right of a view (components/sidePanel.ts), in the agents panel's look. */
 .side-panel { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: var(--side-panel-w, 420px); border-left: 1px solid var(--rule); background: var(--white); }
 .side-panel-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px 8px 18px; flex: none; }
+.side-panel-head > .icon { flex: none; margin-top: 3px; color: var(--muted); }
 .side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
 .side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
 .side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
@@ -345,22 +346,37 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
-.msg.agent-chat { margin-bottom: 7px; padding-left: 10px; color: var(--muted); }
-.agent-chat-summary { margin-bottom: 7px; padding-left: 10px; color: var(--muted); font-size: 12px; }
-.agent-chat > summary { display: flex; align-items: center; gap: 7px; height: 27px; min-width: 0; list-style: none; cursor: pointer; font-size: 12px; }
+/* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
+.agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
+.agent-chat > summary:hover { background: rgba(21, 20, 15, 0.03); }
+.agent-chat > summary:focus-visible { outline-offset: -2px; }
 .agent-chat > summary::-webkit-details-marker { display: none; }
-.agent-chat > summary::before { content: "›"; flex: none; font-size: 17px; }
+.agent-chat > summary::before { content: "›"; position: absolute; left: 7px; }
 .agent-chat[open] > summary::before { transform: rotate(90deg); }
-.agent-chat-direction { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 45%; flex-shrink: 1; white-space: nowrap; }
+.agent-chat > summary > * { flex: none; }
+.agent-chat-time, .agent-chat > summary > .agent-chat-direction > span:not(.chat-agent-pill) { color: var(--faint); }
+.agent-chat-direction { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
 .msg .chat-agent-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: inherit; font: 500 11px/1.6 var(--text); }
-.agent-chat-direction > .chat-agent-pill { max-width: 65%; }
-.agent-chat-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-activity-label { flex: none; padding: 0 4px; border: 1px solid var(--rule); border-radius: 4px; font-size: 10px; }
-.agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.agent-chat-body { padding-left: 14px; }
-.agent-chat-body:not(:empty) { margin: 7px 0 12px; }
+.agent-chat-direction > :is(.chat-agent-pill, .agent-pill) { max-width: 20ch; }
+.agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 10px; }
+/* A pill here is whole or not there: what doesn't fit wraps to a second line, which is cut off.
+   The text gives way to the pills, down to a word of each stretch, and the first stretch last. */
+.agent-chat > summary > .agent-chat-preview { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; column-gap: 5px; overflow: hidden; line-height: 18px; }
+.agent-chat-preview > span:not(.chip) { flex: 1 1 5ch; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+.agent-chat-preview > span:first-child { flex-grow: 9999; }
+/* Pills keep to the row's height and type. The ones that open something are white. */
+.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label, .review-badge, .chip), .agent-chat > summary .chip.bead-pill.task-id-pill { flex-wrap: nowrap; height: 18px; padding: 0 4px; border-radius: var(--radius-chip); font: inherit; line-height: 16px; white-space: nowrap; }
+.agent-chat > summary :is(.chat-agent-pill, .agent-activity-label) { border: 1px solid #d9d8d3; background: none; }
+.agent-chat-log .chip:not(:hover), .agent-chat-log .chip.bead-pill.task-id-pill:not(:hover) { background: var(--white); }
+.agent-chat > summary :is(.chip, .pill-open):focus-visible { outline-offset: -2px; }
+.agent-chat > summary :is(.prio, .pill-size) { padding-block: 1px; }
+/* A narrow log leaves out what its pills and the opened line already say. A known state stays in the pull request's mark. */
+@container agent-log (max-width: 600px) { .agent-chat > summary :is(.pr-pill[data-state] .pr-state, .pill-size) { display: none; } }
+@container agent-log (max-width: 460px) { .agent-chat > summary > .agent-activity-label { display: none; } }
+.agent-chat-body:not(:empty) { margin: 2px 12px 10px 18px; }
+.agent-chat-body > .who { float: right; margin: 0 0 0 8px; }
 .agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
-.msg.agent-chat p, .msg.agent-chat ul, .msg.agent-chat ol { font-size: 13px; color: var(--muted); }
+.agent-chat-log .msg :is(p, ul, ol) { font-size: inherit; line-height: inherit; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
@@ -495,10 +511,15 @@ button.link { text-decoration: underline; font-weight: 500; }
     var(--white);
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
+.panel-head { display: flex; align-items: center; gap: 4px; }
+.panel-head h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.agent-log-button { flex: none; display: inline-flex; padding: 5px; border-radius: var(--radius-control); color: var(--muted); }
+.agent-log-button:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.agent-log-button .icon { width: 14px; height: 14px; }
 /* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
    on across the panel; it stays put while the list scrolls under it. */
-.panel > h2:first-child {
-  position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h); display: flex; align-items: center;
+.panel > .panel-head {
+  position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h);
   margin: -18px -16px 12px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: var(--white);
 }
 /* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
@@ -506,9 +527,14 @@ button.link { text-decoration: underline; font-weight: 500; }
 /* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
    or half the space beside the sidebar when that's too narrow for both. */
 .window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+/* A line of the log needs more room than other panels do; it takes it where the window has it. */
+.side-panel[data-panel="agent-chat-log"] { width: var(--side-panel-w, clamp(420px, 44vw, 720px)); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-.agent-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 18px 16px; }
-.agent-chat-log .msg { margin: 0 0 8px; }
+/* It reads like a log file: the type and ground of an agent's live screen (agents.css), newest line first. */
+.agent-chat-log { container: agent-log / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
+.agent-chat-log .msg { margin: 0; }
+.agent-chat-log .agent-needs-you { margin: 6px 12px; background: var(--white); }
+.agent-chat-log > .note { padding: 6px 18px; font-size: inherit; }
 .agents { list-style: none; margin: 0; padding: 0; }
 .agent { display: grid; grid-template-columns: 10px 1fr; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .agent b { font-weight: 600; }
@@ -903,7 +929,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-facts dt { color: var(--muted); }
 .shipped-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
-.shipped-soon { color: var(--muted); font-size: 12px; }
+.shipped-hint { color: var(--muted); font-size: 12px; }
+/* The sentence has a line of its own, so a double-click on Public can't land on Make public. */
+.ask-public { flex: 1; display: grid; gap: 8px; color: var(--ink); }
+.ask-public p { margin: 0; }
+.ask-public .row { display: flex; gap: 6px; }
+.shipped-foot:has(.ask-public) .shipped-by { display: none; }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
 /* ARCI letters in chat ([A] [R] [C] [I]): a small square per role, before an @mention. The
