@@ -21,7 +21,7 @@ try {
       const listed = document.querySelectorAll('nav.settings-nav button').length;
       return listed > 0 && listed === document.querySelectorAll(sel).length;
     }, SECTIONS, { timeout: 10_000 })
-    .catch(() => assert.fail('the section list never matched the sections on the page'));
+    .catch((e) => assert.fail(`the section list never matched the sections on the page: ${e.message}`));
   const seen = [];
   const failures = [];
   // The window's smallest size (tauri.conf.json minWidth and minHeight) up to a large one.
