@@ -84,10 +84,13 @@ describe("join page", () => {
     expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
-    // A single-use invite carries a token in place of the room key.
+    // A single-use invite carries a token in place of the room key. The browser app can't ask
+    // for a key yet, so it opens in the Mac app even where the browser app is ready.
     const single = fakeWindow(`https://yoke.is/join/${ROOM}#i=INV&w=TOKEN`);
-    joinPage(single.w);
-    expect(single.els.open.href).toBe(`yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is`);
+    joinPage(single.w, "https://yoke.is", "https://app.yoke.is");
+    expect(single.els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
+    expect(single.els.open.hidden).toBe(true);
+    expect(single.els.download.hidden).toBe(false);
     expect(single.els.missing.hidden).toBe(true);
   });
 

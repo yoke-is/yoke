@@ -32,8 +32,9 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   mac.href = "yoke://join/" + room + "#" + frag;
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // The deployed web app must be ready on the relay named in the invitation.
-  var app = relay === webRelay ? webApp : "";
+  // The deployed web app must be ready on the relay named in the invitation. It can't yet
+  // ask for a room key, so a single-use invite, which carries none, opens in the Mac app.
+  var app = relay === webRelay && /(^|&)k=[^&]+/.test(frag) ? webApp : "";
   var open = d.getElementById("open")!;
   open.hidden = !app;
   download.hidden = !!app;
