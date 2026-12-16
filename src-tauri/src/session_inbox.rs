@@ -92,6 +92,25 @@ pub(crate) fn leave_answer(
     write(b, project, &message.to.name, &message.id, LEAVE, &file)
 }
 
+/// Tell `session` that its request, the outbox file `outbox_file` saying `words` (none when it
+/// couldn't be read), went nowhere, and `why`: it can't see the note the chat has instead.
+pub(crate) fn leave_refusal(
+    b: &KitchenBridge,
+    project: &Project,
+    session: &str,
+    (outbox_file, words): (&str, Option<&str>),
+    why: &str,
+) -> Result<()> {
+    let id = crate::store::new_id();
+    let file = json!({
+        "type": "refused", "id": id, "at": crate::chat::now_ms(),
+        "outbox_file": outbox_file, "request": words, "text": why,
+        "context": "From Yoke, about your own request: it was not sent, or not delivered, so no \
+            answer will come. Read why, then submit a new request file if it still matters.",
+    });
+    write(b, project, session, &id, LEAVE, &file)
+}
+
 /// Take back request `id`, or tell the session that has taken it with `notice`.
 pub(crate) fn cancel(
     b: &KitchenBridge,
