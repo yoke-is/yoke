@@ -373,12 +373,13 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(serde_json::from_value(line).ok())
 }
 
-/// What the banner needs from the log: the move it offers to undo, and the agents the watcher
-/// leaves alone, so it doesn't say Yoke is moving agents it won't move on its own.
+/// What the banner needs to describe automatic moves and offer an undo.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MoveState {
     pub last: Option<LastMove>,
     pub held: Vec<Held>,
+    /// The effective threshold for moving running agents, or 0 when that is off.
+    pub switch_at: u8,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<HandoffFailure>,
 }
@@ -396,13 +397,14 @@ pub struct Held {
     pub cook: String,
 }
 
-pub fn move_state(store: &Store) -> Result<MoveState> {
+pub fn move_state(store: &Store, switch_at: u8) -> Result<MoveState> {
     Ok(MoveState {
         last: last_move(store)?,
         held: held_agents(store)?
             .into_iter()
             .map(|(project, cook)| Held { project, cook })
             .collect(),
+        switch_at,
         failures: handoff_failures(store)?,
     })
 }
@@ -722,6 +724,12 @@ fn rehire(
         .into_iter()
         .filter(|t| !before.contains(t.id.as_str()))
         .collect();
+    if !pending.is_empty() && tickets.is_empty() {
+        return Err(BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from {}. Check which tickets finished before sending work to {name}.{}",
+            m.cook, pending_detail(pending)
+        )));
+    }
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
     if tickets.is_empty() {
@@ -2018,6 +2026,25 @@ mod tests {
     }
 
     #[test]
+    fn unrecognized_interruption_reports_flag_a_pending_handover() {
+        let h = FakeHands {
+            after: r#"{
+                "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+                "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
+            }"#,
+            ..hands(Ok(None))
+        };
+        let BridgeError::Failed(error) =
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap_err()
+        else {
+            panic!("expected a handover error");
+        };
+        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
+        assert!(detail.contains("eng-moved") && detail.contains("t1"));
+        assert!(h.tickets.borrow().is_empty());
+    }
+
+    #[test]
     fn an_unconfirmed_handoff_stops_replay_and_records_an_actionable_failure() {
         let h = FakeHands {
             handoff_fails: true,
@@ -2064,9 +2091,17 @@ mod tests {
             .unwrap()
             .contains(&("p".into(), "eng".into())));
         log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
-        assert_eq!(move_state(&store).unwrap().failures[0].detail, detail);
+        assert_eq!(
+            serde_json::to_value(move_state(&store, 0).unwrap()).unwrap(),
+            serde_json::json!({
+                "last": null,
+                "held": [{"project": "p", "cook": "eng"}],
+                "switch_at": 0,
+                "failures": [{"at": NOW, "detail": detail}]
+            })
+        );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
-        assert!(move_state(&store).unwrap().failures.is_empty());
+        assert!(move_state(&store, 0).unwrap().failures.is_empty());
     }
 
     #[test]
@@ -2150,8 +2185,8 @@ mod tests {
         assert_eq!(last_move(&store).unwrap(), None);
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
-            serde_json::to_value(move_state(&store).unwrap()).unwrap(),
-            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}]})
+            serde_json::to_value(move_state(&store, 85).unwrap()).unwrap(),
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
         );
         let f = Failing {
             logged: RefCell::default(),

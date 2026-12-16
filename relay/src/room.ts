@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 
@@ -90,6 +90,9 @@ interface Attachment {
   since?: number;
   /** When the socket's access token expires (ms). */
   exp?: number;
+  /** The Clerk instance the socket signed in with; its rechecks go there. Absent on sockets
+   *  opened before it was kept: the first instance. */
+  issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
 }
@@ -130,7 +133,8 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` column and its index, the `removed` table, and the frame backlog. */
+   *  members' `invite` column and its index, the people's `issuer` column, the `removed` table,
+   *  and the frame backlog. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
@@ -140,6 +144,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["invites", "reusable", "INTEGER NOT NULL DEFAULT 0"],
       ["invites", "created", "INTEGER NOT NULL DEFAULT 0"],
       ["members", "invite", "TEXT"],
+      ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [t, col, type] of added) {
       const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
@@ -201,7 +206,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, issuer TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
@@ -218,9 +223,9 @@ export class Room extends DurableObject<RoomEnv> {
 
   private remember(user: string, p: Person | null) {
     this.sql.exec(
-      `INSERT INTO people (id, role, name, email, checked) VALUES (?1, ?2, ?3, ?4, ?5)
-       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5`,
-      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(),
+      `INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5, issuer = ?6`,
+      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.issuer ?? "",
     );
   }
 
@@ -229,22 +234,25 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    return member?.admitted === 1 && !!await this.person(user);
+    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
+    return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
   async deployOrganization(owner: string): Promise<string | null> {
     return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
   }
 
-  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
-  private async person(user: string): Promise<Person | null> {
+  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
+   *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
+   *  whose user ids are its own. Throws ClerkUnavailable. */
+  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
     const row = this.sql
-      .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
+      .exec<{ role: string; name: string; email: string; checked: number; issuer: string }>("SELECT role, name, email, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
-    const p = guest ? await profile(this.env, user) : await membership(this.env, this.meta("org")!, user);
+    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     this.remember(user, p);
     return p;
   }
@@ -255,7 +263,7 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(bearer, this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      const person = await this.person(token.user);
+      const person = await this.person(token.user, token.issuer);
       return person ? { user: token.user, person } : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -399,7 +407,7 @@ export class Room extends DurableObject<RoomEnv> {
       const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
       if (!token) return error("unauthorized", 401);
       try {
-        const person = await profile(this.env, token.user);
+        const person = await profile(this.env, token.user, token.issuer);
         if (!person) return error("not_member", 403);
         caller = { user: token.user, person };
       } catch (e) {
@@ -570,7 +578,7 @@ export class Room extends DurableObject<RoomEnv> {
   async alarm(): Promise<void> {
     const now = Date.now();
     if (this.exists()) this.prune(now);
-    const recheck = new Set<string>();
+    const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.closed) continue;
@@ -578,11 +586,12 @@ export class Room extends DurableObject<RoomEnv> {
         if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
         shut(ws, 4002, "token expired");
-      } else if (att.exp) recheck.add(att.member);
+      // A socket that kept its issuer wins over one that didn't (undefined: not kept).
+      } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
-    for (const user of recheck) {
+    for (const [user, issuer] of recheck) {
       try {
-        if (await this.person(user)) continue;
+        if (await this.person(user, issuer)) continue;
       } catch (e) {
         // Clerk is unreachable: an authenticated socket stays open until Clerk answers again.
         if (e instanceof ClerkUnavailable) continue;
@@ -639,7 +648,7 @@ export class Room extends DurableObject<RoomEnv> {
         return shut(ws, 4001, "unknown device");
       }
       try {
-        if (!(await this.person(token.user))) return shut(ws, 4004, "not a member");
+        if (!(await this.person(token.user, token.issuer))) return shut(ws, 4004, "not a member");
       } catch (e) {
         if (e instanceof ClerkUnavailable) return shut(ws, 4013, "identity unavailable");
         throw e;
@@ -655,6 +664,7 @@ export class Room extends DurableObject<RoomEnv> {
         admitted: owner || member!.admitted === 1,
         ...(owner ? {} : { access: member!.role }),
         exp: token.exp,
+        issuer: token.issuer,
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);

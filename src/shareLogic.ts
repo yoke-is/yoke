@@ -21,7 +21,8 @@ export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }
 export const linkFor = (links: readonly LinkView[] | undefined, role: RoomRole) => links?.find((l) => l.role === role);
 
 /** The link to copy: opened from a card's canvas, it opens on that card. */
-export const linkOn = (url: string, bead?: string) => (bead ? `${url}&b=${encodeURIComponent(bead)}` : url);
+export const linkOn = (url: string, bead?: string, canvas?: string) =>
+  bead ? `${url}&b=${encodeURIComponent(bead)}${canvas ? `&c=${encodeURIComponent(canvas)}` : ""}` : url;
 
 /** "2 joined", or nothing when the relay couldn't count. */
 export function joinedText(joined: number | null): string {

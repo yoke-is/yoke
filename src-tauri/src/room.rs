@@ -2428,14 +2428,23 @@ fn link(room: &Room, secret: &str, key: Option<&str>) -> String {
     format!("{relay}/join/{}#{key}i={secret}", room.room)
 }
 
-/// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
-pub fn invite_link_on(link: String, bead: Option<&str>) -> Result<String, String> {
-    match bead {
-        Some(b) => {
+/// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`), and
+/// on that card's `canvas`, when given too (`&c=`).
+pub fn invite_link_on(
+    link: String,
+    bead: Option<&str>,
+    canvas: Option<&str>,
+) -> Result<String, String> {
+    match (bead, canvas) {
+        (Some(b), Some(c)) => {
+            crate::canvas::canvas_path(b, c).map_err(|e| e.to_string())?;
+            Ok(format!("{link}&b={b}&c={c}"))
+        }
+        (Some(b), None) => {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
             Ok(format!("{link}&b={b}"))
         }
-        None => Ok(link),
+        (None, _) => Ok(link),
     }
 }
 
@@ -3174,6 +3183,16 @@ pub(crate) mod tests {
 
     pub(crate) fn host_room(dir: &Path) -> HostRoom {
         HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap()
+    }
+
+    /// A guest's Library ask as the relay passes it to the host.
+    pub(crate) fn library_ask(h: &HostRoom, from: &str, ask: &crate::library_room::Ask) -> Frame {
+        let room = &h.room.room;
+        let parts = crate::library_room::seal(&h.key, Sender::Guest, room, "q1", ask, &[]);
+        Frame {
+            from: Some(from.into()),
+            ..parts.unwrap().remove(0)
+        }
     }
 
     pub(crate) fn send(

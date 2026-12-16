@@ -121,7 +121,7 @@ const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
 // .so, .zip) are left out, so "Yoke.app" or "install.sh" stays text.
 // .info and .to are left out too: agents write "cfg.info" and "go.to" as code more often than as
 // sites. A heuristic, not a guarantee: code such as "Object.is" with no call still links.
-const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|page|site|blog|news|edu|gov";
+export const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|page|site|blog|news|edu|gov";
 // An optional port; then no further name characters, no "(" (a call such as Object.is(a, b)), no
 // "@" (an email's local part) and no ":digit" (a malformed port is never linked without it).
 const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?::\\d{1,5})?(?!\\.?[\\p{L}\\p{N}_-]|[(@]|:\\d)`, "iuy");
