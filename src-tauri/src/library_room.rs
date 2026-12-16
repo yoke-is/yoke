@@ -389,7 +389,7 @@ pub fn room_for_guest_bytes(
 }
 
 const FULL_FOR_GUESTS: &str =
-    "The Library is full for guests (1 GB or 5,000 items); ask the host to make room.";
+    "The Library is full for invited people (1 GB or 5,000 items); ask the host to make room.";
 
 fn decode(data: &str) -> Result<Message, String> {
     let bytes = base64::engine::general_purpose::STANDARD
