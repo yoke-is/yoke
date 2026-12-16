@@ -14,6 +14,8 @@ export interface TaskNews {
 }
 
 const KEY = "yoke.inbox.tasks";
+/** The most kept: news of projects since removed is never pruned, so the oldest goes. */
+const MOST = 200;
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -42,7 +44,8 @@ export function readTaskNews(store: Store | undefined = globalThis.localStorage)
   return list;
 }
 
-function save(list: TaskNews[], store: Store | undefined): boolean {
+function save(all: TaskNews[], store: Store | undefined): boolean {
+  const list = all.slice(0, MOST);
   const before = readTaskNews(store);
   if (list.length === before.length && list.every((n, i) => n === before[i])) return false;
   store?.setItem(KEY, JSON.stringify(list));

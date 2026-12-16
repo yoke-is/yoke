@@ -41,3 +41,11 @@ it("seen news leaves, one at a time or all at once; stored text in another shape
   s.setItem("yoke.inbox.tasks", JSON.stringify([{ project: "p", id: "a" }]));
   expect(readTaskNews(s)).toEqual([]);
 });
+
+it("keeps at most the newest 200", () => {
+  const s = store();
+  for (let i = 0; i < 205; i++) addTaskNews("p", [{ change: { id: `t${i}`, title: "T", to: "done" }, why: "informed" }], i, s);
+  const list = readTaskNews(s);
+  expect(list).toHaveLength(200);
+  expect([list[0].id, list.at(-1)!.id]).toEqual(["t204", "t5"]);
+});

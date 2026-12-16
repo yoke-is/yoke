@@ -2,7 +2,7 @@ import { call, render, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
-import { changesBetween, hostHears, noticeFor, type ArciLists, type TaskChange } from "./arciNotice";
+import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type TaskChange } from "./arciNotice";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
 import { addTaskNews, pruneTaskNews } from "./taskNews";
@@ -10,12 +10,22 @@ import { addTaskNews, pruneTaskNews } from "./taskNews";
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
 
+/** Project id → its newest task list, as `noteTaskNews` was given it. */
+const latest = new Map<string, readonly Bead[]>();
+
+/** Take each fresh list of a project's tasks, the first after a launch too: the Inbox's task news
+ *  that no longer holds leaves. Call before `tellArci` with the same list. */
+export function noteTaskNews(projectId: string, beads: readonly Bead[]) {
+  if (isGuestIn(projectId)) return;
+  latest.set(projectId, beads);
+  if (pruneTaskNews(projectId, beads)) render();
+}
+
 /** Tell the host of tasks in `projectId` that became blocked or finished between two reads, when
  *  they're Accountable for one or on its Informed list. A guest's list is cut to fit, so it tells
  *  no one: `tellGuest` does. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[], messageAuthor?: MessageAuthor) {
   if (isGuestIn(projectId)) return;
-  if (pruneTaskNews(projectId, after)) render();
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
   // Only tasks still listed can change again; the rest are forgotten so the map stays small.
   const listed = new Set(after.map((b) => b.id));
@@ -39,7 +49,14 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor, identity) : null;
     return why ? [{ change, why }] : [];
   });
-  if (addTaskNews(projectId, heard, Date.now())) render();
+  // A later read may have come while this one waited: the Inbox keeps only what still holds.
+  const now = latest.get(projectId) ?? after;
+  const nowById = new Map(now.map((b) => [b.id, b]));
+  const holds = heard.filter(({ change }) => {
+    const b = nowById.get(change.id);
+    return !!b && taskState(b, nowById) === change.to;
+  });
+  if (addTaskNews(projectId, holds, Date.now())) render();
   tell(projectId, heard);
 }
 
