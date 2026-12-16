@@ -57,7 +57,7 @@ let memoryAvailability: { project: string; allowed: boolean } | null = null;
 const memoryAllowed = (p: Project) => roleIn(p.id) === "host" && memoryAvailability?.project === p.id && memoryAvailability.allowed;
 const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives.";
 const PDF_MEMORY_DISCLOSURE = "Yoke reads selectable PDF text on this Mac.";
-const FILE_MEMORY_DISCLOSURE = "Yoke sends only the text from the selected file to Sparkle, which keeps it.";
+const FILE_MEMORY_DISCLOSURE = "Yoke sends only the text from the selected file to Sparkle, which keeps it. The file is also saved in this Library, so its name is in the list the project's agents on this Mac see, and their model providers get what they read.";
 
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
 
