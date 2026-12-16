@@ -34,7 +34,7 @@ Generated attachment pairs are retained so earlier messages can still open their
 
 ## Share a screenshot
 
-Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. **Open X composer** and **Open LinkedIn composer** open their post forms. **Open Facebook** opens the feed, where you can choose Photo/video. Use **Copy image for Instagram** to put the picture on your clipboard.
+Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
 
 ## Repeat the browser check
 
