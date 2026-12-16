@@ -156,13 +156,18 @@ function row(p: Project, a: AgentState): HTMLElement {
       )
     : null;
   const voiced = opened && reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
+  const marked = left !== null
+    ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
+    : mark;
+  // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
+  // mark and arrow close it and the name renames.
+  const head = opened
+    ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
+    : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
-    left !== null
-      ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
-      : mark,
-    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
+    h("span", { class: "who" }, head, opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -174,12 +179,12 @@ function row(p: Project, a: AgentState): HTMLElement {
   );
 }
 
-/** Opens or closes an agent's row; the choice is kept. */
-function caret(project: string, cook: string, shown: string, opened: boolean): HTMLElement {
-  const b = button(icon(ChevronRight, 14), () => {
+/** Opens or closes an agent's row; the choice is kept. Closed, it is the whole pill, `name` included. */
+function caret(project: string, cook: string, shown: string, opened: boolean, mark: HTMLElement, name?: HTMLElement): HTMLElement {
+  const b = button([mark, icon(ChevronRight, 14), name ?? null], () => {
     setOpen(project, cook, !opened);
     render();
-  }, "caret");
+  }, opened ? "caret" : "caret agent-pill");
   b.setAttribute("aria-expanded", String(opened));
   b.setAttribute("aria-label", `Details for ${shown}`);
   return b;
