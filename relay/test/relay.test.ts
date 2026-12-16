@@ -1239,6 +1239,43 @@ describe("sockets", () => {
     ]);
   });
 
+  it("appends to a full mixed backlog without reading it", async () => {
+    const { room } = await createRoom();
+    await runInDurableObject(stub(room), (relay: Room, state) => {
+      const { storage } = state;
+      const instance = relay as unknown as { sql: Pick<SqlStorage, "exec">; forward(frame: Msg): void };
+      for (let i = 0; i < BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "event", body: "" });
+      for (let i = 0; i < YJS_BACKLOG_MAX; i++) instance.forward({ v: 1, from: "u", type: "yjs", body: "" });
+
+      const queries: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      instance.sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = storage.sql.exec<T>(query, ...params);
+          queries.push(cursor);
+          return cursor;
+        },
+      };
+      try {
+        instance.forward({ v: 1, from: "u", type: "event", body: "newest" });
+      } finally {
+        instance.sql = storage.sql;
+      }
+
+      expect(queries.reduce((sum, query) => sum + query.rowsRead, 0)).toBeLessThan(20);
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 0").one())
+        .toEqual({ oldest: 2, n: BACKLOG_MAX });
+      expect(storage.sql.exec("SELECT count(*) AS n FROM frames WHERE yjs = 1").one().n).toBe(YJS_BACKLOG_MAX);
+
+      // A revocation deletes a frame directly, and expiry can remove another after a restart.
+      storage.sql.exec("DELETE FROM frames WHERE seq = ?", BACKLOG_MAX + 1);
+      storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = ?", Date.now() - BACKLOG_MS - 1000, BACKLOG_MAX + 2);
+      const fresh = new Room(state, env as never) as unknown as { forward(frame: Msg): void };
+      fresh.forward({ v: 1, from: "u", type: "yjs", body: "after restart" });
+      expect(storage.sql.exec("SELECT min(seq) AS oldest, count(*) AS n FROM frames WHERE yjs = 1").one())
+        .toEqual({ oldest: BACKLOG_MAX + 3, n: YJS_BACKLOG_MAX - 1 });
+    });
+  });
+
   it("a room made before yjs had its own budget is upgraded when it starts", async () => {
     const { room } = await createRoom();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
