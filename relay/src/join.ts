@@ -6,11 +6,11 @@
 interface JoinWindow {
   location: { hash: string; pathname: string; origin: string };
   history: { replaceState(data: unknown, unused: string, url: string): void };
-  document: { getElementById(id: string): { hidden: boolean; href: string; textContent: string | null } | null };
+  document: { getElementById(id: string): { hidden: boolean; href: string; className: string; textContent: string | null } | null };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
-export function joinPage(w: JoinWindow): void {
+export function joinPage(w: JoinWindow, webRelay = ""): void {
   var frag = w.location.hash.replace(/^#/, "");
   var path = w.location.pathname;
   if (w.location.hash) w.history.replaceState(null, "", path);
@@ -23,14 +23,19 @@ export function joinPage(w: JoinWindow): void {
   }
   // The app reaches the room on the relay the link names, else on the one serving this page.
   if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
-  d.getElementById("mac")!.href = "yoke://join/" + room + "#" + frag;
+  var mac = d.getElementById("mac")!;
+  mac.href = "yoke://join/" + room + "#" + frag;
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // Other relays keep their existing Mac path until the browser explicitly trusts them.
-  var app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : relay === "https://yoke.is" ? "https://app.yoke.is" : "";
+  // The deployed web app must be ready on the relay named in the invitation.
+  var app = "";
+  if (relay === webRelay) {
+    app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : relay === "https://yoke.is" ? "https://app.yoke.is" : "";
+  }
   var open = d.getElementById("open")!;
   open.hidden = !app;
   if (app) open.href = app + "/join/" + room + "#" + frag;
+  else mac.className = "button";
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
   // characters the app drops from display names are dropped here too, so a name
@@ -69,10 +74,10 @@ export function joinPage(w: JoinWindow): void {
   d.getElementById("invite")!.hidden = false;
 }
 
-const script = `(${joinPage.toString()})(window);`;
+const script = `(${joinPage.toString()})(window, document.documentElement.dataset.webJoinRelay);`;
 
 const html = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-web-join-relay="">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -126,9 +131,12 @@ async function policy(): Promise<string> {
   ].join("; ");
 }
 
-export async function joinResponse(): Promise<Response> {
+export async function joinResponse(webRelay?: string): Promise<Response> {
   csp ??= policy();
-  return new Response(html, {
+  const page = webRelay === "https://yoke.is" || webRelay === "https://relay-staging.yoke.is"
+    ? html.replace('data-web-join-relay=""', `data-web-join-relay="${webRelay}"`)
+    : html;
+  return new Response(page, {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": await csp,

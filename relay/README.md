@@ -279,11 +279,12 @@ native clients without an Origin retain their existing behavior. Other room
 Origins get 403 `origin_not_allowed`; native control-mail sockets keep their
 separate challenge authentication.
 
-Invitations offer Open in browser first, then a Mac app text link. The fragment
-keeps `r=` as the role hint and `relay=` as the original relay; staging links use
-app-staging. Unsupported relay values keep only the existing Mac link; they are
-not mapped to a different relay. The key and secret stay in the fragment and the page's network access
-remains blocked. Deploy this browser-first page with the corresponding web app.
+Once the web app and its Clerk callback work, set `WEB_JOIN_RELAY` on the relay
+serving invitations to the ready app's relay origin (`https://relay-staging.yoke.is`
+or `https://yoke.is`). Matching invitations show Open in browser first and the
+Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
+is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
+relay. The page cannot make network requests.
 
 From the repository root, rerun the rendered join/CSP check with
 `python3 scripts/check-ui.py -- node dev/joinBrowser.check.mjs`.
