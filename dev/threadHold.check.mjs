@@ -1,15 +1,18 @@
-// Headless check that a reader held mid-thread sees nothing move: 20 updates stream in (new
-// posts, progress notes, pictures, notes on turns above and below the view and on the turn of
-// the reply at the top of the view, which renumbers its replies) while every animation frame
-// records the top visible message and its offset in the thread. That message, known by its key
-// and text, must stay the same, within 1px, at every frame. Runs in Chromium and in WebKit, the engine
-// of the Mac app's window.
+// Headless check that a reader held mid-thread sees nothing move. 20 updates stream in: new
+// posts, progress notes, pictures, notes on turns above the view (one with a picture WebKit
+// sizes late) and below it, and notes on the turn of the reply at the top of the view, which
+// renumber its replies. Every painted frame records the top visible message and its offset;
+// that message, known by its text, must stay within 1px of where it was at every frame. Then a
+// reader at the very top must stay there as a notice appears above the turns. Runs in Chromium
+// and in WebKit, the engine of the Mac app's window.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/threadHold.check.mjs
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const ID = '01SEEDLOCAL';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+// 320×160, so a picture above the view takes real height once it is decoded.
+const WIDE = 'iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAABaElEQVR42u3TwQkAAAgDsY7ezXUIX0IgExxc2gGeigRgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYMDAYGDAwICBwcCAgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgcHAKoCBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAgIHBwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYMDAYGDAwYGAwMGBgwMCAgcHAgIEBA4OBVQADAwYGDAwGBgwMGBgwMBgYMDBwswpdT2IN+to/AAAAAElFTkSuQmCC';
 const seeded = [
   ...Array.from({ length: 150 }, (_, i) => [
     { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
@@ -57,11 +60,15 @@ async function held(engine) {
       };
       window.__frames = [];
       window.__sampling = true;
-      const tick = () => {
+      // Read each frame as painted: a task posted from requestAnimationFrame runs after that
+      // frame's layout, ResizeObserver callbacks and paint, which a read inside the callback precedes.
+      const after = new MessageChannel();
+      after.port1.onmessage = () => {
         if (!window.__sampling) return;
         window.__frames.push(topVisible());
         requestAnimationFrame(tick);
       };
+      const tick = () => after.port2.postMessage(0);
       requestAnimationFrame(tick);
     });
 
@@ -81,7 +88,7 @@ async function held(engine) {
       async (n) => { const id = `post${n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `A post while you read, ${n}.` }); await page.locator(`.thread [data-msg^="${id}#"]`).waitFor({ state: 'attached' }); },
       (n) => note('wait1', n, `Progress note ${n}`),
       async (n) => { const id = `pic${n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `![shot](data:image/png;base64,${PNG})` }); await page.locator(`.thread [data-msg^="${id}#"] img`).waitFor({ state: 'attached' }); },
-      (n) => note(`q${above}`, n, `A late note above the view, ${n}.\n\nWith a second paragraph.`),
+      (n) => note(`q${above}`, n, `A late note above the view, ${n}.\n\n${n === 10 ? `![wide](data:image/png;base64,${WIDE})` : 'With a second paragraph.'}`),
       (n) => note(`q${below}`, n, `A late note below the view, ${n}.`),
       // The first one is found in the same poll as the reply in view, so it shares its time.
       (n) => note(turn, n, `A late note on the reply in view, ${n}.`, n === 6 ? replyAt : Date.now()),

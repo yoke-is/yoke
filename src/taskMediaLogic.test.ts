@@ -3,7 +3,7 @@ import { taskMedia } from "./taskMediaLogic";
 import type { Turn } from "./thread";
 
 const picture = (label: string, data: string) => `![${label}](data:image/png;base64,${data})`;
-const turn = (id: string, text: string, reply: string): Turn => ({ id, at: 1, text, label: "AD", to: "p", answered: true, author: { id: "h", name: "Sam", role: "host" }, replies: [{ at: 2, text: reply, isFinal: true }] });
+const turn = (id: string, text: string, reply: string): Turn => ({ id, at: 1, text, label: "AD", to: "p", answered: true, author: { id: "h", name: "Sam", role: "host" }, replies: [{ key: `reply|${id}|r.md`, at: 2, text: reply, isFinal: true }] });
 
 describe("task media", () => {
   it("retains the actual conversation source of a page rather than trusting a claimed author", () => {
