@@ -2674,6 +2674,18 @@ describe("invite email", () => {
     expect(body.text).toContain(`works once, within 7 days):\n${l}\n`);
   });
 
+  it("emails and redeems the stored role when a compact invite advertises another role", async () => {
+    const r = await createRoom();
+    const secret = await invite(r, "viewer");
+    const link = `https://yoke.is/join/site/owner/${r.room}#i=${secret}&w=${"t".repeat(43)}`;
+    expect((await send(r, { to: "ada@example.com", link, project: "Site" })).status).toBe(200);
+    expect(resend.sent[0].body.text).toContain("as Viewer.");
+    expect(resend.sent[0].body.text).toContain(link);
+    const res = await redeem(r.room, secret, await token(seat(r.org, "Ada")));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ role: "viewer" });
+  });
+
   it("keeps neither the address nor the link in the room", async () => {
     const r = await createRoom();
     const l = await link(r);
