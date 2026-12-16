@@ -75,7 +75,8 @@ def third_party(unit):
 
 def portable(unit):
     """Whether a build script's results hold in any checkout. Cargo corrects the path of the
-    script's own output folder where the script printed it, and no other path or file."""
+    script's own output folder where the script printed it, and no other path or file. Nor does it
+    correct a crate that was compiled with that path, which a script hands it through rustc-env."""
     own = (unit / "run/root-output").read_bytes()
     # The output is <folder>/debug/build/<package>/<hash>/out.
     folder = os.fsencode(Path(os.fsdecode(own)).parents[4])
@@ -87,6 +88,8 @@ def portable(unit):
 
     printed = (unit / "run/stdout").read_bytes()
     if own + b"/.." in printed or names_a_folder(printed.replace(own, b"")):
+        return False
+    if any(b"rustc-env" in line and own in line for line in printed.splitlines()):
         return False
     return not any(names_a_folder(f.read_bytes()) for f in (unit / "out").rglob("*") if f.is_file())
 
@@ -174,7 +177,8 @@ def fill(cargo):
 
 
 def save(debug):
-    warm, build = Path(WARM) / (debug / MARK).read_text(), debug / "build"
+    # Only the mark's last part is used: whatever it says, nothing outside WARM is written or deleted.
+    warm, build = Path(WARM) / Path((debug / MARK).read_text()).name, debug / "build"
     with no_cargo_building(debug):
         newest = copies(warm)[-1:]
         kept = set().union(*map(units, newest))
