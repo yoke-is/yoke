@@ -212,7 +212,8 @@ A single-use invite's link carries no room key, so its guest asks the host for i
 in a `send` frame whose body isn't sealed: `keyask.k1.<public key>.<MAC>`
 (`src-tauri/src/keywrap.rs`). A Viewer may send one too, and it must have exactly
 that shape. The relay takes at most 20 a day from one member and answers
-`held_full` past that; they count apart from messages, a waiting guest's included.
+`held_full` past that; they count apart from messages, a waiting guest's included,
+and redeeming another single-use invite drops them and starts the count again.
 The host's app answers with an `ack` frame that only that guest can open. Both go
 in the backlog like any other frame.
 
