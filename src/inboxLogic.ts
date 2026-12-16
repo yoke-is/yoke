@@ -142,8 +142,7 @@ export function inboxOf(
     const from = firstNew(events, read[p.id]);
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      // A quiet line was left for Hands; an urgent one, or one asking the viewer, isn't quiet.
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || isQuiet(e.text) || writtenBy(e, viewer)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer)) continue;
       const by = who(e);
       if (!by) continue;
       if (mentions(e.text, names)) add(out.mentions, item(e.id, e.at, by, e.text));
@@ -154,6 +153,10 @@ export function inboxOf(
   for (const list of [out.answer, out.mentions, out.replies]) list.sort((a, b) => b.at - a.at);
   return out;
 }
+
+/** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
 
 /** Cursors for projects that have none yet: read up to their last event, so only what comes after
  *  shows. Returns the cursors to add, or null when every loaded project has one. */
@@ -193,7 +196,7 @@ export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefine
     }
     // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
     // the agents' own conversation.
-    if (e.type === "agent_chat" || writtenBy(e, viewer) || isQuiet(e.text)) continue;
+    if (e.type === "agent_chat" || writtenBy(e, viewer) || quiet(e)) continue;
     if (e.type === "reply" && !e.is_final) continue;
     if (e.type === "bot" && e.role === "note") continue;
     n++;
