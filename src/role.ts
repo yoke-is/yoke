@@ -20,6 +20,15 @@ export function roleIn(id: Id): typeof state.role {
 /** Whether the project on screen is someone else's. */
 export const guestHere = () => isGuestIn(state.selected);
 
+/** The current room's Owner controls depend on admission, even on a Mac that hosts elsewhere. */
+export function admittedOwner(id: Id): GuestView | null {
+  const room = state.joined;
+  return room && room.room === id && isGuestIn(id) && room.access === "owner" && room.admitted
+    && !room.removed && !room.deleted && !room.left_org ? room : null;
+}
+
+export const canAddProject = () => state.role !== "guest" || !!admittedOwner(state.selected);
+
 /** The projects this Mac hosts, without the one it joined. */
 export const ownProjects = (): Project[] => state.projects.filter((p) => !isGuestIn(p.id));
 

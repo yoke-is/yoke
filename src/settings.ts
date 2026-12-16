@@ -23,6 +23,7 @@ import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
+import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -590,6 +591,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       ),
       knightwatch,
       onePassword,
+      orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),

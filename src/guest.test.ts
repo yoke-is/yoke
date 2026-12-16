@@ -12,7 +12,7 @@ setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.ro
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { addOrJoin, guestBanner, pendingTurns, welcome } = await import("./guest");
+const { addOrJoin, guestAddProject, guestBanner, pendingTurns, welcome } = await import("./guest");
 const { encodeReply } = await import("./replyLogic");
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
@@ -109,12 +109,18 @@ describe("keepingFocus", () => {
 });
 
 describe("choosing to host", () => {
-  it("is pending before the slow switch; a failure clears that and shows why; a retry opens the checklist as host", async () => {
+  it("handles local setup failures and keeps the joined room when an Owner starts hosting", async () => {
     const start = vi.fn();
-    const hostButton = () => [...welcome(start).querySelectorAll("button")].find((b) => /Host on this Mac|Setting up/.test(b.textContent ?? ""))!;
+    const room = view({ access: "owner", admitted: true });
+    const { viewerIn } = await import("./role");
+    const { chat } = await import("./chat");
+    const { becomeGuest } = await import("./guest");
+    app.state.role = "fresh";
+    becomeGuest(room);
+    const hostButton = () => guestAddProject(start).querySelector("button")!;
     app.call.mockRejectedValueOnce({ kind: "failed", message: "disk full" });
     hostButton().click();
-    await vi.waitFor(() => expect(welcome(start).textContent).toContain("disk full"));
+    await vi.waitFor(() => expect(guestAddProject(start).textContent).toContain("disk full"));
     expect(stored.has("yoke.setupPending")).toBe(false);
     expect(hostButton().disabled).toBe(false);
 
@@ -123,12 +129,16 @@ describe("choosing to host", () => {
     hostButton().click();
     // Quitting now still resumes setup at the next launch.
     expect(stored.get("yoke.setupPending")).toBe("1");
-    expect(welcome(start).textContent).not.toContain("disk full");
+    expect(guestAddProject(start).textContent).not.toContain("disk full");
     expect(hostButton().textContent).toBe("Setting up…");
     expect(hostButton().disabled).toBe(true);
     done();
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(setup.roleAtSetup).toBe("host"); // its first render is the checklist, not the welcome screen
+    expect(app.state.joined).toBe(room);
+    expect(viewerIn(room.room)).toMatchObject({ role: "guest", id: room.member });
+    expect(chat.viewer.role).toBe("host");
+    expect(app.call.mock.calls.some(([command]) => command === "add_project")).toBe(false);
   });
 });
 

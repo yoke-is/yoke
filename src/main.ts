@@ -8,8 +8,8 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
-import { guestHere } from "./role";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { admittedOwner, canAddProject, guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -155,6 +155,7 @@ function renderWindow() {
 }
 
 function draw(top: HTMLElement[]) {
+  if (state.mode.kind === "add" && !canAddProject()) state.mode = { kind: "view" };
   if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
@@ -164,7 +165,9 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
-  } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
+  } else if (state.mode.kind === "add") main = state.role === "guest"
+    ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
+    : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
   else if (!p)
@@ -178,6 +181,12 @@ function draw(top: HTMLElement[]) {
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
+  else if (admittedOwner(p.id) && (state.view === "deploy" || state.view === "shipped")) {
+    const deploy = state.view === "deploy";
+    main = h("main", { class: "form-view" }, h("h2", {}, deploy ? "Deploy" : "Shipped"), h("p", { class: "note" }, deploy
+      ? "Deploy settings for this project are on the host’s Mac."
+      : "Shipped products for this project are listed on the host’s Mac."));
+  }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && !guest) main = memoryView(p);
@@ -274,6 +283,12 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
+function preventFileNavigation(event: DragEvent) {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}
+document.addEventListener("dragover", preventFileNavigation);
+document.addEventListener("drop", preventFileNavigation);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
@@ -301,17 +316,19 @@ function start() {
   startPolling();
   startHandsPolling();
   if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
-  if (state.role !== "guest") {
-    startAvailability();
-    watchLimits();
-    void loadAliases();
-    // Its first sweep needs the project list.
-    void loaded.then(startAutoRetire);
-    watchRooms();
-  }
+  if (state.role !== "guest") startHosting(loaded);
   if (!browserGuest) installDragToChat();
   watchBanners(() => chat.threads.keys());
   return loaded;
+}
+
+function startHosting(loaded: Promise<unknown>) {
+  startAvailability();
+  watchLimits();
+  void loadAliases();
+  // Its first sweep needs the project list.
+  void loaded.then(startAutoRetire);
+  watchRooms();
 }
 
 async function boot() {
@@ -339,7 +356,13 @@ async function boot() {
           });
         });
       });
-    } else if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    } else {
+      const invite = await call<string | null>("web_resume_join");
+      if (invite) {
+        const needsStart = state.role === "fresh";
+        resumeBrowserJoin(root, invite, () => void (needsStart ? start() : loadProjects()));
+      }
+    }
     watchRelay();
     setInterval(tickClocks, 1000);
     return;
