@@ -1179,6 +1179,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_lists",
     "arci_list_set",
+    "accountable_history",
     "canvas_load",
     "canvas_save",
     "canvas_picture",
