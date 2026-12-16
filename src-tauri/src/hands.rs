@@ -477,7 +477,11 @@ mod task_intake_tests {
             &rig,
             serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
         );
-        sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert!(
+            swept.warnings.is_empty(),
+            "work that isn't urgent waits for the checklist, with no notice"
+        );
         let snapshot = read(&rig.bridge).unwrap();
         assert_eq!(snapshot.items.len(), 1);
         assert!(snapshot.items[0].active);
