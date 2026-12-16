@@ -106,8 +106,22 @@ async function held(engine) {
       const line = `  after update ${m.update}: ${JSON.stringify(m.f && { key: m.f.key, offset: Math.round(m.f.offset) })}`;
       if (!seen.has(line) && seen.size < 10) { seen.add(line); console.log(line); }
     }
+
+    // A reader at the very top stays there when what sits above the turns grows.
+    await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
+    await page.waitForTimeout(300);
+    const top = await page.evaluate(async () => {
+      const { state, render } = await import('/src/app.ts');
+      state.notice = 'A notice above the turns, long enough to wrap onto a second line. '.repeat(4);
+      render();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const t = document.querySelector('.thread');
+      const n = t.querySelector('.notice');
+      return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
+    });
+    console.log(`${engine.name()}: at the top, a notice appears: ${JSON.stringify(top)}`);
     assert.deepEqual(errors, []);
-    return moved.length;
+    return { moved: moved.length, leftTop: top.scrollTop !== 0 || !top.noticeShown };
   } finally {
     await browser.close();
   }
@@ -115,8 +129,9 @@ async function held(engine) {
 
 const failures = [];
 for (const engine of [chromium, webkit]) {
-  const moved = await held(engine);
+  const { moved, leftTop } = await held(engine);
   if (moved) failures.push(`${engine.name()}: the top visible message moved in ${moved} frames`);
+  if (leftTop) failures.push(`${engine.name()}: a reader at the top was moved off it`);
 }
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log('thread hold check passed');
