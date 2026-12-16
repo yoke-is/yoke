@@ -4,19 +4,21 @@ import type { Bead } from "./boardLogic";
 import type { Member } from "./accountableLogic";
 import { changesBetween, hostHears, noticeFor, type ArciLists } from "./arciNotice";
 
-/** Changes already told, so a list read late can't tell one twice. */
-const told = new Set<string>();
+/** Project id → task id → its changes already told, so a list read late can't tell one twice. */
+const told = new Map<string, Map<string, Set<string>>>();
 
 /** Tell the host of tasks in `projectId` that became blocked or finished between two reads, when
  *  they're Accountable for one or on its Informed list. Guests' Macs tell no one. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[]) {
   if (state.role === "guest") return;
-  // Only tasks still listed can change again; the rest are forgotten so the set stays small.
+  const mine = told.get(projectId) ?? new Map<string, Set<string>>();
+  told.set(projectId, mine);
+  // Only tasks still listed can change again; the rest are forgotten so the map stays small.
   const listed = new Set(after.map((b) => b.id));
-  for (const k of told) if (k.startsWith(`${projectId}|`) && !listed.has(k.slice(projectId.length + 1).split("|")[0])) told.delete(k);
-  const changes = changesBetween(before, after).filter((c) => !told.has(`${projectId}|${c.key}`));
+  for (const id of mine.keys()) if (!listed.has(id)) mine.delete(id);
+  const changes = changesBetween(before, after).filter((c) => !mine.get(c.id)?.has(c.key));
   if (!changes.length) return;
-  for (const c of changes) told.add(`${projectId}|${c.key}`);
+  for (const c of changes) mine.set(c.id, (mine.get(c.id) ?? new Set()).add(c.key));
   const [host, room, chosen, lists] = await Promise.all([
     call<string>("host_name").catch(() => ""),
     call<{ members?: Member[] } | null>("room_view", { id: projectId }).catch(() => null),

@@ -30,7 +30,19 @@ it("several changes in one read make one notice, so none replaces another", asyn
   const { tellArci } = await import("./arciTell");
   await tellArci("p", [bead({ id: "m1" }), bead({ id: "m2", title: "Test it" })], [bead({ id: "m1", status: "closed", closed_at: "x" }), bead({ id: "m2", title: "Test it", status: "blocked", updated_at: "u5" })]);
   expect(tellAboutTask).toHaveBeenCalledTimes(1);
-  expect(tellAboutTask).toHaveBeenCalledWith("p", "2 tasks changed · Proj", "Done: Ship it\nBlocked: Test it");
+  expect(tellAboutTask).toHaveBeenCalledWith("p", "2 tasks changed · Proj", "Done: Ship it; Blocked: Test it");
+});
+
+it("a task that leaves the list and comes back is told of again; until then it isn't", async () => {
+  const { tellArci } = await import("./arciTell");
+  const open = [bead({ id: "r1" })];
+  const done = [bead({ id: "r1", status: "closed", closed_at: "c7" })];
+  await tellArci("p", open, done);
+  await tellArci("p", open, done);
+  expect(tellAboutTask).toHaveBeenCalledTimes(1);
+  await tellArci("p", done, []);
+  await tellArci("p", open, done);
+  expect(tellAboutTask).toHaveBeenCalledTimes(2);
 });
 
 it("says nothing when someone else is Accountable and the host isn't Informed", async () => {
