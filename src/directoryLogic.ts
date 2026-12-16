@@ -36,6 +36,8 @@ export interface DirProject {
   local: boolean;
   /** Another Mac's agents, listed as a project: no room of the host's, so no role there. */
   remote: boolean;
+  /** The Mac its agents run on: "this Mac", or the other Mac's host name. */
+  mac: string;
 }
 
 export interface PersonAgent {
@@ -116,7 +118,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
       // account's name, or the host's name, only while nobody is signed in.
       const mine = !owner || (o?.user_id ? o.user_id === viewer : !viewer && ((!!o?.this_mac && p.local) || same(owner, me.name)));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
-      const to = mine ? me : person(owner!, false, o?.user_id ? null : p.local ? "this Mac" : p.name);
+      const to = mine ? me : person(owner!, false, o?.user_id ? null : p.mac);
       const now = status(a);
       to.agents.push({
         key: a.name,

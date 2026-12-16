@@ -27,7 +27,7 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana", "mac-user"]);
   // Signed in, an agent added under this Mac's account is that account's, said plainly.
   expect(people[2].querySelector("h2")!.textContent).toBe("mac-user (account on this Mac)");
-  expect(people[2].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke there.");
+  expect(people[2].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke on it.");
   expect(people[2].textContent).not.toContain("Not in any of your projects' rooms");
   expect(people[0].textContent).toContain("Away");
   expect(people[1].textContent).toContain("Owner in Yoke: invites people, steers agents and edits the Library");
