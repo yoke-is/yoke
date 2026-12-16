@@ -76,9 +76,9 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
 interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
- *  `text` is its text: a late progress note sorts before a turn's final reply, so
- *  `turn#n` can name a different reply after a redraw. */
-interface Anchor { key: string; text: string; offset: number }
+ *  `id` names a reply by its turn and time, not its place: a late progress note sorts before a
+ *  turn's final reply, so `turn#n` can name a different reply after a redraw. */
+interface Anchor { id: string; offset: number }
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -437,7 +437,7 @@ function topVisible(el: HTMLElement): Anchor | null {
   const top = el.getBoundingClientRect().top;
   for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
     const r = m.getBoundingClientRect();
-    if (r.bottom > top) return { key: m.dataset.msg!, text: anchorText(m), offset: r.top - top };
+    if (r.bottom > top) return { id: anchorId(m), offset: r.top - top };
   }
   return null;
 }
@@ -447,19 +447,16 @@ function topVisible(el: HTMLElement): Anchor | null {
 function steadyAnchor(s: Scroller): Anchor | null {
   const now = topVisible(s.el);
   const was = s.anchor;
-  return now && was && now.text === was.text && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
+  return now && was && now.id === was.id && Math.abs(now.offset - was.offset) < 1 ? was : now;
 }
 
-const anchorText = (m: HTMLElement) => m.textContent ?? "";
+/** A reply is its turn and time (as `readNewReply` knows it); anything else is its `data-msg`. */
+const anchorId = (m: HTMLElement) => (m.dataset.at ? `${m.dataset.msg!.split("#")[0]}@${m.dataset.at}` : m.dataset.msg!);
 
-/** The anchor's message after a redraw: the same key and text, else the same text in the same
- *  turn (its replies renumbered), else the same key (its text edited). */
 function anchorIn(el: HTMLElement, anchor: Anchor): HTMLElement | null {
-  const turn = anchor.key.split("#")[0];
-  const same = [...el.querySelectorAll<HTMLElement>(`[data-msg="${CSS.escape(turn)}"], [data-msg^="${CSS.escape(`${turn}#`)}"]`)];
-  const byKey = same.find((m) => m.dataset.msg === anchor.key) ?? null;
-  if (byKey && anchorText(byKey) === anchor.text) return byKey;
-  return same.find((m) => anchorText(m) === anchor.text) ?? byKey;
+  const turn = anchor.id.split(/[#@]/)[0];
+  const same = el.querySelectorAll<HTMLElement>(`[data-msg="${CSS.escape(turn)}"], [data-msg^="${CSS.escape(`${turn}#`)}"]`);
+  return [...same].find((m) => anchorId(m) === anchor.id) ?? null;
 }
 
 /** Scroll so the anchor's message sits where it was; nothing is written when it already does. */
@@ -611,7 +608,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}`, "data-at": String(r.at) },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), reviewBadge(r.text), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
