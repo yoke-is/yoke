@@ -189,7 +189,8 @@ async function loadInvites(p: Project) {
   } finally {
     loadingInvites.delete(p.id);
   }
-  // An open Share draws again, and reads again if they changed while this read was out.
+  // An open Share draws again, and reads again if they changed while this read was out (unless
+  // it failed: then it waits for Try again).
   render();
 }
 
@@ -509,8 +510,8 @@ export async function prepareInvite(p: Project) {
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined, and with the room the invites, as they are now;
     // the cards keep showing the links last read until the new read answers. Opening again is
-    // also a fresh try after a failed read.
-    inviteErrors.delete(p.id);
+    // also a fresh try after a failed read, so its error goes at once.
+    if (inviteErrors.delete(p.id)) render();
     void act(p, "refresh");
     return;
   }
