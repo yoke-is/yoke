@@ -125,7 +125,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` column and its index, the `removed` table, and the frames table's `yjs` column. */
+   *  members' `invite` column and its index, the `removed` table, and the frame backlog. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
@@ -143,11 +143,32 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
-    if (!table || /\byjs\b/.test(table.sql)) return;
+    if (table && !/\byjs\b/.test(table.sql)) {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
+        this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
+        this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+      });
+    }
+    if (table) this.initBacklog();
+  }
+
+  /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
+  private initBacklog() {
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'frames_count_insert'").toArray().length) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
-      this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
-      this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+      this.sql.exec(`
+        CREATE INDEX IF NOT EXISTS frames_by_time ON frames (ts);
+        CREATE TABLE IF NOT EXISTS frame_counts (yjs INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+        INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
+        INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
+        CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
+          UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
+        END;
+        CREATE TRIGGER frames_count_delete AFTER DELETE ON frames BEGIN
+          UPDATE frame_counts SET n = n - 1 WHERE yjs = old.yjs;
+        END;
+      `);
     });
   }
 
@@ -180,6 +201,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
+    this.initBacklog();
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -674,20 +696,25 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private store(frame: Frame): number {
-    const seq = ++this.seq;
+    const seq = this.seq + 1;
     frame.seq = seq;
     const now = Date.now();
-    this.setMeta("seq", String(seq));
     const yjs = frame.type === "yjs" ? 1 : 0;
-    this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, JSON.stringify(frame), yjs);
-    // Prune only the new frame's class (yjs updates, or everything else): drop what is older than its budget allows.
-    this.sql.exec(
-      "DELETE FROM frames WHERE ts < ? OR (yjs = ? AND seq <= (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq DESC LIMIT 1 OFFSET ?))",
-      now - BACKLOG_MS,
-      yjs,
-      yjs,
-      yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX,
-    );
+    const data = JSON.stringify(frame);
+    const cap = yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
+      const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
+      if (n < cap) {
+        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, data, yjs);
+      } else {
+        if (n > cap) this.sql.exec("DELETE FROM frames WHERE seq IN (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT ?)", yjs, n - cap);
+        // Replace the oldest frame of this class without changing its count.
+        this.sql.exec("UPDATE frames SET seq = ?, ts = ?, frame = ? WHERE seq = (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT 1)", seq, now, data, yjs);
+      }
+      this.setMeta("seq", String(seq));
+    });
+    this.seq = seq;
     return seq;
   }
 
