@@ -131,10 +131,33 @@ export function recordingTitle(at: Date): string {
   return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
 
+/** What someone may do in a project's Library: the host everything; a guest as their role
+ *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
+ *  The host's app checks the role again on every guest add. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
+  if (role === "host") return { add: true, remove: true };
+  return { add: access === "owner" || access === "collaborator", remove: false };
+}
+
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
  *  the one before when it was last; null when it was the only one (or isn't shown). */
 export function focusAfterRemove(shown: string[], removed: string): string | null {
   const at = shown.indexOf(removed);
   if (at < 0) return null;
   return shown[at + 1] ?? shown[at - 1] ?? null;
+}
+
+/** A title for a reply kept in the Library: its first line of words, without Markdown's
+ *  heading, quote or list marks, at most 80 characters. */
+export function replyTitle(text: string): string {
+  const line =
+    text
+      .split("\n")
+      // A code fence or a rule isn't words.
+      .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
+      .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
+      .find((l) => l) ?? "";
+  if (!line) return "Agent reply";
+  const chars = [...line];
+  return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
 }

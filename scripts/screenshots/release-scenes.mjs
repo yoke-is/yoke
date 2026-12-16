@@ -15,11 +15,16 @@ const frame = async (locator) => {
   return '[data-release-frame]';
 };
 
-/** Settings, scrolled to one section by its heading. */
+/** Settings, from the account menu, scrolled to one section by its heading. */
 const settings = async (page, section) => {
-  await page.locator('nav button, aside button').filter({ hasText: /^Settings$/ }).first().click();
+  await page.locator('nav.side .account button.account-row, nav.side .account .account-more').first().click();
+  const item = page.getByRole('menuitem', { name: 'Settings', exact: true });
+  await item.click();
+  // Closing the menu redraws the sidebar and Settings; scroll once both have settled.
+  await item.waitFor({ state: 'detached' });
   const heading = page.locator('main h2').filter({ hasText: new RegExp(`^${section}$`) }).first();
-  await heading.scrollIntoViewIfNeeded();
+  await heading.waitFor();
+  await heading.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   return heading.locator('xpath=ancestor::section[1]');
 };
 
@@ -330,6 +335,53 @@ export const SCENES = {
       return { selector: 'aside.panel ul.agents', pad: 16 };
     },
   },
+  attachments: {
+    alt: 'Attachments in the message box, shown as thumbnails',
+    query: 'attach',
+    steps: [
+      { text: 'Attached files show as thumbnails.', at: '.composer-wrap .attach-tile:not(.pdf)' },
+      { text: 'Click a thumbnail to open it in a viewer.', at: '.composer-wrap .attach-tile.pdf' },
+    ],
+    run: async ({ page }) => {
+      const tiles = page.locator('.composer-wrap .attach-tile');
+      await tiles.nth(1).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
+      for (const img of await page.locator('.composer-wrap .attach-thumb').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
+      return { selector: '.composer-wrap', pad: 24 };
+    },
+  },
+  'capture-anywhere': {
+    alt: 'A screenshot taken with Command-Shift-2, attached to the message box',
+    steps: [
+      { text: 'Press ⌘⇧2 in any app and drag out part of the screen.', at: '.composer-wrap .attach-tile' },
+      { text: 'The screenshot lands in this project’s message box.', at: '.composer-wrap textarea' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.composer-wrap textarea').waitFor();
+      await page.evaluate(() => window.__captureAnywhere());
+      await page.locator('.composer-wrap .attach-thumb').waitFor();
+      return { selector: '.composer-wrap', pad: 24 };
+    },
+  },
+  'agent-model': {
+    alt: 'Add agent, with the new agent’s model and effort',
+    steps: [
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agent"] select[aria-label="Effort"]' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
+      const model = dialog.getByLabel('Model', { exact: true });
+      await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
+      await model.selectOption('opus');
+      await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
+      await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
+      // The dialog redraws as the choices load, so frame it by role rather than marking it.
+      return { selector: '[role="dialog"][aria-label="Add agent"]', pad: 0 };
+    },
+  },
   'account-usage': {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
@@ -341,6 +393,146 @@ export const SCENES = {
       const account = (await settings(page, 'Accounts')).locator('.account').first();
       await account.scrollIntoViewIfNeeded();
       return { selector: await frame(account) };
+    },
+  },
+  'chat-search': {
+    alt: 'Command-K finding a past chat message',
+    steps: [
+      { text: 'Press ⌘K and type a few words from something said in a chat.', at: '.command-palette [role="combobox"]' },
+      { text: 'Pick a message to open its chat right at it.', at: '.command-results [aria-label="Messages"] .command-option' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      await page.keyboard.press('Meta+k');
+      await page.locator('.command-palette [role="combobox"]').fill('fresher ranking');
+      await page.locator('.command-results [aria-label="Messages"] .command-option').first().waitFor();
+      return { selector: '.command-palette', pad: 0 };
+    },
+  },
+  'account-menu': {
+    alt: 'The account menu at the bottom of the sidebar',
+    steps: [
+      { text: 'Click your name at the bottom of the sidebar for Settings, Help and What’s new.', at: ".account-menu [role=menuitem]:text-is('Settings')" },
+      { text: 'Check for updates from the same menu.', at: ".account-menu [role=menuitem]:text-is('Check for updates')" },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side .account button.account-row').click();
+      await page.locator('.account-menu [role=menuitem]').first().waitFor();
+      return { selector: '.account-menu', pad: 60 };
+    },
+  },
+  'library-undo': {
+    alt: 'The Library after a removal, with Undo',
+    query: 'library=demo',
+    steps: [
+      { text: 'Removed something by mistake? Press Undo.', at: 'main.library .lib-undo' },
+      { text: 'Press it again for the one before: every removal from the last day comes back.', at: 'main.library .lib-status' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      await page.locator('main.library .lib-item').first().waitFor();
+      await page.locator('main.library .lib-item .lib-remove').first().click();
+      await page.locator('main.library .lib-undo').waitFor();
+      return { selector: 'main.library', pad: 0 };
+    },
+  },
+  'library-open': {
+    alt: 'A stored Library file with Open and Download',
+    query: 'library=demo',
+    steps: [
+      { text: 'Open a stored file in its own app on your Mac.', at: '[data-release-frame] button[aria-label^="Open "]' },
+      { text: 'Download saves a copy in Downloads and shows it in Finder.', at: '[data-release-frame] button[aria-label^="Download "]' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      const item = page.locator('main.library .lib-item:has(button[aria-label^="Download "])').first();
+      await item.waitFor();
+      await item.hover();
+      return { selector: await frame(item), pad: 24 };
+    },
+  },
+  'autonomy-instructions': {
+    alt: 'Settings → Autonomy, with the agent instructions for the chosen level',
+    steps: [
+      { text: 'Read and edit what agents are told at the level you picked.', at: 'textarea[name="autonomy-instructions"]' },
+      { text: 'Go back to Yoke’s own wording any time.', at: "button:text-is('Use Yoke’s wording'), button:text-is(\"Use Yoke's wording\")" },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Autonomy');
+      const text = page.locator('textarea[name="autonomy-instructions"]');
+      await text.waitFor();
+      await text.scrollIntoViewIfNeeded();
+      return { selector: 'section.autonomy', pad: 0 };
+    },
+  },
+  interrupt: {
+    alt: 'Interrupt beside a message a busy agent is working on',
+    steps: [
+      { text: 'Press Interrupt on your message to stop that agent’s current turn.', at: "main.chat .interrupt.confirm button:text-is('Interrupt')" },
+      { text: 'Yoke says what stops and asks before it does.', at: 'main.chat .interrupt.confirm' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const box = page.locator('.composer-wrap textarea');
+      await box.waitFor();
+      await box.click();
+      await box.fill('@mock rerun the flaky test');
+      await page.keyboard.press('Escape');
+      await box.press('Enter');
+      await page.locator('main.chat .working .interrupt').last().getByRole('button', { name: 'Interrupt' }).click();
+      await page.locator('main.chat .interrupt.confirm').last().waitFor();
+      // The chat redraws while the agent works, so frame by class: the note under the message.
+      return { selector: 'main.chat .working:has(.interrupt.confirm)', pad: 80 };
+    },
+  },
+  'picture-names': {
+    alt: 'Pictures in a sent message, each with its file name',
+    query: 'attach',
+    steps: [
+      { text: 'Each picture you send shows its file name.', at: '[data-release-frame] button.attach-caption' },
+      { text: 'On the host’s Mac, click the name to show the file in Finder.', at: '[data-release-frame] .attach-tile' },
+    ],
+    run: async ({ page }) => {
+      const box = page.locator('.composer-wrap');
+      await box.locator('.attach-tile').nth(1).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
+      await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
+      await box.locator('textarea').press('Enter');
+      const sent = page.locator('main.chat .msg.me').last();
+      await sent.locator('.attach-strip.sent .attach-tile').nth(1).waitFor({ timeout: 10000 });
+      for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
+      await sent.scrollIntoViewIfNeeded();
+      return { selector: await frame(sent) };
+    },
+  },
+  'share-copy': {
+    alt: 'Share this Project: a role’s secret link, with its copy button',
+    query: 'relay=up',
+    steps: [
+      { text: 'Press the copy button beside a link to copy it again; a check shows it worked.', at: '.share-role.has-link .share-copied, .share-role.has-link .share-copy' },
+      { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-role.has-link').waitFor();
+      // Creating a link copies it: the button shows its check, then the copy icon again.
+      await page.locator('.share-role.has-link').locator('.share-copied, .share-copy').first().waitFor();
+      await page.mouse.move(0, 0);
+      return { selector: '.share-roles', pad: 60 };
+    },
+  },
+  'library-guests': {
+    alt: 'A guest’s view of a shared project’s Library',
+    query: 'library=demo&mode=guest',
+    steps: [
+      { text: 'Guests now see the project’s Library. It stays on the host’s Mac.', at: 'main.library .lib-guest' },
+      { text: 'Owners and Collaborators can add to it; Viewers can look and open.', at: 'main.library .lib-adders' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      await page.locator('main.library .lib-item').first().waitFor();
+      return { selector: 'main.library', pad: 0 };
     },
   },
 };

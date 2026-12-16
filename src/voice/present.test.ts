@@ -101,9 +101,9 @@ describe("levelHeight", () => {
 
 describe("countdownLabel", () => {
   it("rounds up to whole seconds and never shows 0", () => {
-    expect(countdownLabel(1_200)).toBe("Sending in 2 s");
-    expect(countdownLabel(2_000)).toBe("Sending in 2 s");
-    expect(countdownLabel(10)).toBe("Sending in 1 s");
+    expect(countdownLabel(1_200)).toBe("Sending in 2s");
+    expect(countdownLabel(2_000)).toBe("Sending in 2s");
+    expect(countdownLabel(10)).toBe("Sending in 1s");
   });
 });
 

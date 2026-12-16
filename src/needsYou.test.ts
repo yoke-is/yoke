@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { columnOf, unblockPlan } from "./boardLogic";
 import { boardView, openBead, stopBoard } from "./board";
 import { hostTask } from "./boardTestFixtures";
-const task = (over = {}) => ({...hostTask,status:'in_progress',labels:['needs-you'],...over});
+const task = (over = {}) => ({...hostTask,status:'in_progress',assignee:'eng1',labels:['needs-you'],...over});
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 it("adding and removing needs-you moves between Blocked and the underlying lane", () => {
   const b=task(); const byId=new Map([[b.id,b]]);

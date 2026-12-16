@@ -9,7 +9,7 @@ function refusal(e: unknown): string | null {
   return error?.kind === "refused" && typeof error.message === "string" ? error.message : null;
 }
 
-/** The form stays attached to its own operation while the Swarms page refreshes. */
+/** The form stays attached to its own operation while the Macs list in Settings refreshes. */
 let built: HTMLElement | null = null;
 let firstLook: (() => void) | null = null;
 /** Looks for the person's other Macs the first time the setup is opened, not on every page build. */

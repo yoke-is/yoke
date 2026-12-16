@@ -1,0 +1,14 @@
+[
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc_-1", "relay":"https://yoke.is"},
+  {"link":"yoke://join/{room}#k={key}&i=abc", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}/#i=abc&k={key}&b=yoke-7k2.6", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&r=viewer&relay=https://relay-staging.yoke.is", "relay":"https://relay-staging.yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&relay=https://evil.example", "relay":"https://yoke.is"},
+  {"link":"https://yoke.is/join/{room}#k={key}&i=abc&relay=&relay=https://relay-staging.yoke.is", "relay":"https://relay-staging.yoke.is"},
+  {"link":"https://yoke.is/join/{room}", "relay":null},
+  {"link":"https://yoke.is/join/xyz#k={key}&i=a", "relay":null},
+  {"link":"ftp://yoke.is/join/{room}#k={key}&i=a", "relay":null},
+  {"link":"https://yoke.is/join/{room}#k=short&i=a", "relay":null},
+  {"link":"https://yoke.is/join/{room}#k={key}", "relay":null},
+  {"link":"http://yoke.is/join/{room}#k={key}&i=a", "relay":null}
+]

@@ -162,6 +162,30 @@ classify_case schedule "" true true "11:2 12:fail"
 classify_case schedule "" true true "11:bad"
 classify_case workflow_dispatch src/main.ts true true "11:2"
 
+# The screenshot captures (standard and release scenes) run on Linux in a merge group that touches
+# what they render or read, so a UI change that strands one can't land; a PR runs them in the
+# App screenshots workflow instead.
+capture_case() { # event, changed paths, want capture
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "capture=$3" "$output"; then
+    echo "ok   $1 [$2] capture=$3"
+  else
+    echo "FAIL $1 [$2] must set capture=$3, set [$(grep capture= "$output")]"
+    fail=1
+  fi
+}
+capture_case pull_request src/main.ts false
+for changed in src/main.ts dev/mock.ts scripts/screenshots/capture.mjs scripts/screenshots/release-scenes.mjs \
+  scripts/check-ui.py src-tauri/tauri.conf.json package-lock.json .github/workflows/ci.yml; do
+  capture_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs relay/src/worker.ts; do
+  capture_case merge_group "$changed" false
+done
+capture_case workflow_dispatch "" true
+capture_case schedule "" true
+
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
 # input saves on every ref, and every actions/cache/save step needs a main-only condition.

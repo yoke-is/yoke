@@ -267,6 +267,20 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   ]);
 });
 
+it("sends Email invite on the first click while a role card is open", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  const p = project("sharing-email-open-card");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  openCard("Viewer");
+  expect(card("Viewer").classList.contains("open")).toBe(true);
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "pat@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "pat@example.com", role: "collaborator" }));
+  // The click outside the cards still closes the open one.
+  await vi.waitFor(() => expect(card("Viewer").classList.contains("open")).toBe(false));
+});
+
 it("emails an invite with the picked role through the host's mail app, and asks for an address first", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
   const p = project("sharing-email");
