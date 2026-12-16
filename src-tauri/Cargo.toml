@@ -80,6 +80,8 @@ tauri-plugin-global-shortcut = "2"
 ureq = { version = "2", features = ["json"] }
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
+# Shared item snapshots use the browser's AES-GCM envelope.
+ring = "0.17"
 # Invite links without the room key: the host wraps it to the guest's one-time X25519 key.
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 hkdf = "0.12"

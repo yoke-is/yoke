@@ -16,6 +16,7 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { itemShareMock } from "./mockItemShare";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
@@ -889,6 +890,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
     // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
@@ -1071,6 +1073,12 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
+      if (params.has("pause-app-mode")) {
+        await new Promise<void>((resume) => {
+          window.addEventListener("release-mock-app-mode", () => resume(), { once: true });
+          document.documentElement.dataset.appModePaused = "";
+        });
+      }
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":

@@ -106,6 +106,8 @@ it("restores the confirmed visibility after a failed change and keeps the defaul
   await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
   expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone", expect.any(AbortSignal));
   expect(visibility(dialog).value).toBe("members");
+  expect(button(dialog, "Copy link").disabled).toBe(true);
+  expect(button(dialog, "Revoke link").disabled).toBe(false);
   button(dialog, "Close").click();
 
   const another = open({ ...item, title: "Another task" }, actions);

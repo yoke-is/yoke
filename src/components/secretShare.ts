@@ -10,6 +10,7 @@ export type SecretLinkVisibility = "anyone" | "members";
 export type SecretShareLink = Readonly<{
   url: string;
   visibility: SecretLinkVisibility;
+  pending?: "visibility" | "revoke";
 }>;
 
 export type SecretShareItem = {
@@ -24,7 +25,7 @@ export type SecretShareItem = {
 export type SecretShareActions = {
   createLink(visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
   setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
-  emailLink(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
+  emailLink?(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
   revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
 };
 
@@ -74,6 +75,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   };
   const copyText = copy(item.textBlock, "Copy text block", "Text block copied.");
   const copyHeaders = copy(item.headers, "Copy headers", "Headers copied.");
+  const emailLink = actions.emailLink?.bind(actions);
   const email = h("input", {
     type: "email", "aria-label": "Email address", placeholder: "name@example.com", required: "",
   });
@@ -91,10 +93,15 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     closeConfirmation();
     if (!current) return;
     void run("revoking the link", "Link revoked.", "Couldn't revoke the link.", async () => {
-      await actions.revokeLink(current, lifetime.signal);
+      try {
+        await actions.revokeLink(current, lifetime.signal);
+      } catch (error) {
+        link = { ...current, url: "", pending: "revoke" };
+        throw error;
+      }
       link = undefined;
       visibility = defaultVisibility();
-    }, true);
+    });
   }, "btn danger");
   const confirmation = h("dialog", { class: "secret-share-dialog", "aria-label": "Revoke this link?" },
     h("header", {}, h("h2", {}, "Revoke this link?"), h("p", { class: "secret-share-muted" }, "Anyone who has it loses access.")),
@@ -116,8 +123,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-copies" },
         h("div", {}, h("span", { class: "secret-share-label" }, icon(AlignLeft), "Share text block"), copyText),
         h("div", {}, h("span", { class: "secret-share-label" }, icon(List), "Copy all headers"), copyHeaders)),
-      h("section", { class: "secret-share-section" },
-        h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form)),
+      emailLink ? h("section", { class: "secret-share-section" },
+        h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
     h("footer", {}, status, h("div", {}, revoke, close)), confirmation);
   const unsubscribe = onStop(finish);
 
@@ -141,17 +148,24 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
 
   function refresh() {
     select.value = visibility;
-    description.textContent = visibility === "members"
-      ? "Only signed-in project members can open this item."
-      : "Viewers see only this item.";
-    address.value = link?.url ?? "";
-    address.hidden = !link;
+    const pending = link?.pending;
+    description.textContent = pending === "revoke"
+      ? "Revocation is unconfirmed. Try Revoke link again."
+      : pending === "visibility"
+        ? "Link visibility is unconfirmed. Choose it again or revoke the link."
+        : visibility === "members"
+          ? "Only signed-in project members can open this item."
+          : "Viewers see only this item.";
+    address.value = pending ? "" : link?.url ?? "";
+    address.hidden = !link || !!pending;
     noLink.hidden = !!link;
     linkButton.textContent = link ? "Copy link" : "Create link";
-    select.disabled = linkButton.disabled = busy;
+    select.disabled = busy || pending === "revoke";
+    linkButton.disabled = busy || !!pending;
     copyText.disabled = busy || !item.textBlock;
     copyHeaders.disabled = busy || !item.headers;
-    email.disabled = send.disabled = revoke.disabled = busy || !link;
+    email.disabled = send.disabled = busy || !link || !!pending;
+    revoke.disabled = busy || !link;
   }
 
   async function run(verb: string, success: string, failure: string, action: () => Promise<void>, connects = false) {
@@ -194,7 +208,12 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       return;
     }
     void run("changing link visibility", "Visibility updated.", "Couldn't change link visibility.", async () => {
-      link = await actions.setVisibility(current, next, lifetime.signal);
+      try {
+        link = await actions.setVisibility(current, next, lifetime.signal);
+      } catch (error) {
+        link = { ...current, url: "", pending: "visibility" };
+        throw error;
+      }
       visibility = link.visibility;
       rememberVisibility(visibility, version);
     }, true);
@@ -202,10 +221,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const current = link;
-    if (!current || !email.checkValidity()) return;
+    if (!emailLink || !current || !email.checkValidity()) return;
     const recipient = email.value.trim();
     void run("emailing the link", "Link sent.", "Couldn't send the link.", async () => {
-      await actions.emailLink(current, recipient, lifetime.signal);
+      await emailLink(current, recipient, lifetime.signal);
       if (dialog.open) email.value = "";
     }, true);
   });
