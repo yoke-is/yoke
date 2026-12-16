@@ -374,8 +374,10 @@ const sharedBeads = (): unknown[] => {
 };
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
+/** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
+const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 /** Whose agents these are: the person signed in to Yoke. */
 const DROdio = { name: "DROdio", this_mac: false };
@@ -1007,6 +1009,17 @@ mockIPC(async (cmd, args) => {
       actions.push(act);
       return act;
     }
+    case "claude_pointer_offer": {
+      const p = load().find((x) => x.id === a.id);
+      return !!p && p.kitchen.host === "local" && !params.has("claude-md") && !claudeMd.has(p.id);
+    }
+    case "point_claude_md": {
+      const p = load().find((x) => x.id === a.id)!;
+      claudeMd.add(p.id);
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "claude_pointer", summary: `Wrote ${p.folder}/CLAUDE.md with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.`, after: p.kitchen, undone: false };
+      actions.push(act);
+      return act;
+    }
     case "last_project_action":
       return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
     case "team_shared_choice": {
@@ -1022,6 +1035,7 @@ mockIPC(async (cmd, args) => {
       const act = actions.find((x) => x.id === a.action)!;
       act.undone = true;
       if (act.kind === "own_team") save(load().map((x) => (x.id === act.project ? { ...x, kitchen: act.before! } : x)));
+      else if (act.kind === "claude_pointer") claudeMd.delete(act.project);
       else save(load().filter((x) => x.id !== act.project));
       return act;
     }

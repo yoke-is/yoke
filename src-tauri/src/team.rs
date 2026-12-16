@@ -470,6 +470,10 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
 
 fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
     let now = b.store().get_project(&a.project).ok();
+    if a.kind == ActionKind::ClaudePointer {
+        let p = now.ok_or_else(|| BridgeError::Invalid("that project isn't in Yoke".into()))?;
+        return crate::claude_pointer::undo(&p);
+    }
     // Undo only what is still as the action left it.
     if now.as_ref().map(|p| &p.kitchen) != Some(&a.after) {
         return Err(BridgeError::Invalid(
@@ -487,7 +491,7 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
         }
         (ActionKind::Added, _) => b.store().remove_project(&a.project)?,
-        (ActionKind::OwnTeam, None) => {
+        (ActionKind::OwnTeam, None) | (ActionKind::ClaudePointer, _) => {
             return Err(BridgeError::Invalid("there's nothing to undo".into()))
         }
     }
