@@ -17,7 +17,7 @@ function run(cwd: string, remote: string, ...args: string[]) {
 const ghBin = mkdtempSync(join(tmpdir(), "pr-shots-gh-"));
 writeFileSync(
   join(ghBin, "gh"),
-  `#!/bin/sh\ncase ",$FAKE_PRS," in *",$3,"*) echo "$3" ;; *) echo "no pull requests found" >&2; exit 1 ;; esac\n`,
+  `#!/bin/sh\n[ -n "$FAKE_GH_ERROR" ] && { echo "$FAKE_GH_ERROR" >&2; exit 1; }\ncase ",$FAKE_PRS," in *",$3,"*) echo "$3" ;; *) echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1 ;; esac\n`,
 );
 chmodSync(join(ghBin, "gh"), 0o755);
 
@@ -108,16 +108,36 @@ function emptyRemote() {
 it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {
   const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "shot.png"), png("x"));
-  for (const pr of ["0", "999"]) {
+  for (const pr of ["0", "012", "999"]) {
     expect(() => run(work, remote, pr, join(dir, "shot.png"))).toThrow(expect.objectContaining({ status: 2 }));
   }
   expect(git(remote, "branch", "--list")).toBe("");
 });
 
+it("says gh failed, not that the PR is missing, when gh can't answer", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "shot.png"), png("x"));
+  expect(() => runWith({ FAKE_GH_ERROR: "HTTP 401: Bad credentials" }, work, remote, "12", join(dir, "shot.png"))).toThrow(
+    expect.objectContaining({ status: 1, stderr: expect.stringContaining("couldn't check PR #12 with gh: HTTP 401") }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("accepts JPEG, GIF and WebP as well as PNG", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "a.jpg"), Buffer.from("ffd8ffe000104a464946000101", "hex"));
+  writeFileSync(join(dir, "b.gif"), Buffer.from("GIF89a\x01\x00\x01\x00", "latin1"));
+  writeFileSync(join(dir, "c.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.from("24000000", "hex"), Buffer.from("WEBPVP8 ")]));
+  run(work, remote, "12", join(dir, "a.jpg"), join(dir, "b.gif"), join(dir, "c.webp"));
+  expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots").split("\n")).toEqual(["12/a.jpg", "12/b.gif", "12/c.webp"]);
+});
+
 it("refuses a file that isn't an image, and pushes nothing", () => {
   const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "notes.png"), "not an image");
-  for (const file of ["/dev/null", join(dir, "notes.png"), join(dir, "missing.png")]) {
+  writeFileSync(join(dir, "sound.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.from("24000000", "hex"), Buffer.from("WAVEfmt ")]));
+  writeFileSync(join(dir, "short.png"), Buffer.from("89504e47", "hex"));
+  for (const file of ["/dev/null", join(dir, "notes.png"), join(dir, "missing.png"), join(dir, "sound.webp"), join(dir, "short.png")]) {
     expect(() => run(work, remote, "12", file)).toThrow(expect.objectContaining({ status: 2 }));
   }
   expect(git(remote, "branch", "--list")).toBe("");

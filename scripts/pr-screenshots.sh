@@ -1,9 +1,10 @@
 #!/bin/bash
 # Publish screenshots for a PR body: scripts/pr-screenshots.sh PR_NUMBER IMAGE...
 # Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
-# Markdown image line per file to paste into the PR. It refuses a number that isn't a PR in the
-# repo (asked with gh) and a file that isn't a PNG, JPEG, GIF or WebP. It never checks anything out or touches
+# Markdown image line per file to paste into the PR. It never checks anything out or touches
 # your index: it builds the commit in a temporary index and pushes it as a fast-forward.
+# It refuses a number that isn't a PR in the repo, which it asks a signed-in `gh` about, and a
+# file that isn't a PNG, JPEG, GIF or WebP.
 # PR_SCREENSHOTS_REMOTE (default origin) and PR_SCREENSHOTS_REPO (default yoke-is/yoke) exist
 # for tests.
 set -euo pipefail
@@ -12,7 +13,7 @@ repo=${PR_SCREENSHOTS_REPO:-yoke-is/yoke}
 branch=pr-screenshots
 
 pr=${1:-}
-if ! [[ $pr =~ ^[0-9]+$ ]] || [ $# -lt 2 ]; then
+if ! [[ $pr =~ ^[1-9][0-9]*$ ]] || [ $# -lt 2 ]; then
   echo "usage: $0 PR_NUMBER IMAGE..." >&2
   exit 2
 fi
@@ -32,7 +33,19 @@ for file in "$@"; do
   esac
 done
 # A typo or a probe would otherwise push a folder for a PR that doesn't exist.
-if [ "$(gh pr view "$pr" --repo "$repo" --json number --jq .number 2>/dev/null)" != "$pr" ]; then
+if ! command -v gh >/dev/null; then
+  echo "needs gh (signed in) to check that PR #$pr exists" >&2
+  exit 1
+fi
+if ! found=$(gh pr view "$pr" --repo "$repo" --json number --jq .number 2>&1); then
+  if [[ $found =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
+    echo "$repo has no PR #$pr" >&2
+    exit 2
+  fi
+  echo "couldn't check PR #$pr with gh: $found" >&2
+  exit 1
+fi
+if [ "$found" != "$pr" ]; then
   echo "$repo has no PR #$pr" >&2
   exit 2
 fi
