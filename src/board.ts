@@ -598,7 +598,8 @@ class Board {
     this.accounting.delete(b.id);
     this.accountableGen++;
     if (!ok) set(before);
-    else await this.readAccountableChanges(b.id);
+    // The change history stays on the host's Mac: a guest's board doesn't read it.
+    else if (!this.room) await this.readAccountableChanges(b.id);
     this.render();
     if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
   }
