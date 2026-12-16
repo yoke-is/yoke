@@ -1073,6 +1073,12 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
+      if (params.has("pause-app-mode")) {
+        await new Promise<void>((resume) => {
+          window.addEventListener("release-mock-app-mode", () => resume(), { once: true });
+          document.documentElement.dataset.appModePaused = "";
+        });
+      }
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":

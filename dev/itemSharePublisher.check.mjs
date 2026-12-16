@@ -5,6 +5,7 @@ import { chromium } from 'playwright-core';
 assert.ok(process.env.YOKE_MOCK_URL, 'Start this check with scripts/check-ui.py.');
 const mock = new URL(process.env.YOKE_MOCK_URL);
 mock.search = new URLSearchParams({ signedin: '1', silent: '1', relay: 'up', update: 'none' });
+mock.searchParams.set('pause-app-mode', '1');
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
@@ -12,6 +13,13 @@ try {
     new URL(route.request().url()).origin === mock.origin ? route.continue() : route.abort());
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
+  const openAfterModeCheck = async (view, url) => {
+    await view.goto(url.href);
+    await view.locator('html[data-mock-ready][data-app-mode-paused]').waitFor();
+    assert.equal(await view.locator('#app .window').count(), 0,
+      'The project window waits for app mode before the publisher can trigger a render.');
+    await view.evaluate(() => window.dispatchEvent(new Event('release-mock-app-mode')));
+  };
   const turn = '01PUBLISHERENTRY';
   await page.addInitScript(turn => {
     const id = '01SEEDLOCAL';
@@ -19,8 +27,8 @@ try {
       { type: 'sent', id: turn, at: Date.now() - 120_000, text: 'Share this selected message.', to: id, label: 'AD' },
     ]));
   }, turn);
-  await page.goto(mock.href);
-  await page.locator('html[data-mock-ready]').waitFor();
+  await openAfterModeCheck(page, mock);
+  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
   await page.evaluate(async () => {
     const { state, setView } = await import('/src/app.ts');
     setView('chat');
@@ -105,6 +113,16 @@ try {
   await button('Close').click();
   await open(2);
   assert.equal(await link.inputValue(), second);
+
+  const guest = await context.newPage();
+  guest.setDefaultTimeout(8_000);
+  const guestURL = new URL(mock);
+  guestURL.searchParams.set('mode', 'guest');
+  await openAfterModeCheck(guest, guestURL);
+  await guest.locator('#app .window main').waitFor();
+  assert.equal(await guest.getByRole('button', { name: 'Secret link', exact: true }).count(), 0,
+    'The guest window does not offer host publisher controls.');
+  await guest.close();
   console.log('Item-share dialog keeps links by project and item, supports visibility and revoke, and refuses creation while stopped.');
 } finally {
   await browser.close();
