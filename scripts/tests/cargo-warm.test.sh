@@ -20,7 +20,8 @@ expect() { # name want got
 # Three third-party crates. `app` shares its name with the checkouts' own crate, as the ICU crate
 # `yoke` does with this app. `leaf` has a build script, whose path goes into the compiled crate, so
 # each checkout's copy differs, as serde's does. The script also names its sources, in cargo's home,
-# as tauri's does. LEAF picks where it keeps a file that `leaf` looks for when it runs.
+# as tauri's does. LEAF picks where it keeps a file that `leaf` looks for when it runs, or what else
+# it prints.
 crate() { # name version [dependencies]
   mkdir -p "$tmp/vendor/$1/src"
   printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\n[dependencies]\n%s\n' "$1" "$2" "${3:-}" > "$tmp/vendor/$1/Cargo.toml"
@@ -44,13 +45,13 @@ fn main() {
         }
     }
     let kept = match leaf.as_str() {
-        "" => env::var("CARGO_MANIFEST_DIR").unwrap(),
         "outside" => Path::new(&out).ancestors().nth(5).unwrap().join("kept").display().to_string(),
         "workspace" => Path::new(&out).ancestors().nth(6).unwrap().join("kept").display().to_string(),
-        "above" => format!("{out}/../../kept"),
-        _ => format!("{out}/kept"),
+        "written" | "exported" => format!("{out}/kept"),
+        _ => format!("{}/build.rs", env::var("CARGO_MANIFEST_DIR").unwrap()),
     };
-    if !leaf.is_empty() { fs::write(&kept, "").unwrap(); }
+    if !Path::new(&kept).exists() { fs::write(&kept, "").unwrap(); }
+    if leaf == "above" { println!("cargo:rustc-link-search={out}/../.."); }
     if leaf != "written" { println!("cargo:rustc-env=KEPT={kept}"); }
     let value = if leaf == "written" { format!("{kept:?}") } else { "env!(\"KEPT\")".into() };
     fs::write(format!("{out}/kept.rs"), format!("pub const KEPT: &str = {value};")).unwrap();
@@ -143,7 +144,7 @@ for LEAF in outside above written exported workspace; do
   [ "$LEAF" = workspace ] || export HOME="$tmp/elsewhere"
   checkout "$LEAF-a"; build "$LEAF-a"; rm -rf "${tmp:?}/$LEAF-a"
   checkout "$LEAF-b"; build "$LEAF-b"
-  expect "a build script whose results name the checkout runs again ($LEAF)" true "$(says "$LEAF-b" 2)"
+  expect "a build script whose results name the checkout runs again ($LEAF)" "true $everything" "$(says "$LEAF-b" 2) $(compiled "$LEAF-b")"
   export HOME="$tmp"
 done
 unset LEAF
@@ -185,10 +186,17 @@ expect "a failed build keeps cargo's exit status" 101 "$st"
 checkout mended; build mended
 expect "and its third-party crates are kept all the same" "app v0.1.0" "$(compiled mended)"
 
-mkdir -p "$tmp/outside/1" "$tmp/outside/2" "$tmp/outside/3"
-stand_in rogue-cargo "cargo \"\$@\"; st=\$?; [ \"\$1\" != build ] || printf %s '$tmp/outside' > target/debug/.cargo-warm; exit \$st"
-checkout rogue; YOKE_CARGO="$tmp/rogue-cargo" build rogue
-expect "nothing is deleted outside the warm folder, whatever a build folder says it belongs to" "1 2 3" "$(ls "$tmp/outside" | paste -sd' ' -)"
+# A build can write anything in its own folder, the name of the warm folder it belongs to included.
+export YOKE_CARGO_WARM_DIR="$tmp/around/warm"
+mkdir -p "$tmp/around/1" "$tmp/around/2" "$tmp/around/3"
+checkout rogue
+for mark in "$tmp/around" .. ""; do
+  stand_in rogue-cargo "cargo \"\$@\"; st=\$?; [ \"\$1\" != build ] || printf %s '$mark' > target/debug/.cargo-warm; exit \$st"
+  rm -rf "$tmp/rogue/target"; YOKE_CARGO="$tmp/rogue-cargo" build rogue
+  expect "nothing is kept or deleted where a build folder says, unless this script named it (${mark##*/})" "1 1 2 3" \
+    "$(grep -c '^cargo-warm: not used for this build: ValueError: ' "$tmp/rogue.log") $(ls "$tmp/around" | paste -sd' ' -)"
+done
+unset YOKE_CARGO_WARM_DIR
 
 checkout blocked; : > "$tmp/a-file"; YOKE_CARGO_WARM_DIR="$tmp/a-file/warm" build blocked; st=$?
 expect "a warm folder that can't be used is reported, and never stops a build" "0 1 built from blocked and blocked" \
