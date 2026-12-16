@@ -1,7 +1,8 @@
 // The invite page at /join/<roomId>. The invite secret, and the room key (or, in a
-// single-use invite, a one-time token in its place), ride in the URL fragment, which browsers never send to a server. The page reads it once,
-// clears it from the address bar and history, and hands it to the app. It loads
-// no analytics or other outside script, and its CSP forbids any network request.
+// single-use invite, a one-time token in its place), ride in the URL fragment,
+// which browsers never send to a server. The page reads it once, clears it from
+// the address bar and history, and hands it to the app. It loads no analytics or
+// other outside script, and its CSP forbids any network request.
 
 const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
 
