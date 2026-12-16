@@ -52,7 +52,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "inbox"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
