@@ -1019,6 +1019,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
     ("site_deploy", "deploy a preview"),
+    ("site_access_set", "change preview access"),
+    ("site_preview_open", "open a preview"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),

@@ -77,6 +77,10 @@ beforeEach(async () => {
     }
     if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
     if (path.endsWith("/deployments") && method === "GET") return ok({ deployments });
+    if (path.includes("/versions/")) {
+      const name = path.split("/scripts/")[1]!.split("/")[0]!;
+      return ok({ resources: { bindings: [{ name: "YOKE_ACCESS", type: "service", service: "yoke-relay-staging" }, { name: "YOKE_PREVIEW", type: "plain_text", text: name }] } });
+    }
     if (path.endsWith("/urlscanner/v2/scan")) return Response.json(scanAnswer);
     return ok(null);
   });
@@ -116,7 +120,10 @@ describe("POST /api/deploys/<project>", () => {
     expect(Object.keys(calls[2]!.body as object)).toEqual(["metadata", "index.js"]);
     expect(metadata).toMatchObject({
       main_module: "index.js",
-      bindings: [{ type: "assets", name: "ASSETS" }],
+      bindings: [{ type: "assets", name: "ASSETS" },
+        { type: "service", name: "YOKE_ACCESS", service: "yoke-relay-staging" },
+        { type: "plain_text", name: "YOKE_PREVIEW", text: name },
+        { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: "https://relay-staging.yoke.is" }],
       // The Worker runs before assets are served, so every page carries Yoke's headers.
       assets: { jwt: "completion-jwt", config: { run_worker_first: true } },
     });
@@ -695,6 +702,19 @@ describe("POST /api/deploys/<project>/rollback", () => {
     const res = await call("POST", "p/rollback");
     expect([res.status, await res.json()]).toEqual([409, { error: "no_previous" }]);
     expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("refuses to roll back to a version without the access gate", async () => {
+    await live();
+    deployments = [at("legacy", "2026-12-15T01:00:00Z"), at("guarded", "2026-12-15T02:00:00Z")];
+    const original = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const path = typeof input === "string" ? input : (input as Request).url;
+      if (path.includes("/versions/legacy")) return Response.json({ success: true, result: { resources: { bindings: [] } } });
+      return original(input, init);
+    });
+    expect((await call("POST", "p/rollback")).status).toBe(409);
+    expect(calls.some(c => c.method === "POST" && c.path.endsWith("/deployments"))).toBe(false);
   });
 
   it("refuses a preview that isn't live, and a blocked person, before calling Cloudflare", async () => {
