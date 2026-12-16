@@ -95,11 +95,12 @@ def reusable(build, among):
     """The units that any checkout could start from."""
     runs = {u for u in among if (build.joinpath(*u) / "run").is_dir()}
     compiled = {u for u in among - runs if any(build.joinpath(*u).glob("out/*.d"))}
-    theirs = {u for u in compiled if third_party(build.joinpath(*u))}
+    # rustc may have been stopped while writing an unfinished unit's files, so those aren't read.
+    theirs = {u for u in compiled if finished(build.joinpath(*u)) and third_party(build.joinpath(*u))}
     # A build script's results don't say whose they are, but the script was compiled beside them.
-    ours = {name for name, _ in compiled - theirs}
-    runs = {u for u in runs if u[0] not in ours and finished(build.joinpath(*u)) and portable(build.joinpath(*u))}
-    return runs | {u for u in theirs if finished(build.joinpath(*u))}
+    maybe_ours = {name for name, _ in compiled - theirs}
+    runs = {u for u in runs if u[0] not in maybe_ours and finished(build.joinpath(*u)) and portable(build.joinpath(*u))}
+    return runs | theirs
 
 
 def copies(warm):
@@ -204,5 +205,5 @@ if __name__ == "__main__" and sys.platform == "darwin" and WARM:
             save(Path(sys.argv[2]))
     except BlockingIOError:
         pass
-    except (OSError, subprocess.CalledProcessError) as error:
-        say(f"not used for this build: {error}")
+    except Exception as error:  # Whatever went wrong here, cargo can still build.
+        say(f"not used for this build: {type(error).__name__}: {error}")
