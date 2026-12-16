@@ -19,7 +19,6 @@ const KNOWN_LATE = new Set([
   "room.ts:createLink", // PR #905
   "guestOwner.ts:invite", // yoke-98kgs.5
   "guestOwner.ts:createLink", // yoke-98kgs.5
-  "openInApp.ts:openInApp", // yoke-2bud0.1, through msgMenu's copy
   // Only where ClipboardItem is missing, which the app's WebKit has.
   "components/copyButton.ts:writeClipboard",
 ]);

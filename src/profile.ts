@@ -191,7 +191,7 @@ export function profileOverlay(): HTMLElement | null {
     h("div", { class: "profile-photo" }, avatar(d.name.value.trim() || d.before, shown), choosePhoto, remove, d.file),
     unread ? alert(stop.state?.stopped ? "Your photo isn't loaded while everything is stopped." : "Your photo couldn't be loaded.") : null,
     h("label", { class: "profile-name" }, h("span", {}, "Name"), d.name),
-    h("p", { class: "help" }, "People in projects you join see your name and photo."),
+    h("p", { class: "help" }, "People in projects you share or join see your name and photo."),
     d.error ? alert(d.error) : null,
     h("div", { class: "actions" }, cancel, go),
   );

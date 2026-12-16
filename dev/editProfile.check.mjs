@@ -1,8 +1,9 @@
 // Headless check of Edit profile in the mock, in Chromium and in WebKit (the app's own engine):
 // the name and photo a person sets show in their account row, and people's photos show in the
 // project header, on the card of someone waiting to join, in the Share dialog, on the People page
-// and in an Owner guest's list. A phone's sideways picture comes out upright, square and without
-// the rest of its file.
+// and in an Owner guest's list. A guest sees the host's name and photo in that list and on the
+// host's messages. A phone's sideways picture comes out upright, square and without the rest of
+// its file.
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
@@ -195,12 +196,31 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     }
     await shot('8-people');
 
+    await page.evaluate(() => {
+      const at = Date.now() - 3600_000;
+      const said = (id, minute, text, author, answer) => [
+        { type: 'sent', id, at: at + minute * 60_000, text, to: '01SEEDLOCAL', label: 'Concierge', author },
+        { type: 'reply', id, at: at + (minute + 2) * 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer },
+      ];
+      localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([
+        ...said('01MSGHOST', 0, 'Can we ship the new invite email today?', { name: 'Dan Rodio', role: 'host' }, 'Yes. It passed review, and goes out with the next release.'),
+        ...said('01MSGANA', 8, 'Please add the German version too.', { id: 'user_ana', name: 'Ana', role: 'guest' }, 'Added. It is in the same release.'),
+      ]));
+    });
     await open('signedin=1&mode=guest&access=owner');
     await page.getByRole('button', { name: "See who's here" }).click();
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');
-    if (!before) await round(facts, 1);
+    if (!before) {
+      await round(facts, 2);
+      assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Host$/);
+      const hosts = page.locator('.thread [data-msg="01MSGHOST"] .who');
+      assert.match(await hosts.textContent(), /^DROdiohost, /);
+      await round(hosts, 1);
+      assert.equal(await page.locator('.thread [data-msg="01MSGANA"] .who .member-avatar').count(), 0);
+    }
     await shot('9-owner-guest', facts);
+    await shot('10-guest-chat', page.locator('main.chat'));
 
     assert.deepEqual(errors, []);
     console.log(`${engine} (${tag}): OK`);

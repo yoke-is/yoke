@@ -86,7 +86,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       h("h2", {}, "Read aloud"),
       ...(natural === null ? [] : [
         h("label", { class: "check" }, naturalVoice, "Use Google natural voice"),
-        h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio. Code blocks and text that looks like a secret are taken out, and links and web addresses that chat recognizes are read as just their site's name."),
+        h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio. It removes code blocks, masks likely secrets and shortens recognized web addresses to the site name."),
       ]),
     ];
     const status = message ? [h("p", { role: "status" }, message)] : [];

@@ -69,6 +69,22 @@ it('keeps an unanswered host-project turn visible through every shared thread re
   } finally { bridge.dispose(); }
 });
 
+it("puts the host's messages under the name they share now, and shows it with their photo", async () => {
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const said = (id: string, author: object) => ({ type: 'sent', id, at: 1, text: 'hi', to: 'P', label: 'Yoke', author });
+  const events = { e1: said('a', { name: 'Dan Rodio', role: 'host' }), e2: said('b', { id: 'm2', name: 'Kim', role: 'guest' }) };
+  const host = { name: 'DROdio', photo: 'https://img.clerk.com/dan' };
+  for (const [agents, shown, name] of [[{ agents: [] }, null, 'Dan Rodio'], [{ agents: [], host }, host, 'DROdio']] as const) {
+    await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', member: 'm', name: 'A', events, agents });
+    const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+    try {
+      expect(await bridge.invoke('guest_open', { room })).toMatchObject({ host: shown });
+      expect(await bridge.invoke('chat_history')).toMatchObject([{ to: room, author: { name, role: 'host' } }, { to: room, author: { name: 'Kim' } }]);
+    } finally { bridge.dispose(); }
+  }
+});
+
 it('a reopened reusable link keeps the saved room instead of re-redeeming', async () => {
   const { encode } = await import('./seal');
   const store = await BrowserStore.open(new IDBFactory()); const sub = 'A', room = 'b'.repeat(32), key = encode(new Uint8Array(32));
@@ -95,6 +111,25 @@ it('connects a stored pending invite before redeeming when the link is reopened'
   } finally { bridge.dispose(); }
 });
 
+it('gives the changes the host sent only while the person is at the tab, which has no banners', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const changes = [{ at: 5, id: 't', title: 'Ship it', to: 'done', tell: { m: 'accountable' } }];
+  await store.write(sub, { room: 'r', relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', beads: { beads: [], changes } });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  let here = false;
+  vi.stubGlobal('document', { hasFocus: () => here });
+  try {
+    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toBeNull();
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: true })).toBeNull();
+    await bridge.invoke('guest_open', { room: 'r' });
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: false })).toBeNull();
+    // A first look shows nothing: it only notes where to start.
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: true })).toEqual(changes);
+    here = true;
+    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toEqual(changes);
+  } finally { vi.unstubAllGlobals(); bridge.dispose(); }
+});
 
 it.each([false, true])('leaves a stored browser room when admitted is %s', async (admitted) => {
   const store = await BrowserStore.open(new IDBFactory());

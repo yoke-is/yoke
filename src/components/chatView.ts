@@ -21,6 +21,8 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
+import { initials } from "../memberAvatarsLogic";
+import { memberAvatar, photoAt } from "../photos";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -271,6 +273,9 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     identity(savedMemoryList(p.id)),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
+    // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
+    state.joined?.host,
+    !!photoAt(state.joined?.host?.photo),
   ]);
 }
 
@@ -459,10 +464,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const hostFiles = state.role === "host" && t.author.role === "host";
   // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
   const keepable = hostFiles && p.kitchen.host === "local";
+  // In a guest's window, the host's messages carry the host's photo.
+  const host = t.author.role === "host" ? state.joined?.host : null;
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+    mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
     t.context ? quotedContext(t.context, replies) : null,
     h(
       "div",
