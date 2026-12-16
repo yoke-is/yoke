@@ -1107,8 +1107,8 @@ mockIPC(async (cmd, args) => {
       const how = x.role === "sous" ? "concierge"
         : backend !== "claude" ? "codex"
         : x.owner !== DROdio ? "not_yours"
-        : movedBack ? "held"
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
+        : movedBack ? "held"
         : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
         : "replaced";
       return { project, cook: x.name, account: x.account ?? `${backend}-default`, how };
