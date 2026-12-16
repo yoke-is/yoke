@@ -10,8 +10,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const thread = () => Object.entries(room?.record.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
     .map(([, value]) => {
-      const event = value as { type?: string; to?: string };
-      return event.type === 'sent' ? { ...event, to: room!.record.room } : event;
+      const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
+      const host = event.author?.role === 'host' ? room!.sharedHost() : null;
+      const named = host ? { ...event, author: { ...event.author, name: host.name } } : event;
+      return named.type === 'sent' ? { ...named, to: room!.record.room } : named;
     });
   const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true) {

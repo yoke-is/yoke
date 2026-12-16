@@ -29,6 +29,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/memory/moments",
     "https://yoke.is/api/health",
     "https://yoke.is/api/account",
+    "https://yoke.is/api/account/photo",
     "https://yoke.is/api/deploys/test-project",
     "https://yoke.is/api/deploys/test-project/access",
     "https://yoke.is/api/deploys/test-project/grant",

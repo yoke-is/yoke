@@ -3,6 +3,7 @@ import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
+import { jsonWithin } from "./body";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -428,7 +429,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (action === "/access") {
       if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
       if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
-      const body = await request.json<{ access?: unknown; room?: unknown }>().catch(() => null);
+      const readBody = await jsonWithin<{ access?: unknown; room?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
       if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
       const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
       return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
@@ -455,7 +458,10 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
     const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
-    const body = await request.json<{ room?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ room?: unknown }>(request, MAX_BODY_BYTES);
+    // The same answer as the declared-length check above, which the Mac explains.
+    if (readBody instanceof Response) return json({ error: "bundle_too_large" }, 413);
+    const body = readBody.body;
     const room = body?.room;
     if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room))) return json({ error: "invalid_room" }, 400);
     if (typeof room === "string" && !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user)) return json({ error: "not_project_owner" }, 403);

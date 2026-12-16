@@ -26,7 +26,7 @@ from local lead-agent/agent attribution, including later reports for externally 
 The runtime's full record IDs and swarm identity form stable audit IDs. Chat records
 are appended before the cursor and roster checkpoint advance; a failed checkpoint
 write or expired supervisor cursor replays the source without duplicating records.
-Audit rows do not become requests or enter reply-file polling, guest rooms, or
+Audit rows do not become requests or enter reply-file polling, the rooms you share with invited people, or
 phone broadcasts.
 
 The swarm runtime retains ticket/report history but has no historical start/stop ledger.
