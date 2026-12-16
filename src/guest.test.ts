@@ -282,7 +282,7 @@ describe("tasks that concern the guest", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     stored.clear();
-    Object.assign(app.state, { projects: [], mode: { kind: "view" } });
+    Object.assign(app.state, { projects: [], mode: { kind: "view" }, joined: view({ admitted: true }) });
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true }) : []));
   });
@@ -314,6 +314,18 @@ describe("tasks that concern the guest", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(asked()).toHaveLength(1);
+  });
+
+  it("ignores a guest view that resolves after another project was joined", async () => {
+    let finish!: (result: ReturnType<typeof view>) => void;
+    app.call.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    frame();
+    const next = view({ room: "next", admitted: true });
+    app.state.joined = next;
+    finish(view({ admitted: true }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(app.state.joined).toBe(next);
+    expect(asked()).toEqual([]);
   });
 });
 

@@ -244,6 +244,9 @@ it("on a Mac that hosts, reads its own project's replies and not those in one it
     status = { ...ON, active: false, balance_units: 0 }; statusChanged(); await flush();
     expect(document.querySelector(".speak-refusal")).toBeNull();
     expect(cmds()).not.toContain("tts_charge");
+    mod.chatHidden();
+    statusChanged(); await flush();
+    expect(document.querySelector(".speak-refusal")).toBeNull();
     status = ON; statusChanged(); await flush();
     mod.chatShown("own", false); mod.chatShown("own", true);
     mod.readNewReply("own:reply", Date.now() + 1, "reply", () => body("Ours.")); await flush();

@@ -1,6 +1,6 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
 import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
-import { setMode, state } from "../app";
+import { setMode } from "../app";
 import { isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
@@ -30,13 +30,13 @@ let subscribed = false;
 let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
-const automatic = () => speakMode && !isGuestIn(drawn?.project) && automaticReplyAllowed() && !blockedByStop &&
+const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
 onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
-  if (active && state.role !== "guest") { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+  if (active) { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
 });
 
 onSpeakEligibility(active => {

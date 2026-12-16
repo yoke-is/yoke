@@ -339,12 +339,13 @@ async function leaveRoom() {
   leavePending = true;
   render();
   try {
-    const [canvas, library] = await Promise.all([import("./canvas/live"), import("./components/libraryView")]);
     await call("guest_leave");
     if (state.role === "guest") return location.reload();
     // The host's own drafts and terminals stay on screen.
-    canvas.guestLeft();
-    library.forgetLibrary(room);
+    await Promise.allSettled([
+      import("./canvas/live").then((m) => m.guestLeft()),
+      import("./components/libraryView").then((m) => m.forgetLibrary(room)),
+    ]);
     clearTimeout(telling);
     tellBy = 0;
     hostWasOnline = true;
