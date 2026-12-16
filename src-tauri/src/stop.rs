@@ -151,7 +151,7 @@ pub struct StopState {
     pub running: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
-    /// Every kitchen has answered (or timed out): Resume may run.
+    /// Local cleanup is complete and every kitchen has answered or timed out. Resume may run.
     pub settled: bool,
     /// A pass over the project kitchens has finished during this stop.
     pub checked: bool,
@@ -193,7 +193,7 @@ impl Drop for Held<'_> {
     }
 }
 
-/// Counts a pass as finished when dropped, panic or not.
+/// Counts background Stop work as finished when dropped, panic or not.
 struct Passing<'a>(&'a AtomicUsize);
 
 impl Drop for Passing<'_> {
@@ -233,7 +233,8 @@ pub struct Stop {
     global_key: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
-    /// Suspend passes started and not yet finished; Resume waits for none.
+    cleanup: OnceLock<Watcher>,
+    /// Suspend passes and local cleanup still running. Resume waits for both.
     passing: AtomicUsize,
     /// Kitchens a Resume suspended and hasn't reopened yet, as `REOPEN_FILE` holds them: no
     /// problem while a reopen is under way, the reason once one failed.
@@ -304,6 +305,7 @@ impl Stop {
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
             kitchen_turn: Turn::default(),
+            cleanup: OnceLock::new(),
             passing: AtomicUsize::new(0),
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
@@ -390,6 +392,11 @@ impl Stop {
         let _ = self.kitchens.set(k);
     }
 
+    /// Finish slow local work after telling the window about Stop. Resume waits for it.
+    pub(crate) fn set_cleanup(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.cleanup.set(Arc::new(f));
+    }
+
     /// The saved stop, even after a panic while it was held: a broken pass must not take the
     /// bar or Resume down with it.
     fn saved(&self) -> std::sync::MutexGuard<'_, Option<Stopped>> {
@@ -471,7 +478,7 @@ impl Stop {
     /// asks again only the kitchens not yet suspended. The flag is set even if the file can't
     /// be written: stopping must not fail.
     pub fn stop(self: &Arc<Self>, by: &str) -> StopState {
-        let first = {
+        let (first, cleanup) = {
             let mut saved = self.saved();
             if saved.is_none() {
                 let s = Stopped {
@@ -484,9 +491,13 @@ impl Stop {
                 *saved = Some(s);
                 self.save(&saved);
                 self.flag.store(true, Ordering::SeqCst);
-                true
+                let cleanup = self.cleanup.get().cloned();
+                if cleanup.is_some() {
+                    self.passing.fetch_add(1, Ordering::SeqCst);
+                }
+                (true, cleanup)
             } else {
-                false
+                (false, None)
             }
         };
         if first {
@@ -518,6 +529,17 @@ impl Stop {
             });
         }
         self.changed();
+        if let Some(cleanup) = cleanup {
+            let me = Arc::clone(self);
+            // one-shot: finishes local cancellation after the window has been notified
+            std::thread::spawn(move || {
+                {
+                    let _counted = Passing(&me.passing);
+                    cleanup();
+                }
+                me.changed();
+            });
+        }
         self.state()
     }
 
@@ -762,7 +784,7 @@ impl Stop {
             if self.passing.load(Ordering::SeqCst) > 0
                 || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
             {
-                return Err("Wait until every swarm has answered, then Resume.".into());
+                return Err("Wait for Stop to finish, then Resume.".into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -2137,7 +2159,7 @@ mod tests {
         gate.wait();
         until("every kitchen answered", || s.state().settled);
         assert!(!s.resume(&[]).unwrap().stopped);
-        assert!(message.starts_with("Wait until every swarm"));
+        assert_eq!(message, "Wait for Stop to finish, then Resume.");
     }
 
     #[test]
