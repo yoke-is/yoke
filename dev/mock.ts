@@ -1410,12 +1410,12 @@ mockIPC(async (cmd, args) => {
     case "room_invites": {
       const day = 86_400_000;
       const now = Date.now();
-      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: null, status: "active", revoked: null, by: { kind: "you" }, revoked_by: null, people: [] }));
+      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }));
       const past = params.has("members") && a.id === "01SEEDLOCAL"
         ? [
-            { id: "h1", role: "owner", reusable: false, created: now - 2 * day, expires: now + 5 * day, status: "used", revoked: null, by: { kind: "you" }, revoked_by: null, people: ["mw"] },
-            { id: "h2", role: "collaborator", reusable: true, created: now - 4 * day, expires: null, status: "revoked", revoked: now - day, by: { kind: "owner", name: "Sam Ortiz" }, revoked_by: { kind: "owner", name: "Sam Ortiz" }, people: ["m1", "m2"] },
-            { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: { kind: "you" }, revoked_by: null, people: [] },
+            { id: "h1", role: "owner", reusable: false, created: now - 2 * day, expires: now + 5 * day, status: "used", revoked: null, by: "host", revoked_by: null, people: ["mw"] },
+            { id: "h2", role: "collaborator", reusable: true, created: now - 4 * day, expires: null, status: "revoked", revoked: now - day, by: { owner: "m0" }, revoked_by: { owner: "m0" }, people: ["m1", "m2"] },
+            { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
           ]
         : [];
       return [...open, ...past].sort((x, y) => y.created - x.created);

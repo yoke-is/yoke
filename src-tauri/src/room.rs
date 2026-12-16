@@ -373,14 +373,6 @@ pub enum InviteStatus {
     Revoked,
 }
 
-/// Who made or revoked an invite, as the history shows it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "name", rename_all = "lowercase")]
-pub enum Who {
-    You,
-    Owner(String),
-}
-
 /// One invite or secret link in the Share dialog's history. Never the link itself.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InviteView {
@@ -393,10 +385,10 @@ pub struct InviteView {
     pub status: InviteStatus,
     /// When it was revoked, for a revoked link.
     pub revoked: Option<u64>,
-    /// Who made it; None when unknown.
-    pub by: Option<Who>,
+    /// Who made it; None when unknown. The window names an Owner from the room's members.
+    pub by: Option<Maker>,
     /// Who revoked it; None when unknown or it isn't revoked.
-    pub revoked_by: Option<Who>,
+    pub revoked_by: Option<Maker>,
     /// The member ids of people in the room who last joined through it; the window names
     /// them from the room's member list as it draws.
     pub people: Vec<String>,
@@ -528,8 +520,6 @@ pub const NOT_IN_ROOM: &str = "They aren't in this project";
 pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
-/// Who made or revoked a link, in the invite history, once they have left the project.
-pub const FORMER_OWNER: &str = "a former Owner";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
@@ -1625,7 +1615,6 @@ impl HostRoom {
 
     /// Every invite this room has made, newest first: the relay's (single-use invites and
     /// secret links, with who joined through each) and the secret links revoked here.
-    /// An Owner who made or revoked one is named from the host's own member list.
     pub fn invite_history(
         &mut self,
         links: &dyn Links,
@@ -1640,13 +1629,6 @@ impl HostRoom {
         if self.room.invited_by.len() != before {
             self.persist();
         }
-        let who = |by: &Maker| match by {
-            Maker::Host => Who::You,
-            Maker::Owner(id) => Who::Owner(
-                self.member(id)
-                    .map_or_else(|| FORMER_OWNER.into(), |m| m.name.clone()),
-            ),
-        };
         let people = |invite: &str| -> Vec<String> {
             list.people
                 .iter()
@@ -1661,7 +1643,7 @@ impl HostRoom {
                 .find(|l| l.id == id)
                 .and_then(|l| l.by.as_ref())
                 .or_else(|| self.room.invited_by.get(id))
-                .map(who)
+                .cloned()
         };
         let mut all: Vec<InviteView> = list
             .invites
@@ -1700,8 +1682,8 @@ impl HostRoom {
                     expires: None,
                     status: InviteStatus::Revoked,
                     revoked: Some(r.revoked),
-                    by: r.by.as_ref().map(who),
-                    revoked_by: r.revoked_by.as_ref().map(who),
+                    by: r.by.clone(),
+                    revoked_by: r.revoked_by.clone(),
                     people: people(&r.id),
                 }),
         );
@@ -4177,7 +4159,7 @@ pub(crate) mod tests {
             ["fresh", "l1", "l0", "once", "stale"],
             "newest first"
         );
-        let ana = Some(Who::Owner("Ana".into()));
+        let ana = Some(Maker::Owner("user_ana".into()));
         let revoked = row("l0");
         assert_eq!(
             (revoked.status, &revoked.by, &revoked.revoked_by),
@@ -4190,13 +4172,13 @@ pub(crate) mod tests {
             (host_link.status, host_link.by, host_link.people),
             (
                 InviteStatus::Active,
-                Some(Who::You),
+                Some(Maker::Host),
                 vec!["user_cy".to_string()]
             )
         );
         assert_eq!(
             (row("once").status, row("once").by),
-            (InviteStatus::Used, Some(Who::You))
+            (InviteStatus::Used, Some(Maker::Host))
         );
         assert_eq!(row("stale").status, InviteStatus::Expired);
         assert_eq!(row("fresh").status, InviteStatus::Active);
@@ -4218,16 +4200,16 @@ pub(crate) mod tests {
             expires: None,
             status: InviteStatus::Revoked,
             revoked: Some(2),
-            by: Some(Who::You),
-            revoked_by: Some(Who::Owner("Ana".into())),
+            by: Some(Maker::Host),
+            revoked_by: Some(Maker::Owner("user_ana".into())),
             people: vec!["user_bo".into()],
         };
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
             serde_json::json!({
                 "id": "l", "role": "viewer", "reusable": true, "created": 1, "expires": null,
-                "status": "revoked", "revoked": 2, "by": { "kind": "you" },
-                "revoked_by": { "kind": "owner", "name": "Ana" }, "people": ["user_bo"],
+                "status": "revoked", "revoked": 2, "by": "host",
+                "revoked_by": { "owner": "user_ana" }, "people": ["user_bo"],
             })
         );
     }
@@ -4255,7 +4237,7 @@ pub(crate) mod tests {
         let by = |id: &str| got.iter().find(|v| v.id == id).unwrap().by.clone();
         assert_eq!(
             (by("i1"), by("i2")),
-            (Some(Who::Owner("Ana".into())), Some(Who::You))
+            (Some(Maker::Owner("user_ana".into())), Some(Maker::Host))
         );
         // Once the relay no longer lists it, its maker is forgotten.
         relay.held.borrow_mut().retain(|i| i.id != "i1");
@@ -4280,7 +4262,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [("l0", InviteStatus::Revoked, None)]
         );
-        assert_eq!(got[0].by, Some(Who::Owner(FORMER_OWNER.into())));
+        assert_eq!(got[0].by, Some(Maker::Owner("user_left".into())));
     }
 
     #[test]
