@@ -1,0 +1,38 @@
+/** The most a small JSON request body may hold: every route here takes a few short fields. */
+export const MAX_JSON_BYTES = 16 * 1024;
+
+/**
+ * A request's JSON body, read only up to `limit` bytes, so one huge body can't fill a Worker's or
+ * a room's memory. A body declared or found longer stops being read there and gets a 413 to
+ * return as is. `body` is null when there is none or it isn't JSON in UTF-8, as a JSON read
+ * that swallowed its error gave before.
+ */
+export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): Promise<{ body: T | null } | Response> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
+    void request.body?.cancel().catch(() => {});
+    return tooLarge();
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return { body: null };
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  let size = 0, text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > limit) return tooLarge();
+      text += decoder.decode(value, { stream: true });
+    }
+    return { body: JSON.parse(text + decoder.decode()) as T };
+  } catch {
+    return { body: null };
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+function tooLarge(): Response {
+  return Response.json({ error: "body_too_large" }, { status: 413, headers: { "cache-control": "no-store" } });
+}

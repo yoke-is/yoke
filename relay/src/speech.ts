@@ -2,6 +2,7 @@ import { verifyToken } from "./clerk";
 import { UNITS_PER_CREDIT } from "./credits";
 import { GOOGLE_VOICES, SpeechFailure, googleChunks, googleSpeechChunks, type GoogleTtsEnv, type SpeechEvent } from "./googleTts";
 import type { Env } from "./index";
+import { jsonWithin } from "./body";
 
 export interface SpeechEnv extends GoogleTtsEnv {
   SPEECH_ENABLED?: string;
@@ -36,7 +37,9 @@ export async function speech(request: Request, env: Env, path: string): Promise<
   if (!path) return synthesize(request, env, person.user);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `speech:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
-  const body = await request.json<{ operation?: unknown; chars?: unknown }>().catch(() => null);
+  const readBody = await jsonWithin<{ operation?: unknown; chars?: unknown }>(request);
+  if (readBody instanceof Response) return readBody;
+  const body = readBody.body;
   if (typeof body?.operation !== "string" || !OPERATION.test(body.operation)) return json({ error: "invalid_operation" }, 400);
   const chars = body.chars;
   if (typeof chars !== "number" || !Number.isSafeInteger(chars) || chars < 1 || chars > MAX_SPEECH_CHARS) return json({ error: "invalid_chars" }, 400);
@@ -59,21 +62,8 @@ const inputFields = new Set(["operation", "voice", "text", "previous_text", "nex
 
 /** Bound even chunked requests before decoding JSON. A per-text check comes after parsing. */
 async function speechInput(request: Request): Promise<SpeechInput | null> {
-  const reader = request.body?.getReader();
-  if (!reader) return null;
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
-  let size = 0, body = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > MAX_REQUEST_BYTES) return null;
-      body += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(body + decoder.decode());
-  } catch { return null; }
-  finally { void reader.cancel().catch(() => {}); }
+  const read = await jsonWithin<SpeechInput>(request, MAX_REQUEST_BYTES);
+  return read instanceof Response ? null : read.body;
 }
 
 function positiveInteger(value: string | undefined) {
