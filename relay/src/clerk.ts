@@ -31,33 +31,43 @@ const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
 
 /** Which instance each user signed in with, as their verified token said; lookups go there. */
 const homes = new Map<string, string>();
+/** Ids neither instance had, with when to ask again, so a stale id isn't looked up twice per request. */
+const strangers = new Map<string, number>();
+const STRANGER_MS = 60_000;
 
 /**
  * The instance that knows `user`: the one their token came from, or else the first whose Backend
- * API has them. With one instance there is nothing to choose.
+ * API has them. With one instance there is nothing to choose. One instance being down doesn't stop
+ * the other's people; only when neither can say does the lookup fail.
  */
 async function home(env: ClerkEnv, user: string): Promise<Instance> {
   const all = instances(env);
   if (all.length === 1) return all[0];
   const known = homes.get(user);
-  const remembered = all.find((i) => trimmed(i.CLERK_ISSUER) === known);
+  const remembered = known === undefined ? undefined : all.find((i) => trimmed(i.CLERK_ISSUER) === known);
   if (remembered) return remembered;
+  if (!/^user_\w+$/.test(user) || (strangers.get(user) ?? 0) > Date.now()) return all[0];
+  let down: string | null = null;
   for (const i of all) {
     if (!i.CLERK_SECRET_KEY) continue;
     let res: Response;
     try {
-      res = await fetch(new URL(`/v1/users/${user}`, i.CLERK_API_URL ?? "https://api.clerk.com"), {
-        headers: { authorization: `Bearer ${i.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000),
+      res = await fetch(new URL(`/v1/users/${encodeURIComponent(user)}`, i.CLERK_API_URL ?? "https://api.clerk.com"), {
+        headers: { authorization: `Bearer ${i.CLERK_SECRET_KEY}` }, redirect: "error", signal: AbortSignal.timeout(5_000),
       });
     } catch {
-      throw new ClerkUnavailable("unreachable");
+      down = "unreachable";
+      continue;
     }
     if (res.ok) {
       remember(user, i);
       return i;
     }
-    if (res.status !== 404) throw new ClerkUnavailable(`status ${res.status}`);
+    if (res.status !== 404) down = `status ${res.status}`;
   }
+  if (down) throw new ClerkUnavailable(down);
+  if (strangers.size >= 10_000) strangers.clear();
+  strangers.set(user, Date.now() + STRANGER_MS);
   // Nobody has them: the first instance answers "not found" as it always did.
   return all[0];
 }
