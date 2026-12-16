@@ -15,8 +15,18 @@ try {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await seedThread(page, ['fail0', 'fail1']);
-  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&voice&signedin=1&update=none&tts=fail`);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&voice&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  // The audio output fails, as when the Mac's speech engine can't play: every reply spoken ends in
+  // an error. Injected here, not by a mock flag, so main's before run sees the same failure.
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__, invoke = ipc.invoke;
+    ipc.invoke = async (cmd, args, options) => {
+      if (cmd !== 'tts_speak') return invoke(cmd, args, options);
+      setTimeout(() => void invoke('plugin:event|emit', { event: 'tts_error', payload: { id: String(args.id), message: 'no audio output' } }), 300);
+      return null;
+    };
+  });
   await page.locator('[data-mode="speak"]').click();
   await page.locator('.vc-mute').waitFor();
   const log = (cmd) => page.evaluate((cmd) => window.__tts.filter(([c]) => c === cmd).length, cmd);

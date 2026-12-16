@@ -311,6 +311,36 @@ it("stops charging queued replies when the audio output fails, until a Listen pl
   expect(spoken().map(x => x.text)).toEqual(["First reply.", "Manual Listen.", "Manual Listen again.", "Fifth reply."]);
 });
 
+it("a failed manual Listen also pauses Speak: the reply queued behind it is not charged", async () => {
+  const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
+  const charges = () => cmds().filter(c => c === "tts_charge").length;
+  const { shared } = await import("./listenButton");
+  await shared().play("manual", body("Manual Listen.")); await flush();
+  mod.readNewReply("p:a", Date.now() + 1, "a", () => body("Queued reply.")); await flush();
+  expect(charges()).toBe(1);
+  events.handlers.get("tts_error")?.({ payload: { id: spoken()[0].id, message: "no audio output" } }); await flush();
+  expect(charges()).toBe(1);
+  expect(spoken().map(x => x.text)).toEqual(["Manual Listen."]);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("New replies wait until Listen plays one or Speak is chosen again.");
+});
+
+it("pauses Speak for an audio failure that comes while the window is unfocused", async () => {
+  const mod = await load(), playback = await import("../speech/playback");
+  let eligible = true;
+  const source = {}, policy = { eligible: () => eligible, prepare: async () => true, release: () => {} };
+  playback.setSpeakPolicy(source, policy); playback.setSpeakMode(true, source);
+  const charges = () => cmds().filter(c => c === "tts_charge").length;
+  mod.readNewReply("p:a", Date.now() + 1, "a", () => body("First reply.")); await flush();
+  expect(charges()).toBe(1);
+  eligible = false; playback.setSpeakPolicy(source, policy);
+  events.handlers.get("tts_error")?.({ payload: { id: spoken()[0].id, message: "no audio output" } }); await flush();
+  eligible = true; playback.setSpeakPolicy(source, policy);
+  mod.readNewReply("p:b", Date.now() + 2, "b", () => body("After refocus.")); await flush();
+  expect(charges()).toBe(1);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("New replies wait until Listen plays one or Speak is chosen again.");
+  playback.setSpeakMode(false, source);
+});
+
 it("starts an already queued automatic reply after Escape ends a manual Listen", async () => {
   const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
   const { shared } = await import("./listenButton");

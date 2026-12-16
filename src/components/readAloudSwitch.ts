@@ -31,6 +31,8 @@ let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 /** The audio output failed: each later reply would be charged and fail too, until a Listen plays. */
 let blockedByError = false;
+/** The player's status at its previous update: an error is new only when this wasn't one. */
+let lastStatus = "idle";
 const ERROR_PAUSE = "New replies wait until Listen plays one or Speak is chosen again.";
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
 const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
@@ -122,6 +124,8 @@ function watch() {
       lease?.release(); lease = null;
     }
     const was = reading;
+    const failed = s.status === "error" && lastStatus !== "error";
+    lastStatus = s.status;
     // A spoken word, not "playing" (which the Mac voice reports before any sound), shows the output works.
     if (s.status === "playing" && s.word) blockedByError = false;
     if (s.status === "playing" && notice && !notice.fromStatus && !blockedByError) say(null);
@@ -140,8 +144,10 @@ function watch() {
       say(s.notice, true);
       return;
     }
-    if (was && s.status === "error" && s.key === mine && automatic()) {
-      // The reply was charged and couldn't play: read no more until a Listen plays.
+    if (failed && speakMode) {
+      // A reply, read by Speak or by Listen, was charged and couldn't play: the next would fail
+      // the same way, so read no more until a Listen plays, whoever played this one and even
+      // while the window is out of focus.
       blockedByError = true;
       clearQueued();
       say(`${s.notice} ${ERROR_PAUSE}`, true);
