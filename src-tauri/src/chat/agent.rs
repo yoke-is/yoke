@@ -355,6 +355,39 @@ impl Threads {
         Ok(())
     }
 
+    /// Says once that an agent request is waiting in the outbox rather than holding it silently:
+    /// Stop holds it until Resume, an automatic review until the review ends. It names no sender
+    /// or recipient, since agent coordination stays off what a room's guests see.
+    pub(super) fn held_agent_note(
+        &self,
+        thread: &str,
+        post: &Outgoing,
+        review: bool,
+    ) -> Result<()> {
+        let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
+        let file = format!("agent-held-{}.md", &hash[..16]);
+        let key = format!("{thread}/{file}");
+        if self
+            .held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+        {
+            return Ok(());
+        }
+        let text = if review {
+            "Held: an automatic review of this project may still be running, so Yoke is keeping an agent request for now and sends it once the review ends."
+        } else {
+            "Held by Stop: an agent request is waiting in this project's outbox. Yoke sends it when you press Resume."
+        };
+        self.agent_note(thread, &file, text)?;
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        Ok(())
+    }
+
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
@@ -487,6 +520,56 @@ mod tests {
         let target = rig.project("box", "ap", "/");
         rig.bridge.store().set_chief(&target.id, "AP").unwrap();
         source
+    }
+
+    #[test]
+    fn a_request_held_by_stop_says_so_once_and_sends_on_resume() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let held = |t: &Threads| {
+            t.load(&source.id)
+                .unwrap()
+                .into_iter()
+                .filter(
+                    |e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held by Stop")),
+                )
+                .count()
+        };
+        for _ in 0..3 {
+            t.outbox_while(&rig.bridge, &source.id, &|| false).unwrap();
+        }
+        assert_eq!(held(&t), 1);
+        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+        // A restart forgets what it noted, and finds the note already in the thread.
+        let restarted = Threads::new(rig.bridge.store().dir());
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| false)
+            .unwrap();
+        assert_eq!(held(&restarted), 1);
+        let Some(Event::Posted { text, .. }) = restarted.load(&source.id).unwrap().pop() else {
+            panic!("expected the note")
+        };
+        assert!(!text.contains("AD") && !text.contains("ping"), "{text}");
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| true)
+            .unwrap();
+        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        assert_eq!(held(&restarted), 1);
+    }
+
+    #[test]
+    fn a_request_held_by_an_automatic_review_says_so() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        t.outbox_holding(&rig.bridge, &source.id, true, &|| false, None)
+            .unwrap();
+        assert!(t.load(&source.id).unwrap().iter().any(
+            |e| matches!(e, Event::Posted { text, .. } if text.contains("automatic review") && text.contains("agent request"))
+        ));
     }
 
     #[test]
@@ -764,12 +847,15 @@ mod tests {
         let paused = t
             .outbox_with_delivery(&rig.bridge, &source.id, false)
             .unwrap();
-        assert!(
-            matches!(&paused.events[..], [Event::Posted { text, .. }] if text == "Ordinary update")
-        );
+        // The held request says so once, beside the ordinary post.
+        assert!(matches!(
+            &paused.events[..],
+            [Event::Posted { text: held, .. }, Event::Posted { text, .. }]
+                if held.starts_with("Held by Stop") && text == "Ordinary update"
+        ));
         assert!(dir.join("claimed/ask.md").exists());
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
-        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 2);
+        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 3);
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
 
@@ -788,7 +874,11 @@ mod tests {
                 !rig.calls().iter().any(|a| a[0] == "ticket")
             })
             .unwrap();
-        assert_eq!(result.events.len(), 1);
+        // The first request, then a note that Stop holds the second.
+        assert!(matches!(
+            &result.events[..],
+            [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held by Stop")
+        ));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
         assert!(rig
             .dir
