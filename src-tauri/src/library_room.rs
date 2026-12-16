@@ -602,6 +602,7 @@ mod tests {
             added_at: 0,
             inline_text: false,
             host_added: false,
+            titled: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

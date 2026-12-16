@@ -30,8 +30,6 @@ const TITLE: usize = 200;
 /// on every message to the project's agents.
 pub const BRIEF_MAX: usize = 50;
 pub const BRIEF_BYTES: usize = 12 * 1024;
-/// The most of a link's address the brief shows; the item itself keeps all of it.
-const BRIEF_URL: usize = 160;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -70,6 +68,10 @@ pub struct Item {
     /// these items unprompted; older entries have no recorded origin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) host_added: bool,
+    /// A person typed the title, rather than it being made from the item: a pasted text's first
+    /// words, a link's address, a default. Older entries have no record of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) titled: bool,
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -180,61 +182,59 @@ impl Library {
 
     /// What the project's agents on this Mac are told the Library holds, read from the committed
     /// index when a message is sent: the live items the host added ([`Item::host_added`]), newest
-    /// first, at most [`BRIEF_MAX`] and [`BRIEF_BYTES`], each by id, kind and title (none for
-    /// pasted text, whose title may be its first words) with a link's address (its start, when
-    /// long) or its file's name, and never an excerpt or who added it, so nothing a room guest
-    /// wrote is in it. A link that may carry a credential is left out.
+    /// first, at most [`BRIEF_MAX`] and about [`BRIEF_BYTES`], each by id, kind, a typed title
+    /// ([`Item::titled`]) and a file's name, or a link's site alone, never its address or an
+    /// excerpt, so neither a credential in an address nor anything a room guest wrote is in it.
     /// None when there is no such item.
     pub fn agents_brief(&self) -> Option<String> {
         let mut mine = self.list().ok()?;
-        mine.retain(|i| i.host_added && !i.url.as_deref().is_some_and(may_carry_a_secret));
+        mine.retain(|i| i.host_added);
         if mine.is_empty() {
             return None;
         }
-        let mut lines = String::new();
+        let mut out = String::new();
         let mut listed = 0;
         let mut files = false;
         for item in &mine {
             let what = match item.kind {
-                Kind::Url => format!(
-                    "link {}",
-                    clip(&one_line(item.url.as_deref().unwrap_or("")), BRIEF_URL)
-                ),
+                Kind::Url => match item.url.as_deref().map(tauri::Url::parse) {
+                    Some(Ok(u)) if u.host_str().is_some() => {
+                        format!("link on {}", u.host_str().unwrap_or_default())
+                    }
+                    _ => "link".into(),
+                },
                 Kind::Text => "pasted text".into(),
-                Kind::File => format!("file ({})", one_line(&item.mime)),
+                Kind::File => format!("file ({})", clip(&one_line(&item.mime), 80)),
                 Kind::Audio => "voice recording".into(),
+            };
+            let title = if item.titled {
+                format!(" {}", quoted(&item.title))
+            } else {
+                String::new()
             };
             let file = item
                 .file
                 .as_deref()
                 .map(|f| format!(", file {}", quoted(f)))
                 .unwrap_or_default();
-            // A pasted text's title may be its own first words when no one typed one.
-            let title = match item.kind {
-                Kind::Text => String::new(),
-                _ => format!("{}, ", quoted(&item.title)),
-            };
-            let line = format!("\n  - lib-{}: {title}{what}{file}", item.id);
-            if listed == BRIEF_MAX || lines.len() + line.len() > BRIEF_BYTES {
+            let line = format!("\n  - lib-{}: {what}{title}{file}", item.id);
+            if listed == BRIEF_MAX || (listed > 0 && out.len() + line.len() > BRIEF_BYTES) {
                 break;
             }
             files |= item.file.is_some();
-            lines.push_str(&line);
+            out.push_str(&line);
             listed += 1;
         }
-        let mut out = if files {
-            format!(
-                "Their files are in {}.",
-                quoted(&self.files().display().to_string())
-            )
-        } else {
-            String::new()
-        };
-        out.push_str(&lines);
         if mine.len() > listed {
             out.push_str(&format!(
                 "\n  {} older items aren't listed; a message can name them.",
                 mine.len() - listed
+            ));
+        }
+        if files {
+            out.push_str(&format!(
+                "\n  Their files are in {}.",
+                quoted(&self.files().display().to_string())
             ));
         }
         Some(out)
@@ -332,6 +332,7 @@ impl Library {
             added_at: now,
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
+            titled: !new.title.trim().is_empty(),
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -806,6 +807,8 @@ impl Library {
         }
         if let Some(t) = title {
             next.title = t;
+            // Undo may bring back a title that was made from the item.
+            next.titled = op == "edit";
         }
         next.host_added &= !from_room;
         index.items[at] = next.clone();
@@ -1004,44 +1007,6 @@ fn is_web_address(url: &str) -> bool {
         .or_else(|| url.strip_prefix("http://"));
     matches!(rest, Some(r) if !r.is_empty() && !r.starts_with('/'))
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// Whether link `url` may carry a credential an agent would pass on to its model provider: a
-/// sign-in before the host, a fragment (a room invite keeps its key and secret there), or a query
-/// parameter whose decoded name suggests one. An address that doesn't parse counts as one too.
-/// Such a link reaches an agent only when a message names it.
-fn may_carry_a_secret(url: &str) -> bool {
-    // Matched anywhere in a name.
-    const WITHIN: [&str; 12] = [
-        "key",
-        "token",
-        "secret",
-        "signature",
-        "auth",
-        "pass",
-        "code",
-        "session",
-        "credential",
-        "ticket",
-        "grant",
-        "jwt",
-    ];
-    // Matched only as a whole part of a name, as in `sig` or `x_otp`: short enough to occur
-    // inside ordinary words.
-    const PARTS: [&str; 3] = ["sig", "otp", "pwd"];
-    let Ok(parsed) = tauri::Url::parse(url) else {
-        return true;
-    };
-    !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-        || parsed.query_pairs().any(|(name, _)| {
-            let name = name.to_ascii_lowercase();
-            WITHIN.iter().any(|w| name.contains(w))
-                || name
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|part| PARTS.contains(&part))
-        })
 }
 
 fn host_of(url: &str) -> &str {
@@ -1263,7 +1228,7 @@ mod tests {
         assert_eq!(index.matches("\"host_added\"").count(), 1, "{index}");
         let brief = l.agents_brief().unwrap();
         assert!(
-            brief.contains(&format!("lib-{}: pasted text, file", host.id)),
+            brief.contains(&format!("lib-{}: pasted text \"Brief\", file", host.id)),
             "{brief}"
         );
         assert!(brief.contains(&l.files().display().to_string()), "{brief}");
@@ -1298,56 +1263,91 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_told_of_no_link_that_may_carry_a_secret() {
+    fn agents_see_a_links_site_and_only_titles_a_person_typed() {
         let (_d, l) = lib();
-        let add = |url: &str| add_url(&l, url, "", 1);
-        add("https://yoke.is/join/R1#k=ROOMKEY&i=INVITESECRET");
-        add("https://pat:hunter2@example.com/");
-        add("https://files.example.com/a.pdf?X-Amz-Signature=abc");
-        add("https://example.com/cb?access_token=abc");
-        add("https://us02web.zoom.us/j/123?pwd=abc");
-        add("https://example.com/docs#setup");
-        add("https://example.com/cb?access_to%6Ben=abc");
-        add("https://p1.preview.yoke.is/?grant=abc");
-        add("https://example.com/api?jwt=abc");
-        add("https://example.com/login?x_otp=abc");
-        add("https://cas.example.com/?service_ticket=abc");
-        let plain = add("https://example.com/docs?page=2&q=deploy");
-        let footprint = add("https://example.com/map?footprint=wide&hotpath=1");
-        // Pasted with no title, its title is its first words.
-        let pasted = add_text(&l, "", "https://yoke.is/join/R2#k=PASTEDKEY&i=PASTEDSECRET");
-        assert!(pasted.title.contains("PASTEDKEY"));
+        let invite = add_url(
+            &l,
+            "https://yoke.is/join/R1#k=ROOMKEYMARK&i=INVITEMARK",
+            "",
+            1,
+        );
+        let signed_in = add_url(&l, "https://pat:PASSWORDMARK@example.com/", "", 2);
+        let callback = add_url(
+            &l,
+            "https://example.com/cb?access_token=TOKENMARK",
+            "Callback",
+            3,
+        );
+        let pasted = add_text(&l, "", "https://yoke.is/join/R2#k=PASTEDMARK");
+        assert!(pasted.title.contains("PASTEDMARK") && signed_in.title.contains("PASSWORDMARK"));
+        let notes = add_text(&l, "", "NOTESMARK and more");
+        let line = |id: &str| -> String {
+            let brief = l.agents_brief().unwrap();
+            let start = brief.find(&format!("lib-{id}: ")).unwrap();
+            brief[start..].lines().next().unwrap().to_string()
+        };
+        assert_eq!(
+            line(&invite.id),
+            format!("lib-{}: link on yoke.is", invite.id)
+        );
+        assert_eq!(
+            line(&signed_in.id),
+            format!("lib-{}: link on example.com", signed_in.id)
+        );
+        assert_eq!(
+            line(&callback.id),
+            format!("lib-{}: link on example.com \"Callback\"", callback.id)
+        );
+        assert!(line(&pasted.id).starts_with(&format!("lib-{}: pasted text, file", pasted.id)));
         let brief = l.agents_brief().unwrap();
-        assert!(
-            brief.contains(&format!("lib-{}: pasted text", pasted.id)),
-            "{brief}"
-        );
-        for secret in [
-            "ROOMKEY",
-            "INVITESECRET",
-            "PASTEDKEY",
-            "PASTEDSECRET",
-            "hunter2",
-            "abc",
-            "#setup",
+        for mark in [
+            "ROOMKEYMARK",
+            "INVITEMARK",
+            "PASSWORDMARK",
+            "TOKENMARK",
+            "PASTEDMARK",
+            "NOTESMARK",
         ] {
-            assert!(!brief.contains(secret), "{secret}: {brief}");
+            assert!(!brief.contains(mark), "{mark}: {brief}");
         }
-        assert_eq!(brief.matches("\n  - lib-").count(), 3, "{brief}");
-        assert!(brief.contains(&format!("lib-{}: ", plain.id)), "{brief}");
-        assert!(
-            brief.contains(&format!("lib-{}: ", footprint.id)),
-            "a short name only counts as a whole part: {brief}"
-        );
-        assert_eq!(l.list().unwrap().len(), 14, "the Library keeps them all");
+        // The host's rename is a typed title; undoing it brings back the made one, unshown.
+        let rename = Edit {
+            title: Some("Notes".into()),
+            expected: EditVersion {
+                title: Some(notes.title.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        l.edit(&notes.id, rename, "AD", 4).unwrap();
+        assert!(line(&notes.id).contains("pasted text \"Notes\""));
+        let undo = UndoEdit {
+            before: EditVersion {
+                title: Some(notes.title.clone()),
+                ..Default::default()
+            },
+            expected: EditVersion {
+                title: Some("Notes".into()),
+                ..Default::default()
+            },
+        };
+        l.undo_edit(&notes.id, undo, "AD", 5, false).unwrap();
+        assert!(line(&notes.id).starts_with(&format!("lib-{}: pasted text, file", notes.id)));
+        assert!(!l.agents_brief().unwrap().contains("NOTESMARK"));
     }
 
     #[test]
     fn the_agents_brief_stays_within_its_byte_budget() {
         let (_d, l) = lib();
-        let long = format!("https://example.com/{}", "a".repeat(MAX_URL - 30));
+        // The oldest item has a file but falls past the budget, so no folder is named.
+        add_text(&l, "Oldest", "words");
         for n in 0..BRIEF_MAX {
-            add_url(&l, &format!("{long}{n}"), &"t".repeat(TITLE), n as u64);
+            add_url(
+                &l,
+                &format!("https://example.com/{n}"),
+                &"t".repeat(TITLE),
+                10 + n as u64,
+            );
         }
         let brief = l.agents_brief().unwrap();
         assert!(brief.len() <= BRIEF_BYTES + 100, "{}", brief.len());
@@ -1355,32 +1355,34 @@ mod tests {
         assert!(listed > 0 && listed < BRIEF_MAX, "{listed}");
         assert!(brief.ends_with(&format!(
             "{} older items aren't listed; a message can name them.",
-            BRIEF_MAX - listed
+            BRIEF_MAX + 1 - listed
         )));
-        assert!(!brief.contains(&long), "a long address goes as its start");
+        assert!(!brief.contains("Their files are in"), "{brief}");
     }
 
     #[test]
     fn agents_are_told_of_the_newest_items_and_how_many_older_ones_there_are() {
         let (_d, l) = lib();
-        let mut last = None;
-        for n in 0..BRIEF_MAX + 2 {
-            last = Some(add_url(
-                &l,
-                &format!("https://example.com/{n}"),
-                "",
-                n as u64,
-            ));
-        }
+        let ids: Vec<String> = (0..BRIEF_MAX + 2)
+            .map(|n| add_url(&l, &format!("https://example.com/{n}"), "", n as u64).id)
+            .collect();
         let brief = l.agents_brief().unwrap();
-        assert_eq!(brief.matches("\n  - lib-").count(), BRIEF_MAX);
+        let listed: Vec<&str> = brief
+            .lines()
+            .filter_map(|l| l.strip_prefix("  - lib-"))
+            .map(|l| l.split(':').next().unwrap())
+            .collect();
+        let newest: Vec<&str> = ids
+            .iter()
+            .rev()
+            .take(BRIEF_MAX)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(listed, newest, "the newest, newest first");
         assert!(
-            brief.starts_with(&format!("\n  - lib-{}: ", last.unwrap().id)),
-            "newest first, and no files folder for links alone: {brief}"
+            brief.starts_with("\n  - lib-"),
+            "no files folder for links alone"
         );
-        for oldest in ["link https://example.com/0", "link https://example.com/1"] {
-            assert!(!brief.lines().any(|l| l.ends_with(oldest)), "{brief}");
-        }
         assert!(brief.ends_with("2 older items aren't listed; a message can name them."));
     }
 
