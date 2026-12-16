@@ -7,6 +7,7 @@
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
+import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
 import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, type SpeechOutput } from "../speech/playback";
@@ -155,7 +156,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const liveEl = ghost.appendChild(el("span", "vc-interim"));
   field.append(text, ghost);
   box.append(...(opts.above ? [opts.above] : []), field, row);
-  root.append(listen, bannerEl, heldEl, box);
+  const replyNotice = replyAudioNotice();
+  root.append(listen, bannerEl, heldEl, replyNotice.el, box);
 
   let disabled = false;
 
@@ -407,6 +409,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       unstop();
       unplayback();
       unmute();
+      replyNotice.destroy();
       attachment.disconnect();
       setSpeakMode(false, controller);
       activeControllers.delete(controller);

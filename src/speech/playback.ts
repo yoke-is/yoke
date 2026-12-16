@@ -60,3 +60,15 @@ export function setRepliesMuted(next: boolean) {
 export function onRepliesMuted(fn: (muted: boolean) => void): () => void {
   muteListeners.add(fn); return () => void muteListeners.delete(fn);
 }
+
+export type ReplyAudioNotice = { text: string; openSettings?: () => void; dismiss: () => void };
+let replyNotice: ReplyAudioNotice | null = null;
+const noticeListeners = new Set<(notice: ReplyAudioNotice | null) => void>();
+export function setReplyAudioNotice(notice: ReplyAudioNotice | null) {
+  replyNotice = notice;
+  for (const fn of [...noticeListeners]) fn(notice);
+}
+export function onReplyAudioNotice(fn: (notice: ReplyAudioNotice | null) => void): () => void {
+  noticeListeners.add(fn); fn(replyNotice);
+  return () => void noticeListeners.delete(fn);
+}

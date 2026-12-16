@@ -56,6 +56,7 @@ async function load(naturalSpeech = false) {
   // Project p's chat came on screen, then was drawn again: replies new to a draw are live.
   mod.chatShown("p", false);
   mod.chatShown("p", true);
+  document.body.append((await import("./replyAudioNotice")).replyAudioNotice().el);
   await (await import("./listenButton")).readStatus();
   await flush();
   return mod;
@@ -293,5 +294,19 @@ it("keeps a charge refusal historical until a new playback clears it", async () 
   charge = { status: "ok", balance_units: 1 };
   mod.readNewReply("p:recovered", Date.now() + 2, "recovered", () => body("Recovered.")); await flush();
   expect(spoken().map(x => x.text)).toEqual(["Recovered."]);
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+});
+
+it("keeps history while manual Listen charges and clears it when that playback starts", async () => {
+  const mod = await load(); (await import("../speech/playback")).setSpeakMode(true); charge = { status: "no_credits" };
+  mod.readNewReply("p:refused", Date.now() + 1, "refused", () => body("Refused.")); await flush();
+  let authorize!: (value: unknown) => void;
+  charge = new Promise(resolve => { authorize = resolve; });
+  const { shared } = await import("./listenButton");
+  const playing = shared().play("manual", body("Manual Listen.")); await flush();
+  expect(shared().state.status).toBe("charging");
+  expect(document.querySelector(".speak-refusal")).not.toBeNull();
+  authorize({ status: "ok", balance_units: 1 }); await playing; await flush();
+  expect(shared().state.status).toBe("playing");
   expect(document.querySelector(".speak-refusal")).toBeNull();
 });
