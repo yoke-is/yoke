@@ -2111,10 +2111,10 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke.mock.screenGranted", "1");
       return was;
     }
-    // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
-    // capture, as the app's command gate does.
     case "selection_capture":
       return mockThumb();
+    // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
+    // capture, as the app's command gate does.
     case "screenshot_take":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to take a screenshot." };
       localStorage.setItem("yoke.mock.screenGranted", "1");
