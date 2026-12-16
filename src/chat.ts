@@ -71,6 +71,15 @@ const polling = new Set<string>();
 /** Each thread's backend copy as of the cursor its last poll returned. */
 const held = new Map<string, Held>();
 
+/** Each project's latest backend copy of its thread, before lines only shown are merged in. */
+const saved = new Map<string, ChatEvent[]>();
+
+/** A project's thread as the backend saved it, in the order it saved it; undefined until read.
+ *  Unlike the thread on screen it holds no line that was only shown, and nothing is merged into it. */
+export function savedThread(id: string): readonly ChatEvent[] | undefined {
+  return saved.get(id);
+}
+
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
 }
@@ -228,6 +237,7 @@ export async function loadThreads(projects: Project[]) {
         try {
           const events = await call<ChatEvent[]>("chat_history", { id: p.id });
           baseline(p.id, events);
+          saved.set(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
           if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
@@ -449,7 +459,7 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
     if (took.held) held.set(p.id, took.held);
     else held.delete(p.id);
     if (took.copy) {
-      countRoomConversations(p.id, took.copy);
+      tookBackendCopy(p.id, took.copy);
       const thread = mergePolled(took.copy, chat.threads.get(p.id) ?? []).thread;
       chat.threads.set(p.id, thread);
       noteThread(p.id, thread, chat.viewer);
@@ -522,6 +532,12 @@ function baseline(id: string, events: ChatEvent[]) {
   if (!roomCounted.has(id)) roomCounted.set(id, roomConversationKeys(events, chat.viewer));
 }
 
+/** Keep a backend copy of `id`'s thread as the saved one, and count what's new in it. */
+function tookBackendCopy(id: string, events: ChatEvent[]) {
+  saved.set(id, events);
+  countRoomConversations(id, events);
+}
+
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
  *  snapshot is history, never counted: what it shows before then may be only local lines. */
 function countRoomConversations(id: string, events: ChatEvent[]) {
@@ -538,7 +554,7 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 export function replaceThread(id: string, events: ChatEvent[]) {
   // No cursor came with it: the next poll reads the whole thread again.
   held.delete(id);
-  countRoomConversations(id, events);
+  tookBackendCopy(id, events);
   chat.threads.set(id, events);
   noteThread(id, events, chat.viewer);
 }
@@ -581,7 +597,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       if (errorsChanged || requestChanged) render();
       return;
     }
-    countRoomConversations(id, events);
+    tookBackendCopy(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
     const changed = grew || errorsChanged || requestChanged;

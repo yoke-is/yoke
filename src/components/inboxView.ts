@@ -1,10 +1,11 @@
 import { call, render, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
-import { chat, writableAgents } from "../chat";
+import { chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
 import { inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, type Inbox, type InboxItem } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
+import type { ChatEvent } from "../thread";
 import { firstLine } from "../attention";
 import { showInChat } from "./chatView";
 
@@ -40,9 +41,10 @@ let memo: { from: string; inbox: Inbox } | null = null;
 
 /** The inbox as it stands: every project's loaded thread, against the viewer's read cursors. */
 export function currentInbox(now = Date.now()): Inbox {
+  const threads = savedThreads();
   const projects = state.projects.filter((p) => !isRemoteAgent(p)).map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p) }));
   let read = readCursors(chat.viewer);
-  const start = startCursors(projects, chat.threads, read);
+  const start = startCursors(projects, threads, read);
   if (start) read = saveCursors(chat.viewer, start);
   const who = names(now);
   // A thread grows by new arrays, so its length and last key say whether it changed.
@@ -51,14 +53,35 @@ export function currentInbox(now = Date.now()): Inbox {
     who,
     read,
     projects.map((p) => {
-      const events = chat.threads.get(p.id) ?? [];
+      const events = threads.get(p.id) ?? [];
       return [p.id, p.name, p.concierge, [...p.reachable].sort(), events.length, lastKey(events)];
     }),
   ]);
   if (memo?.from === from) return memo.inbox;
-  const inbox = inboxOf(projects, chat.threads, chat.viewer, who, read);
+  const inbox = inboxOf(projects, threads, chat.viewer, who, read);
   memo = { from, inbox };
   return inbox;
+}
+
+/** Each project's thread as the backend saved it: no line that was only shown, nothing merged in. */
+function savedThreads(): Map<string, readonly ChatEvent[]> {
+  const out = new Map<string, readonly ChatEvent[]>();
+  for (const p of state.projects) {
+    const saved = savedThread(p.id);
+    if (saved) out.set(p.id, saved);
+  }
+  return out;
+}
+
+/** Mark each of `threads` seen to its end, never moving a cursor back. */
+function markSeen(threads: Iterable<[string, readonly ChatEvent[]]>) {
+  const now = readCursors(chat.viewer);
+  const to: Record<string, ReturnType<typeof seenAll>> = {};
+  for (const [id, events] of threads) {
+    const next = seenAll(events);
+    if (isAhead(events, now[id], next)) to[id] = next;
+  }
+  if (Object.keys(to).length) saveCursors(chat.viewer, to);
 }
 
 /** Whether the host's name is known, so mentions of them can be found. */
@@ -74,10 +97,8 @@ export function noteInboxSeen() {
   if (state.role === "guest" || state.mode.kind !== "view" || state.view !== "chat" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
-  const events = chat.threads.get(state.selected);
-  if (!events) return;
-  const next = seenAll(events);
-  if (isAhead(events, readCursors(chat.viewer)[state.selected], next)) saveCursors(chat.viewer, { [state.selected]: next });
+  const events = savedThread(state.selected);
+  if (events) markSeen([[state.selected, events]]);
 }
 
 function open(item: InboxItem) {
@@ -121,9 +142,7 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const unread = inbox.mentions.length + inbox.replies.length;
   const markRead = button("Mark all read", () => {
-    const to: Record<string, ReturnType<typeof seenAll>> = {};
-    for (const [id, events] of chat.threads) to[id] = seenAll(events);
-    saveCursors(chat.viewer, to);
+    markSeen(savedThreads());
     render();
   }, "link");
   markRead.disabled = !unread;

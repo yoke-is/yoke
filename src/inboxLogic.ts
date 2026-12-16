@@ -1,7 +1,8 @@
 /** Your inbox across every project: what waits on your answer, where someone @-named you, and what
  *  came back in your own threads since you last looked. "Since you last looked" is a read cursor per
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
- *  the thread is new. Thread order decides, not timestamps, which come from more than one clock. */
+ *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
+ *  threads given are the backend's saved copies, which only grow. */
 import { eventKey, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
 
 export interface InboxItem {
@@ -30,7 +31,7 @@ export interface InboxProject {
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
- *  empty) and how many events the thread held then, in case that event is later gone from it. */
+ *  empty) and that event's place in the thread, in case it is later gone from it. */
 export interface Cursor {
   k: string;
   n: number;
@@ -63,11 +64,11 @@ export function lastKey(events: readonly ChatEvent[]): string {
 
 /** The cursor that marks all of `events` seen. */
 export function seenAll(events: readonly ChatEvent[]): Cursor {
-  return { k: lastKey(events), n: events.length };
+  return { k: lastKey(events), n: Math.max(0, events.length - 1) };
 }
 
-/** Where new events start: just after the cursor's event. When that event is gone from the thread
- *  (a line shown but never saved), the count it was saved with stands in for it. */
+/** Where new events start: just after the cursor's event. When that event is gone from the thread,
+ *  new ones start where it was: one may show again, but none is hidden. */
 export function firstNew(events: readonly ChatEvent[], cursor: Cursor): number {
   if (cursor.k === "") return 0;
   for (let i = events.length - 1; i >= 0; i--) if (eventKey(events[i]) === cursor.k) return i + 1;

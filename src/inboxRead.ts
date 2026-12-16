@@ -9,13 +9,24 @@ type Store = Pick<Storage, "getItem" | "setItem">;
 
 const whose = (viewer: Author) => (viewer.role === "host" ? "host" : `guest:${viewer.id ?? ""}`);
 
+/** The last text read from each store and what it parsed to: a draw reads cursors each time, and
+ *  parses only when the text changed. */
+const parsed = new WeakMap<object, { raw: string | null; all: Record<string, Cursors> }>();
+
 function all(store: Store | undefined): Record<string, Cursors> {
+  if (!store) return {};
+  const raw = store.getItem(KEY);
+  const last = parsed.get(store);
+  if (last && last.raw === raw) return last.all;
+  let v: Record<string, Cursors> = {};
   try {
-    const v = JSON.parse(store?.getItem(KEY) ?? "{}");
-    return v && typeof v === "object" ? v : {};
+    const got = JSON.parse(raw ?? "{}");
+    if (got && typeof got === "object") v = got;
   } catch {
-    return {};
+    v = {};
   }
+  parsed.set(store, { raw, all: v });
+  return v;
 }
 
 export function readCursors(viewer: Author, store: Store | undefined = globalThis.localStorage): Cursors {
