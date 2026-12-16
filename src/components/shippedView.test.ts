@@ -4,6 +4,7 @@ import type { Product } from "./shippedLogic";
 const app = vi.hoisted(() => ({ setView: vi.fn(), render: vi.fn(), call: vi.fn() }));
 vi.mock("../app", () => app);
 const { shippedView } = await import("./shippedView");
+const { keepingFocus } = await import("../dom");
 const { canGo, stateLabel } = await import("./shippedLogic");
 
 const now = Date.now() / 1000;
@@ -15,6 +16,14 @@ let n = 0;
 const project = () => ({ id: `proj${++n}`, name: "P" }) as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+/** Put `view()` in the page the way main.ts's render does: inside keepingFocus, which hands focus
+ *  to the redrawn control. `after` changes the drawn page before focus is put back. */
+function drawn(view: () => HTMLElement, after?: () => void): HTMLElement {
+  let m!: HTMLElement;
+  keepingFocus(() => { m = view(); document.body.replaceChildren(m); after?.(); });
+  return m;
+}
+
 /** Render the view the way main.ts does: in the page, and again after each render(). */
 async function shown(p: unknown, products: Product[] | Error) {
   app.call.mockImplementation(async (cmd: string) => {
@@ -22,7 +31,7 @@ async function shown(p: unknown, products: Product[] | Error) {
     if (cmd === "product_thumbnail") return "data:image/png;base64,AAAA";
     return null;
   });
-  const draw = () => { const m = shippedView(p as never); document.body.replaceChildren(m); return m; };
+  const draw = () => drawn(() => shippedView(p as never));
   app.render.mockImplementation(draw);
   const first = draw();
   await flush(); await flush();
@@ -98,7 +107,7 @@ it("asks again for a screenshot that wasn't there, and a failed reload vouches f
     if (cmd === "product_thumbnail") return shot;
     return null;
   });
-  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  const draw = () => drawn(() => shippedView(p));
   app.render.mockImplementation(draw);
   draw(); await flush(); await flush();
   expect(document.querySelector("img.shipped-thumb")).toBeNull();
@@ -147,7 +156,7 @@ it("keeps focus on a tile, and on the panel's X, when a screenshot arrives and r
     return null;
   });
   const p = project();
-  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  const draw = () => drawn(() => shippedView(p));
   app.render.mockImplementation(draw);
   draw();
   await flush(); await flush();
@@ -176,7 +185,7 @@ it("hands focus to the panel's X when Go to, which had it, can't take it after a
     return null;
   });
   const p = project();
-  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  const draw = () => drawn(() => shippedView(p));
   app.render.mockImplementation(draw);
   draw();
   await flush(); await flush();
@@ -190,4 +199,30 @@ it("hands focus to the panel's X when Go to, which had it, can't take it after a
   await flush();
   expect(document.querySelector<HTMLButtonElement>(".side-panel .shipped-go")!.disabled).toBe(true);
   expect(document.activeElement).toBe(document.querySelector(".side-panel .side-panel-close"));
+});
+
+it("keeps focus on the panel's resize edge when Go to drops out of a redraw", async () => {
+  const shots: ((v: string) => void)[] = [];
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") return [product({ project: "edge-focus", url: "https://ydp-edge-focus.yoke-is.workers.dev" })];
+    if (cmd === "product_thumbnail") return new Promise<string>((r) => shots.push(r));
+    return null;
+  });
+  const p = project();
+  let withoutGo = false;
+  const draw = () => drawn(() => shippedView(p), () => { if (withoutGo) document.querySelector(".side-panel .shipped-go")?.remove(); });
+  app.render.mockImplementation(draw);
+  draw();
+  await flush(); await flush();
+  document.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  const edge = document.querySelector<HTMLElement>(".side-panel .side-panel-resize")!;
+  edge.focus();
+  expect(document.activeElement).toBe(edge);
+  withoutGo = true;
+  shots.forEach((r) => r("data:image/png;base64,EEEE"));
+  await flush();
+  expect(document.querySelector(".side-panel .shipped-go")).toBeNull();
+  const now = document.querySelector(".side-panel .side-panel-resize");
+  expect(now).not.toBe(edge);
+  expect(document.activeElement).toBe(now);
 });
