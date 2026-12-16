@@ -1,8 +1,12 @@
 // Unqualified numbers need an explicit PR context; repository references identify themselves.
 export type PrRun = { kind: "text"; text: string } | { kind: "pr"; text: string; repo: string | null; number: number; url?: string };
+
+/** Whether `text` mentions pull requests, so that a bare number in it is one. */
+export const saysPr = (text: string): boolean => /\b(?:PRs?|pull requests?)\b/i.test(text);
+
 export function prReferences(text: string, prContext = false): PrRun[] {
   const tokens = /https?:\/\/[^\s<>]+|(?<![\w./-])(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_-]+)#[1-9][0-9]*\b|\bPR\s+#[1-9][0-9]*\b|(?<![\w/#-])#[1-9][0-9]*\b/gi;
-  const contextual = prContext || /\b(?:PRs?|pull requests?)\b/i.test(text);
+  const contextual = prContext || saysPr(text);
   const runs: PrRun[] = [];
   let at = 0;
   for (const m of text.matchAll(tokens)) {

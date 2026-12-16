@@ -50,7 +50,7 @@ describe("connected sessions", () => {
     form.requestSubmit();
     await settle();
     expect(call).toHaveBeenCalledWith("session_connect", { id: "p", name: "Dragon" });
-    expect(form.querySelector(".hire-status")!.textContent).toBe("Connected Dragon. It can message agents here, but can't get messages yet. Undo");
+    expect(form.querySelector(".hire-status")!.textContent).toBe("Connected Dragon. It can message agents here, and they can message it as @Dragon. Undo");
     press(form, "Undo");
     await settle();
     expect(call).toHaveBeenCalledWith("session_disconnect", { id: "p", name: "Dragon" });

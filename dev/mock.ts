@@ -39,6 +39,9 @@ if (params.has("members")) {
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false, ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}) }] });
 }
+// `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
+const peopleDemo = params.has("people");
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
@@ -150,6 +153,8 @@ function mockVoices(): MockVoices {
 }
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
+const SWITCH_AT_KEY = "yoke-mock-switch-at";
+const switchAt = () => Number(localStorage.getItem(SWITCH_AT_KEY) ?? 90);
 const updated = params.has("updated");
 // Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
 // work and personal); the vault chosen is kept in localStorage.
@@ -198,19 +203,25 @@ let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
+const HOOLI_ASK = "01M9MAJBPEPKKS6V7RJBGMYF48";
+/** Hooli's tasks; with `?filed`, srch-43 cites the ask that scene adds to the chat. */
+const hooliBeads = () => [
+  ...HOOLI_BEADS.map((b) => (params.has("filed") && b.id === "srch-43" ? { ...b, description: `Asked in Yoke msg ${HOOLI_ASK}.` } : b)),
+  ...NEEDS_BEADS,
+];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
+  return hooli ? hooliBeads() : SAMPLE_BEADS;
 }
 /** The local list's version, as the backend gives one when asked with `known`: the dump's
  *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
 async function beadsVersion(): Promise<string> {
   const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
   const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
-  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? hooliBeads() : SAMPLE_BEADS);
   return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
@@ -410,6 +421,12 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+/** `?people=1`: the first project's agents, named for who holds Hooli's tasks (`?hooli=1`). */
+const peopleAgents: KitchenStatus["agents"] = [
+  { name: "ranker", role: "eng", state: "busy", active: "people-1", backend: "claude", model: "opus" },
+  { name: "tests", role: "eng", state: "busy", active: "people-2", backend: "codex" },
+  { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
+].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
 const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
@@ -656,15 +673,19 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
 }
 
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
-// under it), then one nothing cites.
-if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === "01M9MAJBPEPKKS6V7RJBGMYF46")) {
+// under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
+const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
+if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === FILED_ASK)) {
   const now = Date.now();
   const ask = (id: string, at: number, text: string, answer: string) => {
     record(seed[0].id, { type: "sent", id, at, text, to: seed[0].id, label: "AD" });
     record(seed[0].id, { type: "reply", id, at: at + 60_000, file: `${id}.md`, seq: null, is_final: true, text: answer });
   };
-  ask("01M9MAJBPEPKKS6V7RJBGMYF46", now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
-  ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  if (hooli) ask(FILED_ASK, now - 120_000, "Test the freshness flag before tonight's rollout", "On it. I'll tell you when the tests pass.");
+  else {
+    ask(FILED_ASK, now - 600_000, "Stop recording when I stop talking", "On it, under yoke-7k2. The detector work is under way now, with the countdown next as yoke-7k2.6. The mock data is yoke-7k2.7, which waits on you.");
+    ask("01M9MAJBPEPKKS6V7RJBGMYF47", now - 300_000, "Make the board load faster on big projects", "Done, the board pages now.");
+  }
 }
 
 // `?media`: a reply carries its pictures in the same Markdown stored by the backend.
@@ -878,7 +899,11 @@ mockIPC(async (cmd, args) => {
     lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
     return [lastMove];
   }
-  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
+  if (cmd === "agent_last_move") return {
+    last: lastMove,
+    held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [],
+    switch_at: switchAt(),
+  };
   if (cmd === "agent_move_back") {
     // Back on the full account, so they pause on its limit again; the move is no longer offered.
     limitMoved = false;
@@ -1092,6 +1117,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
@@ -1326,6 +1352,9 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    // A guest's room: who is Accountable, as the host sends it with the tasks.
+    case "room_accountable":
+      return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
       const before = accountable.get(a.bead) ?? null;
@@ -1544,7 +1573,7 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
     case "set_switch_at":
-      localStorage.setItem("yoke-mock-switch-at", String(a.percent));
+      localStorage.setItem(SWITCH_AT_KEY, String(a.percent));
       return a.percent;
     case "set_backlog_sweep":
       localStorage.setItem(BACKLOG_SWEEP_KEY, String(a.enabled));
@@ -1785,7 +1814,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -1983,7 +2012,9 @@ mockIPC(async (cmd, args) => {
       return { total: MOCK_PDF_PAGES, pages };
     }
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
-    case "site_preview_open": return null;
+    case "site_preview_open":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
+      return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
@@ -2002,8 +2033,7 @@ mockIPC(async (cmd, args) => {
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      const now = Date.now() / 1000;
-      return SHIPPED.map(([project, name, description, state, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: "public", state, description, built_by, deployed_at: now - ago }));
+      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_thumbnail": {
       const kind = SHIPPED.findIndex(([project]) => project === a.project);
@@ -2070,11 +2100,14 @@ mockIPC(async (cmd, args) => {
   }
 }, { shouldMockEvents: true });
 
-/** Sample products: project, name, description, the relay's state, who deployed it, seconds ago. */
-const SHIPPED: [string, string, string, string, string, number][] = [
-  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "Wren Ito", 2 * 3600],
-  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "Ada Park", 26 * 3600],
-  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "Wren Ito", 5 * 86400],
+/** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
+const opened = Date.now() / 1000;
+
+/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+const SHIPPED: [string, string, string, string, string, string, number][] = [
+  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
+  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
+  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "permissioned", "Wren Ito", 5 * 86400],
 ];
 
 /** A small drawing of each sample's page: a chart, a form, a log. */

@@ -9,7 +9,7 @@
 //! CODEX_HOME, and every Codex agent runs on this Mac's Codex login for now.
 
 use crate::accounts::{self, AccountView};
-use crate::bridge::{BridgeError, KitchenBridge, Result, Sent};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, Sent};
 use crate::owners::Who;
 use crate::spend::Listed;
 use crate::store::{read_json, write_json, Store};
@@ -38,7 +38,8 @@ pub struct Cook {
     pub project: String,
     pub name: String,
     pub backend: Option<String>,
-    /// Saved account id; `None` is this Mac's own login.
+    /// Saved account id, or kitchen's name for one Yoke hasn't saved; `None` is this Mac's own
+    /// login.
     pub account: Option<String>,
     /// Kitchen's pause reason, when it is paused.
     pub paused: Option<String>,
@@ -136,7 +137,8 @@ pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Opt
 /// window without room, nor one whose agents are paused on a limit too, and never
 /// one whose signed-in email changed from the one Yoke first saw there (someone
 /// else's login). With `switch_at` set, room also means under that threshold, so a
-/// moved agent never lands where it would be moved again.
+/// moved agent never lands where it would be moved again. An agent on an account Yoke hasn't
+/// saved stays: Yoke can't tell how full that one is, or move the agent back to it.
 pub fn pick_at(
     cooks: &[Cook],
     accts: &[Listed],
@@ -188,6 +190,7 @@ pub fn pick_at(
     let movable = |c: &Cook| {
         c.backend.as_deref().unwrap_or("claude") == "claude"
             && c.owner.as_ref().is_some_and(|o| same_person(o, me))
+            && accts.iter().any(|a| a.view.account.id == account_of(c))
     };
     let (cook, at_percent) = match hit.into_iter().find(|c| movable(c)) {
         Some(c) => (c, None),
@@ -373,12 +376,13 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(serde_json::from_value(line).ok())
 }
 
-/// What the banner needs from the log: the move it offers to undo, and the agents the watcher
-/// leaves alone, so it doesn't say Yoke is moving agents it won't move on its own.
+/// What the banner needs to describe automatic moves and offer an undo.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MoveState {
     pub last: Option<LastMove>,
     pub held: Vec<Held>,
+    /// The effective threshold for moving running agents, or 0 when that is off.
+    pub switch_at: u8,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<HandoffFailure>,
 }
@@ -396,13 +400,14 @@ pub struct Held {
     pub cook: String,
 }
 
-pub fn move_state(store: &Store) -> Result<MoveState> {
+pub fn move_state(store: &Store, switch_at: u8) -> Result<MoveState> {
     Ok(MoveState {
         last: last_move(store)?,
         held: held_agents(store)?
             .into_iter()
             .map(|(project, cook)| Held { project, cook })
             .collect(),
+        switch_at,
         failures: handoff_failures(store)?,
     })
 }
@@ -722,6 +727,12 @@ fn rehire(
         .into_iter()
         .filter(|t| !before.contains(t.id.as_str()))
         .collect();
+    if !pending.is_empty() && tickets.is_empty() {
+        return Err(BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from {}. Check which tickets finished before sending work to {name}.{}",
+            m.cook, pending_detail(pending)
+        )));
+    }
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
     if tickets.is_empty() {
@@ -809,6 +820,26 @@ pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
 }
 
+/// A project's agents as the planner sees them. The Concierge never moves.
+fn cooks_of(project: &str, st: KitchenStatus) -> impl Iterator<Item = Cook> + '_ {
+    st.agents
+        .into_iter()
+        .filter(|a| a.role != "sous")
+        .map(|a| Cook {
+            project: project.to_string(),
+            running: matches!(a.state.as_str(), "idle" | "busy"),
+            name: a.name,
+            backend: a.backend,
+            account: a.account,
+            paused: a.paused,
+            active: a.active,
+            owner: a.owner.map(|o| Who {
+                name: o.name,
+                user_id: o.user_id,
+            }),
+        })
+}
+
 /// Moves agents through the kitchens and records on this Mac.
 pub struct Live<'a> {
     pub b: &'a KitchenBridge,
@@ -829,7 +860,7 @@ impl Mover for Live<'_> {
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
-    /// account and owner Yoke recorded for each. The Concierge never moves.
+    /// account each runs on and the owner Yoke recorded for it.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
         let mut cooks = Vec::new();
@@ -838,26 +869,9 @@ impl Mover for Live<'_> {
             let Ok(mut st) = self.b.status(p) else {
                 continue;
             };
-            crate::hired_on::stamp(store, &p.id, &mut st)?;
+            crate::hired_on::stamp(store, p, &mut st)?;
             crate::owners::stamp(store, &p.id, &mut st, || None)?;
-            cooks.extend(
-                st.agents
-                    .into_iter()
-                    .filter(|a| a.role != "sous")
-                    .map(|a| Cook {
-                        project: p.id.clone(),
-                        running: matches!(a.state.as_str(), "idle" | "busy"),
-                        name: a.name,
-                        backend: a.backend,
-                        account: a.account,
-                        paused: a.paused,
-                        active: a.active,
-                        owner: a.owner.map(|o| Who {
-                            name: o.name,
-                            user_id: o.user_id,
-                        }),
-                    }),
-            );
+            cooks.extend(cooks_of(&p.id, st));
         }
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
@@ -880,7 +894,7 @@ impl Mover for Live<'_> {
         let k = b.kitchen_of(&p)?;
         let to = accounts::saved_id(Some(&m.to));
         let mut status = b.status(&p)?;
-        crate::hired_on::stamp(store, &p.id, &mut status)?;
+        crate::hired_on::stamp(store, &p, &mut status)?;
         crate::owners::stamp(store, &p.id, &mut status, || None)?;
         let owner = crate::owners::current(b)
             .ok_or_else(|| failed("the current owner couldn't be read"))?;
@@ -1383,6 +1397,63 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_agent_hired_on_another_account_isnt_moved_off_this_macs_full_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let saved = serde_json::json!({ "accounts": [
+            { "id": "team", "provider": "claude", "label": "Team", "dir": "/acc/team" },
+        ]});
+        write_json(&dir.path().join("accounts.json"), &saved).unwrap();
+        // The person hired these agents themselves, under their own name for the account.
+        let file = r#"{"accounts":{"office":{"launcher":["env","CLAUDE_CONFIG_DIR=/acc/team"]}}}"#;
+        std::fs::write(dir.path().join("kitchen.json"), file).unwrap();
+        let project = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "P", "folder": "/p", "kitchen": { "host": "local", "name": "k" },
+        }))
+        .unwrap();
+        let cooks = |agents: &str| {
+            let mut st =
+                crate::bridge::parse_status(&format!(r#"{{"agents":[{agents}]}}"#)).unwrap();
+            crate::hired_on::stamp_in(&store, &project, &mut st, dir.path()).unwrap();
+            for a in &mut st.agents {
+                a.owner = Some(crate::owners::OwnerView {
+                    name: me().name,
+                    user_id: me().user_id,
+                    this_mac: false,
+                });
+            }
+            cooks_of("p", st).collect::<Vec<_>>()
+        };
+        let accts = [
+            acct("claude-default", "This Mac's Claude login", Some(100.0)),
+            acct("team", "Team", Some(40.0)),
+            acct("w", "Work", Some(5.0)),
+        ];
+        let moved = |agents: &str| {
+            pick_at(&cooks(agents), &accts, Some(&me()), NOW, Some(90.0)).map(|m| (m.cook, m.from))
+        };
+        let busy = r#"{"name":"busy","state":"busy","active":"t1","account":"office"}"#;
+        let idle = r#"{"name":"idle","state":"idle","queued":0,"account":"office"}"#;
+        assert_eq!(moved(&format!("{busy},{idle}")), None);
+        // One on this Mac's own login still moves.
+        let usual = r#"{"name":"usual","state":"busy","active":"t2","account":null}"#;
+        assert_eq!(
+            moved(&format!("{busy},{idle},{usual}")),
+            Some(("usual".to_string(), "claude-default".to_string()))
+        );
+        // So does one paused on its own account's limit, and the log says which account that was.
+        let hit = |account: &str| {
+            let agent = serde_json::json!({
+                "name": "hit", "state": "paused", "paused": SPEND, "account": account,
+            });
+            moved(&agent.to_string())
+        };
+        assert_eq!(hit("office"), Some(("hit".into(), "team".into())));
+        // Yoke can't say how full an account it hasn't saved is, or move the agent back to it.
+        assert_eq!(hit("elsewhere"), None);
     }
 
     struct Fake {
@@ -2018,6 +2089,25 @@ mod tests {
     }
 
     #[test]
+    fn unrecognized_interruption_reports_flag_a_pending_handover() {
+        let h = FakeHands {
+            after: r#"{
+                "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+                "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
+            }"#,
+            ..hands(Ok(None))
+        };
+        let BridgeError::Failed(error) =
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap_err()
+        else {
+            panic!("expected a handover error");
+        };
+        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
+        assert!(detail.contains("eng-moved") && detail.contains("t1"));
+        assert!(h.tickets.borrow().is_empty());
+    }
+
+    #[test]
     fn an_unconfirmed_handoff_stops_replay_and_records_an_actionable_failure() {
         let h = FakeHands {
             handoff_fails: true,
@@ -2064,9 +2154,17 @@ mod tests {
             .unwrap()
             .contains(&("p".into(), "eng".into())));
         log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
-        assert_eq!(move_state(&store).unwrap().failures[0].detail, detail);
+        assert_eq!(
+            serde_json::to_value(move_state(&store, 0).unwrap()).unwrap(),
+            serde_json::json!({
+                "last": null,
+                "held": [{"project": "p", "cook": "eng"}],
+                "switch_at": 0,
+                "failures": [{"at": NOW, "detail": detail}]
+            })
+        );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
-        assert!(move_state(&store).unwrap().failures.is_empty());
+        assert!(move_state(&store, 0).unwrap().failures.is_empty());
     }
 
     #[test]
@@ -2150,8 +2248,8 @@ mod tests {
         assert_eq!(last_move(&store).unwrap(), None);
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
-            serde_json::to_value(move_state(&store).unwrap()).unwrap(),
-            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}]})
+            serde_json::to_value(move_state(&store, 85).unwrap()).unwrap(),
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
         );
         let f = Failing {
             logged: RefCell::default(),

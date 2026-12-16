@@ -36,8 +36,8 @@ const withdrawButton = (to: string) =>
     ?.querySelector<HTMLButtonElement>("button");
 const project = (id: string): Project => ({ id, name: "Site", folder: "/work", kitchen: { host: "local", name: "site" } });
 const find = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
-function mount(p: Project, bead?: string) {
-  const draw = () => document.body.replaceChildren(roomFacts(p, bead));
+function mount(p: Project, bead?: string, canvas?: string) {
+  const draw = () => document.body.replaceChildren(roomFacts(p, bead, canvas));
   app.render.mockImplementation(draw);
   draw();
 }
@@ -412,6 +412,21 @@ it("says the invite was emailed when Yoke sent it itself", async () => {
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
   const invited = [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
   expect(invited).toEqual([["ada@example.com", "Collaborator", "Emailed", ""]]);
+});
+
+it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  app.call.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  const p = project("sharing-canvas");
+  mount(p, "card-2", "c2");
+  await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
+  inCard("Collaborator", "Create secret link")!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
+  await vi.waitFor(() => expect(card("Collaborator").querySelector(".share-copied")?.textContent).toBe("Copied"));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {

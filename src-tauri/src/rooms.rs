@@ -111,16 +111,17 @@ pub struct EmailInvite {
 }
 
 /// A new single-use invite's link, for `h` to keep: without the room key, opening on `bead`'s card
-/// when given, and telling the join page the role and the project's `name`.
+/// (and that card's `canvas`) when given, and telling the join page the role and the project's `name`.
 fn keyless_link(
     h: &mut HostRoom,
     id: &str,
     secret: &str,
     bead: Option<&str>,
+    canvas: Option<&str>,
     role: room::RoomRole,
     name: &str,
 ) -> Result<String, String> {
-    let link = room::invite_link_on(h.keyless_invite(id, secret), bead)?;
+    let link = room::invite_link_on(h.keyless_invite(id, secret), bead, canvas)?;
     Ok(room::invite_link_named(
         room::invite_link_role(link, role),
         name,
@@ -483,26 +484,29 @@ impl Rooms {
         &self,
         project: &str,
         bead: Option<&str>,
+        canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: Option<&str>,
     ) -> Result<String, String> {
-        self.new_invite(project, bead, role, name.unwrap_or_default())
+        self.new_invite(project, bead, canvas, role, name.unwrap_or_default())
             .map(|(i, _)| i.link)
     }
 
     /// `invite`, with its link emailed to `to` by the relay. The address goes to the relay only
     /// once it has said it can email, and not when everything was `stopped` by then. Asking it is
     /// logged, with whether it said the email went.
+    #[allow(clippy::too_many_arguments)]
     pub fn invite_by_email(
         &self,
         project: &str,
         to: &str,
         bead: Option<&str>,
+        canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: &str,
         stopped: impl Fn() -> bool,
     ) -> Result<EmailInvite, String> {
-        let (mut i, mailer) = self.new_invite(project, bead, role, name)?;
+        let (mut i, mailer) = self.new_invite(project, bead, canvas, role, name)?;
         if let Some(api) = mailer.filter(|_| !stopped()) {
             // Off the room's lock, which a slow send would hold.
             i.sent = api.email_invite(to, &i.link, name);
@@ -536,6 +540,7 @@ impl Rooms {
         &self,
         project: &str,
         bead: Option<&str>,
+        canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: &str,
     ) -> Result<(EmailInvite, Option<Api>), String> {
@@ -544,7 +549,7 @@ impl Rooms {
         }
         self.with(project, |h, _, api| {
             let made = api.new_invite(role).and_then(|(id, secret, emails)| {
-                let link = keyless_link(h, &id, &secret, bead, role, name)?;
+                let link = keyless_link(h, &id, &secret, bead, canvas, role, name)?;
                 let sent = false;
                 Ok((EmailInvite { id, link, sent }, emails.then(|| api.clone())))
             });
@@ -822,6 +827,7 @@ mod tests {
                 "p",
                 ADA,
                 Some("yoke-7k2.6"),
+                None,
                 RoomRole::Owner,
                 "Site",
                 || false,
@@ -874,7 +880,7 @@ mod tests {
             let (base, asked) = mailing_relay(email, SENT);
             let r = hosting(d.path(), &base);
             let i = r
-                .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || stopped)
+                .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || stopped)
                 .unwrap();
             assert!(!i.sent && i.link.contains("i=s3cret"));
             assert_eq!(asked.lock().unwrap().len(), 1, "only the invite");
@@ -888,7 +894,7 @@ mod tests {
         let (base, asked) = mailing_relay(true.into(), "502 Bad Gateway");
         let r = hosting(d.path(), &base);
         let i = r
-            .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || false)
+            .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
         assert!(!i.sent && i.link.contains("i=s3cret"));
         assert_eq!(asked.lock().unwrap().len(), 2);
@@ -904,7 +910,7 @@ mod tests {
         let (base, asked) = mailing_relay(true.into(), SENT);
         let r = hosting(d.path(), &base);
         let i = r
-            .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || false)
+            .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
         assert!(!r.revoke_link("p", &i.id).unwrap(), "nobody had used it");
         // One already withdrawn: nothing to ask the relay, and nothing to log.
@@ -931,7 +937,7 @@ mod tests {
         let (base, asked) = mailing_relay(false.into(), SENT);
         let r = hosting(d.path(), &base);
         let i = r
-            .invite_by_email("p", ADA, None, RoomRole::Owner, "Site", || false)
+            .invite_by_email("p", ADA, None, None, RoomRole::Owner, "Site", || false)
             .unwrap();
         r.mail_or_withdraw("p", &i.id, || Ok(())).unwrap();
         assert_eq!(asked.lock().unwrap().len(), 1, "it opened, so it stays");
@@ -960,7 +966,15 @@ mod tests {
             let room = room::new_room("p", &l.relay, ROOM, "org_1", 0);
             let mut h = HostRoom::new(d.path(), room).unwrap();
             let role = RoomRole::parse(&l.role).unwrap();
-            let made = keyless_link(&mut h, "i1", "abc_-1", l.bead.as_deref(), role, &l.project);
+            let made = keyless_link(
+                &mut h,
+                "i1",
+                "abc_-1",
+                l.bead.as_deref(),
+                None,
+                role,
+                &l.project,
+            );
             let made = made.unwrap();
             let token = crate::guest::parse_link(&made, "").unwrap().token.unwrap();
             assert_eq!(

@@ -5,6 +5,7 @@
 // Offsets are UTF-16 code units, the unit both JavaScript strings and macOS speech
 // (NSRange) count in, so a range a voice reports can be used as is.
 
+import { DOMAIN_ENDINGS } from "../markdown";
 import { redactSecrets } from "../secretRedaction";
 
 /** A position in the reply's DOM: a text node and an offset in it. */
@@ -27,7 +28,19 @@ type Block = { text: string; src: Source[] };
 
 const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
 const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
-const URL_RUN = /https?:\/\/[^\s<>"'`]+/g;
+// A host as chat links one (a domain with a common site ending, so "README.md" and "Node.js"
+// stay words), or localhost or an IPv4 address, with an optional port.
+const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:${DOMAIN_ENDINGS}))(?::\d{1,5})?`;
+// Before a path or query, hosting addresses too: a name with two or more dots
+// (myapp.vercel.app/reset) or a common hosting ending (notion.so/page). Only before a real path
+// ("/" and a name), a "#/" route or a "name=" query or fragment, so a file name asked about ("prepare.test.ts?")
+// or imported with a suffix ("vite.config.ts?raw", "install.so#L3") stays a word.
+const HOSTED = String.raw`(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2,}[a-z]{2,}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:app|so|run|info|to))(?::\d{1,5})?(?=\/[\p{L}\p{N}_@~%-]|#\/|[?#][\w.\[\]-]+=)`;
+// A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
+// continue a name, path or email.
+const URL_RUN = new RegExp(String.raw`https?:\/\/[^\s<>"'\x60]+|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})[^\s<>"'\x60]+`, "giu");
+// Link words that are themselves an address: a URL with a scheme, or a schemeless address.
+const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|${HOST}(?:[/?#]\S*)?)$`, "iu");
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -104,15 +117,30 @@ class Reader {
       const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
       const start = m.index;
       for (; at < start; at++) this.push(s[at], { node, offset: at });
-      const name = host(url);
+      const name = host(/^https?:\/\//i.test(url) ? url : `https://${url}`);
       this.say(name ? `link to ${name}` : "a link", { from: { node, offset: start }, to: { node, offset: start + url.length } });
       at = start + url.length;
     }
     for (; at < s.length; at++) this.push(s[at], { node, offset: at });
   }
 
+  /** Reads a link whose words are an address as "link to <host>", so its path and query are
+   *  never spoken or sent to a voice; returns false for a link with ordinary words, including a
+   *  file name such as "prepare.ts" that links somewhere else. */
+  private address(el: Element): boolean {
+    const shown = (el.textContent ?? "").trim();
+    const span = textSpan(el);
+    if (!span || !shown || /\s/.test(shown)) return false;
+    const name = host(/^[a-z][a-z0-9+.-]*:\/\//i.test(shown) ? shown : `https://${shown}`);
+    const target = host(el.getAttribute("data-href") ?? "");
+    if (!ADDRESS.test(shown) && !(name && name === target)) return false;
+    this.say(name ? `link to ${name}` : "a link", span);
+    return true;
+  }
+
   element(el: Element) {
     if (skipped(el)) return;
+    if (el.tagName === "A" && this.address(el)) return;
     if (el.tagName === "PRE") {
       this.close();
       const span = textSpan(el);
@@ -175,7 +203,7 @@ function pieces(src: Source[]): Piece[] {
 }
 
 /** The reply in `root` as spoken paragraphs of at most `max` characters, in reading order.
- *  Fenced code becomes "Code omitted.", a URL becomes "link to <host>", controls and images
+ *  Fenced code becomes "Code omitted.", a web address becomes "link to <host>", controls and images
  *  are left out, and list items and table cells are read as separate sentences. */
 export function prepareSpeech(root: Element, max = MAX_PARAGRAPH): SpokenParagraph[] {
   const reader = new Reader();

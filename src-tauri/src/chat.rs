@@ -20,13 +20,18 @@ mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 
-/// An agent as named in the project's roster. Project ids disambiguate Macs.
+/// An agent as named in the project's roster, or a session connected to the project. Project ids
+/// disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentPeer {
     pub name: String,
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// A session from outside the swarm (`session_members.rs`), as it was when the message was
+    /// recorded. What it is sent goes to its inbox (`session_inbox.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
 }
 
 /// Unanswered messages older than this are no longer polled.
@@ -1231,6 +1236,26 @@ impl Threads {
         self.append(thread, std::slice::from_ref(e))
     }
 
+    /// A reserved post still renders as a preview on older guests. Repeating a share after
+    /// a lost answer reuses the recorded post instead of duplicating it in the conversation.
+    pub(crate) fn publish_preview(&self, thread: &str, text: String) -> io::Result<Event> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(event) = self.load(thread)?.into_iter().rev().find(|event| {
+            matches!(event, Event::Posted { file, text: old, .. } if file.starts_with("yoke-preview/") && old == &text)
+        }) {
+            return Ok(event);
+        }
+        let id = ulid::Ulid::new().to_string();
+        let event = Event::Posted {
+            file: format!("yoke-preview/{id}.json"),
+            id,
+            at: now_ms(),
+            text,
+        };
+        self.append(thread, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread
@@ -1360,10 +1385,17 @@ impl Threads {
         let _done = Done(&self.polling, key);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self
-                .poll_outbox(bridge, thread, &project, held, deliver)
-                .err();
-            let why = why.map(|e| e.to_string());
+            let read = self.poll_outbox(bridge, thread, &project, held, deliver);
+            // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
+            let left = match read {
+                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                _ => self.send_answers(bridge, &project, deliver),
+            };
+            let failed: Vec<_> = [read, left]
+                .into_iter()
+                .filter_map(|done| Some(done.err()?.to_string()))
+                .collect();
+            let why = (!failed.is_empty()).then(|| failed.join("; "));
             if let Some(why) = &why {
                 errors.push((thread.to_string(), why.clone()));
             }
@@ -1676,6 +1708,9 @@ struct OpenIndex {
     noted: HashSet<String>,
     /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
     settled: HashSet<String>,
+    /// Answers to connected sessions (event id, when, session), until one is known to be in its
+    /// inbox.
+    answers: Vec<(String, u64, String)>,
 }
 
 struct Asked {
@@ -1685,10 +1720,26 @@ struct Asked {
     to: String,
     /// The recipient's ticket for a person's message; an agent request's is in its receipt.
     ticket: Option<String>,
+    /// The connected session it went to, which has no ticket.
+    session: Option<String>,
 }
 
 impl OpenIndex {
     fn add(&mut self, event: &Event) {
+        // Yoke's own lines about a request name no file, and are for the person.
+        if let Event::AgentChat {
+            id,
+            at,
+            to,
+            reply_to: Some(_),
+            file: Some(_),
+            ..
+        } = event
+        {
+            if to.session {
+                self.answers.push((id.clone(), *at, to.name.clone()));
+            }
+        }
         match event {
             Event::Reply {
                 id, is_final: true, ..
@@ -1708,6 +1759,7 @@ impl OpenIndex {
                 at: *at,
                 to: to.clone(),
                 ticket: ticket.clone(),
+                session: None,
             }),
             Event::AgentChat {
                 id,
@@ -1721,6 +1773,7 @@ impl OpenIndex {
                 at: *at,
                 to: to.project.clone(),
                 ticket: None,
+                session: to.session.then(|| to.name.clone()),
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -1749,6 +1802,17 @@ impl OpenIndex {
             .iter()
             .filter(|m| now.saturating_sub(m.at) < POLL_FOR_MS)
             .map(|m| (m.id.clone(), m.to.clone()))
+            .collect()
+    }
+
+    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
+    /// session's name.
+    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
+        self.answers
+            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+        let unsent = self.answers.iter();
+        unsent
+            .map(|(id, _, name)| (id.clone(), name.clone()))
             .collect()
     }
 }
