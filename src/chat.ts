@@ -345,7 +345,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 
 /**
  * Steer: type the words after a leading @cook into that cook's live session now, so it takes
- * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner guest through the host's app.
+ * them into the work under way, rather than queueing them as a ticket behind it. The host, or an Owner or Collaborator guest through the host's app.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
   const why = steerRefusal(roleIn(p.id), routeIn(p, text), context, state.joined?.access);

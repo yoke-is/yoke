@@ -18,18 +18,18 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX)))).toMatchObject({ cook: "eng1" });
   });
 
-  it("lets an Owner guest steer, and refuses other guests and windows in no room", () => {
-    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toEqual({ project: "p", cook: "eng1", body: "go" });
-    for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only an Owner can steer/);
-    expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only an Owner can steer/);
+  it("lets an Owner or Collaborator guest steer, and refuses other guests and windows in no room", () => {
+    for (const access of ["owner", "collaborator"]) expect(steerRefusal("guest", cook("go"), undefined, access)).toEqual({ project: "p", cook: "eng1", body: "go" });
+    for (const access of ["viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only an Owner or Collaborator can steer/);
+    expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only an Owner or Collaborator can steer/);
   });
 
-  it("tells each role who may steer in words that name Owners, never the host as a role of its own", () => {
-    const refused = "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
+  it("tells each role who may steer in words that name the roles, never the host as a role of its own", () => {
+    const refused = "Only an Owner or Collaborator can steer an agent. Press Enter to send it to the Concierge.";
     const said = (role: "host" | "guest" | "fresh", access?: string) => steerRefusal(role, cook("go"), undefined, access);
     expect(said("host")).toMatchObject({ body: "go" });
     expect(said("guest", "owner")).toMatchObject({ body: "go" });
-    expect(said("guest", "collaborator")).toBe(refused);
+    expect(said("guest", "collaborator")).toMatchObject({ body: "go" });
     expect(said("guest", "viewer")).toBe(refused);
     expect(said("fresh")).toBe(refused);
   });

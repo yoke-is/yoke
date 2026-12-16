@@ -39,7 +39,7 @@ try {
       await box.press('Alt+Enter');
       await page.waitForTimeout(500);
       await page.locator('.composer-wrap').screenshot({ path: `${out}/steer-${access}-${tag}.png` });
-      if (check) assert.match(await page.locator('body').textContent(), /Only an Owner can steer an agent\./);
+      if (check) await page.locator('.working.steered').last().waitFor();
     }
     await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
     const note = page.locator('main.library .lib-guest');
