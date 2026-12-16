@@ -485,7 +485,9 @@ pub trait Members {
     fn list(&self) -> Result<Vec<Member>, String>;
     fn admit(&self, member: &str) -> Result<(), String>;
     fn revoke(&self, member: &str) -> Result<(), String>;
-    fn drop_invite(&self, invite: &str) -> Result<(), String>;
+    /// Withdraw an invite on the relay: true when the relay says it was already gone (someone
+    /// else revoked it, or an earlier try went through but its answer was lost).
+    fn drop_invite(&self, invite: &str) -> Result<bool, String>;
     /// A new single-use invite for `role`: its id and secret.
     fn invite(&self, role: RoomRole) -> Result<(String, String), String>;
     /// The same relay's secret-link routes, where it has them.
@@ -1880,6 +1882,9 @@ impl HostRoom {
             .into_iter()
             .partition(|l| held(&l.id));
         self.room.links = kept;
+        self.room
+            .invites
+            .retain(|id| !gone.iter().any(|l| &l.id == id));
         let makers = self.room.invited_by.len();
         self.room.invited_by.retain(|id, _| held(id));
         if !gone.is_empty() || self.room.invited_by.len() != makers {
@@ -1920,10 +1925,16 @@ impl HostRoom {
         let Some(l) = self.room.links.iter().find(|l| l.id == id).cloned() else {
             return Ok(None);
         };
-        members.drop_invite(id)?;
+        let already = members.drop_invite(id)?;
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
-        self.keep_revoked(&l, Some(crate::chat::now_ms()), Some(by));
+        // Already gone: whoever revoked it, and when, isn't this ask.
+        let (at, by) = if already {
+            (None, None)
+        } else {
+            (Some(crate::chat::now_ms()), Some(by))
+        };
+        self.keep_revoked(&l, at, by);
         self.persist();
         Ok(Some(l))
     }
@@ -1944,6 +1955,10 @@ impl HostRoom {
 
     /// Remember a revoked link for the invite history, keeping at most `REVOKED_KEPT`.
     fn keep_revoked(&mut self, l: &SecretLink, at: Option<u64>, by: Option<Maker>) {
+        // The first record stands: a later one can only know less.
+        if self.room.revoked_links.iter().any(|r| r.id == l.id) {
+            return;
+        }
         self.room.revoked_links.push(RevokedLink {
             id: l.id.clone(),
             role: l.role,
@@ -1956,8 +1971,9 @@ impl HostRoom {
         self.room.revoked_links.drain(..over);
     }
 
-    /// Every invite this room has made, newest first: the relay's (single-use invites and
-    /// secret links, with who joined through each) and the secret links revoked here.
+    /// The invite history, newest first: what the relay still lists (secret links, and single-use
+    /// invites until they are withdrawn or 30 days past expiry), with who joined through each,
+    /// and the secret links revoked here. A withdrawn single-use invite drops out.
     fn history_of(&self, list: &InviteList, now: u64) -> Vec<InviteView> {
         let people = |invite: &str| -> Vec<String> {
             list.people
@@ -1982,7 +1998,8 @@ impl HostRoom {
                 id: i.id.clone(),
                 role: i.role,
                 reusable: i.reusable,
-                created: i.created,
+                // A relay from before it kept the time says 0.
+                created: i.created.filter(|&c| c > 0),
                 expires: i.expires,
                 status: if i.reusable {
                     InviteStatus::Active
@@ -2303,7 +2320,7 @@ impl HostRoom {
         // Invites first, so no one joins while members are being removed.
         for i in self.room.invites.clone() {
             match members.drop_invite(&i) {
-                Ok(()) => {
+                Ok(_) => {
                     self.room.invites.retain(|x| *x != i);
                     self.room.key_tokens.remove(&i);
                     self.room.links.retain(|l| l.id != i);
@@ -3153,8 +3170,8 @@ pub(crate) mod tests {
         fn revoke(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn drop_invite(&self, _: &str) -> Result<(), String> {
-            Ok(())
+        fn drop_invite(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
         }
         fn invite(&self, role: RoomRole) -> Result<(String, String), String> {
             Ok((
@@ -3190,8 +3207,8 @@ pub(crate) mod tests {
             self.gone.borrow_mut().push(id.into());
             Ok(())
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
-            self.revoke(id)
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
+            self.revoke(id).map(|()| false)
         }
         fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
             Err("relay error".into())
@@ -3753,8 +3770,8 @@ pub(crate) mod tests {
             fn revoke(&self, _: &str) -> Result<(), String> {
                 Ok(())
             }
-            fn drop_invite(&self, _: &str) -> Result<(), String> {
-                Ok(())
+            fn drop_invite(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
             }
             fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
                 Err(ROOM_GONE.into())
@@ -5446,6 +5463,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_revoke_the_relay_says_was_already_done_records_no_time_or_revoker() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        let (l, _) = h
+            .link_by(RoomRole::Viewer, &relay, Maker::Owner("user_ana".into()))
+            .unwrap();
+        // Ana's revoke went through on the relay but its answer was lost; the host retries.
+        relay.held.borrow_mut().clear();
+        h.revoke_link(&l.id, &relay).unwrap();
+        let r = &h.room.revoked_links[0];
+        assert_eq!((r.revoked, r.revoked_by.clone()), (None, None));
+        assert!(h.room.invites.is_empty());
+    }
+
+    #[test]
+    fn a_link_revoked_twice_keeps_its_first_record() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        let (l, _) = h.link(RoomRole::Viewer, &relay).unwrap();
+        let link = h.room.links[0].clone();
+        h.revoke_link(&l.id, &relay).unwrap();
+        let first = h.room.revoked_links.clone();
+        h.keep_revoked(&link, None, None);
+        assert_eq!(h.room.revoked_links, first);
+    }
+
+    #[test]
+    fn an_invite_time_of_zero_reads_as_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        relay.held.borrow_mut().push(RelayInvite {
+            id: "old".into(),
+            joined: 0,
+            role: RoomRole::Viewer,
+            created: Some(0),
+            reusable: false,
+            expires: Some(10),
+            used: false,
+        });
+        assert_eq!(h.sharing(&relay, 0).unwrap().history[0].created, None);
+    }
+
+    #[test]
     fn the_cards_and_the_history_come_from_the_same_read() {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
@@ -5484,10 +5547,11 @@ pub(crate) mod tests {
         fn revoke(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
             self.dropped.borrow_mut().push(id.into());
+            let held = self.held.borrow().iter().any(|i| i.id == id);
             self.held.borrow_mut().retain(|i| i.id != id);
-            Ok(())
+            Ok(!held)
         }
         fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
             Err("not asked".into())
