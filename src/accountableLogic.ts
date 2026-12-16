@@ -75,6 +75,6 @@ export function accountableFor(
 
 /** The picker's line for the default, saying where it comes from. */
 export function defaultLabel(a: { name: string; from: AccountableFrom }): string {
-  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "host" ? "project host" : "";
+  const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "host" ? "project owner" : "";
   return why ? `${a.name} (${why})` : a.name;
 }

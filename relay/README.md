@@ -206,8 +206,13 @@ refuses it. Alerts for one room replace each other on the phone
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
+
+The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
+before applying Library requests. A `library-reply` uses a sealed `lib-` body
+and is delivered as ordinary `presence` without the routing field.
 
 The relay writes one frame itself. It sends a `member` frame when someone
 redeems an invite, so the host can offer Admit without polling `/members`.

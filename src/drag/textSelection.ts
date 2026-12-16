@@ -37,7 +37,7 @@ function keepPoint(node: Node, offset: number): () => { node: Node; offset: numb
 }
 
 /** Capture the ask action when the selection is made, not after a project change or clipboard await. */
-export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() => void) | null): () => void {
+export function installTextSelection(makeAsk: (text: string, rect: Rect, origin: Element | null) => (() => void) | null): () => void {
   let press: { at: Point; origin: Element; read?: () => string } | null = null;
   let shown: { el: HTMLElement; origin: Element; text: string; native: boolean } | null = null;
   let observer: MutationObserver | null = null;
@@ -77,7 +77,8 @@ export function installTextSelection(makeAsk: (text: string, rect: Rect) => (() 
     } : null;
     const r = range?.getBoundingClientRect();
     const rect: Rect = r && (r.width || r.height) ? r : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY };
-    const ask = makeAsk(text, rect);
+    const origin = range?.commonAncestorContainer ?? started.origin;
+    const ask = makeAsk(text, rect, origin instanceof Element ? origin : origin.parentElement);
     const status = h("span", { class: "yk-copy-status", role: "status", "aria-live": "polite" }, "Copying…");
     const retry = h("button", { type: "button", class: "yk-copy-retry", hidden: "" }, "Copy");
     const button = h("button", { type: "button", class: "yk-copy-ask" }, "Ask about this");

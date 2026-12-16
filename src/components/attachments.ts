@@ -7,7 +7,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/ad
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { adding, withAttachments, type Attachment } from "../attachLogic";
 import { blobToBase64 } from "../base64";
 import { button, h } from "../dom";
@@ -15,6 +15,7 @@ import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { isGuestIn, roleIn } from "../role";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -128,7 +129,7 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
-  if(state.role !== "host") {
+  if(roleIn(p.id) !== "host") {
     notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
   }
   if (document.querySelector(".composer-wrap")) {
@@ -152,7 +153,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       changed: render,
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
-        if(state.role !== "host")throw new Error("Only the project owner can attach sketches.");
+        if(roleIn(p.id) !== "host")throw new Error("Only the project owner can attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
@@ -286,8 +287,8 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
 }
 
 /** A guest's window attaches nothing: the host's files and screen aren't theirs to send. */
-export function syncAttachIcons(icons: HTMLElement[]) {
-  for (const b of icons) b.hidden = state.role === "guest";
+export function syncAttachIcons(icons: HTMLElement[], p: Project) {
+  for (const b of icons) b.hidden = isGuestIn(p.id);
 }
 
 /** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image

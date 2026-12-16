@@ -1,4 +1,5 @@
 import { call, render, state } from "../app";
+import { roleIn } from "../role";
 import { chat, replaceThread } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -14,7 +15,7 @@ export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAc
   if (!id) return {};
   const publications = publishedPages(chat.threads.get(id) ?? []);
   const project = state.projects?.find(p => p.id === id);
-  return { publications, ...(!guest && state.role === "host" && project?.kitchen.host === "local"
+  return { publications, ...(!guest && roleIn(id) === "host" && project?.kitchen.host === "local"
     ? { deploy: (page: PageMedia) => deployPage(project, page) } : {}) };
 }
 
