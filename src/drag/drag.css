@@ -39,3 +39,5 @@
 .yk-copy-status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--ink); }
 .yk-copy-ask, .yk-copy-retry { padding: 5px 8px; border-radius: 4px; background: var(--side); color: var(--ink); white-space: nowrap; }
 .yk-copy-ask:hover, .yk-copy-retry:hover { background: var(--line); }
+.yk-quote-reply { position: fixed; z-index: 61; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); user-select: none; -webkit-user-select: none; }
+.yk-quote-reply:hover { background: var(--side); }

@@ -185,3 +185,29 @@ describe("writing about a task from its card", () => {
     expect(document.activeElement).toBe(m.box());
   });
 });
+
+describe("replying with words chosen from a message", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.setView.mockReset();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it("quotes them after the draft, then leaves an empty line with the caret on it", async () => {
+    const m = await load();
+    const { replyQuoting, quoteLines } = await import("./composer");
+    expect(quoteLines("  first line\n\nsecond line  \n")).toBe("> first line\n>\n> second line");
+    document.body.replaceChildren(m.chatView(p as never));
+    m.box().value = "half a thought  ";
+    replyQuoting(p as never, "Ship it on Friday?\nOr wait for QA.");
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    const want = "half a thought\n\n> Ship it on Friday?\n> Or wait for QA.\n\n";
+    expect(m.box().value).toBe(want);
+    expect(document.activeElement).toBe(m.box());
+    expect([m.box().selectionStart, m.box().selectionEnd]).toEqual([want.length, want.length]);
+    m.box().value = "";
+    replyQuoting(p as never, "Only this");
+    expect(m.box().value).toBe("> Only this\n\n");
+  });
+});
