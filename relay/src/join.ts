@@ -121,10 +121,15 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
 
 let csp: Promise<string> | undefined;
 const JOIN_HTML = render();
-const browserPages = new Map([
+const browserApps = new Map([
   ["https://yoke.is", "https://app.yoke.is"],
   ["https://relay-staging.yoke.is", "https://app-staging.yoke.is"],
-].map(([relay, app]) => [relay, render(relay, app)]));
+]);
+const browserPages = new Map([...browserApps].map(([relay, app]) => [relay, render(relay, app)]));
+
+export function webAppForRelay(relay = ""): string {
+  return browserApps.get(relay) ?? "";
+}
 
 async function policy(): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
