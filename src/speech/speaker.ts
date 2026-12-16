@@ -5,10 +5,15 @@ import type { AiStatus } from "../aiSettings";
 /** One paragraph to speak. `voice` null means the speaker's default; `rate` is a multiplier
  *  (1 = normal). `reply` names the reply it belongs to, which the meter charged; `last` marks
  *  its final paragraph, whose end ends the playback. */
-export type Utterance = { text: string; voice: string | null; rate: number; reply: string; last: boolean };
+export type Utterance = { text: string; naturalText?: string; voice: string | null; rate: number; reply: string; last: boolean };
 
 /** Word offsets are UTF-16 units into the utterance's text, as `prepareSpeech` counts them. */
-export type SpeakHandlers = { word(start: number, len: number): void; done(): void; error(message: string): void };
+export type SpeakHandlers = {
+  word(start: number, len: number): void;
+  done(): void;
+  error(message: string): void;
+  refused?(refusal: MeterRefusal): void;
+};
 
 export interface Speaker {
   id: string;
@@ -22,7 +27,8 @@ export interface Speaker {
 
 /** `stopped`: everything is stopped, so the charge was refused with what Resume would allow. */
 export type MeterReason = "ai_off" | "no_credits" | "unavailable" | "too_long";
-export type MeterReply = { ok: true } | { ok: false; reason: MeterReason } | { ok: false; reason: "stopped"; notice: string };
+export type MeterRefusal = { ok: false; reason: MeterReason } | { ok: false; reason: "stopped"; notice: string };
+export type MeterReply = { ok: true } | MeterRefusal;
 
 /** Asked once per reply, before its first paragraph, with the reply's spoken length. */
 export interface SpeechMeter {

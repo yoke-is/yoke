@@ -129,9 +129,14 @@ export function mapGoogleWords(chunk: SpeechChunk, points: unknown, duration: nu
  * A metered caller must refund a clip that fails before its audio event; earlier emitted clips
  * may have incurred provider usage. Abort/failure ends without done. Never logs text, keys or audio. */
 export async function* googleSpeech(text: string, voiceId: string, env: GoogleTtsEnv, signal?: AbortSignal): AsyncGenerator<SpeechEvent> {
+  if (!GOOGLE_VOICES.some(v => v.id === voiceId)) throw new SpeechFailure("invalid_voice");
+  yield* googleSpeechChunks(googleChunks(text), voiceId, env, signal);
+}
+
+/** The relay prices these same prepared clips before handing them to the provider. */
+export async function* googleSpeechChunks(chunks: SpeechChunk[], voiceId: string, env: GoogleTtsEnv, signal?: AbortSignal): AsyncGenerator<SpeechEvent> {
   const voice = GOOGLE_VOICES.find(v => v.id === voiceId);
   if (!voice) throw new SpeechFailure("invalid_voice");
-  const chunks = googleChunks(text);
   const key = env.GOOGLE_TTS_API_KEY?.trim();
   if (!key) throw new SpeechFailure("speech_unavailable");
   let chars = 0;
