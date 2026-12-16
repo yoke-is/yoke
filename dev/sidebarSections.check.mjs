@@ -75,6 +75,15 @@ try {
     assert.notEqual(scrolled.underProjects, 'add', 'agent rows are under their own heading, never under Projects');
     const [project, agents] = scrolled.marked;
     assert.equal(agents, project, 'the open conversation is marked like the selected project');
+    await talk.last().focus();
+    for (let up = 1; up < names.length; up++) {
+      await page.keyboard.press('Shift+Tab');
+      const shown = await page.evaluate(() => {
+        const el = document.activeElement, { left, top } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + 60, top + 4));
+      });
+      assert(shown, 'keyboard focus never stops on a row under the heading');
+    }
     await page.close();
   }
 } finally {
