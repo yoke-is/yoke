@@ -4,18 +4,18 @@
 import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
-import { blobToBase64, fromBase64 } from "../base64";
+import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
-import { icon, iconButton, type Icon } from "./icons";
+import { clock, DENSITIES, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 
 const DENSITY_KEY = "yoke.library.view";
-type Adder = "paste" | "url" | "record";
+type Adder = "paste" | "url" | "record" | "memory-file";
 
 interface Shelf {
   items: LibraryItem[] | UiError | "loading";
@@ -32,6 +32,9 @@ interface Shelf {
   editing?: Editing;
   /** The item edited last, as it was, for Undo. */
   edited?: { item: string; title: string; edit: UndoEdit };
+  memoryItem?: LibraryItem;
+  finding: Map<string, string>;
+  found?: { title: string; count: number };
 }
 
 interface Editing extends EditState {
@@ -43,13 +46,16 @@ interface Editing extends EditState {
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
 const shelves = new Map<string, Shelf>();
-const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
 const previews = new Map<string, HTMLElement>();
 /** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
 let focused: { project: string; item: string; scrolled: boolean } | null = null;
+let memoryAvailability: { project: string; allowed: boolean } | null = null;
+const memoryAllowed = (p: Project) => roleIn(p.id) === "host" && memoryAvailability?.project === p.id && memoryAvailability.allowed;
+const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives. Finding memories uses Yoke credits.";
 
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
 
@@ -74,7 +80,7 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], removed: [], reads: { started: 0, applied: 0, failed: false } };
+    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false } };
     shelves.set(id, s);
   }
   return s;
@@ -107,7 +113,7 @@ async function load(p: Project) {
   render();
 }
 
-async function add(p: Project, label: string, item: Record<string, unknown>): Promise<boolean> {
+async function add(p: Project, label: string, item: Record<string, unknown>): Promise<LibraryItem | null> {
   const s = shelf(p.id);
   s.saving.push(label);
   s.error = undefined;
@@ -117,12 +123,51 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
     const added = await call<LibraryItem>("library_add", { id: p.id, item });
     if (Array.isArray(s.items)) s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
     else void load(p);
-    return true;
+    return added;
   } catch (e) {
     s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
-    return false;
+    return null;
   } finally {
     s.saving.splice(s.saving.indexOf(label), 1);
+    render();
+  }
+}
+
+function checkMemoryAvailability(p: Project) {
+  if (roleIn(p.id) !== "host" || memoryAvailability?.project === p.id) return;
+  const check = { project: p.id, allowed: false };
+  memoryAvailability = check;
+  void call<boolean>("library_memory_available", { id: p.id }).then((allowed) => {
+    if (!allowed || memoryAvailability !== check) return;
+    check.allowed = true;
+    render();
+  }, () => {});
+}
+
+async function makeMemories(p: Project, item: LibraryItem, justAdded = false) {
+  const s = shelf(p.id);
+  if (roleIn(p.id) !== "host" || !item.file || s.finding.has(item.id)) return;
+  const added = justAdded ? `Added ${item.title} to the Library. ` : "";
+  if (!connectionsRunning()) {
+    s.error = added + connectionPauseReason("finding memories");
+    render();
+    return;
+  }
+  s.memoryItem = undefined;
+  s.finding.set(item.id, item.title);
+  s.error = undefined;
+  s.found = undefined;
+  render();
+  try {
+    const count = await call<number>("library_make_memories", { id: p.id, item: item.id, expectedFile: item.file });
+    s.found = { title: item.title, count };
+  } catch (e) {
+    const failure = justAdded ? `${added}Finding memories failed.` : `Couldn't find memories in ${item.title}.`;
+    s.error = `${failure} ${(e as UiError).message}`;
+    // Re-read the source version before the host confirms another attempt.
+    void load(p);
+  } finally {
+    s.finding.delete(item.id);
     render();
   }
 }
@@ -327,8 +372,14 @@ function inputs(p: Project) {
   const pasteTitle = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
   const url = h("input", { class: "lib-url", type: "url", placeholder: "https://", "aria-label": "Web address" });
   const file = h("input", { type: "file", multiple: "", hidden: "", "aria-hidden": "true" });
+  const memoryFile = h("input", { type: "file", accept: ".txt,.md", hidden: "", "aria-hidden": "true" });
   file.addEventListener("change", () => {
     if (file.files?.length) void addFiles(p, Array.from(file.files)).finally(() => (file.value = ""));
+  });
+  memoryFile.addEventListener("change", () => {
+    const chosen = memoryFile.files?.[0];
+    memoryFile.value = "";
+    if (chosen && memoryAllowed(p) && connectionsRunning()) void addMemoryFile(p, chosen);
   });
   url.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") void addUrl(p);
@@ -336,12 +387,13 @@ function inputs(p: Project) {
   paste.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
   });
-  f = { search, paste, pasteTitle, url, file };
+  f = { search, paste, pasteTitle, url, file, memoryFile };
   fields.set(p.id, f);
   return f;
 }
 
-async function addPaste(p: Project) {
+async function addPaste(p: Project, find = false) {
+  if (find && !connectionsRunning()) return;
   const f = inputs(p);
   const text = f.paste.value;
   if (!text.trim()) {
@@ -349,12 +401,37 @@ async function addPaste(p: Project) {
     render();
     return;
   }
-  if (await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, text })) {
+  if (find && !isMemoryText(text)) {
+    shelf(p.id).error = "Choose up to 8,000 characters of plain text to find memories. You can add the full text to the Library.";
+    render();
+    return;
+  }
+  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, text });
+  if (added) {
     f.paste.value = "";
     f.pasteTitle.value = "";
     shelf(p.id).adder = null;
     render();
+    if (find) void makeMemories(p, added, true);
   }
+}
+
+async function addMemoryFile(p: Project, file: File) {
+  const s = shelf(p.id);
+  let bytes: Uint8Array;
+  try {
+    if (!isMemoryTextFile(file.name, file.size)) throw new Error();
+    bytes = new Uint8Array(await file.arrayBuffer());
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (!isMemoryText(text)) throw new Error();
+  } catch {
+    s.error = "Choose a .txt or .md file with up to 8,000 characters of UTF-8 text.";
+    render();
+    return;
+  }
+  s.adder = null;
+  const added = await add(p, file.name, { kind: "file", title: file.name, mime: file.type, data: toBase64(bytes) });
+  if (added) await makeMemories(p, added, true);
 }
 
 async function addUrl(p: Project) {
@@ -449,7 +526,12 @@ async function saveTake(p: Project) {
 export function leaveLibrary() {
   micTurn++;
   focused = null;
-  for (const s of shelves.values()) s.copied = undefined;
+  memoryAvailability = null;
+  for (const s of shelves.values()) {
+    s.copied = undefined;
+    s.memoryItem = undefined;
+    if (s.adder === "memory-file") s.adder = null;
+  }
   if (recording) {
     clearInterval(recording.timer);
     recording.dropped = true;
@@ -480,6 +562,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     tab("paste", ClipboardPaste, "Paste content"),
     tab("url", Globe, "Add a URL"),
     tab("record", Mic, "Record audio"),
+    memoryAllowed(p) ? tab("memory-file", MemoryIcon, "Find memories in a text file") : null,
     f.file,
   );
 }
@@ -488,7 +571,17 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   const f = inputs(p);
   const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
   if (s.adder === "paste") {
-    return h("div", { class: "lib-panel" }, f.pasteTitle, f.paste, h("div", { class: "lib-row" }, button("Add to Library", () => void addPaste(p), "lib-btn primary"), close));
+    const find = memoryAllowed(p) ? button("Add and find memories", () => void addPaste(p, true), "lib-btn") : null;
+    if (find) requireMemoryConnection(find, "library-memory-paste");
+    return h("div", { class: "lib-panel" }, f.pasteTitle, f.paste,
+      h("div", { class: "lib-row" }, button("Add to Library", () => void addPaste(p), "lib-btn primary"), find, close),
+      find ? memoryDisclosure("library-memory-paste") : null,
+    );
+  }
+  if (s.adder === "memory-file" && memoryAllowed(p)) {
+    const choose = button("Choose a text file", () => f.memoryFile.click(), "lib-btn primary");
+    requireMemoryConnection(choose, "library-memory-file");
+    return h("div", { class: "lib-panel" }, memoryDisclosure("library-memory-file"), h("div", { class: "lib-row" }, choose, close), f.memoryFile);
   }
   if (s.adder === "url") {
     return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
@@ -528,6 +621,16 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   return null;
 }
 
+function memoryDisclosure(id: string) {
+  const text = connectionsRunning() ? `Up to 8,000 characters. ${MEMORY_DISCLOSURE}` : connectionPauseReason("finding memories");
+  return h("p", { class: "lib-muted lib-memory-disclosure", id }, text);
+}
+
+function requireMemoryConnection(control: HTMLButtonElement, description: string) {
+  control.disabled = !connectionsRunning();
+  control.setAttribute("aria-describedby", description);
+}
+
 export const KIND_ICON = (i: LibraryItem): Icon => {
   const p = previewOf(i);
   return i.kind === "url" ? Globe : i.kind === "audio" || p === "audio" ? AudioLines : p === "image" ? FileImage : i.kind === "text" || p === "text" || p === "pdf" ? FileText : File;
@@ -541,9 +644,9 @@ function openLink(url: string) {
   void call("open_url", { url }).catch(() => {});
 }
 
-function meta(i: LibraryItem): HTMLElement {
+function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
-  return h("span", { class: "lib-meta" }, bits.join(" · "));
+  return h("span", { class: "lib-meta" }, bits.join(" · "), memoryAction(p, i));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -591,6 +694,17 @@ async function copyRef(p: Project, i: LibraryItem) {
   render();
 }
 
+function memoryAction(p: Project, i: LibraryItem): HTMLButtonElement | null {
+  const s = shelf(p.id);
+  const find = memoryAllowed(p) && isMemorySource(i) ? iconButton(MemoryIcon, `Find memories in ${i.title}`, () => {
+    s.memoryItem = i;
+    render();
+    document.querySelector<HTMLButtonElement>(".lib-memory-confirm .primary")?.focus();
+  }, "lib-icon lib-find") : null;
+  if (find) find.disabled = s.finding.has(i.id);
+  return find;
+}
+
 function actions(p: Project, i: LibraryItem): HTMLElement {
   return h(
     "span",
@@ -604,6 +718,20 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
     rights(p).edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
     rights(p).remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
+  );
+}
+
+function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
+  const find = button("Find memories", () => void makeMemories(p, item), "lib-btn primary");
+  requireMemoryConnection(find, "library-memory-item");
+  const cancel = button("Cancel", () => {
+    shelf(p.id).memoryItem = undefined;
+    render();
+    document.querySelector<HTMLButtonElement>(`.lib-item[data-item="${CSS.escape(item.id)}"] .lib-find`)?.focus();
+  }, "lib-btn");
+  return h("div", { class: "lib-panel lib-memory-confirm", role: "group", "aria-label": `Find memories in ${item.title}` },
+    h("strong", {}, `Find memories in ${item.title}`), memoryDisclosure("library-memory-item"),
+    h("div", { class: "lib-row" }, find, cancel),
   );
 }
 
@@ -665,7 +793,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
     "li",
     { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
     head,
-    density === "compact" ? meta(i) : h("div", { class: "lib-item-body" }, meta(i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
+    density === "compact" ? meta(p, i) : h("div", { class: "lib-item-body" }, meta(p, i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
     density === "expanded" ? preview(p, i) : null,
   );
   if (on && focused && !focused.scrolled) {
@@ -679,6 +807,7 @@ export function libraryView(p: Project): HTMLElement {
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
@@ -701,12 +830,16 @@ export function libraryView(p: Project): HTMLElement {
   else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
   const last = undoable(s.removed, Date.now()).at(-1)?.item;
+  const found = s.found;
   const status = [
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
     s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
+    ...[...s.finding.values()].map((title) => h("p", { class: "lib-status", role: "status" }, `Finding memories in ${title}…`)),
+    found ? h("p", { class: "lib-status", role: "status" }, found.count ? `Found ${found.count} ${found.count === 1 ? "memory" : "memories"} from ${found.title}.` : `Sparkle found no memories in ${found.title}.`,
+      found.count ? button("Open Memory", () => setView("memory"), "lib-btn") : null) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
   if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
@@ -722,6 +855,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
+    s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),

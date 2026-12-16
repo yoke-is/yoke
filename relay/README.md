@@ -89,9 +89,9 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on staging, `w=`, `b=`, `c=` after a `b=`, `r=`, `n=`, in that order; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed can't come back through a reusable link (403 `removed`); a single-use invite redeemed after the removal lets them in again, and then reusable links work for them too |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role}]}`; `photo` is `null` for someone without one |
-| `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
+| `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
@@ -206,7 +206,10 @@ as waiting, and they wait for the host's Admit again. A role that goes down keep
 admit. A member added through a reusable link is admitted already, whatever their role
 was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
 a guest still waiting for Admit who opens a reusable link is admitted then, gets the
-second `hello` and the backlog, and the host gets the frame again. When a guest still
+second `hello` and the backlog, and the host gets the frame again. Someone the host
+removed who redeems a single-use invite gets a frame with `"returning":true` and never
+`"admitted":true`, as does any later frame about them until the host admits them, so a
+host can tell them from a frame sent before the removal. When a guest still
 waiting for Admit leaves (`POST /leave`), the host gets
 `{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"user_2abcDEF","left":true}`,
 with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
@@ -343,7 +346,9 @@ The optional namespace plane is described in [hosting/README.md](../hosting/READ
 
 Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
-The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for someone who can open the preview: its deployer, a current admitted member or someone who used a link to it, and anyone while it is Public. It answers 403 `not_member` to anyone else, 402 `paused` while the preview is paused and 404 `nothing_live` when nobody can open it. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
+
+A deployer lets in someone outside the project with a link for one person, made by `POST /api/deploys/<project>/links` (below). Its secret is in the address's fragment; the sign-in page moves it to that tab's sessionStorage before any other script runs. Once they are signed in, `/preview-open/<script>` asks for a grant without it, so a link isn't used up by someone who can already open the preview. Anyone else is asked first, and their **Open** sends `{"link":"<secret>"}` in the body of a second grant request. The meter checks the link, marks it used by that account and issues the grant in one step, so it lets in one person. A link that was used, removed, expired or never made gets the same 403 `not_member`. The preview then opens for that account until the deployer removes the link or takes the preview down.
 
 Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
@@ -374,7 +379,26 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
   counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
-  answers 200 `{ ok: true }`.
+  answers 200 `{ ok: true }`. The preview's links, grants and sessions are deleted with it.
+- `POST /api/deploys/<project>/links` makes a link that lets one person outside the project open the
+  caller's live preview, and answers 200 `{ id, url, expires }`. `url` holds the secret, which no
+  other answer repeats. It can be used once, within 7 days. 404 `nothing_live`; 409
+  `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
+  preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
+  `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
+- `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
+  own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
+  Expired links that nobody used are left out.
+- `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
+  of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
+  member can still sign in and open the preview. It needs only the caller's sign-in, so access can
+  be taken back while deploys are off.
+- For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
+  expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
+  rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
+  a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
+  they used, as an id that no longer leads anywhere: finding them would take a record per person of
+  the previews they opened.
 - `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`

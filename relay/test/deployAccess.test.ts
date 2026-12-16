@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
-import { GRANT_MS, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
+import { GRANT_MS, keepFragment, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
 import { SignJWT, importPKCS8 } from "jose";
 
 let sequence = 0;
@@ -87,7 +87,7 @@ describe("preview access", () => {
     expect(page.status).toBe(200);
     const html = await page.text();
     const nonces = [...html.matchAll(/nonce="([^"]+)"/g)].map(m => m[1]);
-    expect(nonces).toHaveLength(2);
+    expect(nonces).toHaveLength(3);
     expect(new Set(nonces).size).toBe(1);
     const policy = page.headers.get("content-security-policy")!;
     expect(policy).toContain(`'nonce-${nonces[0]}'`);
@@ -97,8 +97,28 @@ describe("preview access", () => {
     const signIn = previewLogin(configured, name, false);
     const signInBody = await signIn.text();
     const captureNonce = /'nonce-([^']+)'/.exec(signIn.headers.get("content-security-policy")!)![1];
-    expect(signInBody).toContain(`<script nonce="${captureNonce}">try{const value=new URLSearchParams(location.hash`);
+    expect(signInBody).toContain(`<script nonce="${captureNonce}">(${keepFragment.toString()})(window, "${name}");</script>`);
     expect(signInBody.indexOf("history.replaceState")).toBeLessThan(signInBody.indexOf(`${env.CLERK_ISSUER}/npm/@clerk/`));
+  });
+  it("moves a link's secret and a return path from the address to this preview's storage, and clears the address even with storage off", () => {
+    const visit = (hash: string, setItem: (key: string, value: string) => void) => {
+      const page = { address: hash, paste: (_hash: string) => {} };
+      const location = { hash, pathname: `/preview/${name}`, search: "?a=1" };
+      keepFragment({
+        location, sessionStorage: { setItem },
+        history: { replaceState: (_, __, to) => { page.address = to; location.hash = ""; } },
+        addEventListener: (_, changed) => { page.paste = (next) => { page.address = location.hash = next; changed(); }; },
+      }, name);
+      return page;
+    };
+    const clean = `/preview/${name}?a=1`, kept: Record<string, string> = {};
+    const page = visit("#link=s3cret&return=%2Fdraft%3Fview%3D2", (key, value) => { kept[key] = value; });
+    expect(page.address).toBe(clean);
+    expect(kept).toEqual({ [`yoke-preview-link:${name}`]: "s3cret", [`yoke-preview-return:${name}`]: "/draft?view=2" });
+    page.paste("#link=another");
+    expect([page.address, kept[`yoke-preview-link:${name}`]]).toEqual([clean, "another"]);
+    expect(visit("#link=s3cret", () => { throw new Error("storage off"); }).address).toBe(clean);
+    expect(visit("#log-in", () => { throw new Error("nothing to keep"); }).address).toBe("#log-in");
   });
   it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
     const fresh = await scriptName(owner, "fresh");

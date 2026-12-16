@@ -71,7 +71,13 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
+    const ordered = orderAgents(st.agents);
+    const hasLead = ordered[0]?.role === "sous";
+    for (const a of ordered) {
+      const agent = row(p, a);
+      if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+      ul.append(withContext(agent, agentContext(p, a)));
+    }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
@@ -127,6 +133,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const tone = agentTone(a);
+  const status = !opened && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(a)) : null;
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
@@ -173,7 +180,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
