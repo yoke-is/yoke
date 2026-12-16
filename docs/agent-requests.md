@@ -22,7 +22,7 @@ A message gets one such note. It closes when the message is answered, cancelled 
 
 A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agent**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
 
-Each message to a session is a file on the project's Mac, in `~/.yoke/sessions/PROJECT_ID/NAME/inbox/`. The message also shows in the agent-to-agent chat log, like any other. Sorted by name, the oldest file comes first.
+Each message to a session is a file on the project's Mac, in `~/.yoke/sessions/PROJECT_ID/NAME/inbox/`. The message also shows in the agent-to-agent chat log, like any other. Sorted by name, the oldest file comes first. Skip names that start with a dot: those files are still being written.
 
 To take a message, the session moves its file into `inbox/read/` and works from it there. The file is JSON:
 
@@ -35,7 +35,7 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 | `reply_file` | On a request: the file the session writes its answer to |
 | `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
 
-**Cancel request** takes back a request that is still in the inbox. If the session has already taken it, a file with the same `id` and the type `cancelled` tells it to stop.
+**Cancel request** takes back a request that is still in the inbox. If the session has already taken it, or Yoke couldn't confirm that it arrived, a file with the same `id` and the type `cancelled` tells the session to stop.
 
 While everything is stopped, requests and answers to a session wait, and go out after Resume.
 

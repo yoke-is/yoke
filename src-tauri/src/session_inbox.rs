@@ -26,12 +26,14 @@ put() {
 const LEAVE: &str = r#"[ -e "$d/$3.json" ] || [ -e "$d/read/$3.json" ] || put "$3" "$4"
 "#;
 
-/// Takes message `$3` back, or leaves the notice `$4` when the session has taken it. Only one of
-/// `rm` and the session's own move can have the file.
+/// Takes message `$3` back, or leaves the notice `$4` when the session has taken it: only one of
+/// `rm` and the session's own move can have the file. When it isn't known to have arrived, the
+/// session is told too, since it may be working on it.
 const CANCEL: &str = r#"rm "$d/$3.json" 2>/dev/null </dev/null || put "$3.cancelled" "$4"
 "#;
 
-/// After the project, pairs of session and message id: prints the ids still in their inbox.
+/// After the project, pairs of session and message id: prints the ids still in their inbox. One
+/// that isn't there was taken, wherever it is now: a session may clear its `read/`.
 const UNREAD: &str = r#"d="$HOME/.yoke/sessions/$1"; shift
 while [ $# -gt 1 ]; do
   if [ -e "$d/$1/inbox/$2.json" ]; then printf '%s\n' "$2"; fi
@@ -181,9 +183,13 @@ pub(crate) mod tests {
     fn a_message_leaves_one_whole_file_and_nothing_half_written() {
         let rig = Rig::new();
         let p = rig.project("box", "ad", "/");
-        for _ in 0..2 {
-            leave_request(&rig.bridge, &p, &message(&p, "Dragon", "m1")).unwrap();
-        }
+        let mut long = message(&p, "Dragon", "m1");
+        // Longer than macOS lets a command's arguments be.
+        long.text = "it's \"long\" é\n".repeat(80_000);
+        leave_request(&rig.bridge, &p, &long).unwrap();
+        // Left again, it stays as it was.
+        leave_request(&rig.bridge, &p, &message(&p, "Dragon", "m1")).unwrap();
+        assert_eq!(inbox(&rig, &p, "Dragon")[0].1["text"], long.text);
         let files = fs::read_dir(folder(&rig, &p, "Dragon")).unwrap();
         let mut names: Vec<_> = files.map(|f| f.unwrap().file_name()).collect();
         names.sort();

@@ -1385,15 +1385,17 @@ impl Threads {
         let _done = Done(&self.polling, key);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            let mut done = self.poll_outbox(bridge, thread, &project, held, deliver);
+            let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
-            if !matches!(
-                done,
-                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_))
-            ) {
-                done = done.and(self.send_answers(bridge, &project, deliver));
-            }
-            let why = done.err().map(|e| e.to_string());
+            let left = match read {
+                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                _ => self.send_answers(bridge, &project, deliver),
+            };
+            let failed: Vec<_> = [read, left]
+                .into_iter()
+                .filter_map(|done| Some(done.err()?.to_string()))
+                .collect();
+            let why = (!failed.is_empty()).then(|| failed.join("; "));
             if let Some(why) = &why {
                 errors.push((thread.to_string(), why.clone()));
             }

@@ -63,7 +63,8 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
         mac: None,
         session,
     };
-    // Connected sessions are in a file here; reading the roster can mean asking another Mac.
+    // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
+    // agent that shares a session's name still has its answer in the chat; the session has a copy.
     let session = request.from != chief(source) && connected(&request.from);
     if request.from != chief(source)
         && !session
@@ -1150,6 +1151,31 @@ mod tests {
         crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(inbox(&rig, &source, "Dragon").len(), 1);
+    }
+
+    #[test]
+    fn a_failed_outbox_does_not_hide_that_an_answer_could_not_be_left() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "Dragon", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        // Neither folder can be made where these files are.
+        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        let sent = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::remove_dir_all(sent.join("sent")).unwrap();
+        fs::write(sent.join("sent"), "").unwrap();
+        request(&rig, &source, "again.md", "AD", "@AP and now?");
+        let failed = t.outbox(&rig.bridge, &source.id).unwrap().errors;
+        let [(_, why)] = &failed[..] else {
+            panic!("expected the project's one error, got {failed:?}")
+        };
+        assert!(why.contains("/sent"), "{why}");
+        assert!(why.contains("Dragon's inbox"), "{why}");
     }
 
     #[test]
