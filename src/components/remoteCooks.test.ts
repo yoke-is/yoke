@@ -38,7 +38,9 @@ async function view(withFacts = true) {
     const { agents } = await import("../agents"); agents.briefs.set(remote.id, brief);
     const { noteBeads } = await import("../chat"); noteBeads(remote.id, beads as never);
   }
-  return (await import("./remoteAgents")).remoteGroup(local as never)!;
+  const { remoteGroup } = await import("./remoteAgents");
+  const { remoteAgentRow } = await import("./agentsPanel");
+  return remoteGroup(local as never, remoteAgentRow)!;
 }
 
 it("lists every remote cook under its Mac with backend marks, live state and the correct task pill", async () => {

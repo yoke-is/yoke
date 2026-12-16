@@ -74,7 +74,7 @@ export function agentsPanel(p: Project): HTMLElement {
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, remoteAgentRow));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
