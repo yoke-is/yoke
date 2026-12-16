@@ -36,4 +36,7 @@ it("reads the rooms once, then lists each person with their roles and agents; an
   fern.click();
   expect(openAgent).toHaveBeenCalledWith("p", "fern");
   expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
+  // The Concierge opens by its runtime name, which the agents panel keys its rows by.
+  people[0].querySelector<HTMLButtonElement>(".dir-agent")!.click();
+  expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
 });
