@@ -1424,6 +1424,15 @@ impl Threads {
                         }
                     }
                 } else {
+                    if !crate::reply_review::allows(
+                        bridge,
+                        self,
+                        project,
+                        &format!("~/.yoke/outbox/{}/claimed/{}", project.id, post.file),
+                        &post.text,
+                    )? {
+                        continue;
+                    }
                     ordinary.push(post.clone());
                 }
                 files.push(post.file);
@@ -1447,7 +1456,18 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
-        let replies = bridge.poll_replies(&project, id)?;
+        let mut replies = Vec::new();
+        for reply in bridge.poll_replies(&project, id)? {
+            if crate::reply_review::allows(
+                bridge,
+                self,
+                &project,
+                &format!("~/.yoke/replies/{}", reply.file),
+                &reply.text,
+            )? {
+                replies.push(reply);
+            }
+        }
         // Nothing to record or move: leave the thread file unread.
         if replies.is_empty() {
             return Ok(());
