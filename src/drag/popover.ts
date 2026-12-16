@@ -4,7 +4,9 @@
 
 import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
+import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
+import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
 import { reviewBadge } from "../components/reviewBadge";
@@ -33,7 +35,7 @@ export interface Popover {
 }
 
 /** `onClosed` runs once, however it closes. */
-export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void): Popover {
+export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>): Popover {
   const label = chiefLabel(p);
   const openedAt = Date.now();
   const thread = h("div", { class: "yk-pop-thread" });
@@ -42,10 +44,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const failed = h("p", { class: "muted", hidden: "" });
   const el = h(
     "div",
-    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the selection` },
+    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${prepareOpening ? "screenshot" : "selection"}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    h("p", { class: "muted", role: "status" }, block.includes(SECRET_MARKER)
+    h("p", { class: "muted", role: "status" }, prepareOpening ? "The screenshot is included with the opening question." : block.includes(SECRET_MARKER)
       ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
       : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,
@@ -98,11 +100,16 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     window.clearTimeout(openingTimer);
     // Closed (Esc, ×) before it went: a send the closing flushes asks nothing.
     if (closed) return Promise.resolve();
-    opening ??= ask(OPENING_QUESTION).catch((e: { message?: string }) => {
+    opening ??= sendOpening().catch((e: { message?: string }) => {
       failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
       failed.hidden = false;
     });
     return opening;
+  }
+
+  async function sendOpening() {
+    const text = prepareOpening ? await prepareOpening(OPENING_QUESTION) : OPENING_QUESTION;
+    if (!closed) await ask(text);
   }
 
   void (async () => {
@@ -149,7 +156,13 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 }
 
 function turnEl(p: Project, t: Turn): HTMLElement {
-  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id)))];
+  const parts: HTMLElement[] = [];
+  if (!t.posted) {
+    const attached = sentAttachments(t.text);
+    const body = markdown(attached?.body ?? t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id);
+    parts.push(h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...body,
+      attached ? sentAttachmentStrip(attached.files) : null)));
+  }
   for (const r of t.replies) {
     if (r.note) continue;
     parts.push(
