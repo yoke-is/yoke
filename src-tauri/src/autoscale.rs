@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -141,13 +142,24 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
     for h in hosts {
         for p in &h.pools {
             state.managed.retain(|m| {
-                m.change.project != p.project.id
-                    || p.agents.iter().any(|a| {
-                        a.name == m.change.name
-                            && a.backend.as_deref() == Some(m.change.backend.as_str())
+                if m.change.project != p.project.id {
+                    return true;
+                }
+                if p.owned
+                    .get(&m.change.name)
+                    .is_some_and(|since| *since != m.owner_since)
+                {
+                    return false;
+                }
+                match p.agents.iter().find(|a| a.name == m.change.name) {
+                    None => now.saturating_sub(m.change.at) < COOLDOWN,
+                    Some(a) if a.backend.is_none() => true,
+                    Some(a) => {
+                        a.backend.as_deref() == Some(m.change.backend.as_str())
                             && (p.owned.get(&a.name) == Some(&m.owner_since)
                                 || (m.owner_since == 0 && !p.owned.contains_key(&a.name)))
-                    })
+                    }
+                }
             });
         }
     }
@@ -265,12 +277,32 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
 pub struct Runner {
     dir: PathBuf,
     lock: Mutex<()>,
+    inflight: AtomicBool,
 }
+struct Flight<'a> {
+    flag: &'a AtomicBool,
+    active: bool,
+}
+impl Flight<'_> {
+    fn finish(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+        self.active = false;
+    }
+}
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.flag.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 impl Runner {
     pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.into(),
             lock: Mutex::new(()),
+            inflight: AtomicBool::new(false),
         }
     }
     pub(crate) fn state(&self) -> Result<State> {
@@ -285,7 +317,7 @@ impl Runner {
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut s = self.state()?;
         s.enabled = enabled;
-        if !enabled {
+        if !enabled && !self.inflight.load(Ordering::SeqCst) {
             s.pending = None;
         }
         self.save(&s)?;
@@ -332,33 +364,93 @@ impl Runner {
         s.observed = now;
         let change = pick(&mut s, &hosts, now);
         self.save(&s)?;
+        drop(_lock);
         if let Some(c) = change {
-            self.apply(world, &mut s, c)?;
+            self.apply_in(world, &mut s, c, true, None)?;
         }
         Ok(())
     }
-    fn apply(&self, world: &dyn World, s: &mut State, c: Change) -> Result<bool> {
-        if world.paused() {
-            return Err("Automatic staffing is paused by Stop, guest mode, or Autonomy.".into());
+    #[cfg(test)]
+    fn apply(&self, world: &dyn World, state: &mut State, change: Change) -> Result<bool> {
+        self.apply_in(world, state, change, false, None)
+    }
+    fn apply_in(
+        &self,
+        world: &dyn World,
+        state: &mut State,
+        c: Change,
+        automatic: bool,
+        expected: Option<Change>,
+    ) -> Result<bool> {
+        {
+            let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+            let mut current = self.state()?;
+            if current.pending.is_some() {
+                return Err("A staffing change is in progress or needs checking.".into());
+            }
+            if automatic
+                && (!current.enabled
+                    || current
+                        .changed
+                        .get(&c.host)
+                        .is_some_and(|at| c.at.saturating_sub(*at) < COOLDOWN))
+            {
+                *state = current;
+                return Ok(false);
+            }
+            if expected
+                .as_ref()
+                .is_some_and(|old| current.last.as_ref() != Some(old))
+            {
+                return Err("The latest staffing change has changed.".into());
+            }
+            if automatic
+                && !c.hire
+                && !c.work
+                && current.kept.contains(&format!("{}:{}", c.project, c.name))
+            {
+                *state = current;
+                return Ok(false);
+            }
+            if world.paused() {
+                return Err(
+                    "Automatic staffing is paused by Stop, guest mode, or Autonomy.".into(),
+                );
+            }
+            current.pending = Some(c.clone());
+            current.changed.insert(c.host.clone(), c.at);
+            self.save(&current)?;
+            self.audit(&c, "attempted")?;
+            self.inflight.store(true, Ordering::SeqCst);
+            *state = current;
         }
-        s.pending = Some(c.clone());
-        s.changed.insert(c.host.clone(), c.at);
-        self.save(s)?;
-        self.audit(&c, "attempted")?;
+        let mut flight = Flight {
+            flag: &self.inflight,
+            active: true,
+        };
+        // Preferences remain writable while a bounded runtime command is in flight.
         let result = world.apply(&c);
-        match result {
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut current = self.state()?;
+        if current.pending.as_ref() != Some(&c) {
+            return Err(
+                "The staffing record changed during the command; check its outcome.".into(),
+            );
+        }
+        let confirmed = match result {
             Ok(applied) => {
                 if !c.work {
-                    s.managed
+                    current
+                        .managed
                         .retain(|m| m.change.project != c.project || m.change.name != c.name);
                     if c.hire {
-                        s.managed.push(Managed {
+                        current.managed.push(Managed {
                             change: c.clone(),
                             owner_since: applied.owner_since.unwrap_or(0),
                         });
                     }
                 }
-                s.note = format!(
+                current.note = format!(
                     "{} {} ({})",
                     if c.work {
                         "Queued ready work for"
@@ -371,13 +463,18 @@ impl Runner {
                     c.backend
                 );
                 if applied.follow_up {
-                    s.note
+                    current
+                        .note
                         .push_str(". Assignment or a local record needs checking.");
                 }
                 if !c.work {
-                    s.last = Some(c.clone());
+                    current.last = if expected.is_some() {
+                        None
+                    } else {
+                        Some(c.clone())
+                    };
                 }
-                s.pending = None;
+                current.pending = None;
                 self.audit(
                     &c,
                     if applied.follow_up {
@@ -386,41 +483,53 @@ impl Runner {
                         "confirmed"
                     },
                 )?;
-                self.save(s)?;
-                Ok(true)
+                true
             }
-            Err(ApplyError::Refused(_reason)) => {
-                s.pending = None;
-                s.note = "Staffing skipped because conditions changed; it will check again.".into();
-                self.audit(&c, "refused")?;
-                self.save(s)?;
-                Ok(false)
+            Err(ApplyError::Refused(reason)) => {
+                current.pending = None;
+                if !current.note.contains("needs checking") {
+                    current.note =
+                        "Staffing skipped because conditions changed; it will check again.".into();
+                }
+                self.audit(&c, &format!("refused: {reason}"))?;
+                false
             }
-            Err(ApplyError::Unknown(e)) => {
-                s.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
+            Err(ApplyError::Unknown(error)) => {
+                current.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
                 self.audit(&c, "unconfirmed")?;
-                self.save(s)?;
-                Err(e)
+                self.save(&current)?;
+                *state = current;
+                flight.finish();
+                return Err(error);
             }
-        }
+        };
+        self.save(&current)?;
+        *state = current;
+        flight.finish();
+        Ok(confirmed)
     }
     pub(crate) fn undo(&self, world: &dyn World, now: i64) -> Result<State> {
-        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
-        let mut s = self.state()?;
-        s.enabled = false;
-        self.save(&s)?;
-        if s.pending.is_some() {
-            return Err("Check the uncertain staffing outcome before undoing.".into());
-        }
-        let mut c = s.last.clone().ok_or("No staffing change to undo")?;
-        // A newly busy or replaced agent cannot be removed by Undo.
+        let (mut state, original) = {
+            let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+            let mut state = self.state()?;
+            state.enabled = false;
+            self.save(&state)?;
+            if state.pending.is_some() {
+                return Err(
+                    "A staffing change is in progress or needs checking before Undo.".into(),
+                );
+            }
+            let last = state.last.clone().ok_or("No staffing change to undo")?;
+            (state, last)
+        };
+        let mut c = original.clone();
         if c.hire {
-            let hosts = world.snapshot(&s)?;
+            let hosts = world.snapshot(&state)?;
             let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
                 p.project.id == c.project
                     && p.agents
                         .iter()
-                        .any(|a| a.name == c.name && free(a) && managed(&s, p, a))
+                        .any(|a| a.name == c.name && free(a) && managed(&state, p, a))
             });
             if !safe {
                 return Err(
@@ -432,21 +541,20 @@ impl Runner {
         c.owner_since = if c.hire {
             None
         } else {
-            s.managed
+            state
+                .managed
                 .iter()
                 .find(|m| m.change.project == c.project && m.change.name == c.name)
                 .map(|m| m.owner_since)
         };
         c.at = now;
-        if !self.apply(world, &mut s, c)? {
+        if !self.apply_in(world, &mut state, c, false, Some(original))? {
             return Err(
                 "The undo was refused because conditions changed. Check staffing and try again."
                     .into(),
             );
         }
-        s.last = None;
-        self.save(&s)?;
-        Ok(s)
+        Ok(state)
     }
 }
 
@@ -530,8 +638,8 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
             cached_readiness(self.readiness_key(p, "github"), check)
         })
     }
-    fn ticket(&self, p: &Project, name: &str) -> Result<()> {
-        self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|()).map_err(|e|e.to_string())
+    fn ticket(&self, p: &Project, name: &str) -> crate::bridge::Result<()> {
+        self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|())
     }
 }
 impl World for Live<'_> {
@@ -638,7 +746,16 @@ impl World for Live<'_> {
                     if !self.work_ready(p, false)? {
                         continue;
                     }
-                    let beads = crate::beads::ready_work(self.b, p).map_err(|e| e.to_string())?;
+                    let beads = match crate::beads::ready_work(self.b, p) {
+                        Ok(beads) => beads,
+                        Err(e) => {
+                            crate::applog::write(&format!(
+                                "Automatic staffing could not read ready work for {}: {e}",
+                                p.name
+                            ));
+                            continue;
+                        }
+                    };
                     let mut reserved: BTreeSet<_> = roster
                         .agents
                         .iter()
@@ -687,7 +804,10 @@ impl World for Live<'_> {
             })();
             match read {
                 Ok(h) => hosts.push(h),
-                Err(e) => crate::applog::write(&format!("Automatic staffing skipped {host}: {e}")),
+                Err(e) if !self.paused() => {
+                    crate::applog::write(&format!("Automatic staffing skipped {host}: {e}"))
+                }
+                Err(_) => {}
             }
         }
         Ok(hosts)
@@ -722,7 +842,7 @@ impl World for Live<'_> {
             if self.paused() {
                 return Err("Staffing is paused".into());
             }
-            self.ticket(&p, &c.name).map_err(ApplyError::Unknown)?;
+            self.ticket(&p, &c.name).map_err(action_error)?;
             return Ok(Applied::default());
         }
         if c.hire {
@@ -761,6 +881,8 @@ impl World for Live<'_> {
             follow_up |= since.is_none();
             if !self.paused() {
                 follow_up |= self.ticket(&p, &c.name).is_err();
+            } else {
+                follow_up = true;
             }
             Ok(Applied {
                 owner_since: since,
@@ -773,6 +895,12 @@ impl World for Live<'_> {
             }
             if self.paused() {
                 return Err("Staffing is paused".into());
+            }
+            let latest: State = store::read_json(&self.b.store().dir().join(FILE))
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            if latest.kept.contains(&format!("{}:{}", p.id, c.name)) {
+                return Err("That agent is kept".into());
             }
             crate::agents::clock_out(self.b, &p, &c.name, false).map_err(action_error)?;
             let follow_up = crate::owners::retired(self.b.store(), &p.id, &c.name).is_err();
@@ -1138,7 +1266,7 @@ mod tests {
         assert!(s.managed.is_empty());
         track(&mut s, &mut h.pools[0]);
         h.pools[0].agents.clear();
-        pick(&mut s, &[h], 200);
+        pick(&mut s, &[h], 400);
         assert!(s.managed.is_empty());
     }
     #[test]
@@ -1266,6 +1394,138 @@ mod tests {
             paused: &|| true
         }
         .paused());
+    }
+    #[test]
+    fn off_and_keep_remain_responsive_during_a_runtime_command() {
+        struct Waiting {
+            began: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl World for Waiting {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.began.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = std::sync::Arc::new(Runner::new(d.path()));
+        r.set(true).unwrap();
+        let (began, seen) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let tick = std::thread::spawn(move || {
+            runner.tick(
+                &Waiting {
+                    began,
+                    release: wait,
+                },
+                100,
+            )
+        });
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, observed) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let setter = std::thread::spawn(move || {
+            let state = runner.set(false).unwrap();
+            runner.keep(BTreeSet::from(["p:Atlas".into()])).unwrap();
+            done.send(!state.enabled && state.pending.is_some())
+                .unwrap();
+        });
+        let immediate = observed.recv_timeout(Duration::from_secs(2)).ok();
+        release.send(()).unwrap();
+        setter.join().unwrap();
+        let result = tick.join();
+        assert_eq!(
+            immediate,
+            Some(true),
+            "Off or Keep waited for the runtime command"
+        );
+        result.unwrap().unwrap();
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert!(s.kept.contains("p:Atlas"));
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+    }
+    #[test]
+    fn known_refusals_keep_the_host_cooldown_and_audit_the_reason() {
+        struct Refusing(std::cell::Cell<usize>);
+        impl World for Refusing {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.0.set(self.0.get() + 1);
+                Err(ApplyError::Refused("runtime signed out".into()))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let w = Refusing(std::cell::Cell::new(0));
+        r.tick(&w, 100).unwrap();
+        r.tick(&w, 160).unwrap();
+        assert_eq!(w.0.get(), 1);
+        assert!(r.state().unwrap().pending.is_none());
+        assert!(
+            std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl"))
+                .unwrap()
+                .contains("runtime signed out")
+        );
+        r.tick(&w, 400).unwrap();
+        assert_eq!(w.0.get(), 2);
+    }
+    #[test]
+    fn a_new_hire_survives_status_lag_and_a_temporarily_unknown_backend() {
+        let mut s = State::default();
+        let mut h = host();
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].agents.clear();
+        pick(&mut s, &[h.clone_for_test()], 60);
+        assert_eq!(s.managed.len(), 1);
+        let mut a = agent("Atlas", "claude");
+        a.backend = None;
+        h.pools[0].agents.push(a);
+        pick(&mut s, &[h.clone_for_test()], 400);
+        assert_eq!(s.managed.len(), 1);
+        h.pools[0].agents[0].backend = Some("claude".into());
+        assert!(managed(&s, &h.pools[0], &h.pools[0].agents[0]));
+    }
+    #[test]
+    fn tracker_readiness_uses_unassigned_non_retro_unlimited_results() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let replacement="case \"$1\" in\n  ready) echo '[{\"id\":\"ready-one\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  instructions)";
+        std::fs::write(&path, script.replacen(needle, replacement, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let beads = crate::beads::ready_work(&rig.bridge, &p).unwrap();
+        assert_eq!(beads[0].id, "ready-one");
+        assert!(rig.calls().iter().any(|args| args
+            == &[
+                "ready",
+                "--json",
+                "--unassigned",
+                "--exclude-label",
+                "retro",
+                "--limit",
+                "0"
+            ]));
     }
     fn agent(name: &str, backend: &str) -> AgentState {
         AgentState {
