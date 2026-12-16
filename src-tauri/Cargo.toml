@@ -94,14 +94,24 @@ getrandom = "0.2"
 sha2 = "0.10"
 minisign-verify = "0.3"
 portable-pty = "0.9"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Sign-in: the refresh token in the Keychain, under an access list that trusts Yoke.
 security-framework = "3.7"
 # Dock banners whose clicks come back (attention.rs).
 mac-notification-sys = "0.6"
-objc2 = { version = "0.6", optional = true }
-block2 = { version = "0.6", optional = true }
+# Local snapshots of this window's selected content, also used by voice on macOS.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKSnapshotConfiguration",
+    "WKWebView",
+] }
 objc2-av-foundation = { version = "0.3", optional = true, default-features = false, features = [
     "std",
     "block2",
@@ -121,7 +131,7 @@ objc2-avf-audio = { version = "0.3", optional = true, default-features = false, 
     "AVAudioFormat",
     "AVAudioTypes",
 ] }
-objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
+objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "NSDistributedNotificationCenter",
@@ -131,7 +141,17 @@ objc2-foundation = { version = "0.3", optional = true, default-features = false,
     "NSDate",
     "NSRunLoop",
 ] }
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-graphics",
+    "NSBitmapImageRep",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
 
 [features]
 default = []
@@ -139,10 +159,9 @@ dev-tools = []
 # Test builds only: check every 15 s and restart from the update prompt by itself, standing
 # in for the click on "Restart to update" in an end-to-end test of the installed app.
 update-e2e = []
-voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2", "dep:objc2-foundation", "dep:objc2-app-kit"]
+voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2"]
 
 [dev-dependencies]
-tempfile = "3"
 # The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
 muda = "0.22"
 

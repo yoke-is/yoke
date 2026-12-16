@@ -1,13 +1,16 @@
-// Drag to chat: press on empty space (the arrow cursor) and drag to draw a
-// dotted box; on release, a chat popover opens about what the box covers. A
+// Drag on empty space (the arrow cursor) to draw a dotted box. On release,
+// the viewer shows the image of that region. Its Chat button opens the popover. A
 // press that moves no more than DRAG_PX is an ordinary click. A press on text
 // (the I-beam) selects text, and one on something draggable (a board card, a
 // pane edge: the grab hand) drags it. Text selection copies locally and offers
 // an explicit Ask action. Esc or a click outside cancels.
 import "./drag.css";
-import { selectedProject, state } from "../app";
+import { call, selectedProject, state } from "../app";
+import { openViewer } from "../components/attachmentViewer";
+import { pngViewerActions } from "../components/pngViewerActions";
 import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
+import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
@@ -61,14 +64,15 @@ function visibleText(sel: Rect): string {
   return textUnder(runs, sel);
 }
 
-/** Tell the user the box held nothing to ask about, where they drew it, then clear it. */
-function nothingHere(box: HTMLElement) {
-  box.classList.add("empty");
+/** Show a capture error where the person drew the box, then clear it. */
+function captureFailed(box: HTMLElement) {
+  box.classList.add("capture-failed");
   box.removeAttribute("aria-hidden");
   const note = h("span", { class: "yk-box-note", role: "status" });
   box.append(note);
+  document.body.append(box);
   // A live region is read out when its text changes, not when it arrives with it.
-  setTimeout(() => (note.textContent = "Nothing here to ask about"), 0);
+  setTimeout(() => (note.textContent = "Couldn't capture the selection"), 0);
   setTimeout(() => box.remove(), 1600);
 }
 
@@ -97,6 +101,7 @@ export function installDragToChat(): void {
   let start: (Point & { project: string }) | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
+  let capture: Rect | null = null;
   /** Esc ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
 
@@ -132,6 +137,42 @@ export function installDragToChat(): void {
     void popover?.close();
   }
 
+  async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
+    const items = collect(sel);
+    const block = contextBlock(selectionFor(items, items.length ? "" : visibleText(sel)), where());
+    const { view, mode } = state;
+    const guest = isGuestIn(p.id);
+    const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement ? active : null;
+    const rect = {
+      left: Math.max(0, Math.floor(sel.left)),
+      top: Math.max(0, Math.floor(sel.top)),
+      right: Math.min(window.innerWidth, Math.ceil(sel.right)),
+      bottom: Math.min(window.innerHeight, Math.ceil(sel.bottom)),
+    };
+    if (rect.right <= rect.left || rect.bottom <= rect.top) return;
+    capture = rect;
+    try {
+      const picture = await call<string>("selection_capture", { rect });
+      if (capture !== rect || !stillHere()) return;
+      openViewer({ name: "Selection", picture }, opener, pngViewerActions(picture, "Yoke selection.png", () => {
+        const current = selectedProject();
+        if (!current || !stillHere()) return;
+        document.body.append(outline);
+        const pop = openPopover(current, sel, block, () => {
+          outline.remove();
+          if (popover === pop) popover = null;
+        });
+        popover = pop;
+      }));
+    } catch {
+      if (capture === rect && stillHere()) captureFailed(outline);
+    } finally {
+      if (capture === rect) capture = null;
+    }
+  }
+
   // The click a drag ends in would land on whatever is under the pointer: swallow it.
   function swallowClick() {
     const stop = (e: Event) => {
@@ -148,6 +189,8 @@ export function installDragToChat(): void {
       const target = e.target instanceof Element ? e.target : null;
       // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
       cancelled = false;
+      capture = null;
+      if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
       const project = selectedProject();
       if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
@@ -192,23 +235,11 @@ export function installDragToChat(): void {
       const sel = rectOf(start, { x: e.clientX, y: e.clientY });
       const project = start.project;
       const kept = box;
-      box = null;
+      drawn(sel);
       endDrag();
       swallowClick();
       const p = selectedProject();
-      if (!p || p.id !== project) {
-        kept.remove();
-        return;
-      }
-      document.body.append(kept);
-      const items = collect(sel);
-      const picked = selectionFor(items, items.length ? "" : visibleText(sel));
-      if (!picked.length) return nothingHere(kept);
-      const pop = openPopover(p, sel, contextBlock(picked, where()), () => {
-        kept.remove();
-        if (popover === pop) popover = null;
-      });
-      popover = pop;
+      if (p?.id === project) void showSelection(p, sel, kept);
     },
     true,
   );
@@ -234,6 +265,9 @@ export function installDragToChat(): void {
         e.preventDefault();
         endDrag();
         cancelled = true;
+      } else if (capture) {
+        e.preventDefault();
+        capture = null;
       } else if (popover) {
         e.preventDefault();
         dismiss();

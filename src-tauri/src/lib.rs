@@ -78,6 +78,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
@@ -392,6 +393,8 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
+    // Reads pixels already visible in the person's own Yoke window.
+    "selection_capture",
     "take_join_link",
     "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
@@ -4852,17 +4855,35 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
         path.push(format!(".{ext}"));
     }
     let path = std::path::PathBuf::from(path);
-    // The save panel asked before replacing the name it showed, not this one: never replace it.
-    let written = if has {
-        std::fs::write(&path, bytes)
-    } else {
+    let written = (|| -> std::io::Result<()> {
         use std::io::Write;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(bytes))
-    };
+        // Finish writing beside the destination before replacing anything.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".yoke-export-");
+        // New exports use the same permissions and umask as an ordinary file save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let mut file = builder.tempfile_in(path.parent().unwrap_or(&path))?;
+        file.write_all(bytes)?;
+        if has {
+            match std::fs::metadata(&path) {
+                Ok(original) => file.as_file().set_permissions(original.permissions())?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        file.as_file().sync_all()?;
+        if has {
+            file.persist(&path)?;
+        } else {
+            // The save panel only confirmed replacement of the name it showed.
+            file.persist_noclobber(&path)?;
+        }
+        Ok(())
+    })();
     written.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             return BridgeError::Invalid(format!(
@@ -5225,6 +5246,12 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
             message: "Yoke doesn't have Screen Recording.".into(),
         }),
     }
+}
+
+/// Read the selected rectangle of this window's web content as a PNG data URL.
+#[tauri::command]
+async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
+    Ok(selection_image::capture(window, rect).await?)
 }
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
@@ -6008,6 +6035,7 @@ pub fn run() {
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
+            selection_capture,
             drawing_save,
             sketch_draft,
             page_preview_open,
@@ -6310,6 +6338,42 @@ mod tests {
         assert!(
             e.contains("couldn't save it in") && !e.contains("os error"),
             "{e}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_png_publishes_a_complete_file_without_modifying_the_open_original() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection.png");
+        std::fs::write(&path, b"original").unwrap();
+        let normal_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        let original_mode = normal_mode ^ 0o040;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(original_mode)).unwrap();
+        let mut original = std::fs::File::open(&path).unwrap();
+
+        super::export_to(&path, "png", b"replacement").unwrap();
+
+        let mut contents = String::new();
+        original.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "original");
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode(),
+            original_mode
+        );
+
+        let fresh = dir.path().join("fresh");
+        super::export_to(&fresh, "png", b"new image").unwrap();
+        assert_eq!(
+            std::fs::metadata(fresh.with_extension("png"))
+                .unwrap()
+                .permissions()
+                .mode(),
+            normal_mode
         );
     }
 
