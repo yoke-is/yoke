@@ -70,7 +70,7 @@ it("a refused change puts the one before back and says why", async () => {
   const { acc, el } = await setup(true);
   acc()!.value = "Ana";
   acc()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Accountable for demo-1: nope"));
+  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Accountable for task-1: nope"));
   expect(acc()!.value).toBe("");
 });
 
@@ -107,4 +107,24 @@ it("a list read that overlaps a pick, before or during its save, can't put the o
   await vi.waitFor(() => expect(reads.length).toBe(3));
   reads[2]({ "demo-1": "DROdio" });
   await vi.waitFor(() => expect(acc()!.value).toBe("DROdio"));
+});
+
+it("a task an agent filed from someone's chat message defaults to that person", async () => {
+  const filed = { ...task, description: "From msg-01ANA: make the button blue." };
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return [{ ...filed }];
+    if (cmd === "bead_show") return { bead: { ...filed }, comments: [] };
+    if (cmd === "host_name") return "DROdio";
+    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "accountable_list") return {};
+    return null;
+  });
+  const links = { mentions: () => [], show: () => {}, messageAuthor: (id: string) => (id === "01ANA" ? { name: "Ana", host: false } : null) };
+  const el = boardView(project as never, call as never, false, vi.fn(async () => true), undefined, links);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  const acc = () => el.querySelector<HTMLSelectElement>(".drawer select.accountable-pick");
+  await vi.waitFor(() => expect(acc()?.options.length).toBe(3));
+  expect(texts(acc())).toEqual(["Ana (asked in chat)", "DROdio", "Ana"]);
 });

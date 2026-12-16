@@ -7,6 +7,7 @@ pub mod agent_transport;
 pub mod agents;
 pub mod ai;
 pub mod applog;
+pub mod arci_lists;
 pub mod asks;
 pub mod attention;
 pub mod auth;
@@ -19,6 +20,7 @@ pub mod canvas_room;
 pub mod capacity;
 pub mod capture;
 pub mod chat;
+pub mod claude_pointer;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -186,6 +188,8 @@ const HOST_ONLY: &[&str] = &[
     "kitchens_overview",
     "team_offer",
     "give_own_team",
+    "claude_pointer_offer",
+    "point_claude_md",
     "last_project_action",
     "team_shared_choice",
     "undo_project_action",
@@ -194,6 +198,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
+    "arci_lists",
+    "arci_list_set",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -261,6 +267,8 @@ const HOST_ONLY: &[&str] = &[
     // Opening or downloading a Library file acts on the host's Mac; taking items out of a
     // project's Library, and Undo, are the host's too.
     "library_open",
+    // Reads a file the host attached, on the host's Mac.
+    "library_add_attachment",
     "library_download",
     "library_remove",
     "library_restore",
@@ -1579,6 +1587,18 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
     blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
 }
 
+/// Whether project `id`'s folder has AGENTS.md and no CLAUDE.md, so Claude agents miss it.
+#[tauri::command]
+async fn claude_pointer_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(claude_pointer::offer(b, &id)?)).await
+}
+
+/// Write a one-line CLAUDE.md pointing at project `id`'s AGENTS.md; the logged action, for Undo.
+#[tauri::command]
+async fn point_claude_md(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(claude_pointer::point(b, &id)?)).await
+}
+
 /// The latest action on project `id` that can still be undone.
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
@@ -2023,6 +2043,7 @@ async fn pull_request(
     id: Option<String>,
     repo: Option<String>,
     number: u64,
+    destination_only: Option<bool>,
 ) -> R<pull_requests::PullRequest> {
     blocking(&b, move |b| {
         Ok(pull_requests::read(
@@ -2030,6 +2051,7 @@ async fn pull_request(
             id.as_deref(),
             repo.as_deref(),
             number,
+            destination_only.unwrap_or_default(),
         )?)
     })
     .await
@@ -2148,6 +2170,36 @@ async fn accountable_set(
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
         accountable::set(b.store().dir(), &id, &bead, &name, &host, &people)?;
+        Ok(host)
+    })
+    .await
+}
+
+/// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
+#[tauri::command]
+async fn arci_lists(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, arci_lists::Lists>> {
+    blocking(&b, move |b| Ok(arci_lists::list(b.store().dir(), &id)?)).await
+}
+
+/// Replace `bead`'s Consulted or Informed list (`list`) with `names`, as the host.
+#[tauri::command]
+async fn arci_list_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    bead: String,
+    list: String,
+    names: Vec<String>,
+) -> R<String> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let people = accountable::people(&host, &members);
+        arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
         Ok(host)
     })
     .await
@@ -2999,6 +3051,33 @@ async fn library_content(
         .await;
     }
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
+}
+
+/// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
+/// under the host's name. Only a file that message lists, in a message the host sent, in a
+/// project on this Mac (`library::attached_in`).
+#[tauri::command]
+async fn library_add_attachment(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    msg: String,
+    path: String,
+) -> R<library::Item> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        // A project on another Mac names files there; this reads only this Mac's.
+        if b.store().get_project(&id)?.kitchen.host != store::LOCAL {
+            return Err(BridgeError::Invalid(
+                "That file is on the project's own Mac. Add it from the Library page there.".into(),
+            )
+            .into());
+        }
+        let library = project_library(b, &id)?;
+        let by = b.host_author().name;
+        Ok(library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?)
+    })
+    .await
 }
 
 /// Open an item's saved file in its default app on this Mac.
@@ -4837,6 +4916,8 @@ pub fn run() {
             worker_folders,
             team_offer,
             give_own_team,
+            claude_pointer_offer,
+            point_claude_md,
             last_project_action,
             team_shared_choice,
             undo_project_action,
@@ -4862,6 +4943,8 @@ pub fn run() {
             accountable_list,
             accountable_set,
             room_accountable,
+            arci_lists,
+            arci_list_set,
             host_name,
             canvas_load,
             canvas_stamp,
@@ -4911,6 +4994,7 @@ pub fn run() {
             library_add,
             library_content,
             library_open,
+            library_add_attachment,
             library_download,
             library_remove,
             library_restore,

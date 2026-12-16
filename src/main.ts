@@ -24,9 +24,11 @@ import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
+import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
+import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
@@ -44,14 +46,55 @@ import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
 
 const root = document.getElementById("app")!;
+// The Mac window's minimum is 760px. The shared guest UI can go narrower in a browser.
+const compactWidth = window.matchMedia?.("(max-width: 720px)");
+type GuestPane = "projects" | "agents";
+let guestPane: GuestPane | null = null;
+let guestRoute: string | null = null;
+const guestPaneButtons = new Map<GuestPane, HTMLButtonElement>();
 let inSettings = false;
 let settingsMain: HTMLElement | null = null;
+
+function focusGuestPane(pane: GuestPane) {
+  root.querySelector<HTMLElement>(`[aria-controls="guest-${pane}"]`)?.focus({ preventScroll: true });
+}
+
+function dismissGuestProjects() {
+  if (guestPane !== "projects") return;
+  guestPane = null;
+  // Let the destination render first. A command that stays on this screen still closes Projects.
+  queueMicrotask(() => {
+    const toggle = guestPaneButtons.get("projects");
+    if (!guestPane && toggle?.isConnected && toggle.getAttribute("aria-expanded") === "true") render();
+  });
+}
+
+function guestPaneButton(pane: GuestPane, target: HTMLElement) {
+  target.id = `guest-${pane}`;
+  // Keep the focused button when polling redraws the header.
+  let toggle = guestPaneButtons.get(pane);
+  if (!toggle) {
+    toggle = button(pane === "projects" ? "Projects" : "Agents", () => {
+      guestPane = guestPane === pane ? null : pane;
+      render();
+    }, "guest-pane-toggle");
+    toggle.setAttribute("aria-controls", target.id);
+    guestPaneButtons.set(pane, toggle);
+  }
+  toggle.setAttribute("aria-expanded", String(guestPane === pane));
+  if (guestPane === pane) closesOnEscape(target, () => {
+    guestPane = null;
+    render();
+    focusGuestPane(pane);
+  });
+  return toggle;
+}
 
 function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "inbox"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -91,6 +134,8 @@ function renderWindow() {
   }
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
+  // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
+  noteInboxSeen();
   keepingFocus(() => draw(top));
   noteSeen(chat.threads.keys());
   composerShown();
@@ -105,6 +150,7 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
+  else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (!p)
     main = h(
       "main",
@@ -128,8 +174,9 @@ function draw(top: HTMLElement[]) {
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
   else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
+  const taskPanel = panel?.classList.contains("task-panel");
   // The board polls bd only while it's on screen.
-  if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
+  if (!main.classList.contains("board") && !taskPanel) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (!main.classList.contains("library")) leaveLibrary();
   const ids = new Set(state.projects.map((x) => x.id));
@@ -137,17 +184,54 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
+  const compact = state.role === "guest" && compactWidth?.matches === true;
+  const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
+  // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
+  if (guestPane === "projects" && guestRoute !== route) guestPane = null;
+  guestRoute = route;
+  const nav = compact ? sidebar((go) => {
+    dismissGuestProjects();
+    // Project and Library navigation render synchronously before focus returns to the header.
+    go();
+    focusGuestPane("projects");
+  }, dismissGuestProjects) : sidebar();
+  const bar = toolbar();
+  if (compact) {
+    const agents = panel && !taskPanel && !side ? panel : null;
+    if (!agents && guestPane === "agents") guestPane = null;
+    const projectsOpen = guestPane === "projects";
+    const panelOpen = !projectsOpen && !!(side || taskPanel || guestPane === "agents");
+    // Keep the thread laid out so opening a pane preserves its scroll position and draft.
+    main.inert = projectsOpen || panelOpen;
+    nav.inert = !projectsOpen;
+    if (panel) panel.inert = !panelOpen;
+    bar.append(guestPaneButton("projects", nav));
+    if (agents) bar.append(guestPaneButton("agents", agents));
+    bar.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest(".view-toggle button, .agent-log-toggle")) dismissGuestProjects();
+    }, { capture: true });
+  } else {
+    main.inert = false;
+    if (panel) panel.inert = false;
+  }
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${panel?.classList.contains("task-panel") ? " with-task-panel" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side && !panel.classList.contains("task-panel") ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
+      compact ? bar : nav, compact ? nav : bar, main, panel,
+      compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
   notePlace();
 }
 
-installCommandPalette();
+installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
+compactWidth?.addEventListener("change", () => {
+  guestPane = null;
+  if (state.role === "guest") render();
+});
 installShortcuts();
 onBoardTask(notePlace);
 loadPanes();

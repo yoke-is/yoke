@@ -578,6 +578,7 @@ pub fn render_with_risks(
             ("room_ok", ROOM_OK),
             ("share", &share),
             ("agent_names", &agent_names),
+            ("presence_read", &crate::presence::agent_read()),
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
@@ -825,6 +826,7 @@ mod tests {
         }
         assert!(prose.contains("Never write raw yoke-xxxx"));
         assert!(prose.contains("Never put a typed id in parentheses"));
+        assert!(prose.contains("put [A], [R], [C] or [I] right before their @mention"));
         let instructions = include_str!("../../AGENTS.md");
         assert!(instructions.contains("In every message a person reads"));
         assert!(instructions.contains("task-760w.1"));
@@ -1604,11 +1606,14 @@ kitchen() {{ {ticket}; }}",
     #[test]
     fn agents_are_told_where_to_read_here_or_away() {
         let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        assert!(t.contains(&crate::presence::agent_read()), "{t}");
+        let minutes = crate::presence::AGENT_STALE_SECS / 60;
         assert!(
-            t.contains("read ~/.yoke/presence.json on your machine"),
+            t.contains(&format!("more than {minutes} minutes old")),
             "{t}"
         );
-        assert!(t.contains("\"here\" when only Yoke reaches them"), "{t}");
+        assert!(t.contains("\"here\": only Yoke reaches them"), "{t}");
+        assert!(!t.contains("{{presence_read}}"), "{t}");
     }
 
     #[test]
