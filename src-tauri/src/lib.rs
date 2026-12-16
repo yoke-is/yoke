@@ -2202,12 +2202,31 @@ struct SparkleView {
 async fn autoscale_state(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: State<'_, Arc<guest::Guest>>,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.state().map_err(|e| BridgeError::Failed(e).into())
+    let (r, s, g) = (
+        Arc::clone(r.inner()),
+        Arc::clone(s.inner()),
+        Arc::clone(g.inner()),
+    );
+    blocking(&b, move |b| {
+        let state = r.state().map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(state, staffing_pause(b, &s, &g)))
     })
     .await
+}
+/// Why staffing that is on can't act now, for Settings (the same gates as `autoscale::Live::paused`).
+fn staffing_pause(b: &KitchenBridge, s: &stop::Stop, g: &guest::Guest) -> Option<autoscale::Pause> {
+    if s.is_stopped() {
+        Some(autoscale::Pause::Stopped)
+    } else if g.mode() != guest::Mode::Host {
+        Some(autoscale::Pause::Guest)
+    } else if autoscale::autonomy_blocks(b.store().dir()) {
+        Some(autoscale::Pause::Autonomy)
+    } else {
+        None
+    }
 }
 #[tauri::command]
 async fn autoscale_kept(
@@ -2225,11 +2244,18 @@ async fn autoscale_kept(
 async fn autoscale_set(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: State<'_, Arc<guest::Guest>>,
     enabled: bool,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.set(enabled).map_err(|e| BridgeError::Failed(e).into())
+    let (r, s, g) = (
+        Arc::clone(r.inner()),
+        Arc::clone(s.inner()),
+        Arc::clone(g.inner()),
+    );
+    blocking(&b, move |b| {
+        let state = r.set(enabled).map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(state, staffing_pause(b, &s, &g)))
     })
     .await
 }
