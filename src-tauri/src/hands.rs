@@ -571,6 +571,28 @@ mod task_intake_tests {
     }
 
     #[test]
+    fn an_urgent_request_is_surfaced_once_and_still_kept_on_the_checklist() {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"Sign-in expires today.","urgent":true,"human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+        );
+        let swept = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&swept.warnings).unwrap(),
+            serde_json::json!([{"project":project.id,"title":"Finish sign-in","body":"Needs you soon. It's on the Board."}]),
+        );
+        assert_eq!(swept.items.len(), 1);
+        assert!(swept.items[0].active);
+        let again = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert!(again.warnings.is_empty(), "surfaced once");
+        assert_eq!(again.items.len(), 1);
+    }
+
+    #[test]
     fn hands_pending_review_keeps_the_current_item_and_leaves_old_revisions_inactive() {
         let _sweep = lock_task_sweeps();
         let (rig, project) = sign_in_task();
