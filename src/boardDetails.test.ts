@@ -248,7 +248,8 @@ it("focuses the current loading or error status without re-fetching from the hea
   let fail!: (error: unknown) => void;
   const detail = new Promise((_, reject) => { fail = reject; });
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : detail);
-  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  // A folder no other test opened this card in, so there is no last copy to show.
+  const el = boardView({ ...room, folder: "/work-first-read" }, call as never, false);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   const opening = openBead("demo-1");

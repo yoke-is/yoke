@@ -228,8 +228,7 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
-      expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
       [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
@@ -312,6 +311,28 @@ describe("a message whose image loaded by reference", () => {
   });
 });
 
+describe("an agent citing its earlier message", () => {
+  it("shows the msg id as a pill that opens that message", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const first = "01M9YHTR0XYR33CZX85Q80BES1";
+    chat.threads.set("p", [
+      { type: "posted", id: first, at: 1, file: "research.md", text: "Research finished." },
+      { type: "posted", id: "01M9YHTR0XYR33CZX85Q80BES2", at: 2, file: "follow-up.md", text: `As I said in msg-${first}, it's done.` },
+    ]);
+    app.setView.mockClear();
+    const view = chatView(p as never);
+    const pill = [...view.querySelectorAll<HTMLButtonElement>(".msg-pill")].find((b) => b.textContent === `msg-${first.slice(-7)}`);
+    expect(pill).toBeDefined();
+    pill!.click();
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    // The next draw lands on the message the pill names: a posted message is drawn as its reply.
+    const again = chatView(p as never);
+    expect(again.querySelector(`[data-msg="${first}#0"]`)?.classList.contains("shown")).toBe(true);
+  });
+});
+
 describe("reply controls", () => {
   it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
     const { chat } = await import("../chat");
@@ -328,11 +349,15 @@ describe("reply controls", () => {
     for (const key of ["source", "source#0"]) {
       const message = view.querySelector(`[data-msg="${key}"]`)!;
       const copy = message.querySelector('.copy')!;
-      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      // Reply is its own button right after Copy, then the More menu.
+      const reply = copy.nextElementSibling as HTMLButtonElement;
+      expect([reply.className, reply.getAttribute("aria-label")]).toEqual(["message-reply", "Reply"]);
+      const menu = reply.nextElementSibling as HTMLDetailsElement;
       expect(menu.className).toBe("msg-menu");
       menu.open = true;
       menu.dispatchEvent(new Event("toggle"));
-      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(menu.querySelector(".items")!.firstElementChild?.className).toBe("message-menu-id");
+      expect(menu.querySelector(".message-reply")).toBeNull();
       expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
     }
     const response = view.querySelector('[data-msg="response"]')!;

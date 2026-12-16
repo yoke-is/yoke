@@ -18,7 +18,7 @@ describe("a card's 'Mentioned in chat' list", () => {
         ]
       : [];
 
-  it("picks up a message that names the open card while it's open, keeping focus on a message", async () => {
+  it("picks up a message that names the open card while it's open, keeping the list open and focused", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const proj: Project = { id: "mh", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
@@ -33,12 +33,16 @@ describe("a card's 'Mentioned in chat' list", () => {
       document.body.append(el);
       await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
       await openBead("demo-1");
-      await vi.waitFor(() => expect(el.querySelector(".drawer .mentions-in-chat > h3")?.textContent).toBe("Mentioned in chat (1)"));
+      await vi.waitFor(() => expect(el.querySelector(".drawer .mentions-toggle")?.textContent).toBe("Mentioned in chat (1)"));
+      el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
       // A reply naming the card arrives; the app re-renders and asks for the board again.
       found.unshift({ key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), ...said("Filed demo-1.") });
       expect(boardView(proj, call as never, false, undefined, undefined, links)).toBe(el);
       await vi.advanceTimersByTimeAsync(9000);
-      expect(el.querySelector(".drawer .mentions-in-chat > h3")!.textContent).toBe("Mentioned in chat (2)");
+      const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
+      expect(toggle.textContent).toBe("Mentioned in chat (2)");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
       expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed task-1 P1.", "is task-1 P1 done?"]);
       // Unchanged mentions leave the panel as it is.
       const panel = el.querySelector(".drawer");
@@ -48,7 +52,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       el.querySelector<HTMLElement>('.drawer .mentions-list [data-msg="m1"]')!.focus();
       found.unshift({ key: "m3", who: "Sam", at: Date.UTC(2026, 11, 12, 19), ...said("demo-1 again") });
       boardView(proj, call as never, false, undefined, undefined, links);
-      expect(el.querySelector(".drawer .mentions-in-chat > h3")!.textContent).toBe("Mentioned in chat (3)");
+      expect(el.querySelector(".drawer .mentions-toggle")!.textContent).toBe("Mentioned in chat (3)");
       expect((document.activeElement as HTMLElement).dataset.msg).toBe("m1");
     } finally {
       vi.useRealTimers();
@@ -76,6 +80,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     try {
       await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
       await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
       const jump = el.querySelector<HTMLButtonElement>(".mention-jump")!;
       jump.focus();
       expect(document.activeElement).toBe(jump);
@@ -113,6 +118,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     try {
       await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
       await openBead("demo-1");
+      el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
       const expand = el.querySelector<HTMLButtonElement>('.mention-expand[data-msg="m1"]')!;
       const label = expand.getAttribute("aria-label");
       expect(label).toBe(`Message from Sam: ${expand.textContent}`);
@@ -139,10 +145,21 @@ describe("a card's 'Mentioned in chat' list", () => {
     const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions, show });
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
     await openBead("demo-1");
-    expect(el.querySelector(".drawer .mentions-in-chat > h3")!.textContent).toBe("Mentioned in chat (2)");
+    const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
+    expect(toggle.textContent).toBe("Mentioned in chat (2)");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+    document.body.append(el);
+    try {
+      toggle.click();
+      expect(document.activeElement?.classList.contains("mentions-toggle")).toBe(true);
+    } finally {
+      el.remove();
+    }
     const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list .mention-expand")];
     expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed task-1 P1 for the blue button.", "is task-1 P1 done?"]);
     expect(items[1].closest("li")!.querySelector(".who b")?.textContent).toBe("Sam");
+    expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
     items[1].click();
     expect(show).not.toHaveBeenCalled();
     expect(items[1].getAttribute("aria-expanded")).toBe("true");
@@ -155,13 +172,12 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(entry.previousElementSibling?.querySelector(".mention-jump")?.textContent).toBe("msg-m2");
     jump.click();
     expect(show).toHaveBeenCalledWith("m1");
-    // Another card says when nothing names it; back on this one, its messages start closed.
+    // Another card starts collapsed, and says when nothing names it.
     await openBead("demo-9");
-    expect(el.querySelector(".drawer .mentions-in-chat > h3")).toBeNull();
+    expect(el.querySelector(".drawer .mentions-toggle")).toBeNull();
     expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Mentions: 0");
     await openBead("demo-1");
-    expect(el.querySelectorAll(".drawer .mentions-list .mention-expand")).toHaveLength(2);
-    expect(el.querySelector('.drawer .mentions-list .mention-expand[aria-expanded="true"]')).toBeNull();
+    expect(el.querySelector(".drawer .mentions-list")).toBeNull();
   });
 
   it("expands beyond the snippet and keeps full Markdown across chat-only updates", async () => {
@@ -172,6 +188,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => found, show: vi.fn() });
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
     await openBead("demo-1");
+    el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
     el.querySelector<HTMLButtonElement>(".mention-expand")!.click();
     expect(el.querySelector(".mention-full strong")?.textContent).toBe("Full ending");
     expect(el.querySelector(".mention-full li")?.textContent).toBe("final item");
@@ -189,6 +206,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => found, show: vi.fn() });
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
     await openBead("demo-1");
+    el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
     const snippet = el.querySelector(".drawer .mentions-list .snippet")!;
     expect(snippet.textContent).toBe("Filed: task-1 P1 and task-9 P1, run npm test; demo-404 isn't one.");
     expect(snippet.querySelector("strong")?.textContent).toBe("Filed:");
@@ -213,6 +231,7 @@ it("shows the message's images above its mention and updates them when only chat
   try {
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
     await openBead("demo-1");
+    el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
     const entry = el.querySelector(".mentions-list li")!;
     expect(entry.firstElementChild?.classList.contains("mention-media")).toBe(true);
     expect(entry.querySelector("img")?.getAttribute("src")).toBe(picture);

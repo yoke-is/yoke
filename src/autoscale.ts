@@ -12,10 +12,10 @@ export function autoscaleSection(call: Call): HTMLElement {
   enabled.setAttribute("aria-label", "Automatic staffing");
   label.append(enabled, "Add agents for ready work and retire idle agents Yoke added");
   const note = document.createElement("p"); note.className = "help"; note.setAttribute("role", "status");
-  const undo = document.createElement("button"); undo.type = "button"; undo.textContent = "Undo last staffing change"; undo.disabled = true;
+  const undo = document.createElement("button"); undo.type = "button"; undo.textContent = "Undo last staffing change"; undo.disabled = true; undo.hidden = true;
   const refresh = document.createElement("button"); refresh.type = "button"; refresh.textContent = "Refresh staffing status";
   let saved: Staffing | null = null;
-  const show = (s: Staffing) => { saved = s; enabled.checked = s.enabled; enabled.disabled = false; undo.disabled = !s.last || !!s.pending; note.textContent = s.note || (s.enabled ? "Automatic staffing is on. It waits for ready work and spare capacity." : "Automatic staffing is off."); };
+  const show = (s: Staffing) => { saved = s; enabled.checked = s.enabled; enabled.disabled = false; undo.hidden = !s.last; undo.disabled = !!s.pending; note.textContent = s.note || (s.enabled ? "Automatic staffing is on. It waits for ready work and spare capacity." : "Automatic staffing is off."); };
   const run = async (command: string, args?: Record<string, unknown>) => {
     enabled.disabled = true; undo.disabled = true; refresh.disabled = true;
     try { if (command === "autoscale_set" && args?.enabled) await call("autoscale_kept", { kept: [...autoRetire.kept] }); const s = await call<Staffing>(command, args); if (!s) throw new Error("Unavailable"); show(s); }
