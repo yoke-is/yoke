@@ -171,25 +171,48 @@ export function needsYou(b: Bead): boolean {
 
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
- * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
- * you, green on track (it or a task is under way, or some are done), gray not started, and the
- * board's done colour once it's closed or all its tasks are.
+ * follow its status from its tasks (epicColumn): red when it or an open task needs you, amber
+ * when it or a task is blocked, green on track (it or a task is under way, or some are done),
+ * gray not started, and the board's done colour once it's closed or all its tasks are, unless
+ * it still needs you.
  */
 export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
-  const column = columnOf(b, byId);
   if (!isEpic(b)) {
+    const column = columnOf(b, byId);
     const needs = needsYou(b);
     return { epic: false, color: pillDot(column, needs), words: pillWords(column, needs) };
   }
   const s = summarizeEpic(b, all, byId);
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
-  if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
+  const column = epicColumn(b, all, byId);
+  if (column === "done") return mark(STATUS_COLOR.done, "done");
   // Something only its person can do outranks a wait, as on the project light.
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
-  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
-  if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
+  if (column === "blocked") return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  if (column === "in_progress") return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
+}
+
+/**
+ * An epic's status comes from its tasks: Done once it's closed, or every task is and it doesn't
+ * wait on its person; otherwise Blocked when it or any task is (Blocked wins); else In progress
+ * when it or any task is under way or done; else Backlog. An epic with no tasks yet keeps its own.
+ */
+export function epicColumn(epic: Bead, all: Bead[], byId: Map<string, Bead>): Column {
+  const own = columnOf(epic, byId);
+  const kids = all.filter((k) => k.parent === epic.id).map((k) => columnOf(k, byId));
+  if (own === "done") return "done";
+  if (needsYou(epic)) return "blocked";
+  if (kids.length > 0 && kids.every((c) => c === "done")) return "done";
+  if (own === "blocked" || kids.includes("blocked")) return "blocked";
+  if (own === "in_progress" || kids.includes("in_progress") || kids.includes("done")) return "in_progress";
+  return "backlog";
+}
+
+/** The status any bead shows: an epic's from its tasks (epicColumn), a task's its own. */
+export function statusColumn(b: Bead, all: Bead[], byId: Map<string, Bead>): Column {
+  return isEpic(b) ? epicColumn(b, all, byId) : columnOf(b, byId);
 }
 
 /** The pill's tooltip words for its status. */
