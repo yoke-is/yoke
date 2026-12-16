@@ -110,7 +110,7 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string;
   /** The saved note open for editing, as typed so far. */ editing?: string; changing?: boolean; changeError?: string;
-  /** The note as it was before the last edit or clear, which Undo puts back. */ undo?: string };
+  /** The last edit or clear: the note before it, which Undo puts back, and the note it left (null when cleared). */ undo?: { was: string; left: string | null } };
 /** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
 export const NOTE_POLL_MS = 20_000;
 export const NOTE_POLL_TRIES = 30;
@@ -161,12 +161,13 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
 }
 /** Send `text` as the note in place of `previous`, the note shown: empty text clears it. */
 function changeNote(p: Project, state: Loaded, refresh: () => void, text: string, previous: string | null, undo: string | undefined) {
+  const left = text ? `${text.trim()}\n` : null;
   if (state.changing) return;
   state.changing = true;
   state.changeError = undefined;
   render();
   call("deploy_note_save", { id: p.id, text, ...(previous === null ? {} : { previous }) }).then(
-    () => { state.editing = undefined; state.undo = undo; refresh(); },
+    () => { state.editing = undefined; state.undo = undo === undefined ? undefined : { was: undo, left }; refresh(); },
     (e) => { state.changeError = (e as { message?: string })?.message ?? String(e); },
   ).finally(() => { state.changing = false; render(); });
 }
@@ -198,11 +199,12 @@ function savedNote(p: Project, note: string, state: Loaded, refresh: () => void)
     h("div", { class: "deploy-note-actions" }, edit, clear), error);
 }
 
-/** Undo for the last edit or clear, put back over whatever the note is now. */
+/** Undo for the last edit or clear, only while the note is still the one that change left: a note
+ *  written since, by the Concierge or anyone, is never replaced by it. */
 function undoNote(p: Project, state: Loaded, refresh: () => void, now: string | null): HTMLElement | null {
-  if (state.undo === undefined) return null;
-  const was = state.undo;
-  const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, was, now, undefined), "deploy-note-undo");
+  const last = state.undo;
+  if (!last || now !== last.left) return null;
+  const undo = button(state.changing ? "Undoing…" : "Undo", () => changeNote(p, state, refresh, last.was, last.left, undefined), "deploy-note-undo");
   undo.disabled = !!state.changing;
   return h("p", { class: "deploy-note-undone", role: "status" }, now === null ? "Deployment note cleared." : "Deployment note saved.", " ", undo);
 }
