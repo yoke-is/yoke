@@ -1,6 +1,7 @@
 import "../deploy.css";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
+import { stop } from "../stop";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
@@ -113,15 +114,19 @@ export const NOTE_POLL_TRIES = 30;
 function watchNote(p: Project, state: Loaded) {
   clearInterval(state.watching);
   let tries = 0;
+  let reading = false;
   state.watching = setInterval(() => {
-    if (++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
+    // The global stop ends it; a read still out is never doubled.
+    if (stop.state?.stopped || ++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
+    if (reading) return;
+    reading = true;
     void call<DeployDiscovery>("deploy_inspect", { id: p.id }).then((v) => {
       if (!v.instructions) return;
       clearInterval(state.watching);
       state.value = v;
       state.sent = false;
       render();
-    }, () => {});
+    }, () => {}).finally(() => (reading = false));
   }, NOTE_POLL_MS);
 }
 

@@ -188,3 +188,21 @@ it("says why a typed note couldn't be saved, and keeps it", async () => {
  await vi.waitFor(()=>expect(deployView(p).querySelector("[role=alert]")?.textContent).toContain("already has one"));
  expect(deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!.value).toBe("Ships by hand");
 });
+it("stops looking for the note when everything is stopped", async () => {
+ vi.useFakeTimers();
+ const { stop } = await import("../stop");
+ const was = stop.state;
+ try {
+  const p = {...project,id:"note-stopped"};
+  vi.mocked(call).mockResolvedValue({repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true});
+  vi.mocked(sendMessage).mockResolvedValue(true);
+  deployView(p);
+  await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-document")).not.toBeNull());
+  deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+  await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
+  stop.state = { stopped: true } as typeof stop.state;
+  const reads = vi.mocked(call).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
+  expect(vi.mocked(call).mock.calls.length).toBe(reads);
+ } finally { stop.state = was; vi.useRealTimers(); }
+});
