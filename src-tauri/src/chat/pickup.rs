@@ -993,6 +993,7 @@ mod tests {
             file: "m1.1.md".into(),
             seq: Some(1),
             is_final: false,
+            from: None,
             text: "On it".into(),
         });
         s.looks(270, 900);

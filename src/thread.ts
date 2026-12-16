@@ -25,7 +25,7 @@ export type ChatEvent =
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
-  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
+  | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
@@ -177,7 +177,7 @@ export function turns(events: ChatEvent[]): Turn[] {
       t.handedOff = true;
       t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(receipt.length), isFinal: false, note: true });
     } else {
-      t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final });
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) });
       t.answered ||= e.is_final;
     }
   }
