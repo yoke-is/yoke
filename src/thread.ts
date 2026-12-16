@@ -318,8 +318,8 @@ export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER)
  *  Until they write in the thread again, it waits on them. It never shows. */
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
-// Protocol examples in code or prose are not attention instructions.
-const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "")
+// Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
+const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).some(line => line.trim() === marker);
 
 /** The two notices emitted by reply_review are metadata, including in saved quotes. */

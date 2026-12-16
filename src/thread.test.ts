@@ -423,6 +423,8 @@ describe("messages that wait on the person's answer", () => {
     expect(stripMarkers(text)).toBe("Body\n\ntext\n\n");
     expect(needsAnswer("```html\n" + NEEDS_ANSWER_MARKER + "\n```")).toBe(false);
     expect(stripMarkers("Body\n<!-- yoke:agent-chat")).toBe("Body\n");
+    for (const example of ["`" + NEEDS_ANSWER_MARKER + "`", "~~~\n" + NEEDS_ANSWER_MARKER + "\n~~~", "```\n" + NEEDS_ANSWER_MARKER, "`example` " + NEEDS_ANSWER_MARKER]) expect(needsAnswer(example)).toBe(false);
+    expect(needsAnswer("```\nexample\n```\n" + NEEDS_ANSWER_MARKER)).toBe(true);
   });
 
   it("names which agent each waiting question came from: the cook asked, else the Concierge", () => {
