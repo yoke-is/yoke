@@ -195,7 +195,7 @@ it.each([
   status = refused; statusChanged(); await flush();
   mod.readNewReply("p:refused", Date.now() + 1, "p:refused#0", () => body("New reply."));
   await flush();
-  expect(document.querySelector(".toast")?.textContent).toContain(words);
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain(words);
   expect(spoken()).toEqual([]);
   expect(cmds()).not.toContain("tts_charge");
 });
@@ -237,9 +237,9 @@ it("never reads a guest's replies automatically", async () => {
 it("shows the player's charge refusal visibly without repeating its announcement", async () => {
   const mod = await load(); (await import("../speech/playback")).setSpeakMode(true); charge = { status: "no_credits" };
   mod.readNewReply("p:refused", Date.now() + 1, "refused", () => body("Refused.")); await flush();
-  expect(document.querySelector(".toast")?.textContent).toContain("no credits left");
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("no credits left");
   expect(document.querySelector('.visually-hidden[role="status"]')?.textContent).toContain("no credits left");
-  expect(document.querySelector(".toast")?.getAttribute("role")).toBe("region");
+  expect(document.querySelector(".speak-refusal")?.getAttribute("role")).toBe("region");
 });
 
 it.each([
@@ -251,7 +251,7 @@ it.each([
     await load(); (await import("../speech/playback")).setSpeakMode(true);
     status = refused; statusChanged(); await flush();
     await vi.advanceTimersByTimeAsync(5000);
-    const notice = document.querySelector(".toast")!;
+    const notice = document.querySelector(".speak-refusal")!;
     expect(notice?.textContent).toContain(words);
     const open = [...notice.querySelectorAll("button")].find(b => b.textContent === "Open Settings");
     expect(open).toBeDefined(); open!.click();
@@ -280,5 +280,18 @@ it("dismisses a refusal explicitly and clears a status notice after recovery", a
   status = ON; statusChanged(); await flush();
   await refuse(); expect(document.querySelector(".speak-refusal")).not.toBeNull();
   status = ON; statusChanged(); await flush();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+});
+
+it("keeps a charge refusal historical until a new playback clears it", async () => {
+  const mod = await load(); (await import("../speech/playback")).setSpeakMode(true); charge = { status: "no_credits" };
+  mod.readNewReply("p:refused", Date.now() + 1, "refused", () => body("Refused.")); await flush();
+  status = ON; statusChanged(); await flush();
+  const notice = document.querySelector(".speak-refusal")!;
+  expect(notice.textContent).toContain("Last playback attempt:");
+  expect([...notice.querySelectorAll("button")].some(b => b.textContent === "Open Settings")).toBe(true);
+  charge = { status: "ok", balance_units: 1 };
+  mod.readNewReply("p:recovered", Date.now() + 2, "recovered", () => body("Recovered.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["Recovered."]);
   expect(document.querySelector(".speak-refusal")).toBeNull();
 });
