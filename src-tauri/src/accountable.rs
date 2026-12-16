@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bridge::{BridgeError, Result};
 use crate::room::{Member, RoomRole};
@@ -53,14 +53,22 @@ pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
 
-#[derive(Serialize)]
-struct Line<'a> {
-    at: u64,
-    project: &'a str,
-    bead: &'a str,
-    by: &'a str,
-    before: Option<&'a str>,
-    after: Option<&'a str>,
+/// One change of who is Accountable for a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub at: u64,
+    pub by: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// A line of `accountable.jsonl`.
+#[derive(Serialize, Deserialize)]
+struct Logged {
+    project: String,
+    bead: String,
+    #[serde(flatten)]
+    change: Change,
 }
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
@@ -108,13 +116,15 @@ pub fn set(
         saved.remove(project);
     }
     write_json(&path, &saved)?;
-    let line = serde_json::to_string(&Line {
-        at: crate::chat::now_ms(),
-        project,
-        bead,
-        by: &by,
-        before: before.as_deref(),
-        after: after.as_deref(),
+    let line = serde_json::to_string(&Logged {
+        project: project.to_string(),
+        bead: bead.to_string(),
+        change: Change {
+            at: crate::chat::now_ms(),
+            by,
+            before,
+            after,
+        },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
     std::fs::OpenOptions::new()
@@ -123,6 +133,22 @@ pub fn set(
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
     Ok(())
+}
+
+/// Every change of who is Accountable for `bead` in `project`, oldest first. A line that
+/// doesn't read as one (a torn write) is skipped.
+pub fn history(dir: &Path, project: &str, bead: &str) -> Result<Vec<Change>> {
+    let text = match std::fs::read_to_string(dir.join(LOG)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Logged>(l).ok())
+        .filter(|l| l.project == project && l.bead == bead)
+        .map(|l| l.change)
+        .collect())
 }
 
 #[cfg(test)]
@@ -179,6 +205,39 @@ mod tests {
         assert_eq!(lines[0]["before"], serde_json::Value::Null);
         assert_eq!(lines[1]["by"], "Ben");
         assert_eq!(lines[1]["before"], "Ana");
+    }
+
+    #[test]
+    fn a_tasks_history_is_its_own_changes_in_order_past_a_torn_line() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(history(dir.path(), "p", "demo-1").unwrap().is_empty());
+        let ppl = people_here();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl).unwrap();
+        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(LOG))
+            .and_then(|mut f| write!(f, "{{\"at\":1,\"proj"))
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(LOG))
+            .and_then(|mut f| writeln!(f))
+            .unwrap();
+        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        let got: Vec<_> = history(dir.path(), "p", "demo-1")
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.by, c.before, c.after))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("DROdio".to_string(), None, Some("Ana".to_string())),
+                ("Ben".to_string(), Some("Ana".to_string()), None),
+            ]
+        );
     }
 
     #[test]
