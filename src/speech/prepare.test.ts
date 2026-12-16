@@ -96,6 +96,40 @@ describe("prepareSpeech", () => {
     expectWordsMapToThemselves([p]);
   });
 
+  it("reads a link whose words are an address as its host, with no path or query", () => {
+    const cases: [string, string, string][] = [
+      ["https://example.com/private?code=1234", "example.com/private?code=1234", "link to example.com"],
+      ["https://Example.com/private?code=1234", "HTTPS://Example.com/private?code=1234", "link to example.com"],
+      ["https://github.com/yoke-is/yoke/pull/12", "https://github.com/yoke-is/yoke/pull/12", "link to github.com"],
+      ["https://www.yoke.is", "www.yoke.is", "link to yoke.is"],
+    ];
+    for (const [href, shown, spoken] of cases) {
+      const [p] = prepareSpeech(reply(`<p>See <a data-href="${href}">${shown}</a> now.</p>`));
+      expect(p.text, shown).toBe(`See ${spoken} now.`);
+      expect(p.naturalText ?? p.text, shown).not.toContain("code");
+      const at = p.text.indexOf("link");
+      expect(spokenRange(p, at, at + spoken.length)!.toString()).toBe(shown);
+    }
+  });
+
+  it("keeps a link's ordinary words, even next to an address", () => {
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://yoke.is/docs">the docs at yoke.is</a> and <a data-href="https://yoke.is/v1.2">v1.2</a></p>`));
+    expect(p.text).toBe("the docs at yoke.is and v1.2");
+  });
+
+  it("reads a schemeless address with a path in plain text as its host, but keeps file names", () => {
+    const el = reply(`<p>Try <span class="code-chip"><code>example.com/private?code=1234</code></span>, src/speech/prepare.ts, README.md and yoke.is.</p>`);
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("Try link to example.com, src/speech/prepare.ts, README.md and yoke.is.");
+    const at = p.text.indexOf("link");
+    expect(spokenRange(p, at, at + "link to example.com".length)!.toString()).toBe("example.com/private?code=1234");
+  });
+
+  it("reads an uppercase HTTPS address in plain text as its host", () => {
+    const [p] = prepareSpeech(reply("<p>Open HTTPS://Example.com/private?code=1234 today.</p>"));
+    expect(p.text).toBe("Open link to example.com today.");
+  });
+
   it("reads inline code as text, without its copy button", () => {
     const el = reply(`<p>Run <span class="code-chip"><code>npm test</code><button class="code-copy">Copy</button></span> first.</p>`);
     const [p] = prepareSpeech(el);
