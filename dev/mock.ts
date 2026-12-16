@@ -414,6 +414,8 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+/** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
+const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
 let ownerLinks: { id: string; role: string; url: string; created: number; joined: number | null }[] = [
   { id: "mock-collaborator", role: "collaborator", url: "https://yoke.is/join/mock#k=mock&i=collaborator&n=Yoke", created: 0, joined: 2 },
@@ -1297,6 +1299,7 @@ mockIPC(async (cmd, args) => {
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
         if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1306,6 +1309,7 @@ mockIPC(async (cmd, args) => {
       }
       // In a joined project the host's app records it as Sam's.
       const guest = guestIn(a.id);
+      if (guest && cutOff) throw CUT_OFF;
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
@@ -1640,6 +1644,7 @@ mockIPC(async (cmd, args) => {
     }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
+      if (cutOff) throw CUT_OFF;
       await new Promise((r) => setTimeout(r, 300));
       return null;
     // As a guest (?mode=guest), the mock plays the host: every task has two canvases, each
