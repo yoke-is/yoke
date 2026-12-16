@@ -322,6 +322,19 @@ export function addLibraryRef(p: Project, ref: string) {
   applyDraft(p, text, text.length);
 }
 
+/** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
+export function quoteLines(text: string): string {
+  return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
+}
+
+/** Quote `selected` at the end of `p`'s draft, then an empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const before = (live ? live.text.value : drafts.get(p.id) ?? "").trimEnd();
+  const text = `${before}${before ? "\n\n" : ""}${quoteLines(selected)}\n\n`;
+  applyDraft(p, text, text.length);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   const live = built && current?.id === p.id ? built : null;
