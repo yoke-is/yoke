@@ -114,6 +114,9 @@ pub struct Config {
     /// Credit-based AI is on by default; this preference survives an empty balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_ai_enabled: bool,
+    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_reply_review: bool,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,

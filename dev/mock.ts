@@ -289,6 +289,17 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its
+// open room beside anyone `?members` admitted. With `?calm=1` Site's light is green, with no red
+// reason of its own, so waiting people there are the only thing that can turn it red.
+for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Boolean).map((s) => s.split(":"))) {
+  const id = seed.find((p) => p.name === name || p.id === name)?.id;
+  if (!id) continue;
+  const r = (rooms.get(id) ?? { online: true, hold: false, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
+  const who = ["Mika Hart", "Theo Park", "Noor Aziz", "Iris Vale", "Juno Reyes"];
+  for (const [i, n] of who.slice(0, Number(count) || 1).entries()) r.members.push({ id: `w-${id}-${i}`, name: n, admitted: false });
+  rooms.set(id, r);
+}
 // `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
 // got its own kitchen are, with nothing blocked on its board. Its own beads: none (its square
 // is gray), `&drodio=working` (a task in progress: green) or `&drodio=needs` (also a task
@@ -1142,6 +1153,8 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "beads_list":
+      // `window.__bdFails = { kind, message }` makes bd's reads fail, as bd timing out under load.
+      if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
@@ -1209,6 +1222,7 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
     case "bead_show": {
+      if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
@@ -1633,6 +1647,16 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
       if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    case "autoscale_kept":
+      return null;
+    case "autoscale_state":
+      return { enabled: localStorage.getItem("yoke-mock-autoscale") === "true", note: "", last: null, pending: null, managed: [] };
+    case "autoscale_set":
+      localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
+      return { enabled: !!a.enabled, note: "", last: null, pending: null, managed: [] };
+    case "autoscale_undo":
+      localStorage.setItem("yoke-mock-autoscale", "false");
+      return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
