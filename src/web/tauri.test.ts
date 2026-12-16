@@ -30,6 +30,73 @@ it('stores the named agent with a browser message queued for reconnect', async (
   } finally { bridge.dispose(); }
 });
 
+it('reads inactive rooms from storage and distinguishes unavailable activity from an empty snapshot', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', relay = 'https://yoke.is';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const base = { relay, key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' };
+  const inactive = { ...base, room: 'inactive', beads: { beads: [{ id: 'needs-you' }] }, agents: { agents: [{ name: 'Working' }] } };
+  await store.write(sub, inactive);
+  await store.write(sub, { ...base, room: 'empty', beads: { beads: [] }, agents: { agents: [] } });
+  await store.write(sub, { ...base, room: 'unread' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, relay, [relay]);
+  try {
+    await bridge.invoke('guest_open', { room: 'empty' });
+    expect(await bridge.invoke('beads_list', { id: inactive.room })).toEqual(inactive.beads.beads);
+    expect(await bridge.invoke('has_beads', { id: inactive.room })).toBe(true);
+    expect(await bridge.invoke('kitchen_status', { id: inactive.room })).toEqual(inactive.agents);
+    expect(await bridge.invoke('beads_list', { id: 'empty' })).toEqual([]);
+    expect(await bridge.invoke('kitchen_status', { id: 'empty' })).toEqual({ agents: [] });
+    for (const command of ['beads_list', 'has_beads', 'kitchen_status']) {
+      await expect(bridge.invoke(command, { id: 'unread' })).rejects.toMatchObject({ kind: 'not_ready' });
+    }
+  } finally { bridge.dispose(); }
+});
+
+it('opens a saved room only after its invite has been redeemed', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const relay = 'https://yoke.is';
+  const sub = 'A';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room: 'pending', relay, key: 'key', name: sub, secret: 'pending-invite' });
+  const socket = vi.fn();
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  try {
+    await expect(bridge.invoke('guest_open', { room: 'pending' })).rejects.toThrow('This browser no longer has the key');
+    expect(socket).not.toHaveBeenCalled();
+    expect(await bridge.invoke('guest_view')).toBeNull();
+  } finally {
+    bridge.dispose();
+    store.db.close();
+  }
+});
+
+it('refuses a send or leave from the old project while a different room is opening', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', relay = 'https://yoke.is';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  for (const room of ['old', 'new']) await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  let startOpen!: () => void, finishOpen!: (token: string) => void;
+  const opening = new Promise<void>(resolve => { startOpen = resolve; });
+  const gate = new Promise<string>(resolve => { finishOpen = resolve; });
+  const token = vi.fn(async () => 'test').mockImplementationOnce(async () => 'test').mockImplementationOnce(() => { startOpen(); return gate; });
+  const bridge = createGuestBridge(store, { fetch, token, socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  await bridge.invoke('guest_open', { room: 'old' });
+  const switching = bridge.invoke('guest_open', { room: 'new' });
+  try {
+    await opening;
+    await expect(bridge.invoke('chat_send', { id: 'old', text: 'old project message' })).rejects.toMatchObject({ kind: 'room_changed' });
+    await expect(bridge.invoke('guest_leave', { id: 'old' })).rejects.toMatchObject({ kind: 'room_changed' });
+    expect(await store.rooms(sub)).toMatchObject([{ room: 'new' }, { room: 'old' }]);
+    expect((await store.rooms(sub)).every(record => !record.outbox?.length)).toBe(true);
+  } finally {
+    finishOpen('test');
+    await switching;
+    bridge.dispose();
+    store.db.close();
+  }
+});
+
 for (const alreadyOpen of [false, true]) it(`opens a stored room from a used invite without redeem (already open: ${alreadyOpen})`, async () => {
   const { encode } = await import('./seal');
   const store = await BrowserStore.open(new IDBFactory()); const sub = 'A';
@@ -147,4 +214,25 @@ it.each([false, true])('leaves a stored browser room when admitted is %s', async
     if (admitted) expect(token).not.toHaveBeenCalled();
     else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
   } finally { bridge.dispose(); }
+});
+
+it('notifies another tab to forget a room and closes its old socket', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted: true, events: { e1: { text: 'private' } } });
+  const channel = crypto.randomUUID(), closed = vi.fn(), notify = vi.fn();
+  const env = { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 };
+  const first = createGuestBridge(store, env, () => sub, relay, [relay], new BroadcastChannel(channel));
+  const second = createGuestBridge(store, { ...env, socket: () => ({ close: closed }) as unknown as WebSocket }, () => sub, relay, [relay], new BroadcastChannel(channel));
+  try {
+    await first.invoke('guest_open', { room });
+    await second.invoke('guest_open', { room });
+    await second.listen('guest-forgotten', notify);
+    await first.invoke('guest_leave', { id: room });
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ payload: { room } }));
+    expect(closed).toHaveBeenCalledOnce();
+    expect(await second.invoke('guest_view')).toBeNull();
+    expect(await second.invoke('chat_history', { id: room })).toEqual([]);
+  } finally { first.dispose(); second.dispose(); }
 });

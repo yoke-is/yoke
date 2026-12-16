@@ -67,6 +67,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { CanvasIcon, icon } from "./components/icons";
+import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -103,6 +104,7 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
   messageAuthor?: MessageAuthor;
@@ -147,7 +149,7 @@ class Board {
   private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
-  /** The open card's canvas, if its Canvas tab is open. */
+  /** The open card's canvas, if Canvas is active. */
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
@@ -560,7 +562,7 @@ class Board {
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, unsure ? "Default (the host's Mac works it out)" : defaultLabel(fallback)),
+      h("option", { value: "" }, unsure ? "Default (the project owner's Mac works it out)" : defaultLabel(fallback)),
       ...people.map((name) => h("option", { value: name }, name)),
     );
     pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
@@ -767,7 +769,7 @@ class Board {
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
     const bead = this.beads.find((b) => b.id === id);
-    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
+    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
   }
 
   get openTask(): string | null {
@@ -795,10 +797,8 @@ class Board {
   private async openCanvas(id: string, canvas?: string) {
     if (this.room && canvas === undefined) return;
     if (this.opening || (this.canvas?.bead === id && (canvas === undefined || this.canvas.canvas === canvas))) return;
+    const active = document.activeElement;
     if (this.canvas && !(await this.closeCanvas())) return;
-    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => void this.close());
-    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
     const kind = (this.beads ?? []).find((b) => b.id === id)?.issue_type === "epic" ? "epic" : "task";
     const name = canvas ?? newCanvasId();
     const opening = (this.opening = {});
@@ -807,6 +807,8 @@ class Board {
       .then(([{ CanvasPanel }, , live]) => {
         if (this.opening !== opening || this.stopped) return;
         this.opening = null;
+        const data = this.room ? this.shared(id) : this.detail?.id === id ? this.detail.data : null;
+        const head = this.taskHeader(id, data, true);
         const panel = new CanvasPanel(id, this.project.id, this.call, head, {
           canvas: name,
           attached: canvas !== undefined,
@@ -824,7 +826,11 @@ class Board {
           live,
         });
         this.canvas = panel;
+        closesOnEscape(panel.el, () => void this.close());
         this.el.append(panel.el);
+        const transferFocus = active instanceof HTMLElement && this.content.contains(active) && document.activeElement === active;
+        this.render();
+        if (transferFocus) head.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
         void panel.start();
       })
       .catch((e) => {
@@ -908,8 +914,8 @@ class Board {
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the host for this task's canvases…");
-    if (ids === null) return h("p", { class: "muted" }, "The host didn't say which canvases this task has. Open it again to ask again.");
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the project owner for this task's canvases…");
+    if (ids === null) return h("p", { class: "muted" }, "The project owner didn't say which canvases this task has. Open it again to ask again.");
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
@@ -1010,18 +1016,30 @@ class Board {
     this.render();
   }
 
-  private tabs(id: string, on: "details" | "canvas"): HTMLElement {
-    const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
-      b.addEventListener("click", go);
-      return b;
-    };
-    return h(
-      "div",
-      { class: "bead-tabs", role: "tablist" },
-      tab("details", "Details", () => void this.closeCanvas()),
-      tab("canvas", "Canvas", () => void this.openCanvas(id)),
-    );
+  private taskHeader(id: string, data: BeadDetail | UiError | null, canvasOpen = false): HTMLElement {
+    const bead = data && !("kind" in data) ? data.bead : canvasOpen ? this.beads?.find((b) => b.id === id) : undefined;
+    const title = bead?.title.replace(/[\r\n]+/g, " ") ?? "";
+    const heading = bead && !this.room && !canvasOpen ? this.titleField(bead, title)
+      : title ? h("h2", { class: "task-title", title: bead?.title ?? title }, title)
+      : h("span", { class: "task-title" });
+    const canvas = canvasOpen || (!this.room && bead && hasCanvas(bead.issue_type))
+      ? h("button", { type: "button", class: "task-canvas-toggle", "aria-label": "Canvas", "aria-pressed": String(canvasOpen), title: "Canvas" }, icon(CanvasIcon, 14), h("span", { class: "task-canvas-label" }, "Canvas")) : null;
+    canvas?.addEventListener("click", async () => {
+      if (!canvasOpen) return void this.openCanvas(id);
+      if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
+    });
+    const refer = !canvasOpen && this.links.refer;
+    const talk = refer ? h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15)) : null;
+    if (refer) talk?.addEventListener("click", () => refer(id));
+    const secretLink = !canvasOpen && !this.room && bead?.id === id ? this.links.secretLink?.(() => ({
+      kind: isEpic(bead) ? "epic" : "task",
+      id: bead.id,
+      title: bead.title,
+      text: bead.description ?? "",
+    })) : null;
+    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
+    close.addEventListener("click", () => void this.close());
+    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -1094,7 +1112,7 @@ class Board {
       again.setSelectionRange(keep.at, keep.at);
     }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
-    if (drawer) {
+    if (drawer && !drawer.hidden) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
       else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
@@ -1628,7 +1646,7 @@ class Board {
       });
       return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
     }
-    const why = this.room ? "Only the host can start this task." : "";
+    const why = this.room ? "Only the project owner can start this task." : "";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why;
     start.addEventListener("click", async () => {
@@ -1651,8 +1669,6 @@ class Board {
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => this.close());
     let body: Node[];
     // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
     // Its comments aren't known, so neither is what depends on them; each poll reads it again.
@@ -1680,7 +1696,6 @@ class Board {
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels });
       body = [
-        this.room ? h("h2", {}, b.title) : this.titleField(b),
         h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
         this.taskSection("Details", h(
           "dl",
@@ -1715,26 +1730,18 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the host's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
       ].filter((n): n is HTMLElement => n !== null);
     }
-    // A guest's canvas arrives with live rooms; until then only the host draws.
-    const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
-    const refer = this.links.refer;
-    let talk: HTMLButtonElement | null = null;
-    if (refer) {
-      talk = h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15));
-      talk.addEventListener("click", () => refer(id));
-    }
-    const actions = h("span", { class: "drawer-actions" }, talk, close);
-    const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
+    const head = this.taskHeader(id, data);
     const held = !this.room && !fromList && data && !("kind" in data);
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    closesOnEscape(panel, () => void this.close());
+    if (this.canvas) panel.hidden = true;
+    else closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
@@ -1781,15 +1788,16 @@ class Board {
   }
 
   /** The header uses the same identity and metadata as a Board card. */
-  private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
+  private idChip(id: string, data: BeadDetail | UiError | null, heading: HTMLElement, canvasOpen: boolean): HTMLElement {
+    const hasTitle = heading.matches("input, h2");
     const focus = () => {
-      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
-      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      const target = hasTitle ? heading : this.el.querySelector<HTMLElement>(canvasOpen ? ".canvas-panel .canvas-status" : ".drawer .error, .task-panel-content > p.muted");
+      if (target && !target.matches("input")) target.tabIndex = -1;
       target?.focus({ preventScroll: true });
     };
-    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
     const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
       ? this.identityPill(known, byId, { open: focus, action })
       : taskIdPill({ id }, focus, { action });
@@ -2064,9 +2072,9 @@ class Board {
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
-  private titleField(b: Bead): HTMLElement {
-    const t = h("textarea", { name: "title", class: "title-edit", "aria-label": "Title", rows: "1" });
-    t.value = b.title;
+  private titleField(b: Bead, title: string): HTMLElement {
+    const t = h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title });
+    t.value = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -2074,12 +2082,12 @@ class Board {
       }
       if (e.key === "Escape") {
         e.stopPropagation();
-        t.value = b.title;
+        t.value = title;
         t.blur();
       }
     });
     // A re-render takes the field away mid-edit; only a real blur saves.
-    t.addEventListener("blur", () => t.isConnected && void this.rename(b, t.value));
+    t.addEventListener("blur", () => t.isConnected && t.value !== title && void this.rename(b, t.value));
     return t;
   }
 

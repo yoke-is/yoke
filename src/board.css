@@ -92,7 +92,7 @@
 .board-view .board-state { margin: 48px auto; max-width: 480px; text-align: center; color: var(--b-muted); }
 .board-view .board-state strong { color: var(--ink); font-size: 15px; }
 .board-view .board-state p { margin: 6px 0 14px; word-break: break-word; }
-.board-view .board-state button, .board-view .drawer button.close, .board-view .drawer button.refer {
+.board-view .board-state button, .board-view .drawer button:is(.close, .refer, .secret-link-button) {
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; padding: 6px 12px; cursor: pointer;
 }
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
@@ -105,10 +105,34 @@
 .board-view .task-panel-shade { position: absolute; inset: 0; z-index: 2; background: rgba(21, 20, 15, .10); pointer-events: none; }
 .board-view .task-panel-resize { position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .board-view .task-panel-resize:hover, .board-view .task-panel-resize:focus-visible { background: rgba(21, 20, 15, .12); outline: none; }
-.board-view .drawer-head { display: flex; align-items: center; justify-content: space-between; }
+.board-view .drawer-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; container-type: inline-size; }
 .board-view .drawer button.close, .board-view .drawer button.refer { padding: 2px 10px; font-size: 16px; }
-.board-view .drawer-actions { display: inline-flex; gap: 6px; }
+.board-view .drawer-head > .task-id-pill { flex: none; max-width: 40%; overflow: hidden; }
+.board-view .drawer-actions { flex: none; display: inline-flex; gap: 6px; white-space: nowrap; }
+.board-view .drawer-actions button { display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+.board-view .drawer-head .drawer-actions button:is(.close, .refer, .secret-link-button) { width: 28px; height: 26px; padding: 0; }
+.board-view .drawer-head .task-canvas-toggle {
+  gap: 5px; padding: 3px 7px; border: 1px solid transparent; border-radius: var(--radius-control);
+  font: 500 12.5px/1.2 system-ui, sans-serif; color: var(--b-muted); cursor: pointer;
+}
+.board-view .task-canvas-toggle:hover { background: var(--side-hover); }
+.board-view .task-canvas-toggle[aria-pressed="true"] { color: var(--ink); background: var(--side-sel); border-color: var(--b-rule); }
+@container (max-width: 410px) {
+  .board-view .drawer-head .pill-badges { display: none; }
+}
+@container (max-width: 340px) {
+  .board-view .task-canvas-label { display: none; }
+  .board-view .drawer-actions { gap: 4px; }
+}
 .board-view .drawer h2 { font-size: 17px; margin: 14px 0 10px; }
+.board-view .drawer-head .task-title {
+  flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap;
+  font: 600 17px/1.3 system-ui, sans-serif;
+}
+.board-view .drawer-head .task-title:not(:focus) {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+}
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
@@ -185,9 +209,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .lane.drop { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }
 
 .board-view .drawer .title-edit {
-  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 2px; padding: 4px 6px; margin-left: -6px;
-  border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink);
-  resize: none; field-sizing: content; overflow: hidden;
+  padding: 3px 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink);
 }
 .board-view .drawer .title-edit:hover { border-color: var(--b-rule); }
 .board-view .drawer .title-edit:focus { border-color: #cfccc4; outline: none; background: #fff; }
@@ -216,14 +238,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-prompt button[type="button"] { background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px var(--b-rule); }
 
 .board-view .board-content { display: contents; }
-
-/* Details · Canvas: tabs, the open one marked with an amber rule. */
-.board-view .bead-tabs { display: flex; gap: 2px; margin-left: 10px; margin-right: auto; }
-.board-view .bead-tabs button {
-  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-chip);
-  padding: 4px 8px; font: 500 12.5px/1.2 system-ui, sans-serif; color: var(--b-muted); cursor: pointer;
-}
-.board-view .bead-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--amber); }
 
 /* Epic rank: #N in the corner, a menu to pick another, and drag between epics. */
 .board-view .epic { position: relative; }
@@ -300,17 +314,17 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   background: #f3f2ee; border: 1px solid var(--b-rule);
 }
 
-/* The same task editor can sit beside Chat without mounting the Board’s lanes. */
-.window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) 420px; }
-.board-view.task-panel { margin: 0; padding: 0; overflow: hidden; }
-.task-panel .board-content { height: 100%; }
-.board-view.task-panel .drawer { position: static; width: 100%; height: 100%; box-shadow: none; border: 0; }
-@media (max-width: 1000px) {
-  .window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
-  .board-view.task-panel { position: absolute; right: 0; top: 52px; bottom: 0; width: min(420px, 100vw); height: auto; z-index: 20; box-shadow: -4px 0 16px #15140f22; }
+/* The standalone drawer and Canvas overlay the current view. Uncovered controls stay usable. */
+.window > .board-view.task-panel {
+  position: absolute; inset: var(--bar-h) 0 0 var(--side-w, 232px); z-index: 20;
+  height: auto; width: auto; margin: 0; padding: 0; border: 0; overflow: hidden;
+  background: transparent; pointer-events: none;
 }
+.board-view.task-panel :is(.drawer, .canvas-panel, .board-state, .board-toast, .prio-menu) { pointer-events: auto; }
+.window.compact-guest > .board-view.task-panel { grid-area: auto; left: 0; }
+.window.compact-guest > .board-view.task-panel :is(.drawer, .canvas-panel) { width: 100%; }
+.window.compact-guest > .board-view.task-panel .task-panel-resize { display: none; }
 .board-view .drawer .comment-box { margin: 0 0 10px; }
-.board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
 
 .board-view .drawer .task-section { margin: 16px 0 0; }
 .board-view .drawer .task-section > h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }

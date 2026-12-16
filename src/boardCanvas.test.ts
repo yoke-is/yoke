@@ -123,9 +123,8 @@ async function openCard(id: string, room = false) {
   return el;
 }
 
-const tabs = (el: HTMLElement) => [...el.querySelectorAll(".drawer .bead-tabs [role=tab]")].map((t) => t.textContent);
-const tab = (el: HTMLElement, name: string) =>
-  [...el.querySelectorAll<HTMLElement>(".bead-tabs [role=tab]")].filter((t) => t.textContent === name).at(-1)!;
+const canvasToggle = (el: HTMLElement, pressed = false) =>
+  el.querySelector<HTMLButtonElement>(`.drawer-head button[aria-label="Canvas"][aria-pressed="${pressed}"]`)!;
 const saves = () => call.mock.calls.filter((c) => c[0] === "canvas_save").map((c) => c[1] as Record<string, unknown>);
 const pictures = () => call.mock.calls.filter((c) => c[0] === "canvas_picture").map((c) => (c[1] as { png: string | null }).png);
 const addButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .add-canvas")!;
@@ -140,35 +139,39 @@ async function openAdded(el: HTMLElement, canvas: string) {
   await vi.waitFor(() => expect(editor.mounts).toHaveLength(before + 1));
 }
 
-describe("a card's Canvas tab", () => {
+describe("a card's Canvas button", () => {
   it("is on the host's epics and tasks, not on other kinds or a guest's cards", async () => {
-    expect(tabs(await openCard("t-1"))).toEqual(["Details", "Canvas"]);
+    const task = await openCard("t-1");
+    expect(canvasToggle(task)).not.toBeNull();
+    expect(task.querySelector(".drawer-head [role=tab]")).toBeNull();
     stopBoard();
-    expect(tabs(await openCard("e-1"))).toEqual(["Details", "Canvas"]);
+    expect(canvasToggle(await openCard("e-1"))).not.toBeNull();
     stopBoard();
-    expect(tabs(await openCard("b-1"))).toEqual([]);
+    expect(canvasToggle(await openCard("b-1"))).toBeNull();
     stopBoard();
-    expect(tabs(await openCard("t-1", true))).toEqual([]);
+    expect(canvasToggle(await openCard("t-1", true))).toBeNull();
   });
 
   it("opens a new, blank canvas each time, though the card has one already", async () => {
     added("t-1", "old", '{"type":"excalidraw","elements":[{"id":"x"}]}');
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(editor.mounts[0].initial).toBeNull();
     expect(call.mock.calls.some((c) => c[0] === "canvas_load" && (c[1] as { canvas: string }).canvas !== "old")).toBe(false);
-    expect(el.querySelector(".canvas-panel [aria-selected=true]")?.textContent).toBe("Canvas");
-    tab(el, "Details").click();
+    expect(el.querySelector(".canvas-panel button[aria-pressed=true]")?.textContent).toBe("Canvas");
+    expect(el.querySelector(".canvas-panel .task-title")?.textContent).toBe("Bead t-1");
+    expect(el.querySelector(".drawer")?.hasAttribute("hidden")).toBe(true);
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(2));
     expect(editor.mounts[1].initial).toBeNull();
   });
 
   it("saves nothing until it's added; Add to task is ready once something is drawn", async () => {
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(addButton(el).textContent).toBe("Add to task");
     expect(addButton(el).disabled).toBe(true);
@@ -182,14 +185,14 @@ describe("a card's Canvas tab", () => {
 
   it("says Add to epic on an epic", async () => {
     const el = await openCard("e-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(addButton(el).textContent).toBe("Add to epic");
   });
 
   it("adds it with a picture, names it in a comment the Concierge hears about, and saves later edits", async () => {
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     editor.mounts[0].onChange({ text: "drawn", empty: false });
     addButton(el).click();
@@ -213,7 +216,7 @@ describe("a card's Canvas tab", () => {
 
   it("keeps a drawing that isn't added from closing unasked; Close without adding drops it", async () => {
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     editor.mounts[0].onChange({ text: "drawn", empty: false });
     el.querySelector<HTMLElement>(".canvas-panel button.close")!.click();
@@ -229,9 +232,9 @@ describe("a card's Canvas tab", () => {
 
   it("closes a blank one without asking", async () => {
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(saves()).toEqual([]);
   });
@@ -262,7 +265,7 @@ describe("a card's added canvases", () => {
     expect(call).toHaveBeenCalledWith("canvas_load", { id: "p1", bead: "t-1", canvas: "c1" });
     expect(addButton(el).hidden).toBe(true);
     editor.mounts[0].onChange({ text: "edited", empty: false });
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(saves()).toEqual([{ id: "p1", bead: "t-1", canvas: "c1", scene: "edited", empty: false, linked: true }]);
     await vi.waitFor(() => expect(pictures()).toEqual([btoa("edited")]));
@@ -287,7 +290,7 @@ describe("a card's added canvases", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const el = await openCard("t-1");
-      tab(el, "Canvas").click();
+      canvasToggle(el).click();
       await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
       editor.drawn = new Promise<void>(() => {});
       editor.mounts[0].onChange({ text: "drawn", empty: false });
@@ -295,7 +298,7 @@ describe("a card's added canvases", () => {
       await vi.waitFor(() => expect(saves()).toHaveLength(1));
       await vi.waitFor(() => expect(addButton(el).hidden).toBe(true));
       // Closing waits for the picture only until drawing it gives up.
-      tab(el, "Details").click();
+      canvasToggle(el, true).click();
       await vi.advanceTimersByTimeAsync(9_000);
       expect(editor.mounts[0].destroyed).toBe(false);
       await vi.advanceTimersByTimeAsync(1_500);
@@ -324,7 +327,7 @@ describe("a card's added canvases", () => {
     // A canvas closes only once its last picture is written, so a reopened one's can't be overwritten.
     editor.drawn = new Promise<void>((r) => (draw = r));
     editor.mounts[0].onChange({ text: "three", empty: false });
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(saves()).toHaveLength(3));
     await new Promise((r) => setTimeout(r, 0));
     expect(editor.mounts[0].destroyed).toBe(false);
@@ -358,7 +361,7 @@ describe("a card's added canvases", () => {
     editor.mounts[0].onChange({ text: "bad scene", empty: false });
     window.dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(saves()).toHaveLength(2));
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(pictures()).toEqual([]);
   });
@@ -416,7 +419,7 @@ describe("a card's added canvases", () => {
     let land = () => {};
     gate = new Promise<void>((r) => (land = r));
     editor.mounts[0].onChange({ text: "drawn", empty: false });
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toBe("Saving…"));
     expect(editor.mounts[0].destroyed).toBe(false);
     land();
@@ -487,7 +490,7 @@ describe("a card's added canvases", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await vi.waitFor(() => expect(saves()).toHaveLength(2));
     expect(Date.now() - debounced).toBeLessThan(500);
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     const onHide = handler(added_.doc, "visibilitychange");
     const onLeave = handler(added_.win, "pagehide");
@@ -569,13 +572,13 @@ describe("Send to agents", () => {
     tell.mockImplementationOnce(() => new Promise<boolean>((r) => (deliver = r)));
     sendButton(el).click();
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await new Promise((r) => setTimeout(r, 0));
     expect(editor.mounts[0].destroyed).toBe(false);
     deliver(false);
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("but couldn't tell the Concierge"));
     expect(editor.mounts[0].destroyed).toBe(false);
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
   });
 
@@ -586,13 +589,13 @@ describe("Send to agents", () => {
     tell.mockResolvedValueOnce(false);
     sendButton(el).click();
     await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("but couldn't tell the Concierge"));
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
   });
 
   it("isn't offered on a canvas not added yet", async () => {
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(sendButton(el).hidden).toBe(true);
   });
@@ -601,7 +604,7 @@ describe("Send to agents", () => {
 describe("a card's canvases in a room", () => {
   const box = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
 
-  it("on the host's Mac, an added canvas is shared live and still saved by its tab; a new one isn't shared", async () => {
+  it("on the host's Mac, an added canvas is shared live and still saved by its editor; a new one isn't shared", async () => {
     hosting = true;
     added("t-1", "c1", JSON.stringify({ type: "excalidraw", elements: [box], files: {} }));
     const el = await openCard("t-1");
@@ -611,10 +614,10 @@ describe("a card's canvases in a room", () => {
     editor.mounts[0].link!.edit([{ ...box, version: 2 }], {});
     editor.mounts[0].onChange({ text: "edited", empty: false });
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("room_canvas_send", { id: "p1", parts: [expect.objectContaining({ doc: "t-1/c1", op: "update" })] }));
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(saves()).toEqual([{ id: "p1", bead: "t-1", canvas: "c1", scene: "edited", empty: false, linked: true }]);
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(2));
     expect(editor.mounts[1].link).toBeUndefined();
   });
@@ -628,7 +631,7 @@ describe("a card's canvases in a room", () => {
     const parts = (await asked).map((p) => ({ ...p, from: "m1" }));
     await hostTake("p1", (async (cmd: string, a: Record<string, unknown>) => (cmd === "room_canvas_take" ? { parts, cursors: [] } : call(cmd, a))) as never);
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(editor.mounts[0].link).toBeUndefined();
     editor.mounts[0].onChange({ text: JSON.stringify({ type: "excalidraw", elements: [box], files: {} }), empty: false });
@@ -658,17 +661,17 @@ describe("a card's canvases in a room", () => {
       await guestTake("r1", (async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     const el = await openCard("t-1", true);
-    expect(tabs(el)).toEqual([]);
+    expect(canvasToggle(el)).toBeNull();
     await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)"));
     el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c2"]')!.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
-    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The host's Mac keeps the file.");
+    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The project owner's Mac keeps the file.");
     expect(addButton(el).hidden).toBe(true);
     const drawn: unknown[] = [];
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
     await vi.waitFor(() => expect(drawn).toEqual([box]));
     editor.mounts[0].onChange({ text: "guest edit", empty: false });
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_load");
@@ -703,7 +706,7 @@ describe("a card's canvases in a room", () => {
     const late = { ...box, id: "late", version: 1 };
     editor.mounts[0].link!.edit([late], {});
     sendButton(el).click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the host to send it to agents"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-status")?.textContent).toContain("Asked the project owner to send it to agents"));
     expect(call).toHaveBeenCalledWith("guest_canvas_ask", { id: "r1", bead: "t-1", canvas: "c1" });
     const order = call.mock.calls.map((c) => (c[0] === "guest_canvas_send" ? (c[1] as { parts: Part[] }).parts[0].op : c[0]));
     expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
@@ -725,10 +728,10 @@ describe("Share and Export on a canvas", () => {
   it("Share is on the host's added canvas and opens Invite people for that card; not on a new one or a guest's", async () => {
     added("t-1", "c1");
     const el = await openCard("t-1");
-    tab(el, "Canvas").click();
+    canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(shareButton(el).hidden).toBe(true);
-    tab(el, "Details").click();
+    canvasToggle(el, true).click();
     await openAdded(el, "c1");
     expect(shareButton(el).hidden).toBe(false);
     shareButton(el).click();

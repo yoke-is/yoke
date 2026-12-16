@@ -1271,6 +1271,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_aliases",
     "set_agent_alias",
     "session_members",
+    "session_helper_path",
     "session_disconnect",
     "voices_get",
     "voices_set",

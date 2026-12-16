@@ -5,11 +5,13 @@
 //! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
 //! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
 //! can bring it back, then the next change deletes it for good.
-use crate::store::{read_json, write_json};
+use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -60,6 +62,46 @@ pub struct Item {
     /// Text recorded as local may be quoted into a prompt. Older entries have no recorded origin.
     #[serde(default)]
     pub(crate) inline_text: bool,
+}
+
+impl Item {
+    fn new(kind: Kind, title: &str, by: &str, now: u64, from_room: bool) -> Self {
+        Self {
+            id: crate::store::new_id(),
+            kind,
+            title: clip(title.trim(), TITLE),
+            mime: String::new(),
+            size: 0,
+            excerpt: String::new(),
+            url: None,
+            file: None,
+            added_by: by.to_string(),
+            added_at: now,
+            inline_text: kind == Kind::Text && !from_room,
+        }
+    }
+
+    fn set_url(&mut self, url: &str) {
+        if self.title.is_empty() {
+            self.title = clip(host_of(url), TITLE);
+        }
+        self.excerpt = url.to_string();
+        self.url = Some(url.to_string());
+    }
+}
+
+/// An artifact from a successful action on this Mac.
+pub(crate) enum Artifact<'a> {
+    Preview {
+        url: &'a str,
+        title: &'a str,
+    },
+    Picture {
+        path: &'a Path,
+        source: &'a str,
+        title: &'a str,
+        limit: u64,
+    },
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -126,6 +168,9 @@ struct Index {
     removed: Vec<Removed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     replaced: Vec<Replaced>,
+    /// An app-generated filename within its source identifies the capture after Remove expires.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    kept_pictures: BTreeSet<String>,
 }
 
 /// An item's content for previewing.
@@ -242,24 +287,10 @@ impl Library {
     }
 
     fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
-        let id = crate::store::new_id();
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
-        let title = clip(new.title.trim(), TITLE);
-        let mut item = Item {
-            id: id.clone(),
-            kind,
-            title,
-            mime: String::new(),
-            size: 0,
-            excerpt: String::new(),
-            url: None,
-            file: None,
-            added_by: by.to_string(),
-            added_at: now,
-            inline_text: kind == Kind::Text && !from_room,
-        };
+        let mut item = Item::new(kind, &new.title, by, now, from_room);
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
                 let url = new.url.unwrap_or_default();
@@ -269,11 +300,7 @@ impl Library {
                         "Add a web address that starts with http:// or https://.",
                     ));
                 }
-                if item.title.is_empty() {
-                    item.title = clip(host_of(url), TITLE);
-                }
-                item.excerpt = url.to_string();
-                item.url = Some(url.to_string());
+                item.set_url(url);
                 Vec::new()
             }
             Kind::Text => {
@@ -323,23 +350,114 @@ impl Library {
                 bytes
             }
         };
-        if kind != Kind::Url {
-            let name = format!("{id}.{}", extension(kind, &item.title, &item.mime));
+        self.write_item_file(&mut item, &bytes)?;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let index = self.read().inspect_err(|_| self.drop_file(&item))?;
+        self.write_added(index, item, false)
+    }
+
+    /// One automatic add. The existence check shares the lock with Forget's Library deletion,
+    /// so a late capture can't recreate a forgotten project's files.
+    pub(crate) fn keep_artifact(
+        store: &Store,
+        project: &str,
+        artifact: Artifact<'_>,
+        by: &str,
+        now: u64,
+    ) -> io::Result<()> {
+        let library = Self::of(store.dir(), project)?;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match store.get_project(project) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let mut index = library.read()?;
+        let (mut item, bytes) = match artifact {
+            Artifact::Preview { url, title } => {
+                let safe = is_web_address(url)
+                    && tauri::Url::parse(url).is_ok_and(|url| {
+                        url.scheme() == "https"
+                            && url.host_str().is_some()
+                            && url.port().is_none()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                    });
+                if url.len() > MAX_URL || !safe {
+                    return Err(invalid("That preview address can't be kept."));
+                }
+                let same = |item: &Item| item.url.as_deref() == Some(url);
+                if index.items.iter().any(same)
+                    || index.removed.iter().any(|removed| {
+                        now.saturating_sub(removed.at) < KEEP_REMOVED_MS && same(&removed.item)
+                    })
+                {
+                    return Ok(());
+                }
+                let mut item = Item::new(Kind::Url, title, by, now, false);
+                item.set_url(url);
+                (item, Vec::new())
+            }
+            Artifact::Picture {
+                path,
+                source,
+                title,
+                limit,
+            } => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| invalid("That picture has no name."))?;
+                if !index.kept_pictures.insert(format!("{source}/{name}")) {
+                    return Ok(());
+                }
+                let limit = limit.min(MAX_BYTES as u64);
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(path)?;
+                if !file.metadata()?.is_file() {
+                    return Err(invalid("That picture isn't a file."));
+                }
+                let mut bytes = Vec::new();
+                file.take(limit + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > limit || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    return Err(invalid("That picture couldn't be kept as a PNG."));
+                }
+                let mut item = Item::new(Kind::File, title, by, now, false);
+                item.mime = "image/png".into();
+                (item, bytes)
+            }
+        };
+        library.write_item_file(&mut item, &bytes)?;
+        library.write_added(index, item, true)?;
+        Ok(())
+    }
+
+    fn write_item_file(&self, item: &mut Item, bytes: &[u8]) -> io::Result<()> {
+        if item.kind != Kind::Url {
+            let ext = extension(item.kind, &item.title, &item.mime);
+            let name = format!("{}.{ext}", item.id);
             fs::create_dir_all(self.files())?;
-            write_new(&self.files().join(&name), &bytes)?;
+            write_new(&self.files().join(&name), bytes)?;
             item.size = bytes.len() as u64;
             item.file = Some(name);
         }
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut index = match self.read() {
-            Ok(i) => i,
-            Err(e) => {
-                self.drop_file(&item);
-                return Err(e);
-            }
-        };
+        Ok(())
+    }
+
+    fn write_added(&self, mut index: Index, item: Item, audit: bool) -> io::Result<Item> {
         index.items.push(item.clone());
-        if let Err(e) = self.write(index, now) {
+        let written = if audit {
+            fs::create_dir_all(&self.dir).and_then(|()| {
+                self.write_change(index, item.added_at, &item.added_by, "add", &item)
+            })
+        } else {
+            self.write(index, item.added_at)
+        };
+        if let Err(e) = written {
             self.drop_file(&item);
             return Err(e);
         }
@@ -1225,6 +1343,7 @@ mod tests {
                 role,
             },
             ticket: None,
+            group_id: None,
         }
     }
 
@@ -1954,6 +2073,51 @@ mod tests {
         std::fs::remove_dir(l.index_path()).unwrap();
         std::fs::rename(&original, l.index_path()).unwrap();
         assert!(l.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn automatic_pictures_are_audited_and_cannot_return_after_removal_or_forget() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let library = Library::of(store.dir(), &project.id).unwrap();
+        let picture = store.dir().join("picture.png");
+        fs::write(&picture, b"\x89PNG\r\n\x1a\npicture").unwrap();
+        let add = |now| {
+            Library::keep_artifact(
+                store,
+                &project.id,
+                Artifact::Picture {
+                    path: &picture,
+                    source: "preview",
+                    title: "Preview screenshot",
+                    limit: 128,
+                },
+                "Ada",
+                now,
+            )
+        };
+        let log = library.dir.join("changes.jsonl");
+        fs::create_dir_all(&log).unwrap();
+        assert!(add(1).is_err());
+        assert!(library.list().unwrap().is_empty());
+        assert_eq!(fs::read_dir(library.files()).unwrap().count(), 0);
+        fs::remove_dir(&log).unwrap();
+
+        add(2).unwrap();
+        let item = library.list().unwrap().pop().unwrap();
+        let line: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&log).unwrap()).unwrap();
+        assert_eq!(line["op"], "add");
+        assert_eq!(line["item"], item.id);
+        library.remove(&item.id, "Ada", 3).unwrap();
+        add(KEEP_REMOVED_MS + 4).unwrap();
+        assert!(library.list().unwrap().is_empty());
+
+        store.remove_project(&project.id).unwrap();
+        forget_project(store.dir(), &project.id).unwrap();
+        add(KEEP_REMOVED_MS + 5).unwrap();
+        assert!(!library.dir.exists());
     }
 
     #[test]

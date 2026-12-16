@@ -49,6 +49,47 @@ describe("a card's chat button", () => {
   });
 });
 
+describe("a card's Secret link button", () => {
+  it.each(["task", "epic"] as const)("shares only the selected %s from beside its chat button", async (kind) => {
+    const bead = { ...beads[0], issue_type: kind };
+    const neighbor = { ...bead, id: "demo-2", description: "Another card's details." };
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [bead, neighbor];
+      if (cmd === "bead_show") return { bead, comments: [{ author: "Person", text: "A separate comment.", created_at: null }] };
+      throw new Error(cmd);
+    });
+    const share = vi.fn();
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), refer: vi.fn(),
+      secretLink: (read: () => unknown) => {
+        const button = document.createElement("button");
+        button.setAttribute("aria-label", "Secret link");
+        button.addEventListener("click", () => share(read()));
+        return button;
+      },
+    });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.anything()));
+    await openBead(bead.id);
+    await vi.waitFor(() => expect(el.querySelector('.drawer-head button[aria-label="Secret link"]')).not.toBeNull());
+    const head = el.querySelector(".drawer-head")!;
+    const link = head.querySelector<HTMLButtonElement>('button[aria-label="Secret link"]')!;
+    expect(link.nextElementSibling).toBe(head.querySelector("button.refer"));
+    link.click();
+    expect(share).toHaveBeenCalledExactlyOnceWith({ kind, id: bead.id, title: bead.title, text: bead.description });
+  });
+
+  it("does not offer the publisher on a guest's card", async () => {
+    const secretLink = vi.fn(() => document.createElement("button"));
+    const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), refer: vi.fn(), secretLink,
+    });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer-head .refer")).not.toBeNull();
+    expect(secretLink).not.toHaveBeenCalled();
+  });
+});
+
 describe("the host's card panel and moves", () => {
   afterEach(() => document.body.replaceChildren());
 
@@ -56,7 +97,7 @@ describe("the host's card panel and moves", () => {
     const { el, writes } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
-    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
     title.value = "Card detail panel";
     title.dispatchEvent(new Event("blur"));
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card detail panel" }]));
@@ -64,11 +105,21 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)!.querySelector(".desc")?.textContent).toBe("Brand blue.");
   });
 
+  it("displays a legacy multiline title on one line without rewriting it on blur", async () => {
+    const { el, writes } = setup("open", { title: "First line\nSecond line" });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead(task.id);
+    const title = drawer(el)!.querySelector<HTMLInputElement>("input.title-edit")!;
+    expect(title.value).toBe("First line Second line");
+    title.dispatchEvent(new Event("blur"));
+    expect(writes).toEqual([]);
+  });
+
   it("doesn't save a half-typed title when a re-render takes the field away", async () => {
     const { el, writes } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
-    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
     title.value = "Card det";
     title.remove();
     title.dispatchEvent(new Event("blur"));
@@ -168,7 +219,7 @@ describe("the host's card panel and moves", () => {
     // The title write holds until `finish`.
     call.mockImplementation(((cmd: string, args?: Record<string, unknown>) =>
       cmd === "bead_write" && (args!.write as { kind: string }).kind === "title" ? new Promise((r) => (finish = () => r(real(cmd, args)))) : real(cmd, args)) as typeof real);
-    const title = drawer(el)!.querySelector<HTMLTextAreaElement>(".title-edit")!;
+    const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
     title.value = "Card detail panel";
     title.dispatchEvent(new Event("blur"));
     const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
@@ -274,8 +325,11 @@ it("shows every part of the task open: the assignee row right under the title, t
   // The audit log is the one part that opens and closes.
   expect([...panel.querySelectorAll("details")].map((d) => d.className)).toEqual(["task-audit"]);
   const title = panel.querySelector(".title-edit")!;
-  expect(title.nextElementSibling?.classList.contains("task-assignee")).toBe(true);
-  expect(title.nextElementSibling?.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
+  const head = panel.querySelector(".drawer-head")!;
+  expect(head.contains(title)).toBe(true);
+  const assignee = panel.querySelector(".task-assignee")!;
+  expect(head.compareDocumentPosition(assignee) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(assignee.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
   expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
   expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");

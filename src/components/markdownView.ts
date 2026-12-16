@@ -22,18 +22,19 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null): HTMLElement[] {
+/** `literal` restores source text in links and captions that bypass inline decoration. */
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
-    const context = saysPr(prose(xs));
-    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), project));
+    const context = saysPr(literal(prose(xs)));
+    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), project, literal));
   };
   let images = 0;
   let pastes = 0;
   const rendered = parseMarkdown(text).map((b, index) => {
     if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope);
     if (b.kind === "table") return markdownTable(b, inl);
-    if (b.kind === "image") return messageImage(b.src, b.alt, imageTools, ++images);
+    if (b.kind === "image") return messageImage(b.src, literal(b.alt), imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
@@ -55,18 +56,18 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
     case "code":
       // A button inside a link would also open it.
-      return [inLink ? codeText(x.text) : codeChip(x.text)];
+      return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, inLink)))];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [t], project, true)), project)];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
   }
 }
 

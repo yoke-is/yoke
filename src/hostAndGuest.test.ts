@@ -151,7 +151,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
 
   it("is a guest in the shared project: who wrote what, and none of the host's controls", async () => {
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The host's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
     expect(texts(".thread .msg.them .who b")).toContain("Lena Ortiz");
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
@@ -235,7 +235,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await launch();
     expect(texts(".projects .name")).toEqual(["Harbor", "Rocket"]);
     await open("Rocket");
-    expect(texts(".app-bar .meta")).toEqual(["The host's Concierge · you're Ana Lee, Owner"]);
+    expect(texts(".app-bar .meta")).toEqual(["The project owner's Concierge · you're Ana Lee, Owner"]);
   });
 
   it("keeps its own project when it leaves the shared one", async () => {

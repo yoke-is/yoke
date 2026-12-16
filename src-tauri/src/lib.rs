@@ -238,6 +238,7 @@ const HOST_ONLY: &[&str] = &[
     "bot_poll",
     "set_agent_alias",
     "session_members",
+    "session_helper_path",
     "session_connect",
     "session_disconnect",
     "agent_peek",
@@ -687,6 +688,13 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
     if let Err(e) = key {
         eprintln!("capture: macOS refused ⌘⇧2 ({e}); the screenshot button still works");
     }
+}
+
+/// Whether the host-only work this Mac runs on its own (staffing, limit moves, reviews,
+/// Here/Away) waits: while everything is stopped, or while this Mac hosts nothing. A room it
+/// joined doesn't pause it: the work is for this Mac's own projects.
+fn host_work_paused(stop: &stop::Stop, g: &guest::Guest) -> bool {
+    stop.is_stopped() || g.mode() != guest::Mode::Host
 }
 
 /// While stopped, nothing new starts; reading, settings and Resume still work.
@@ -1436,7 +1444,9 @@ async fn site_deploy(
             &who,
             account.origin(&relay),
         );
-        screenshot(b.store(), &entry, &stop);
+        let by = b.host_author().name;
+        keep_deployed_preview(b.store(), &p, &entry, &by);
+        screenshot(b.store(), &entry, &stop, by);
         Ok(entry)
     })
     .await
@@ -1466,9 +1476,32 @@ async fn page_preview_share(
     .await
 }
 
+fn keep_deployed_preview(store: &Store, project: &Project, entry: &site_deploy::Entry, by: &str) {
+    let Some(url) = entry
+        .url
+        .as_deref()
+        .filter(|_| entry.ok && entry.action == "deploy")
+    else {
+        return;
+    };
+    let name = entry
+        .product
+        .as_ref()
+        .map_or(project.name.as_str(), |product| product.name.as_str());
+    let preview = library::Artifact::Preview {
+        url,
+        title: &format!("{name} preview"),
+    };
+    if let Err(err) =
+        library::Library::keep_artifact(store, &project.id, preview, by, chat::now_ms())
+    {
+        eprintln!("yoke: couldn't keep the deploy preview in the Library: {err}");
+    }
+}
+
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
 /// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
-fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
+fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>, by: String) {
     if !entry.ok || entry.url.is_none() || stop.is_stopped() {
         return;
     }
@@ -1486,8 +1519,7 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
         };
         let shoot =
             |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
-        let shoot = products::shoot_as_host(&open, &shoot);
-        products::refresh(&store, &entry, &stopped, &shoot);
+        products::refresh_preview(&store, &entry, &by, &stopped, &open, &shoot);
     });
 }
 
@@ -1574,7 +1606,7 @@ async fn site_roll_back(
             &who,
             account.origin(&relay),
         );
-        screenshot(b.store(), &entry, &stop);
+        screenshot(b.store(), &entry, &stop, b.host_author().name);
         Ok(entry)
     })
     .await
@@ -2031,6 +2063,7 @@ async fn chat_send(
     context: Option<String>,
     cook: Option<String>,
     steer: Option<bool>,
+    group_id: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2062,7 +2095,19 @@ async fn chat_send(
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
-        if let Some(cook) = cook.as_deref().filter(|c| *c != "sous") {
+        let cook = cook.as_deref().filter(|c| *c != "sous");
+        if let Some(group_id) = group_id {
+            return Ok(Some(t.send_grouped(
+                b,
+                &id,
+                &to,
+                cook,
+                &text,
+                context.as_deref(),
+                group_id,
+            )?));
+        }
+        if let Some(cook) = cook {
             return Ok(Some(t.send_to_cook(
                 b,
                 &id,
@@ -2098,7 +2143,7 @@ async fn chat_interrupt(
     if !g.hosts(&id) {
         return Err(UiError {
             kind: "invalid".into(),
-            message: "Only the host can interrupt an agent.".into(),
+            message: "Only the project owner can interrupt an agent.".into(),
         });
     }
     let t = Arc::clone(t.inner());
@@ -2136,7 +2181,7 @@ fn steer_refusal(
     // A guest's steer goes to the host's app, which lets an admitted Owner's through.
     if mode == guest::Mode::Fresh {
         return Some(
-            "Only the host or an Owner can steer an agent. Your message can go to the Concierge instead.",
+            "Only an Owner can steer an agent. Your message can go to the Concierge instead.",
         );
     }
     if cook.is_none_or(|c| c == "sous") {
@@ -2366,7 +2411,9 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
     });
-    blocking(&b, move |b| {
+    let (review_threads, review_bridge, review_thread) =
+        (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
+    let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
         let mut polled = t
@@ -2375,7 +2422,13 @@ async fn chat_outbox(
         polled.errors.extend(t.activity_error(&id));
         Ok(polled)
     })
-    .await
+    .await;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
+            crate::report::record(&format!("checking published replies: {error}"));
+        }
+    });
+    result
 }
 
 #[tauri::command]
@@ -2868,7 +2921,7 @@ async fn autoscale_undo(
         Arc::clone(g.inner()),
     );
     blocking(&b, move |b| {
-        let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+        let paused = || host_work_paused(&s, &g);
         r.undo(
             &autoscale::Live { b, paused: &paused },
             limit_move::now_secs(),
@@ -4251,6 +4304,20 @@ async fn session_members(b: State<'_, Bridge>, id: String) -> R<Vec<session_memb
     blocking(&b, move |b| Ok(session_members::list(b.store(), &id)?)).await
 }
 
+/// The session helper ships beside the running executable, including in a moved app bundle.
+#[tauri::command]
+async fn session_helper_path(b: State<'_, Bridge>, project: String) -> R<String> {
+    blocking(&b, move |b| {
+        b.store().get_project(&project)?;
+        std::env::current_exe()?
+            .with_file_name("yoke-session")
+            .into_os_string()
+            .into_string()
+            .map_err(|_| failed("Yoke’s session helper path isn't valid text.".into()))
+    })
+    .await
+}
+
 /// Connect the session `name` to a project, as the host. Returns the project's sessions.
 #[tauri::command]
 async fn session_connect(
@@ -5302,7 +5369,7 @@ pub fn run() {
             Arc::clone(&autoscaler),
         );
         presence::PresenceLoop::new(autoscale::EVERY, move || {
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             if let Err(e) = r.tick(
                 &autoscale::Live {
                     b: &b,
@@ -5335,7 +5402,7 @@ pub fn run() {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             runner.tick(&knightwatch_runner::Live {
                 bridge: &b,
                 paused: &paused,
@@ -5354,7 +5421,7 @@ pub fn run() {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let host = || !host_work_paused(&s, &g);
             let error = match p.tick(&b, &t, chat::now_ms(), &host) {
                 Ok(_) => String::new(),
                 Err(e) => e.to_string(),
@@ -5374,7 +5441,7 @@ pub fn run() {
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
-            if g.mode() != guest::Mode::Host || s.is_stopped() {
+            if host_work_paused(&s, &g) {
                 return;
             }
             let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
@@ -5384,7 +5451,7 @@ pub fn run() {
             };
             let json = presence::for_agents(&snap);
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
-            let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(
                 &json,
                 hosts.iter().copied(),
@@ -5749,6 +5816,7 @@ pub fn run() {
             agent_aliases,
             set_agent_alias,
             session_members,
+            session_helper_path,
             session_connect,
             session_disconnect,
             agent_peek,
@@ -5868,6 +5936,80 @@ mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]
+    fn only_a_successful_deploy_keeps_its_bare_link_under_the_hosts_name() {
+        use crate::site_deploy::{log_by, Outcome, Who};
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let url = "https://project.workers.dev";
+        let who = Who {
+            by: Some("account@example.test".into()),
+            ..Who::default()
+        };
+        let library = crate::library::Library::of(store.dir(), &project.id).unwrap();
+        let roll_back = log_by(
+            store,
+            &project.id,
+            "roll_back",
+            &Outcome::RolledBack { url: url.into() },
+            1,
+            &who,
+        );
+        super::keep_deployed_preview(store, &project, &roll_back, "Ada");
+        let refused = log_by(
+            store,
+            &project.id,
+            "deploy",
+            &Outcome::Refused {
+                reason: "offline".into(),
+            },
+            2,
+            &who,
+        );
+        super::keep_deployed_preview(store, &project, &refused, "Ada");
+        assert!(library.list().unwrap().is_empty());
+
+        let deployed = Outcome::Deployed {
+            url: url.into(),
+            skipped: vec![],
+        };
+        for at in [3, 4] {
+            let entry = log_by(store, &project.id, "deploy", &deployed, at, &who);
+            super::keep_deployed_preview(store, &project, &entry, "Ada");
+        }
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url.as_deref(), Some(url));
+        assert_eq!(items[0].added_by, "Ada");
+        library
+            .remove(&items[0].id, "Ada", crate::chat::now_ms())
+            .unwrap();
+        let entry = log_by(store, &project.id, "deploy", &deployed, 5, &who);
+        super::keep_deployed_preview(store, &project, &entry, "Ada");
+        assert!(library.list().unwrap().is_empty());
+
+        let entry = log_by(
+            store,
+            &format!("{}.status", project.id),
+            "deploy",
+            &Outcome::Deployed {
+                url: "https://status.workers.dev".into(),
+                skipped: vec![],
+            },
+            6,
+            &Who {
+                product: Some(crate::site_deploy::Named {
+                    name: "Status board".into(),
+                    folder: "status".into(),
+                }),
+                ..who
+            },
+        );
+        super::keep_deployed_preview(store, &project, &entry, "Ada");
+        assert_eq!(library.list().unwrap()[0].title, "Status board preview");
+    }
+
+    #[test]
     fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
         use crate::room::RoomRole;
         assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
@@ -5942,6 +6084,7 @@ mod tests {
         let ana = root(s, Some("user_ana")).unwrap();
         let events = vec![crate::chat::Event::Sent {
             ticket: None,
+            group_id: None,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
@@ -6324,7 +6467,7 @@ mod tests {
         );
         assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
             .unwrap()
-            .starts_with("Only the host or an Owner"));
+            .starts_with("Only an Owner can steer"));
         assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
         // A guest's steer to no agent stops here, before it could become a queued message.
         assert_eq!(
@@ -6466,6 +6609,14 @@ mod tests {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
         }
+        assert_eq!(
+            refused(&g, "session_helper_path", json!({ "project": "mine" })),
+            None
+        );
+        assert_eq!(
+            refused(&g, "session_helper_path", json!({ "project": room })),
+            no
+        );
         // Named as where a message goes, or as a key in the agent split.
         assert_eq!(
             refused(&g, "chat_interrupt", json!({ "id": "mine", "to": room })),
@@ -6516,6 +6667,163 @@ mod tests {
         // A Mac that only joins has one room, whatever a message names.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
         assert_eq!(super::send_mode(&fresh, "x", "y"), Ok(Mode::Fresh));
+    }
+
+    #[test]
+    fn background_host_work_waits_while_stopped_and_while_this_mac_hosts_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&d.path().join("stop")));
+        let g = crate::guest::Guest::new(d.path().join("fresh"));
+        assert!(
+            super::host_work_paused(&stop, &g),
+            "a Mac that hosts nothing"
+        );
+        g.choose_host().unwrap();
+        assert!(
+            !super::host_work_paused(&stop, &g),
+            "hosting starts it without a restart"
+        );
+        let (joined, _) = crate::guest::tests::host_that_joined(&d.path().join("both"));
+        assert!(
+            !super::host_work_paused(&stop, &joined),
+            "a room it joined doesn't pause its own projects' work"
+        );
+        stop.stop("key");
+        assert!(
+            super::host_work_paused(&stop, &g),
+            "the global stop pauses it"
+        );
+    }
+
+    /// The lines of `src` outside its test modules.
+    fn app_code(src: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut lines = src.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l == "#[cfg(test)]"
+                && lines.peek().is_some_and(|n| {
+                    n.trim_start_matches("pub(crate) ").starts_with("mod ") && n.ends_with('{')
+                })
+            {
+                for l in lines.by_ref() {
+                    if l == "}" {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(l);
+        }
+        out
+    }
+
+    /// Every place outside guest.rs that asks what this whole Mac is, with its question.
+    const SITES: &[&str] = &[
+        "lib.rs host_only_refusal reads",
+        "lib.rs list_projects != Host",
+        "lib.rs capture_anywhere_key == Guest",
+        "lib.rs host_work_paused != Host",
+        "lib.rs app_mode reads",
+        "lib.rs presence_state reads",
+        "lib.rs presence_state reads",
+        "lib.rs presence_set reads",
+        "lib.rs presence_set reads",
+        "lib.rs presence_destinations reads",
+        "lib.rs presence_destinations reads",
+        "lib.rs presence_configure reads",
+        "lib.rs presence_configure reads",
+        "lib.rs presence_retry reads",
+        "lib.rs presence_retry reads",
+        "lib.rs autoscale_undo host_work_paused",
+        "lib.rs run == Host",
+        "lib.rs run/autoscale_watch host_work_paused",
+        "lib.rs run/limit_watch != Host",
+        "lib.rs run/knightwatch_loop != Host",
+        "lib.rs run/knightwatch_loop host_work_paused",
+        "lib.rs run/presence_loop != Host",
+        "lib.rs run/presence_loop !host_work_paused",
+        "lib.rs run/presence_for_agents host_work_paused",
+        "lib.rs run/presence_for_agents !host_work_paused",
+        "lib.rs hands_refresh == Host",
+        "unblocker.rs active == Host",
+        "unblocker.rs new == Host",
+    ];
+
+    #[test]
+    fn each_place_that_asks_what_this_mac_is_is_listed_with_its_question() {
+        // By file and function (in `run`, the loop). A new place, or a question turned around
+        // (`==` for `!=`, a `!` added or dropped), changes this list on purpose. A command that
+        // takes a project asks about that project instead; the test above holds that.
+        fn sites(file: &str, src: &str) -> Vec<String> {
+            let (mut f, mut part, mut out) = (String::new(), String::new(), Vec::new());
+            for l in app_code(src) {
+                let t = l.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if let Some(i) = l.find("fn ") {
+                    let name: String = l[i + 3..]
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        (f, part) = (name, String::new());
+                    }
+                }
+                if f == "run" && t.starts_with("let ") && t.ends_with(" = {") {
+                    part = format!("/{}", &t[4..t.len() - 4]);
+                }
+                for (i, _) in l.match_indices(".mode()") {
+                    // A receiver on the same line: `.mode()` alone on a line is a file's permissions.
+                    if l[..i].trim().is_empty() || l[..i].ends_with("permissions()") {
+                        continue;
+                    }
+                    let after = l[i + 7..].trim_start();
+                    let question = ["Host", "Guest", "Fresh"]
+                        .iter()
+                        .find_map(|m| {
+                            ["==", "!="].iter().find_map(|op| {
+                                after
+                                    .strip_prefix(op)?
+                                    .trim_start()
+                                    .trim_start_matches("guest::")
+                                    .starts_with(&format!("Mode::{m}"))
+                                    .then(|| format!("{op} {m}"))
+                            })
+                        })
+                        .unwrap_or_else(|| "reads".into());
+                    out.push(format!("{file} {f}{part} {question}"));
+                }
+                for (i, _) in l.match_indices("host_work_paused(&") {
+                    let not = if l[..i].ends_with('!') { "!" } else { "" };
+                    out.push(format!("{file} {f}{part} {not}host_work_paused"));
+                }
+            }
+            out
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut todo = vec![dir.clone()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("guest.rs")
+                {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let got: Vec<String> = files
+            .iter()
+            .flat_map(|p| {
+                let name = p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+                sites(&name, &std::fs::read_to_string(p).unwrap())
+            })
+            .collect();
+        assert_eq!(got, SITES);
     }
 
     #[test]

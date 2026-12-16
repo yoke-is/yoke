@@ -1,11 +1,11 @@
 # Yoke room relay
 
 A Cloudflare Worker with one Durable Object per room. It passes sealed frames
-between the host's Yoke app and its guests, keeps a short backlog for catch-up,
+between the host's Yoke app and the people it invited, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in a reusable link's fragment, or wrapped so that only the guest
-the host admitted can open it. The two frames that hand it over, a guest's ask and
+which travels only in a reusable link's fragment, or wrapped so that only the invited person
+the host admitted can open it. The two frames that hand it over, an invited person's ask and
 the host's answer, are the only bodies not sealed with it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
@@ -93,7 +93,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
@@ -103,8 +103,11 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 A shared item opens at `/s/<room>/<id>#k=<key>`. The host makes the link with a
 fresh random 16-byte id in lowercase hex and a separate random 256-bit AES-GCM key
 in base64url. The key stays in the fragment. The reader decrypts on the device and
-renders only the snapshot's `{kind, title, text}` as text. The `kind` is `message`,
-`task`, or `epic`. The snapshot sent to the relay is `sealed`: unpadded base64url of
+renders the snapshot's title and text as text. The shape is `{kind, id?, title, text}`,
+where `kind` is `message`, `task`, or `epic`. The optional canonical item id enables
+opening the item in an existing project for signed-in members. The handoff carries
+the room, kind and item id, with browser availability following `WEB_JOIN_RELAY`.
+The snapshot sent to the relay is `sealed`: unpadded base64url of
 a fresh 12-byte nonce followed by ciphertext and its AES-GCM tag.
 
 All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
@@ -114,7 +117,7 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 | POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. |
 | PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
 | PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
-| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
+| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
 | DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
 
 For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
@@ -265,7 +268,7 @@ Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
 `yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
-Collaborator deletes. An Owner guest may do everything a guest can.
+Collaborator deletes. An invited Owner may do everything any invited person can.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits

@@ -807,7 +807,8 @@ function mockAbout(block: string): string {
 }
 
 /** Every ticket body the mock "sent", message text after the preamble, for headless checks. */
-const tickets: { to: string; body: string }[] = [];
+const tickets: { to: string; body: string; cook?: string }[] = [];
+let sentMessageCount = 0;
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
 // `?mode=fresh`: a first run, with no projects until Host setup opens one. Its projects stay in
@@ -1280,11 +1281,12 @@ mockIPC(async (cmd, args) => {
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
-      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      const listing = remoteSample(a.to) ? remoteStatus : status;
+      if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner the host has let in can steer an agent." };
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1292,18 +1294,19 @@ mockIPC(async (cmd, args) => {
         record(a.id, s);
         return s;
       }
-      // As a guest (?mode=guest), the host's app records it as Sam's.
-      const author = guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...author };
+      // In a joined project the host's app records it as Sam's.
+      const guest = guestIn(a.id);
+      const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
-      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
+      tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);
       return e;
     }
     // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
     case "chat_interrupt": {
       const { id, to, cook } = args as { id: string; to: string; cook: string };
-      if (guestIn(id)) throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      if (guestIn(id)) throw { kind: "invalid", message: "Only the project owner can interrupt an agent." };
       const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
       if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
       if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
@@ -1434,6 +1437,8 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "session_helper_path":
+      return "/Applications/Yoke.app/Contents/MacOS/yoke-session";
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
