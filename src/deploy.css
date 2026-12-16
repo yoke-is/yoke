@@ -36,6 +36,11 @@
 .deploy-preview h4 { margin: 18px 0 6px; font-size: 13px; }
 .deploy-preview .ask-public { margin: 6px 0 12px; }
 .deploy-preview .ask-public p { margin: 0; color: var(--ink); }
+.deploy-add-product { margin-top: 14px; }
+.deploy-product-form { max-width: 720px; }
+.deploy-product-form label { display: grid; gap: 5px; max-width: 320px; }
+.deploy-product-form input { min-width: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 7px 9px; }
+.deploy-product-folder { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; overflow-wrap: anywhere; }
 .deploy-history { list-style: none; padding: 0; margin: 0; color: var(--muted); font-size: 12px; }
 .deploy-history li { border-top: 1px solid var(--rule); padding: 6px 0; overflow-wrap: anywhere; }
 .deploy-view p.deploy-checks { color: var(--ink); overflow-wrap: anywhere; }
