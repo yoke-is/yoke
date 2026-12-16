@@ -22,6 +22,9 @@ pub const KEEP_REMOVED_MS: u64 = 24 * 60 * 60 * 1000;
 const EXCERPT: usize = 280;
 /// The longest text item a message carries whole; a longer one goes as its file's path.
 pub const REF_TEXT_MAX: usize = 16 * 1024;
+/// The most text one message carries from all the items it names; once it's used, the rest go
+/// as paths, so naming many items can't outgrow a command line.
+pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
@@ -301,16 +304,17 @@ impl Library {
             return text.to_string();
         };
         let mut out = format!(
-            "{}\n\nLibrary items named above, from this project's Library on this Mac:",
-            text.trim_end()
+            "{text}\n\nLibrary items named above, from this project's Library on this Mac:"
         );
+        let mut budget = REF_TEXT_TOTAL;
         for id in ids {
             out.push_str(&format!("\n- lib-{id}: "));
             let Some(item) = items.iter().find(|i| i.id == id) else {
                 out.push_str("not in this project's Library (removed, or from another project).");
                 continue;
             };
-            out.push_str(&format!("\"{}\", ", item.title.replace(['\n', '\r'], " ")));
+            let title = item.title.replace(['\n', '\r'], " ").replace('"', "\\\"");
+            out.push_str(&format!("\"{title}\", "));
             let path = item.file.as_ref().map(|f| self.files().join(f));
             let read_at = |p: &Option<PathBuf>| match p {
                 Some(p) => format!("Read it at {}", p.display()),
@@ -324,8 +328,11 @@ impl Library {
                 Kind::Text => {
                     let body = path
                         .as_ref()
-                        .filter(|_| item.size as usize <= REF_TEXT_MAX)
+                        .filter(|_| item.size as usize <= REF_TEXT_MAX.min(budget))
                         .and_then(|p| fs::read_to_string(p).ok());
+                    if let Some(b) = &body {
+                        budget = budget.saturating_sub(b.len());
+                    }
                     match body {
                         Some(body) => {
                             let fence = "`".repeat(longest_run(&body, '`').max(2) + 1);
@@ -642,6 +649,40 @@ mod tests {
         assert!(l
             .with_refs(&format!("(lib-{}).", item.id))
             .contains("\"Brief\""));
+    }
+
+    #[test]
+    fn many_named_items_carry_at_most_the_total_text_then_paths() {
+        let (_dir, l) = lib();
+        let n = REF_TEXT_TOTAL / REF_TEXT_MAX + 2;
+        let items: Vec<Item> = (0..n)
+            .map(|i| add_text(&l, &format!("Part {i}"), &"c".repeat(REF_TEXT_MAX)))
+            .collect();
+        let msg: String = items.iter().map(|i| format!("lib-{} ", i.id)).collect();
+        let out = l.with_refs(&msg);
+        assert_eq!(
+            out.matches("Its text, quoted").count(),
+            REF_TEXT_TOTAL / REF_TEXT_MAX
+        );
+        assert_eq!(
+            out.matches("Read it at ").count(),
+            n - REF_TEXT_TOTAL / REF_TEXT_MAX
+        );
+        assert!(
+            out.len() < msg.len() + REF_TEXT_TOTAL + 4096,
+            "{}",
+            out.len()
+        );
+    }
+
+    #[test]
+    fn the_message_is_kept_verbatim_and_a_quote_in_a_title_is_escaped() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "The \"plan\"", "x");
+        let msg = format!("see lib-{}  \n", item.id);
+        let out = l.with_refs(&msg);
+        assert!(out.starts_with(&msg), "{out:?}");
+        assert!(out.contains(r#""The \"plan\"", pasted text"#), "{out}");
     }
 
     #[test]
