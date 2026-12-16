@@ -29,6 +29,7 @@ mod mac {
                 text: TEXT.into(),
                 voice: voice.map(str::to_string),
                 av_rate: 0.66,
+                volume: 1.0,
             },
             sink,
         );

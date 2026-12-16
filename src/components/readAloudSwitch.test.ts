@@ -493,3 +493,18 @@ describe("readAloudSwitch", () => {
     }
   });
 });
+
+it("reads new replies in Speak by default and keeps muted word playback metered once", async () => {
+  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
+  const mod = await load();
+  const playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:spoken", Date.now() + 1, "p:spoken#0", () => body("Speak back to me."));
+  await flush();
+  expect(spoken()).toHaveLength(1);
+  playback.setRepliesMuted(true); await flush();
+  const muted = app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").at(-1)?.[1];
+  expect(muted).toMatchObject({ muted: true });
+  expect(cmds().filter(cmd => cmd === "tts_charge")).toHaveLength(1);
+  playback.setSpeakMode(false);
+});

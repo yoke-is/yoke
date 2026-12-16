@@ -84,7 +84,7 @@ const ACTIONS: Record<string, () => boolean> = {
   invite: () => dialog("invite"),
   // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
   "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".read-aloud-toggle");
+    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden]), .read-aloud-toggle");
     toggle?.click();
     return !!toggle;
   },

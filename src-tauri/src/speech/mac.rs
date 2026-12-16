@@ -117,6 +117,7 @@ fn prepare(main: &OnMain, u: Utterance, sink: Sink) -> Retained<AVSpeechUtteranc
     unsafe {
         utterance.setVoice(voice.as_deref());
         utterance.setRate(u.av_rate);
+        utterance.setVolume(u.volume);
     }
     // One utterance at a time: whatever came before was stopped or finished, so its sink goes.
     let mut sinks = main

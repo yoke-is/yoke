@@ -5,7 +5,7 @@ import type { AiStatus } from "../aiSettings";
 /** One paragraph to speak. `voice` null means the speaker's default; `rate` is a multiplier
  *  (1 = normal). `reply` names the reply it belongs to, which the meter charged; `last` marks
  *  its final paragraph, whose end ends the playback. */
-export type Utterance = { text: string; naturalText?: string; voice: string | null; rate: number; reply: string; last: boolean };
+export type Utterance = { text: string; naturalText?: string; voice: string | null; rate: number; reply: string; last: boolean; muted?: boolean };
 
 /** Word offsets are UTF-16 units into the utterance's text, as `prepareSpeech` counts them. */
 export type SpeakHandlers = {

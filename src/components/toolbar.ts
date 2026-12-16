@@ -14,7 +14,6 @@ import { needsYouCount, needsYouStepper } from "./needsYouStepper";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
-import { readAloudSwitch } from "./readAloudSwitch";
 import { memberAvatars } from "../room";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
@@ -59,7 +58,7 @@ export function toolbar(): HTMLElement {
     h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availabilityControl(),
-    readAloudSwitch(),
+
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null

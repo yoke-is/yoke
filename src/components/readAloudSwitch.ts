@@ -2,6 +2,7 @@
 // aloud in turn, never over another reading, and each one is charged like a Listen press.
 // Offered only while AI Enabled is on with credits to spend.
 import { Volume2 } from "lucide";
+import { onSpeakMode, onRepliesMuted, repliesMuted, setRepliesMuted } from "../speech/playback";
 import { render, setMode, state } from "../app";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { button, h } from "../dom";
@@ -41,6 +42,14 @@ let subscribed = false;
 let toggle: HTMLButtonElement | null = null;
 
 export const readAloudOn = () => on;
+let speakMode = false, speakBlocked = false;
+const automatic = () => on || (speakMode && !speakBlocked);
+onSpeakMode(active => {
+  speakMode = active;
+  queue.length = 0;
+  if (active && state.role !== "guest") { speakBlocked = false; since = Date.now(); watch(); }
+});
+onRepliesMuted(muted => shared().setMuted(muted));
 
 function set(next: boolean) {
   on = next;
@@ -85,7 +94,7 @@ function refusal(s: AiStatus | null | undefined): string | null {
 const busy = () => ["playing", "charging"].includes(shared().state.status);
 
 async function next() {
-  if (!on || checkingBalance || busy()) return;
+  if (!automatic() || checkingBalance || busy()) return;
   while (queue.length) {
     const item = queue[0];
     if (aiStatusNow()?.balance_units === 0) {
@@ -95,7 +104,7 @@ async function next() {
       } finally {
         checkingBalance = false;
       }
-      if (!on || busy()) return;
+      if (!automatic() || busy()) return;
       // A route change can discard the queued reply during the balance check.
       if (queue[0] !== item) continue;
     }
@@ -104,7 +113,7 @@ async function next() {
     if (!root) continue;
     mine = item.key;
     reading = true;
-    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0 });
+    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0, muted: speakMode && repliesMuted() });
     return;
   }
 }
@@ -116,14 +125,15 @@ function watch() {
     const was = reading;
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
-    if (on && s.stopped) {
+    if (automatic() && s.stopped) {
       // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
       set(false);
       render();
       return;
     }
-    if (was && s.status === "refused" && s.key === mine && on) {
+    if (was && s.status === "refused" && s.key === mine && automatic()) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
+      speakBlocked = true;
       set(false);
       say(s.notice, true);
       render();
@@ -133,14 +143,17 @@ function watch() {
     paint();
   });
   onStop(() => {
-    if (!on) return;
+    if (!automatic()) return;
+    speakBlocked = true;
     set(false);
     render();
   });
   onAiStatus((s) => {
+    if (s && !refusal(s)) speakBlocked = false;
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
     // An unreadable status is no answer: only AI Enabled off or no credits turn the switch off.
-    if (on && s && refusal(s)) {
+    if (automatic() && s && refusal(s)) {
+      speakBlocked = true;
       set(false);
       say(refusal(s));
       render();
@@ -177,7 +190,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
   drawn.ids.add(id);
   // Older replies drawn for the first time (Show earlier), or ones that finished while the chat
   // was away but arrived after it came back, finished before it was on screen.
-  if (!on || state.role === "guest" || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
+  if (!automatic() || state.role === "guest" || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
   heard.add(id);
   watch();
   queue.push({ key, body, voice });
@@ -186,6 +199,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
 }
 
 async function press() {
+  if (speakMode) { setRepliesMuted(!repliesMuted()); return; }
   if (pressing) return;
   watch();
   say(null);
