@@ -105,10 +105,10 @@ try {
     const before = t.scrollTop;
     document.querySelector(".chat-later").click();
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 300)));
-    return { before, after: t.scrollTop, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, drawn: document.querySelectorAll(".thread .msg").length };
+    return { before, after: t.scrollTop, fromEnd: t.scrollHeight - t.scrollTop - t.clientHeight, height: t.clientHeight, drawn: document.querySelectorAll(".thread .msg").length };
   });
   console.log(`after Show later: ${JSON.stringify(stay)}`);
-  check(Math.abs(stay.after - stay.before) < 2 && stay.fromEnd > stay.drawn, "Show later keeps the reader's place");
+  check(Math.abs(stay.after - stay.before) < 2 && stay.fromEnd > stay.height, "Show later adds a page below and keeps the reader's place");
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join("; ")}` : ""}`);
 } finally {
   await browser.close();

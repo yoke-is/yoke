@@ -38,7 +38,8 @@ export const PALETTE_SETTINGS = [
 export interface MessageHit { project: string; key: string; at: number; who: string; text: string }
 interface Indexed extends MessageHit { norm: string }
 
-// Built once per thread array, and again if it grew in place.
+// Built once per thread array, and again if it grew in place. Threads are append-only: an event
+// is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
 const plain = (s: string) => s.replace(/<!--[\s\S]*?-->/g, " ").replace(/\s+/g, " ").trim();
 
@@ -91,8 +92,10 @@ export function snippet(text: string, query: string, width = 120): { before: str
   const start = from[j];
   const lastFrom = from[j + word.length - 1];
   const end = lastFrom + (text.codePointAt(lastFrom)! > 0xffff ? 2 : 1);
-  const lead = Math.max(0, Math.min(start - 30, text.length - width));
-  const tail = Math.min(text.length, Math.max(end, lead + width));
+  // Never cut between the two halves of a character outside the BMP.
+  const whole = (i: number) => (i > 0 && i < text.length && /[\udc00-\udfff]/.test(text[i]) ? i + 1 : i);
+  const lead = Math.min(start, whole(Math.max(0, Math.min(start - 30, text.length - width))));
+  const tail = Math.max(end, whole(Math.min(text.length, Math.max(end, lead + width))));
   return {
     before: `${lead > 0 ? "…" : ""}${text.slice(lead, start)}`,
     match: text.slice(start, end),
