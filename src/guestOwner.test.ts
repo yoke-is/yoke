@@ -242,7 +242,7 @@ describe("an Owner guest's people", () => {
     let answer!: (v: unknown) => void;
     app.call.mockReturnValueOnce(new Promise((r) => (answer = r)));
     click(ownerLinks(ours), "Check again");
-    expect(ownerLinks(theirs).textContent).not.toContain("Asking the host's Yoke");
+    expect(ownerLinks(theirs).textContent).not.toContain("Asking the project owner's Yoke");
     answer([{ ...alphaOwner, joined: 3 }]);
     await settle();
     expect(ownerLinks(theirs).textContent).not.toContain("Copy Owner link");
