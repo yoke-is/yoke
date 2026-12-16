@@ -296,6 +296,7 @@ describe("toolbar", () => {
   });
 
   it.each([
+    ["settings", "board", "Settings"],
     ["inbox", "chat", "Inbox"],
     ["people", "chat", "People"],
     ["add", "chat", "Add project"],
