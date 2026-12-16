@@ -132,7 +132,7 @@ export function resumeUrl(value, issuer, client) {
   const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
-  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios:/oauth/callback';
+  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
       !client || one('client_id') !== client || one('response_type') !== 'code' || !returnsToApp ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
