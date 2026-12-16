@@ -102,12 +102,14 @@ it.each([false, true])('leaves a stored browser room when admitted is %s', async
   await store.signIn({ sub, name: sub, signedIn: true });
   await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted });
   const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('offline'));
-  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  const token = vi.fn(async () => 'test');
+  const bridge = createGuestBridge(store, { fetch, token, socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
   try {
     await bridge.invoke('guest_open', { room });
+    token.mockClear();
     await bridge.invoke('guest_leave');
     expect(await store.rooms(sub)).toEqual([]);
-    if (admitted) expect(fetch).not.toHaveBeenCalled();
-    else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' } }));
+    if (admitted) expect(token).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
   } finally { bridge.dispose(); }
 });

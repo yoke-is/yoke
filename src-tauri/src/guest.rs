@@ -3702,7 +3702,8 @@ mod tests {
         let (base, t) = http_once(500, r#"{"error":"down"}"#);
         room.j.relay = base;
         let g = Guest::new(d.path().join("guest"));
-        g.connect(room);
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
         let req = t.join().unwrap();
         assert!(

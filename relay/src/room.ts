@@ -462,7 +462,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
-    for (const ws of this.sockets(member)) shut(ws, 4001, "unauthorized");
+    for (const ws of this.ctx.getWebSockets()) {
+      if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
+    }
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
