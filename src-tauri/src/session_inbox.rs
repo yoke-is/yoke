@@ -101,9 +101,17 @@ pub(crate) fn leave_refusal(
     (outbox_file, words): (&str, Option<&str>),
     why: &str,
 ) -> Result<()> {
-    // The same refusal of the same file is one file, however often the outbox is read again.
+    // The same refusal of the same request is one file, however often the outbox is read again;
+    // a later request in a file of the same name is another.
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{}\n{outbox_file}\n{why}", project.id).as_bytes());
+    let digest = Sha256::digest(
+        format!(
+            "{}\n{outbox_file}\n{why}\n{}",
+            project.id,
+            words.unwrap_or("")
+        )
+        .as_bytes(),
+    );
     let id = format!("refused{}", &format!("{digest:x}")[..40]);
     let file = json!({
         "type": "refused", "id": id, "at": crate::chat::now_ms(),
