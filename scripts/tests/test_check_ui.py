@@ -237,6 +237,9 @@ server.serve_forever()
     def test_base_runs_the_check_again_against_the_refs_files_and_cleans_up(self):
         git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
         git("init", "-q")
+        hooks = self.repo / ".git" / "fixture-hooks"
+        hooks.mkdir()
+        git("config", "--local", "core.hooksPath", str(hooks))
         (self.repo / "page.txt").write_text("old")
         git("add", "server.py", "page.txt")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
