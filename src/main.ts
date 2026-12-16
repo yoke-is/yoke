@@ -8,7 +8,7 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, resumeBrowserJoin, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -339,7 +339,13 @@ async function boot() {
           });
         });
       });
-    } else if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    } else {
+      const invite = await call<string | null>("web_resume_join");
+      if (invite) {
+        const needsStart = state.role === "fresh";
+        resumeBrowserJoin(root, invite, () => void (needsStart ? start() : loadProjects()));
+      }
+    }
     watchRelay();
     setInterval(tickClocks, 1000);
     return;
