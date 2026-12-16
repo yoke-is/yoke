@@ -2331,6 +2331,7 @@ pub(crate) mod tests {
                 cook: Some(cook.into()),
                 context: None,
                 author: author.clone(),
+                ticket: None,
             })
         }
     }
@@ -3095,6 +3096,7 @@ pub(crate) mod tests {
             bridge: &rig.bridge,
             threads: &threads,
             project: p.id.clone(),
+            tickets: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
