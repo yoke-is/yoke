@@ -12,7 +12,7 @@ function here(): Place | null {
   if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
-  const task = state.view === "board" ? boardTask(p) : state.view === "chat" ? chatTask(p) : null;
+  const task = state.view === "board" ? boardTask(p) : chatTask(p);
   return { project: p, mode, view: state.view, task };
 }
 
@@ -46,12 +46,10 @@ export function goBack(): boolean {
     return true;
   }
   if (state.view !== place.view) setView(place.view);
-  if (place.view === "chat") {
-    if (place.task) openChatTask(project, place.task, null);
-    else if (chatTask(project)) {
-      clearChatTask();
-      render();
-    }
+  if (place.task) openChatTask(project, place.task, null);
+  else if (chatTask(project)) {
+    clearChatTask();
+    render();
   }
   return true;
 }
