@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { eventKey, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { eventKey, isQuiet, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
 
 export interface InboxItem {
   project: string;
@@ -142,7 +142,8 @@ export function inboxOf(
     const from = firstNew(events, read[p.id]);
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || writtenBy(e, viewer)) continue;
+      // A quiet line was left for Hands; an urgent one, or one asking the viewer, isn't quiet.
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || isQuiet(e.text) || writtenBy(e, viewer)) continue;
       const by = who(e);
       if (!by) continue;
       if (mentions(e.text, names)) add(out.mentions, item(e.id, e.at, by, e.text));
@@ -178,7 +179,8 @@ export type UnreadKind = "chat" | "agents";
 export const agentsCursor = (project: string) => `${project}#agents`;
 
 /** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
- *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count. */
+ *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count,
+ *  nor in the chat a quiet line, which was left for Hands. */
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
@@ -191,7 +193,7 @@ export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefine
     }
     // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
     // the agents' own conversation.
-    if (e.type === "agent_chat" || writtenBy(e, viewer)) continue;
+    if (e.type === "agent_chat" || writtenBy(e, viewer) || isQuiet(e.text)) continue;
     if (e.type === "reply" && !e.is_final) continue;
     if (e.type === "bot" && e.role === "note") continue;
     n++;
