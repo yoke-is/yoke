@@ -11,8 +11,12 @@ export interface DirMember {
 }
 
 export interface DirAgent {
-  /** As the agents panel shows it (the Concierge by its project's name for it). */
+  /** Its runtime name, which the agents panel keys its rows by. */
   name: string;
+  /** As the agents panel shows it (the Concierge by its project's name for it); else `name`. */
+  shown?: string;
+  /** What its state says in a word (see `stateWord`): working, idle, stopped, blocked, … */
+  word?: string;
   role: string;
   state: string;
   active?: string | null;
@@ -36,14 +40,16 @@ export interface DirProject {
 }
 
 export interface PersonAgent {
+  /** The runtime name, to open its row by. */
+  key: string;
   name: string;
   project: string;
   projectName: string;
   /** What it does: its role ("eng", "reviewer"), or Concierge. */
   does: string;
   model: string | null;
-  /** Whether it can take something now. */
-  status: "working" | "free" | "held" | "paused";
+  /** What it's doing in a word: Free only when idle; paused when its runtime stopped taking turns. */
+  status: string;
   /** What it's on, when working. */
   on: string | null;
 }
@@ -66,10 +72,10 @@ export const CAN: Record<string, string> = {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-function status(a: DirAgent): PersonAgent["status"] {
+function status(a: DirAgent): string {
   if (a.paused) return "paused";
-  if (a.blocked) return "held";
-  return a.state === "busy" ? "working" : "free";
+  const word = a.word ?? (a.state === "busy" ? "working" : a.blocked ? "blocked" : a.state);
+  return word === "idle" ? "free" : word;
 }
 
 /**
@@ -81,9 +87,10 @@ function status(a: DirAgent): PersonAgent["status"] {
  */
 export function directory(host: string, viewer: string | null, projects: readonly DirProject[]): Person[] {
   const people: Person[] = [];
-  const find = (name: string) => people.find((p) => same(p.name, name));
+  // The host's entry is theirs alone: someone else by the same name gets an entry of their own.
+  const find = (name: string, you: boolean) => people.find((p) => p.you === you && same(p.name, name));
   const person = (name: string, you = false): Person => {
-    let p = find(name);
+    let p = find(name, you);
     if (!p) people.push((p = { name: name.trim(), you, roles: [], agents: [] }));
     return p;
   };
@@ -101,10 +108,13 @@ export function directory(host: string, viewer: string | null, projects: readonl
     for (const a of p.agents) {
       const o = a.owner;
       const owner = o?.name?.trim();
-      const mine = !owner || same(owner, me.name) || (!!viewer && o?.user_id === viewer) || (!!o?.this_mac && p.local);
+      // An owner signed in as someone else isn't the host, whatever their name.
+      const other = !!viewer && !!o?.user_id && o.user_id !== viewer;
+      const mine = !owner || (!!viewer && o?.user_id === viewer) || (!other && (same(owner, me.name) || (!!o?.this_mac && p.local)));
       const to = mine ? me : person(owner);
       to.agents.push({
-        name: a.name,
+        key: a.name,
+        name: a.shown ?? a.name,
         project: p.id,
         projectName: p.name,
         does: a.role === "sous" ? "Concierge" : a.role,

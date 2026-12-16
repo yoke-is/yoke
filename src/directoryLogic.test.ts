@@ -40,7 +40,7 @@ describe("directory", () => {
     const of = (name: string) => people.find((p) => p.name === name)!.agents.map((a) => [a.name, a.does, a.status, a.on]);
     expect(of("DROdio")).toEqual([["AD", "Concierge", "free", null], ["cl-1", "reviewer", "free", null]]);
     expect(of("Ana")).toEqual([["fern", "eng", "working", "Tidy the map"], ["lark", "eng", "paused", null]]);
-    expect(of("Zed")).toEqual([["wren", "eng", "held", null]]);
+    expect(of("Zed")).toEqual([["wren", "eng", "blocked", null]]);
     expect(people.find((p) => p.name === "Zed")!.roles).toEqual([]);
   });
 
@@ -56,6 +56,22 @@ describe("directory", () => {
     expect(me.roles.map((r) => r.projectName)).toEqual(["Yoke"]);
     // On another Mac, its own account is that Mac's person, not the host.
     expect(rest.map((p) => [p.name, p.agents.map((a) => a.name)])).toEqual([["drodio-mac", ["aq"]]]);
+  });
+
+  it("only an idle agent is Free; a stopped one says so; rows keep the runtime name to open by", () => {
+    const p = { id: "s", name: "S", local: true, remote: false, members: [], agents: [
+      { name: "sous", shown: "AD", role: "sous", state: "idle", word: "idle" },
+      { name: "a1", role: "eng", state: "stopped", word: "stopped" },
+      { name: "a2", role: "eng", state: "idle", blocked: "x", word: "not taking tickets" },
+    ] };
+    expect(directory("H", null, [p])[0].agents.map((a) => [a.key, a.name, a.status])).toEqual([["sous", "AD", "free"], ["a1", "a1", "stopped"], ["a2", "a2", "not taking tickets"]]);
+  });
+
+  it("an owner signed in as someone else isn't the host, even with the host's name", () => {
+    const p = { id: "s", name: "S", local: true, remote: false, members: [], agents: [{ name: "x", role: "eng", state: "idle", owner: { name: "DROdio", user_id: "u2", this_mac: false } }] };
+    const people = directory("DROdio", "u1", [p]);
+    expect(people[0].agents).toEqual([]);
+    expect(people.map((p) => [p.name, p.you, p.agents.map((a) => a.name)])).toEqual([["DROdio", true, []], ["DROdio", false, ["x"]]]);
   });
 
   it("with no host name yet, the host is You", () => {

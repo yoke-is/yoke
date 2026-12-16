@@ -1,5 +1,5 @@
 import { call, render, state } from "../app";
-import { agentName, taskBead } from "../agentLogic";
+import { agentName, stateWord, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
 import { isRemoteAgent } from "../logic";
@@ -42,22 +42,23 @@ export function currentDirectory(): Person[] {
       const known = chat.beadIds.get(p.id) ?? new Set<string>();
       const agents = list.map((a) => {
         const bead = taskBead(a, tickets, known, chat.beadClaims.get(p.id));
-        return { ...a, name: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? bead : null };
+        return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), word: stateWord(a), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local: p.kitchen.host === "local", remote: isRemoteAgent(p) };
     }),
   );
 }
 
-const STATUS: Record<PersonAgent["status"], string> = { working: "Working", free: "Free", held: "Held", paused: "Paused" };
+/** "not taking tickets" → "Not taking tickets". */
+const said = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
 
 function agentLine(a: PersonAgent): HTMLElement {
   const row = button([
-    h("span", { class: `dir-status dir-${a.status}`, title: STATUS[a.status] }, STATUS[a.status]),
+    h("span", { class: `dir-status${a.status === "working" ? " dir-working" : ""}`, title: said(a.status) }, said(a.status)),
     h("span", { class: "dir-agent-name" }, a.name),
     h("span", { class: "dir-does" }, [a.does, a.model].filter(Boolean).join(" · ")),
     h("span", { class: "dir-where muted" }, a.on ? `${a.projectName}: ${a.on}` : a.projectName),
-  ], () => openAgent(a.project, a.name), "dir-agent");
+  ], () => openAgent(a.project, a.key), "dir-agent");
   row.setAttribute("title", `Open ${a.name} in ${a.projectName}`);
   return h("li", {}, row);
 }
@@ -70,7 +71,7 @@ function personCard(p: Person): HTMLElement {
     h("h2", {}, p.name, p.you ? h("span", { class: "muted" }, " (you)") : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, r.role === "host" ? "Host" : r.role[0].toUpperCase() + r.role.slice(1)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, "Not in any of your projects' rooms; their agents reach yours."),
+      : h("p", { class: "muted" }, "Not in any of your projects' rooms; their agents are in your projects."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
