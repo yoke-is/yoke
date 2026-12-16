@@ -38,8 +38,8 @@ describe("the Library page at each role", () => {
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
     expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the page says nothing of opening.
-    expect(el.textContent).not.toMatch(/\bopen items\b/);
+    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the note says nothing of opening.
+    expect(el.querySelector(".lib-guest")?.textContent).not.toMatch(/\bopen\b/i);
     // Open and Download act on the host's Mac: not a guest's.
     expect(el.querySelector('[aria-label^="Download"]')).toBeNull();
     expect(el.querySelector('[aria-label="Open Meeting notes"]')).toBeNull();
