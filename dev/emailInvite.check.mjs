@@ -44,7 +44,7 @@ try {
     tauri.invoke = async (cmd, ...rest) => (cmd === 'room_link_revoke' ? true : invoke(cmd, ...rest));
   });
   await dialog.getByRole('button', { name: 'Withdraw the Viewer invite to bo@example.com' }).click();
-  await dialog.locator('.room-note', { hasText: 'The Viewer invite to bo@example.com was already used. Whoever used it stays until you remove them.' }).waitFor();
+  await dialog.locator('.room-note', { hasText: 'The Viewer invite to bo@example.com was already used. To take out whoever used it, use Remove under People.' }).waitFor();
   assert.equal((await rows()).length, 1);
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${out}/4-withdrawn-used.png` });

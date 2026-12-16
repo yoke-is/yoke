@@ -568,7 +568,7 @@ impl Rooms {
     }
 
     /// Revoke one of the project room's secret links, or withdraw an invite to it, and log it.
-    /// True for an invite someone had already used: they stay until the host removes them.
+    /// True for an invite someone had already used: this doesn't take them out.
     pub fn revoke_link(&self, project: &str, id: &str) -> Result<bool, String> {
         let (link, withdrew) = self.with(project, |h, _, api| {
             let gone = h.revoke_link(id, api);

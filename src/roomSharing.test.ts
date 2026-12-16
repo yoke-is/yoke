@@ -390,7 +390,7 @@ it("keeps an invite's row when it couldn't be withdrawn, and says so", async () 
   expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com");
 });
 
-it("says when someone had already used the invite it withdraws, since they stay", async () => {
+it("says when someone had already used the invite it withdraws, since that doesn't take them out", async () => {
   emails("emailed", undefined, true);
   mount(project("sharing-email-withdraw-used"));
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
@@ -398,7 +398,7 @@ it("says when someone had already used the invite it withdraws, since they stay"
   find("Email invite")!.click();
   await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
   withdrawButton("ada@example.com")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com was already used. Whoever used it stays until you remove them."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com was already used. To take out whoever used it, use Remove under People."));
   expect(withdrawButton("ada@example.com")).toBeUndefined();
 });
 
