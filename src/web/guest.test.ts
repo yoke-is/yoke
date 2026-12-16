@@ -3,7 +3,9 @@ import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { GuestRoom, parseLink, takeFragment } from './guest';
-import { encode, open, seal } from './seal';
+import { encode, open, parseKey, seal } from './seal';
+import { askBody } from './keywrap';
+import wrapped from '../../test-fixtures/key-wrap.json';
 const key = new Uint8Array(32), room = 'a'.repeat(32), relay = 'https://yoke.is';
 it('validates relay before sending credentials and strips fragments synchronously', () => {
   const link = `${relay}/join/${room}#k=${encode(key)}&i=secret`;
@@ -71,9 +73,52 @@ it.each([{ status: 'sent' }, { status: 'failed', error: "app isn't an agent in t
   expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
   g.stop();
 });
-it('sends a single-use invite to the Mac app, instead of calling its link damaged', () => {
-  const link = `${relay}/join/${room}#i=abc&w=${encode(key)}`;
-  expect(() => parseLink(link, relay, [relay])).toThrow('This invite opens only in Yoke for Mac. Paste the link there.');
+it('reads a single-use invite that carries a one-time token in place of the room key', () => {
+  const token = encode(new Uint8Array(32).fill(7));
+  expect(parseLink(`${relay}/join/${room}#i=abc&w=${token}`, relay, [relay])).toEqual({ room, relay, key: '', secret: 'abc', key_token: token });
+  // A link with both reads its room key, as the Mac app does.
+  expect(parseLink(`${relay}/join/${room}#k=${encode(key)}&i=abc&w=${token}`, relay, [relay])).toEqual({ room, relay, key: encode(key), secret: 'abc' });
+  expect(() => parseLink(`${relay}/join/${room}#i=abc&w=short`, relay, [relay])).toThrow('damaged');
+});
+it('asks the host for the room key, waits for it, then opens what came meanwhile', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const roomKey = parseKey(wrapped.key)!;
+  const sockets: { wire: any[]; socket: WebSocket }[] = [];
+  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member, last_seq: 3 }, { fetch, token: async () => 'test', socket: () => {
+    const wire: any[] = [];
+    const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => { socket.onclose?.({ code: 1000, reason: '' } as CloseEvent); }, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+    sockets.push({ wire, socket }); return socket;
+  }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  await g.connect(); sockets[0].socket.onopen!({} as Event);
+  await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
+  // Only the ask goes, in the shape the relay lets through, and nothing reads as let in yet.
+  expect(sockets[0].wire.filter(f => f.type === 'send')).toEqual([{ v: 1, type: 'send', body: askBody(wrapped.secret, wrapped.token, wrapped.room, wrapped.member) }]);
+  expect(g.view().admitted).toBe(false); expect(g.view()).not.toHaveProperty('key_ask');
+  await expect(g.send('hi')).rejects.toThrow('Wait for the host to let you in first.');
+  const said = seal(roomKey, 'host', 'event', wrapped.room, 'e1', new TextEncoder().encode(JSON.stringify({ text: 'hello' })));
+  await g.onFrame({ type: 'event', from: 'h', body: said, seq: 4 });
+  expect(g.record.events).toBeUndefined(); expect(g.record.last_seq).toBe(3); expect(g.problem).toBeNull();
+  // Someone else's wrap, or one the relay made up, is passed over.
+  await g.onFrame({ type: 'ack', from: 'h', body: 'keywrap.k1.eyJ0byI6InNvbWVvbmUgZWxzZSJ9', seq: 5 });
+  expect(g.waiting()).toBe(true);
+  await g.onFrame({ type: 'ack', from: 'h', body: wrapped.body, seq: 5 });
+  expect(g.waiting()).toBe(false); expect(g.record.key).toBe(wrapped.key);
+  const saved = (await store.rooms('A'))[0];
+  expect(saved.key).toBe(wrapped.key); expect(saved.key_ask).toBeUndefined(); expect(saved.key_token).toBeUndefined();
+  // The socket comes back at once from where the guest was, and what came meanwhile opens.
+  await vi.waitFor(() => expect(sockets).toHaveLength(2));
+  sockets[1].socket.onopen!({} as Event); expect(sockets[1].wire[0]).toEqual({ type: 'auth', token: 'test', since: 3 });
+  await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
+  expect(sockets[1].wire.filter(f => f.type === 'send')).toEqual([]);
+  await g.onFrame({ type: 'event', from: 'h', body: said, seq: 4 });
+  expect(Object.keys(g.record.events!)).toEqual(['e1']); expect(g.view().admitted).toBe(true);
+  g.stop();
+});
+it('keeps the one-time secret and token through a sign-out', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  await store.write('A', { room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: 'm' });
+  await store.signOut('A'); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  expect((await store.rooms('A'))[0]).toMatchObject({ key: '', key_token: wrapped.token, key_ask: wrapped.secret });
 });
 
 it('passes over the room key the host hands to someone whose link had none', async () => {
