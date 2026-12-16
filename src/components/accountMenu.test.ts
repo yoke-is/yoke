@@ -1,0 +1,171 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
+vi.mock("../app", () => app);
+const signin = vi.hoisted(() => ({
+  person: null as null | { user_id: string; name: string; email: string; org: string | null; org_name: string | null },
+  startSignIn: vi.fn(),
+  signOut: vi.fn(),
+  openAccount: vi.fn(),
+}));
+vi.mock("../signin", () => ({
+  signedInPerson: () => signin.person,
+  shownName: (p: { name: string }) => p.name,
+  welcomeLine: () => null,
+  clearWelcome: () => {},
+  startSignIn: signin.startSignIn,
+  signOut: signin.signOut,
+  openAccount: signin.openAccount,
+}));
+const help = vi.hoisted(() => ({ openHelp: vi.fn() }));
+vi.mock("./helpCard", () => help);
+const updates = vi.hoisted(() => ({ ready: false }));
+vi.mock("./versionLabel", () => ({
+  updateMenuItems: () => [Object.assign(document.createElement("div"), { className: "menu-version", textContent: "Yoke v0.2.0" })],
+  updateReady: () => updates.ready,
+}));
+
+const { accountMenu, escapeAccountMenu, resetAccountMenu } = await import("./accountMenu");
+
+/** Draw the sidebar's account block into the page, as each render does. */
+const draw = () => {
+  const el = accountMenu();
+  document.body.replaceChildren(el);
+  return el;
+};
+const labels = (el: ParentNode) => [...el.querySelectorAll(".account-menu > button, .account-menu > div > button")].map((b) => b.textContent);
+const press = (el: ParentNode, label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+
+describe("account menu", () => {
+  beforeEach(() => {
+    resetAccountMenu();
+    vi.clearAllMocks();
+    app.state.role = "host";
+    signin.person = null;
+    updates.ready = false;
+  });
+
+  it("signed out, the row is Sign up / Sign in, and its caret still opens Settings, Help and the version", () => {
+    const el = draw();
+    expect(el.querySelector(".account-menu")).toBeNull();
+    press(el, "Sign up / Sign in");
+    expect(signin.startSignIn).toHaveBeenCalled();
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    const open = draw();
+    expect(open.querySelector(".account-more")!.getAttribute("aria-expanded")).toBe("true");
+    expect(labels(open)).toEqual(["Settings", "Help"]);
+    expect(open.querySelector(".menu-version")!.textContent).toBe("Yoke v0.2.0");
+    expect(open.textContent).not.toContain("Sign out");
+  });
+
+  it("signed in, the row is the avatar and name; the menu leads with name and team, and hides account removal one click deeper", () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: "org_1", org_name: "Yoke" };
+    const row = draw().querySelector<HTMLButtonElement>(".account-row")!;
+    expect(row.textContent).toBe("DDROdio");
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    row.click();
+    const open = draw();
+    expect(labels(open)).toEqual(["DDROdioYoke", "Settings", "Help", "Sign out"]);
+    open.querySelector<HTMLButtonElement>(".menu-head")!.click();
+    expect(labels(draw())).toEqual(["DDROdioYoke", "Remove this Mac", "Delete account", "Settings", "Help", "Sign out"]);
+    press(document.body, "Remove this Mac");
+    expect(signin.openAccount).toHaveBeenCalledWith("remove", "u1");
+    expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
+  it("Settings and Help close the menu and open their page", () => {
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    press(draw(), "Settings");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+    expect(draw().querySelector(".account-menu")).toBeNull();
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    press(draw(), "Help");
+    expect(help.openHelp).toHaveBeenCalled();
+    expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
+  it("a guest gets no Settings", () => {
+    app.state.role = "guest";
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    expect(labels(draw())).toEqual(["Help"]);
+  });
+
+  it("closes on Escape and on a press outside, not on a press inside", () => {
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    draw().querySelector(".menu-version")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(draw().querySelector(".account-menu")).not.toBeNull();
+    const outside = document.createElement("main");
+    document.body.append(outside);
+    outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(draw().querySelector(".account-menu")).toBeNull();
+    expect(escapeAccountMenu()).toBe(false);
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    expect(escapeAccountMenu()).toBe(true);
+    expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
+  it("moves focus into the menu on open, steps with the arrow keys, and returns focus to the row on Escape", () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    // The app redraws on render(); here each render puts the new block in the page.
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      const focused = () => document.activeElement?.textContent;
+      expect(focused()).toBe("DDROdiod@example.com");
+      const key = (k: string) => document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      key("ArrowDown");
+      expect(focused()).toBe("Settings");
+      key("ArrowUp");
+      key("ArrowUp");
+      expect(focused()).toBe("Sign out");
+      key("ArrowDown");
+      expect(focused()).toBe("DDROdiod@example.com");
+      expect(escapeAccountMenu()).toBe(true);
+      expect(document.activeElement?.className).toBe("account-row");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("keeps focus on the item that had it when a render rebuilds the menu, and arrows still step", async () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      // The name row unfolds its own actions with a render; focus stays on it.
+      (document.activeElement as HTMLElement).click();
+      await Promise.resolve();
+      expect(document.activeElement?.classList.contains("menu-head")).toBe(true);
+      document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement?.textContent).toBe("Remove this Mac");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("signed out, Escape returns focus to the caret; a press outside leaves focus where it landed", () => {
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+      expect(document.activeElement?.textContent).toBe("Settings");
+      expect(escapeAccountMenu()).toBe(true);
+      expect(document.activeElement?.classList.contains("account-more")).toBe(true);
+      document.querySelector<HTMLButtonElement>(".account-more")!.click();
+      const outside = document.createElement("main");
+      document.body.append(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(document.querySelector(".account-menu")).toBeNull();
+      expect(document.activeElement?.closest(".account")).toBeNull();
+    } finally { app.render.mockReset(); }
+  });
+
+  it("takes a whole character for the avatar, so an emoji name isn't cut in half", () => {
+    signin.person = { user_id: "u1", name: "🦊 Fox", email: "f@example.com", org: null, org_name: null };
+    expect(draw().querySelector(".avatar")!.textContent).toBe("🦊");
+    signin.person = { ...signin.person, name: "👨‍👩‍👧 Family" };
+    expect(draw().querySelector(".avatar")!.textContent).toBe("👨‍👩‍👧");
+  });
+
+  it("marks the row while an update is ready", () => {
+    expect(draw().querySelector(".update-dot")).toBeNull();
+    updates.ready = true;
+    expect(draw().querySelector(".update-dot")!.getAttribute("aria-label")).toBe("Update ready");
+  });
+});
