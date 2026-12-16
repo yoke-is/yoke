@@ -21,7 +21,8 @@ export type Mode =
   | { kind: "add" }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
-  | { kind: "inbox" };
+  | { kind: "inbox" }
+  | { kind: "people" };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
