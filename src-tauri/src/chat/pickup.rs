@@ -14,7 +14,7 @@ const LOOK_MS: u64 = 30 * 1000;
 /// What the ids of Yoke's lines about a message start with; the message's id follows. A note whose
 /// ticket is over stands until the message is answered: nothing the swarm says later can show that
 /// an agent went back to it.
-const NOT_PICKED_UP: &str = "not-picked-up-";
+pub(super) const NOT_PICKED_UP: &str = "not-picked-up-";
 const CUT_SHORT: &str = "cut-short-";
 const PICKED_UP: &str = "picked-up-";
 
@@ -388,9 +388,6 @@ impl Threads {
         Ok(())
     }
 }
-
-/// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
-const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
 
 #[cfg(test)]
 mod tests {

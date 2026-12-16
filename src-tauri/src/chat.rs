@@ -20,6 +20,9 @@ mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 
+/// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
+const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
+
 /// An agent as named in the project's roster. Project ids disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentPeer {
@@ -219,6 +222,33 @@ pub enum Event {
     },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
     Cancelled { id: String, at: u64 },
+}
+
+impl Event {
+    /// The text of a local Yoke note that asks the person to act on a delivery problem.
+    pub(crate) fn delivery_attention(&self, project: &str) -> Option<&str> {
+        let Self::AgentChat {
+            id,
+            from,
+            text,
+            file: None,
+            reply_to: Some(request),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if from.name != "Yoke"
+            || from.project != project
+            || from.mac.is_some()
+            || ![pickup::NOT_PICKED_UP, agent::NOT_DELIVERED]
+                .into_iter()
+                .any(|prefix| id.strip_prefix(prefix) == Some(request.as_str()))
+        {
+            return None;
+        }
+        text.strip_prefix(NEEDS_ANSWER).map(str::trim_start)
+    }
 }
 
 /// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),

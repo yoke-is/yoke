@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
+pub(super) const NOT_DELIVERED: &str = "not-delivered-";
 const MAX_IN_FLIGHT: usize = 8;
 
 #[derive(Deserialize)]
@@ -154,7 +155,7 @@ impl Threads {
             } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
-            let result_id = format!("not-delivered-{id}");
+            let result_id = format!("{NOT_DELIVERED}{id}");
             if events
                 .iter()
                 .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
@@ -418,7 +419,7 @@ impl Threads {
     fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
-        let id = format!("not-delivered-{request}");
+        let id = format!("{NOT_DELIVERED}{request}");
         if events
             .iter()
             .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id))
@@ -436,11 +437,32 @@ impl Threads {
         }) else {
             return Err(invalid("missing agent request"));
         };
-        self.append(thread, &[Event::AgentChat {
-            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None }, to,
-            text: format!("{}Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
-            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None,
-        }])?;
+        let message = "Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.";
+        self.append(
+            thread,
+            &[Event::AgentChat {
+                id,
+                at: now_ms(),
+                from: AgentPeer {
+                    name: "Yoke".into(),
+                    project: thread.into(),
+                    mac: None,
+                },
+                to,
+                text: if attention {
+                    format!("{NEEDS_ANSWER}\n{message}")
+                } else {
+                    message.into()
+                },
+                file: None,
+                reply_to: Some(request.into()),
+                is_final: true,
+                request_hash: None,
+                activity: None,
+                observed: None,
+                resend_of: None,
+            }],
+        )?;
         Ok(())
     }
 

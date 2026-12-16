@@ -373,7 +373,7 @@ impl Presence {
                         {
                             s.acknowledge(at.min(now));
                         }
-                        if let Some(feedback) = feedback(&events, event) {
+                        if let Some(feedback) = feedback(&p.id, &events, event) {
                             if feedback.at >= s.began
                                 && feedback.at > s.human_at
                                 && !s
@@ -462,7 +462,15 @@ impl Presence {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
             }
-            let jobs: Vec<Job> = s.jobs.iter().filter(|j| untouched(j)).cloned().collect();
+            // Stop the digest at the first pending attention note so it goes out in full
+            // before later updates.
+            let jobs: Vec<Job> = s
+                .jobs
+                .iter()
+                .take_while(|j| !(j.pending() && j.key.starts_with(ATTENTION_KEY)))
+                .filter(|j| untouched(j))
+                .cloned()
+                .collect();
             Ok(s.recipient
                 .clone()
                 .filter(|_| jobs.len() >= 2)
@@ -488,7 +496,7 @@ impl Presence {
             let events = &loaded[&job.project];
             let Some(item) = events
                 .get(job.index)
-                .and_then(|e| feedback(events, e))
+                .and_then(|e| feedback(&job.project, events, e))
                 .filter(|f| f.key == job.key)
             else {
                 continue;
@@ -617,13 +625,24 @@ impl Presence {
                 let events = threads.load(&job.project)?;
                 let item = events
                     .get(job.index)
-                    .and_then(|e| feedback(&events, e))
+                    .and_then(|e| feedback(&job.project, &events, e))
                     .filter(|f| f.key == job.key)
                     .ok_or_else(|| {
                         BridgeError::Invalid("This update is no longer in the saved chat.".into())
                     })?;
-                let media = Media::from_markdown(&self.dir, item.text)?;
-                let parts = media.files.len().div_ceil(4).max(1);
+                let media;
+                let plain;
+                let (body, files) = if job.key.starts_with(ATTENTION_KEY) {
+                    plain = crate::chat::text_with_image_notice(
+                        item.text,
+                        "[Image data omitted from text]",
+                    );
+                    (plain.as_str(), &[][..])
+                } else {
+                    media = Media::from_markdown(&self.dir, item.text)?;
+                    (media.text.as_str(), media.files.as_slice())
+                };
+                let parts = files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
                         // Untouched parts are re-laid: a retry after a failure that came
@@ -644,10 +663,10 @@ impl Presence {
                     if !pending {
                         continue;
                     }
-                    let files = &media.files[(part * 4).min(media.files.len())
-                        ..((part + 1) * 4).min(media.files.len())];
+                    let attachments =
+                        &files[(part * 4).min(files.len())..((part + 1) * 4).min(files.len())];
                     let text = if part == 0 {
-                        format!("{} · Yoke\n{}", job.name, media.text)
+                        format!("{} · Yoke\n{body}", job.name)
                     } else {
                         format!(
                             "{} · Yoke — more screenshots ({}/{})",
@@ -656,7 +675,7 @@ impl Presence {
                             parts
                         )
                     };
-                    let result = plow.notify_files(&dest.id, &text, files, || {
+                    let result = plow.notify_files(&dest.id, &text, attachments, || {
                         self.edit(now, |s| {
                             if !allowed()
                                 || s.mode != Mode::Away
@@ -735,6 +754,8 @@ struct Feedback<'a> {
     at: u64,
     text: &'a str,
 }
+const ATTENTION_KEY: &str = "attention:";
+
 fn host_response(e: &Event) -> Option<u64> {
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
@@ -750,12 +771,17 @@ fn host_response(e: &Event) -> Option<u64> {
         _ => None,
     }
 }
-fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
         Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
+        Event::AgentChat { id, at, .. } => e.delivery_attention(project).map(|text| Feedback {
+            key: format!("{ATTENTION_KEY}{id}"),
+            at: *at,
+            text,
+        }),
         Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
         _ => None,
@@ -1451,6 +1477,80 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{}",
             sent[1].1
         );
+    }
+
+    #[test]
+    fn away_sends_delivery_attention_once_through_the_private_plow_chat() {
+        use serde_json::{json, Value};
+
+        let s = setup();
+        let note = |kind: &str, request: &str, text: &str| {
+            json!({
+                "type": "agent_chat", "id": format!("{kind}-{request}"), "at": 2_000,
+                "from": {"name": "Yoke", "project": s.project, "mac": null},
+                "to": {"name": "AP", "project": s.project},
+                "reply_to": request, "text": text, "file": null,
+            })
+        };
+        let save = |event| add(&s, &serde_json::from_value(event).unwrap());
+        let pickup =
+            "Not picked up: AP isn't working on your message “Ship it”. Check AP's live screen.";
+        let delivery = "Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.";
+        let marked = |text| format!("<!-- yoke:needs-answer -->\n{text}");
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        save(note(
+            "not-picked-up",
+            "original",
+            &marked(&format!("{pickup}\n![shot](data:image/png;base64,{img})")),
+        ));
+        save(note("not-delivered", "request", &marked(delivery)));
+        save(note("not-delivered", "stopped", delivery));
+        for (request, field, value) in [
+            ("peer", "/from/name", json!("AP")),
+            ("foreign", "/from/project", json!("other-project")),
+            ("remote", "/from/mac", json!("other-mac")),
+            ("file", "/file", json!("agent-reply.md")),
+            ("missing", "/reply_to", Value::Null),
+            ("wrong", "/reply_to", json!("another-request")),
+        ] {
+            let mut other = note("not-delivered", request, &marked("Private agent line"));
+            *other.pointer_mut(field).unwrap() = value;
+            save(other);
+        }
+        post(&s, "o1", 2_100, "First update.");
+        post(&s, "o2", 2_200, "Second update.");
+
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "Here sends nothing");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        assert!(tick(&s, 5_000, false).stopped);
+        assert!(sends(&s.plow).is_empty(), "Stop sends nothing");
+
+        tick(&s, 6_000, true);
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(
+            sent,
+            [
+                (
+                    "chat|send|cht_me|-|".into(),
+                    format!("Yoke · Yoke\n{pickup}\n[Image data omitted from text]")
+                ),
+                (
+                    "chat|send|cht_me|-|".into(),
+                    format!("Yoke · Yoke\n{delivery}")
+                ),
+            ],
+        );
+        let restarted = Setup {
+            presence: Presence::new(s.rig.bridge.store().dir().to_path_buf()),
+            ..s
+        };
+        assert_eq!(tick(&restarted, 8_000, true).pending, 0);
+        tick(&restarted, 9_000, true);
+        let msgs = sends(&restarted.plow);
+        assert_eq!(msgs.len(), 3, "{msgs:?}");
+        assert!(msgs[2].1.contains("2 updates while you were away"));
     }
 
     #[test]
