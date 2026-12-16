@@ -1955,6 +1955,13 @@ impl Guest {
         self.with("", |r| r.project()).into_iter().collect()
     }
 
+    pub(crate) fn may_open_shared_item(&self, room: &str, user: &str) -> bool {
+        self.with(room, |r| {
+            r.j.member == user && !r.closed && !r.j.removed && r.let_in().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
     /// Canvas parts from the host since the last call.
     pub fn take_canvas(&self) -> CanvasTake {
         self.with("", |r| r.take_canvas()).unwrap_or_default()
@@ -4866,6 +4873,28 @@ mod tests {
         assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
         assert!(g.view().is_none());
         assert!(!d.path().join("guest").join(FILE).exists());
+    }
+
+    #[test]
+    fn shared_item_link_needs_the_admitted_guest_in_the_matching_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.j.admitted = true;
+        let g = Guest::new(d.path().join("guest"));
+        g.halted.store(true, Ordering::SeqCst);
+        g.connect(room);
+
+        assert!(g.may_open_shared_item(ROOM, "m1"));
+        assert!(!g.may_open_shared_item(ROOM, "another-account"));
+        assert!(!g.may_open_shared_item("another-room", "m1"));
+        g.with(ROOM, |r| r.j.admitted = false).unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
+        g.with(ROOM, |r| {
+            r.j.admitted = true;
+            r.j.removed = true;
+        })
+        .unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
     }
 
     #[test]

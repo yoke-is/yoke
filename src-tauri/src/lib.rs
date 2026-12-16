@@ -78,6 +78,7 @@ mod secrets;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
@@ -384,6 +385,7 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     "take_join_link",
+    "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
     "library_list",
     "library_add",
@@ -934,6 +936,53 @@ fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(link);
         drop(app.emit("join-link", ""));
+    }
+}
+
+#[derive(Default)]
+struct SharedItemLink(std::sync::Mutex<Option<shared_item_link::Link>>);
+
+/// Take an opened item link once and resolve it in this Mac's existing projects.
+#[tauri::command]
+async fn take_shared_item_link(
+    pending: State<'_, SharedItemLink>,
+    guest: GuestState<'_>,
+    rooms: RoomsState<'_>,
+) -> R<Option<shared_item_link::Destination>> {
+    let Some(link) = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return Ok(None);
+    };
+    let guest = Arc::clone(guest.inner());
+    let rooms = Arc::clone(rooms.inner());
+    on_auth(move || {
+        let Some(person) = auth::person()? else {
+            return Ok(None);
+        };
+        let project = match guest.mode() {
+            guest::Mode::Host => rooms.project_for_shared_item(&link.room),
+            guest::Mode::Guest => guest
+                .may_open_shared_item(&link.room, &person.user_id)
+                .then_some(link.room),
+            guest::Mode::Fresh => None,
+        };
+        Ok(project.map(|project| shared_item_link::Destination {
+            project,
+            kind: link.kind,
+            id: link.id,
+        }))
+    })
+    .await
+}
+
+fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    use tauri::{Emitter, Manager};
+    keep_join_link(app, urls);
+    if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
+        *app.state::<SharedItemLink>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(link);
+        drop(app.emit("shared-item-link", ""));
     }
 }
 
@@ -5327,6 +5376,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(SharedItemLink::default())
         .manage(bridge)
         .manage(threads)
         .manage(presence)
@@ -5340,13 +5390,13 @@ pub fn run() {
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
-            // An invite opened Yoke, or reached it while it runs.
+            // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                keep_join_link(app.handle(), &urls);
+                keep_opened_links(app.handle(), &urls);
             }
             let opened = app.handle().clone();
             app.deep_link()
-                .on_open_url(move |e| keep_join_link(&opened, &e.urls()));
+                .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
             let held = Arc::clone(&stop);
             updater::spawn_checks(
@@ -5689,6 +5739,7 @@ pub fn run() {
             guest_canvas_ask,
             guest_canvas_cursor,
             take_join_link,
+            take_shared_item_link,
             terminal::terminal_open,
             terminal::terminal_write,
             terminal::terminal_resize,
