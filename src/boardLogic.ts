@@ -566,33 +566,32 @@ export interface AuditEntry {
   at: number;
   who: string;
   text: string;
+  /** Who is Accountable changed: the text holds people's names, never references to link. */
+  change?: true;
 }
 
-/** An agent's comment that asks a person something: an unblock request, or any question mark
- *  but the one starting a link's query (`…/pull/9?diff=split`). */
-function asks(text: string): boolean {
-  const unlinked = text.replace(/\bhttps?:\/\/\S+/gi, (link) => link.replace(/\?(?=\w)/g, ""));
-  return /^\s*unblock:/i.test(text) || unlinked.includes("?");
+/** What files a comment in the audit log: the preamble has agents start a status note, evidence
+ *  or a handoff with it. */
+const LOG_NOTE = /^\s*log[ \t]*:\s*/i;
+
+/** A task's comments for its page. Only one marked "Log:" goes to the audit log, and not when it
+ *  still asks something: a question mark, or "Unblock:" anywhere (agents write it mid-line too,
+ *  where UNBLOCK doesn't look). All the rest stay in Comments. */
+export function splitComments(all: readonly Comment[]): { comments: Comment[]; notes: Comment[] } {
+  const isNote = (c: Comment) => LOG_NOTE.test(c.text) && !/unblock\s*:|\?/i.test(c.text);
+  return {
+    comments: all.filter((c) => !isNote(c)),
+    notes: all.filter(isNote).map((c) => ({ ...c, text: c.text.replace(LOG_NOTE, "") })),
+  };
 }
 
-/** A task's comments for its page: people's comments, and what an agent asks of them, stay in
- *  Comments; an agent's own notes (status, evidence, handoffs) go to the audit log. Anyone not
- *  among `agents` counts as a person, so nothing from a person is ever moved out of sight. */
-export function splitComments(comments: readonly Comment[], agents: readonly string[]): { people: Comment[]; notes: Comment[] } {
-  const agent = new Set(agents.map((a) => a.trim().toLowerCase()).filter(Boolean));
-  const people: Comment[] = [];
-  const notes: Comment[] = [];
-  for (const c of comments) (agent.has(c.author.trim().toLowerCase()) && !asks(c.text) ? notes : people).push(c);
-  return { people, notes };
-}
-
-/** A task's audit log, newest first: its agents' notes and each change of who is Accountable. */
+/** A task's audit log, newest first: its log notes and each change of who is Accountable. */
 export function auditLog(notes: readonly Comment[], changes: readonly AccountableChange[]): AuditEntry[] {
   const accountable = (c: AccountableChange) =>
     c.after ? `Made ${c.after} Accountable${c.before ? ` (was ${c.before})` : ""}` : `Put Accountable back to the default${c.before ? ` (was ${c.before})` : ""}`;
-  const entries = [
+  const entries: AuditEntry[] = [
     ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
-    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c) })),
+    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
   ];
   return entries.sort((a, b) => b.at - a.at);
 }

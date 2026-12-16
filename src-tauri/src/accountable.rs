@@ -53,14 +53,22 @@ pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
 
-#[derive(Serialize)]
-struct Line<'a> {
-    at: u64,
-    project: &'a str,
-    bead: &'a str,
-    by: &'a str,
-    before: Option<&'a str>,
-    after: Option<&'a str>,
+/// One change of who is Accountable for a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub at: u64,
+    pub by: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// A line of `accountable.jsonl`.
+#[derive(Serialize, Deserialize)]
+struct Logged {
+    project: String,
+    bead: String,
+    #[serde(flatten)]
+    change: Change,
 }
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
@@ -108,13 +116,15 @@ pub fn set(
         saved.remove(project);
     }
     write_json(&path, &saved)?;
-    let line = serde_json::to_string(&Line {
-        at: crate::chat::now_ms(),
-        project,
-        bead,
-        by: &by,
-        before: before.as_deref(),
-        after: after.as_deref(),
+    let line = serde_json::to_string(&Logged {
+        project: project.to_string(),
+        bead: bead.to_string(),
+        change: Change {
+            at: crate::chat::now_ms(),
+            by,
+            before,
+            after,
+        },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
     std::fs::OpenOptions::new()
@@ -123,23 +133,6 @@ pub fn set(
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
     Ok(())
-}
-
-/// One change of who is Accountable for a task, as `accountable.jsonl` records it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Change {
-    pub at: u64,
-    pub by: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Logged {
-    project: String,
-    bead: String,
-    #[serde(flatten)]
-    change: Change,
 }
 
 /// Every change of who is Accountable for `bead` in `project`, oldest first. A line that

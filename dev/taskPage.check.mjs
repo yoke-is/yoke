@@ -38,6 +38,7 @@ try {
       await audit.locator('summary').click();
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
+      await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${out}/${tag}audit-${width}.png` });
       const risk = drawer.locator('[data-task-section="details"] .risk-pill');
       assert.equal(await risk.textContent(), 'High risk');

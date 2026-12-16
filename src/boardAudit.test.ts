@@ -1,27 +1,29 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { auditLog, splitComments } from "./boardLogic";
 import { hostTask } from "./boardTestFixtures";
 
 const c = (author: string, text: string, at = "2026-12-16T05:00:00Z") => ({ author, text, created_at: at });
 
 describe("a task's comments and audit log", () => {
-  it("keeps people's comments and agents' asks in Comments, and moves agents' notes to the log", () => {
-    const { people, notes } = splitComments([
-      c("DROdio", "Ship it after the release."),
-      c("finch", "PR #966 queued at 78a7916a."),
-      c("Finch ", "Unblock: approve merging #973 (sign-in)."),
-      c("finch", "Should the chip read High risk?"),
-      c("someone-new", "Status: still waiting."),
-      c("imac-ph5", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."),
-      c("finch", "Merge it (PR #9)?)"),
-      c("finch", 'Did you mean "staging?"'),
-      c("finch", "Merge https://github.com/yoke-is/yoke/pull/9?"),
-      c("finch", "Is this the one (https://github.com/yoke-is/yoke/pull/9)?"),
-    ], ["finch", "imac-ph5"]);
-    expect(people.map((x) => x.text)).toEqual(["Ship it after the release.", "Unblock: approve merging #973 (sign-in).", "Should the chip read High risk?", "Status: still waiting.", "Merge it (PR #9)?)", 'Did you mean "staging?"', "Merge https://github.com/yoke-is/yoke/pull/9?", "Is this the one (https://github.com/yoke-is/yoke/pull/9)?"]);
-    expect(notes.map((x) => x.text)).toEqual(["PR #966 queued at 78a7916a.", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."]);
+  it.each([
+    "Tests pass.\n\nUnblock: approve the staging deployment.",
+    "Unblock : approve the staging deployment.",
+    "Please choose blue or green.",
+    "PR #966 queued at 78a7916a.",
+    "The log: it's empty.",
+    "Log: Tests pass.\n\nUnblock: approve the staging deployment.",
+    "Log: checked it again. Unblock: approve the staging deployment.",
+    "Log: Tests pass. Should the chip read High risk?",
+  ])("keeps %j in Comments: it isn't marked as a log note, or it still asks something", (text) => {
+    expect(splitComments([c("finch", text)])).toEqual({ comments: [c("finch", text)], notes: [] });
+  });
+
+  it("files a comment marked Log: in the audit log, without the mark", () => {
+    const { comments, notes } = splitComments([c("finch", "Log: Tests pass at 78a7916a."), c("DROdio", "log : Handoff to iris.\n\nBranch pushed.")]);
+    expect(comments).toEqual([]);
+    expect(notes.map((n) => `${n.author}: ${n.text}`)).toEqual(["finch: Tests pass at 78a7916a.", "DROdio: Handoff to iris.\n\nBranch pushed."]);
   });
 
   it("lists notes and Accountable changes together, newest first, saying what it was before", () => {
@@ -38,51 +40,70 @@ describe("a task's comments and audit log", () => {
 });
 
 describe("the task page's audit log", () => {
-  afterEach(() => { stopBoard(); document.body.replaceChildren(); });
+  afterEach(() => { stopBoard(); vi.useRealTimers(); document.body.replaceChildren(); });
 
-  it("sits closed under Comments, holding the agent's notes and each Accountable change", async () => {
-    const proj = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
-    const changes: unknown[] = [];
-    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "beads_list") return [{ ...hostTask }];
-      if (cmd === "bead_show") return { bead: { ...hostTask }, comments: [c("DROdio", "Make it blue."), c("finch", "Tests pass at 78a7916a."), c("finch", "Unblock: approve the colour?")] };
-      if (cmd === "host_name") return "DROdio";
-      if (cmd === "accountable_list") return {};
-      if (cmd === "accountable_history") return changes.slice();
-      if (cmd === "accountable_set") { changes.push({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after: args!.name }); return "DROdio"; }
-      return null;
-    });
-    document.body.append(boardView(proj, call as never, false, undefined, undefined, undefined, undefined, undefined, undefined, () => ["finch"]));
-    await openBead(hostTask.id);
-    const drawer = () => document.querySelector<HTMLElement>(".drawer")!;
-    await vi.waitFor(() => expect(drawer().querySelector(".task-audit")).not.toBeNull());
-    const sections = [...drawer().querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"));
-    expect(sections.slice(-2)).toEqual(["comments", "audit log"]);
-    expect(drawer().querySelector<HTMLDetailsElement>(".task-audit")!.open).toBe(false);
-    expect([...drawer().querySelectorAll(".comment .text")].map((n) => n.textContent)).toEqual(["Unblock: approve the colour?", "Make it blue."]);
-    expect(drawer().querySelector(".task-audit > summary")!.textContent).toBe("Audit log (1)");
-    expect(drawer().querySelector(".audit-list")!.textContent).toContain("Tests pass at 78a7916a.");
-    await vi.waitFor(() => expect(drawer().querySelector(".accountable-pick")).not.toBeNull());
-    const pick = drawer().querySelector<HTMLSelectElement>(".accountable-pick")!;
-    pick.value = "DROdio";
-    pick.dispatchEvent(new Event("change"));
-    await vi.waitFor(() => expect(drawer().querySelector(".task-audit > summary")!.textContent).toBe("Audit log (2)"));
-    expect(drawer().querySelector(".audit-list li")!.textContent).toContain("Made DROdio Accountable");
-  });
-
-  it("says so when who changed Accountable can't be read, and gives no count it doesn't have", async () => {
-    const proj = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+  const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
+  const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
+  const title = () => audit().querySelector("summary")!.textContent;
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn()) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask }];
-      if (cmd === "bead_show") return { bead: { ...hostTask }, comments: [c("finch", "Tests pass.")] };
-      if (cmd === "accountable_history") throw { kind: "failed", message: "unreadable" };
+      if (cmd === "bead_show") return { bead: { ...hostTask }, comments };
+      if (cmd === "host_name" || cmd === "accountable_set") return "DROdio";
+      if (cmd === "accountable_history") return history();
       return null;
     });
-    document.body.append(boardView(proj, call as never, false, undefined, undefined, undefined, undefined, undefined, undefined, () => ["finch"]));
+    document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, false, undefined, undefined, { mentions: () => [], show }));
     await openBead(hostTask.id);
-    const audit = () => document.querySelector<HTMLElement>(".drawer .task-audit")!;
-    await vi.waitFor(() => expect(audit().textContent).toContain("couldn't be read"));
-    expect(audit().querySelector("summary")!.textContent).toBe("Audit log");
-    expect(audit().textContent).toContain("Tests pass.");
+    return call;
+  }
+
+  it("sits closed under Comments, holding log notes and each Accountable change", async () => {
+    const changes: unknown[] = [];
+    await openTask([c("DROdio", "Make it blue."), c("finch", "Log: Tests pass at 78a7916a."), c("finch", "Unblock: approve the colour?")], async () => changes.slice());
+    await vi.waitFor(() => expect(title()).toBe("Audit log (1)"));
+    const drawer = document.querySelector<HTMLElement>(".drawer")!;
+    expect([...drawer.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section")).slice(-2)).toEqual(["comments", "audit log"]);
+    expect(audit().open).toBe(false);
+    expect([...drawer.querySelectorAll(".comment .text")].map((n) => n.textContent)).toEqual(["Unblock: approve the colour?", "Make it blue."]);
+    expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Tests pass at 78a7916a.");
+    await vi.waitFor(() => expect(document.querySelector(".accountable-pick")).not.toBeNull());
+    const pick = document.querySelector<HTMLSelectElement>(".accountable-pick")!;
+    changes.push(made("DROdio"));
+    pick.value = "DROdio";
+    pick.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
+    expect(audit().querySelector(".audit-list li")!.textContent).toContain("Made DROdio Accountable");
+  });
+
+  it("never looks a person's name up on GitHub, and keeps a note's message reference clickable", async () => {
+    const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
+    const show = vi.fn();
+    const call = await openTask([c("finch", `Log: handoff in Yoke msg ${id}.`)], async () => [made("Ana#1234")], show);
+    await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
+    expect(audit().querySelector(".audit-list .text")!.innerHTML).toBe("Made Ana#1234 Accountable");
+    expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("pull_request");
+    audit().querySelector<HTMLButtonElement>(".msg-pill")!.click();
+    expect(show).toHaveBeenCalledWith(id);
+  });
+
+  it("is left alone by a poll that finds nothing new", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const call = await openTask([], async () => [made("Ana")]);
+    await vi.waitFor(() => expect(title()).toBe("Audit log (1)"));
+    const [shown, reads] = [audit(), call.mock.calls.length];
+    await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+    expect(call.mock.calls.slice(reads).map(([cmd]) => cmd)).toContain("accountable_history");
+    expect(audit()).toBe(shown);
+  });
+
+  it("says so when the changes can't be read, even after they were once, and gives no count", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let broken = false;
+    await openTask([], async () => { if (broken) throw { kind: "failed", message: "unreadable" }; return [made("Ana")]; });
+    await vi.waitFor(() => expect(title()).toBe("Audit log (1)"));
+    broken = true;
+    await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+    await vi.waitFor(() => expect(audit().textContent).toBe("Audit logCouldn't load changes to who's Accountable."));
   });
 });
