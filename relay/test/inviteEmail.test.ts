@@ -29,6 +29,20 @@ describe("invite email", () => {
     expect(logged).not.toMatch(/ada@|i=I/);
   });
 
+  it("never follows a redirect, which would take the address, the link and the key elsewhere", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let sent: Request | undefined;
+    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      // Built for real: the Workers runtime refuses some redirect modes only then.
+      sent = new Request(url, init);
+      return new Response(null, { status: 307, headers: { location: "https://elsewhere.test/" } });
+    });
+    const r = await sendInviteEmail({ RESEND_API_KEY: "re_x" }, { to: "ada@example.com", subject: "s", text: "t" });
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(sent?.redirect).toBe("manual");
+    expect(r).toEqual({ ok: false, error: "email_failed", status: 502 });
+  });
+
   it("reads addresses strictly", () => {
     for (const ok of ["a@b.co", "first.last+tag@sub.example.org"]) expect(isEmail(ok), ok).toBe(true);
     for (const bad of ["", "a@b", "@b.co", "a@@b.co", "a@b..co", "a b@c.co", "a@b.co\nBcc:x", "<a@b.co>", "a,b@c.co", `${"a".repeat(250)}@b.co`])
