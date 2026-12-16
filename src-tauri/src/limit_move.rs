@@ -722,6 +722,12 @@ fn rehire(
         .into_iter()
         .filter(|t| !before.contains(t.id.as_str()))
         .collect();
+    if !pending.is_empty() && tickets.is_empty() {
+        return Err(BridgeError::Failed(format!(
+            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from {}. Check which tickets finished before sending work to {name}.{}",
+            m.cook, pending_detail(pending)
+        )));
+    }
     let mut handoff = m.clone();
     handoff.active = tickets.first().map(|t| t.id.clone());
     if tickets.is_empty() {
@@ -2015,6 +2021,25 @@ mod tests {
             *h.steps.borrow(),
             ["hire eng-moved", "prepare eng-moved", "retire eng"]
         );
+    }
+
+    #[test]
+    fn unrecognized_interruption_reports_flag_a_pending_handover() {
+        let h = FakeHands {
+            after: r#"{
+                "tickets":[{"id":"t1","cook":"eng","status":"interrupted","text":"Queued work"}],
+                "reports":[{"ticket":"t1","cook":"eng","outcome":"interrupted","text":"agent retired"}]
+            }"#,
+            ..hands(Ok(None))
+        };
+        let BridgeError::Failed(error) =
+            rehire(&h, &eng_to_work(), &[], &["t1".into()]).unwrap_err()
+        else {
+            panic!("expected a handover error");
+        };
+        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
+        assert!(detail.contains("eng-moved") && detail.contains("t1"));
+        assert!(h.tickets.borrow().is_empty());
     }
 
     #[test]
