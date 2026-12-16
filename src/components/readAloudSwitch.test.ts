@@ -435,3 +435,14 @@ it("cancels its own pending playback even if another Speak composer remains elig
   expect(spoken()).toEqual([]);
   playback.setSpeakMode(false, first); playback.setSpeakMode(false, second);
 });
+
+it("drops failed preparation and continues with the next queued reply", async () => {
+  const mod = await load(), playback = await import("../speech/playback"), source = {};
+  let attempts = 0;
+  playback.setSpeakPolicy(source, { eligible: () => true, prepare: async () => ++attempts > 1, release: () => {} });
+  playback.setSpeakMode(true, source);
+  for (const id of ["failed", "next"]) mod.readNewReply(`p:${id}`, Date.now() + 1, id, () => body(id));
+  await flush();
+  expect(spoken().map(x => x.text)).toEqual(["next"]);
+  playback.setSpeakMode(false, source);
+});

@@ -101,3 +101,21 @@ it("keeps automatic redaction when Natural falls back to Mac", async () => {
   expect(utterance.text).not.toMatch(/ghp_|SYNTHETIC|TOKEN_ONLY/);
   expect(utterance.text).toHaveLength(x.body.textContent!.length);
 });
+
+it("keeps the latest mute while the next Natural paragraph is authorizing", async () => {
+  const x = setup();
+  x.body.innerHTML = "<p>First paragraph.</p><p>Second paragraph.</p>";
+  let release!: (r: unknown) => void, count = 0;
+  const original = x.call.getMockImplementation()!;
+  x.call.mockImplementation(cmd => cmd === "tts_natural" && ++count > 1 ? new Promise(resolve => { release = resolve; }) : original(cmd));
+  await x.player.play("reply", x.body);
+  await vi.waitFor(() => expect(x.clips).toHaveLength(1));
+  (x.clips[0] as { onended: (() => void) | null }).onended?.();
+  await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+  expect(x.player.state.status).toBe("charging");
+  x.player.setMuted(true);
+  release({ status: "audio", clips: [{ mp3_b64: "AA==", words: [] }] });
+  await vi.waitFor(() => expect(x.clips).toHaveLength(2));
+  expect(x.clips[1].muted).toBe(true);
+  expect(x.player.state.status).toBe("playing");
+});

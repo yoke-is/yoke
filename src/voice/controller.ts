@@ -439,6 +439,7 @@ export class VoiceController {
   async prepareAutomaticReply(): Promise<boolean> {
     if (!this.canStartAutomaticReply()) return false;
     this.preparingReply = true;
+    this.resumeAfterPlayback ||= this.timer.phase === "counting";
     this.timer = noteSpeechResumed(this.timer);
     this.command = null;
     await this.syncMic();
@@ -447,6 +448,10 @@ export class VoiceController {
   }
   releaseAutomaticReply(): void {
     this.preparingReply = false;
+    if (!this.s.outputPlaying && this.resumeAfterPlayback) {
+      this.resumeAfterPlayback = false;
+      if (this.s.mode === "speak" && this.s.draft.trim()) this.timer = noteSpeechEnd(this.timer, this.o.now());
+    }
     void this.syncMic();
   }
 
@@ -459,7 +464,7 @@ export class VoiceController {
     if (active) {
       this.suppressPlayback = true;
       this.stopForPlayback ||= this.s.listening || this.s.starting;
-      this.resumeAfterPlayback = this.timer.phase === "counting";
+      this.resumeAfterPlayback ||= this.timer.phase === "counting";
       this.timer = noteSpeechResumed(this.timer);
       this.command = null;
       this.s.interim = "";

@@ -26,3 +26,12 @@ it("tracks reported word activity while muted and clears it when playback ends",
   expect(latest.levels.every(height => height > 0 && height <= 1)).toBe(true);
   p.updateSpeechOutput(IDLE); expect(latest).toEqual({ active: false, muted: false, levels: [] });
 });
+
+it("releases a controller whose automatic preparation rejects", async () => {
+  const p = await import("./playback"), source = {}, release = vi.fn();
+  p.setSpeakPolicy(source, { eligible: () => true, prepare: async () => { throw Error("capture failed"); }, release });
+  p.setSpeakMode(true, source);
+  expect(await p.prepareAutomaticReply()).toBeNull();
+  expect(release).toHaveBeenCalledOnce();
+  p.setSpeakMode(false, source);
+});
