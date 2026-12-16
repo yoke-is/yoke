@@ -18,16 +18,15 @@ import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { sessionGroup } from "./sessionMembers";
 import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { openInstructions } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
+import { agentChatLogButton } from "./agentChatLogPanel";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
-import { readAloudItems } from "./voiceMenu";
-import { voices } from "../voices";
-import { agentKey, rowVoiceLine } from "../voiceLogic";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -71,10 +70,18 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
+    const ordered = orderAgents(st.agents);
+    const hasLead = ordered[0]?.role === "sous";
+    for (const a of ordered) {
+      const agent = row(p, a);
+      if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+      ul.append(withContext(agent, agentContext(p, a)));
+    }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, remoteAgentRow));
+  // The room never carries what agents say to each other, so a guest's log would always be empty.
+  const log = state.role === "guest" ? null : agentChatLogButton(p);
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, sessionGroup(p), remoteGroup(p, remoteAgentRow));
 }
 
 /** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
@@ -124,6 +131,7 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
+  const status = !opened && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(a)) : null;
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
@@ -142,30 +150,23 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
-  // renames. The host's only; the Concierge's holds only its read-aloud voice.
-  const reading = remote ? [] : readAloudItems(p.id, a.name, shown);
-  const more = host || reading.length
+  // renames. The host's only, and the Concierge has none.
+  const more = host
     ? rowMenu(
         `${p.id}:${a.name}`,
         shown,
         [
-          ...(host
-            ? [
-                details ? detailsNote(details) : null,
-                left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-                left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
-                kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-                menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
-                menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
-                retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
-              ]
-            : []),
-          ...reading,
+          details ? detailsNote(details) : null,
+          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+          kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+          menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
+          menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+          retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
         ],
         p,
       )
     : null;
-  const voiced = opened && reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
   const marked = left !== null
     ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
     : mark;
@@ -177,12 +178,11 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
     owner,
-    voiced ? h("span", { class: "voice-line" }, voiced) : null,
     peek,
     retireLine,
     // Retire's question takes a line of its own.

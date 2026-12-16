@@ -33,7 +33,7 @@ pub enum Event {
     Moment(RawMoment),
     /// The conversation is over (`requested`, `idle`, `plan_limit`, …); its moments are all out.
     Ended {
-        reason: String,
+        reason: Option<String>,
     },
     /// Sparkle no longer has some events after the point asked for; what it still has follows.
     Reset,
@@ -92,7 +92,16 @@ impl Live {
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
     /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
-        let body = serde_json::json!({ "title": title, "medium": "chat", "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        self.open_for(title, &MOMENT_TYPES)
+    }
+
+    /// A Library item's conversation only needs the memory classifier, without naming the item.
+    pub(crate) fn open_library(&self) -> Result<Opened, String> {
+        self.open_for("Library item", &["memory"])
+    }
+
+    fn open_for(&self, title: &str, moment_types: &[&str]) -> Result<Opened, String> {
+        let body = serde_json::json!({ "title": title, "medium": "chat", "moment_types": moment_types, "metadata": { "source": "yoke" } });
         let v: serde_json::Value = self
             .post("/conversations", body)?
             .into_json()
@@ -175,7 +184,13 @@ impl Live {
                 last = Some(i.clone());
             }
             let Some(body) = frame.body() else { continue };
-            if seen.contains(&body.id) {
+            if body.kind == "stream.reset" {
+                // This is a stream notice, not a conversation event with a JSON id.
+                on(Event::Reset);
+                continue;
+            }
+            let Some(event_id) = body.id else { continue };
+            if seen.contains(&event_id) {
                 continue;
             }
             match body.kind.as_str() {
@@ -184,7 +199,7 @@ impl Live {
                     let Ok(m) = serde_json::from_value::<RawMoment>(body.data) else {
                         continue;
                     };
-                    seen.insert(body.id);
+                    seen.insert(event_id);
                     on(Event::Moment(m));
                 }
                 "conversation.ended" => {
@@ -192,15 +207,10 @@ impl Live {
                         .data
                         .get("reason")
                         .and_then(|r| r.as_str())
-                        .unwrap_or("requested")
-                        .to_string();
-                    seen.insert(body.id);
+                        .map(str::to_owned);
+                    seen.insert(event_id);
                     on(Event::Ended { reason });
                     return Ok(Stopped::Ended);
-                }
-                "stream.reset" => {
-                    seen.insert(body.id);
-                    on(Event::Reset);
                 }
                 _ => {}
             }
@@ -246,7 +256,7 @@ struct Frame {
 /// An event's JSON body, as Sparkle sends it.
 #[derive(Deserialize)]
 struct Body {
-    id: String,
+    id: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -478,6 +488,29 @@ mod tests {
     }
 
     #[test]
+    fn a_library_conversation_asks_only_for_memories_without_item_details() {
+        let (live, log) = fake(|_| {
+            (
+                201,
+                JSON,
+                r#"{"conversation":{"id":"cnv_1","started_at":"t"}}"#.into(),
+            )
+        });
+        assert_eq!(live.open_library().unwrap().id, "cnv_1");
+        let calls = log.lock().unwrap();
+        assert_eq!(calls[0].line, "POST /conversations HTTP/1.1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&calls[0].body).unwrap(),
+            serde_json::json!({
+                "title": "Library item",
+                "medium": "chat",
+                "moment_types": ["memory"],
+                "metadata": { "source": "yoke" }
+            }),
+        );
+    }
+
+    #[test]
     fn turns_go_in_batches_sparkle_accepts() {
         let (live, log) = fake(|_| (202, JSON, String::new()));
         let turns: Vec<Turn> = (0..MAX_TURNS_PER_ADD + 1).map(turn).collect();
@@ -524,6 +557,41 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_conversation_is_distinguished_from_other_conflicts() {
+        for (code, expected) in [
+            (
+                "conflict.conversation_ended",
+                "Sparkle closed this conversation.",
+            ),
+            ("conflict.idempotency_key_conflict", "Sparkle answered 409."),
+        ] {
+            let (live, _) = fake(move |_| {
+                (
+                    409,
+                    JSON,
+                    serde_json::json!({"code": code, "detail": "private"}).to_string(),
+                )
+            });
+            assert_eq!(live.add("cnv_1", &[turn(0)]), Err(expected.into()));
+        }
+    }
+
+    #[test]
+    fn library_receives_a_conversation_end_without_a_reason() {
+        let (live, _) = fake(|_| {
+            (
+                200,
+                SSE,
+                "id: evt_end\ndata: {\"id\":\"evt_end\",\"type\":\"conversation.ended\",\"data\":{}}\n\n"
+                    .into(),
+            )
+        });
+        let (events, stopped) = follow_all(&live, None, &mut HashSet::new());
+        assert_eq!(stopped, Stopped::Ended);
+        assert!(matches!(events.as_slice(), [Event::Ended { reason: None }]));
+    }
+
+    #[test]
     fn the_stream_hands_over_moments_once_and_stops_when_the_conversation_ends() {
         let stream = format!(
             ": connected\n\nid: evt_1\nevent: moment.detected\ndata: {}\n\n: keep-alive\n\nid: evt_1\ndata: {}\n\nid: evt_2\nevent: conversation.ended\ndata: {}\n\n",
@@ -544,7 +612,7 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
-        assert!(matches!(&got[1], Event::Ended { reason } if reason == "idle"));
+        assert!(matches!(&got[1], Event::Ended { reason } if reason.as_deref() == Some("idle")));
         let log = log.lock().unwrap();
         assert_eq!(log[0].line, "GET /conversations/cnv_1/stream HTTP/1.1");
         assert_eq!(log[0].header("Accept"), Some(SSE));
@@ -558,7 +626,7 @@ mod tests {
             moment_event("evt_1", "mom_1", "m1")
         );
         let again = format!(
-            "id: evt_r\ndata: {{\"id\":\"evt_r\",\"type\":\"stream.reset\",\"data\":{{}}}}\n\nid: evt_1\ndata: {}\n\nid: evt_3\ndata: {}\n\n",
+            "id: evt_r\nevent: stream.reset\ndata: {{\"type\":\"stream.reset\"}}\n\nid: evt_1\ndata: {}\n\nid: evt_3\ndata: {}\n\n",
             moment_event("evt_1", "mom_1", "m1"),
             moment_event("evt_3", "mom_3", "m3"),
         );

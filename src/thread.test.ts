@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -58,6 +58,7 @@ describe("route", () => {
     expect(route("@codex-1:\n", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", body: ":" });
     expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
     expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
+    expect(route("@codex-1's review", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // Only mentioned along the way: the Concierge gets it.
     expect(route("ask @codex-1 to fix it", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // A Concierge's handle still wins.
@@ -153,6 +154,9 @@ describe("turns", () => {
     // Two guests may share a name; the member id tells them apart.
     expect(isMine(fromSam, { id: "m2", name: "Sam", role: "guest" })).toBe(false);
     expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Host", "Sam", "Pat"]);
+    // Someone invited is an Owner, Collaborator or Viewer, never a "guest", even with no name.
+    expect(authorName({ id: "m9", name: " ", role: "guest" })).toBe("Invited person");
+    expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["host", "invited"]);
     const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
   });

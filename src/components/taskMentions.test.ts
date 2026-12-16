@@ -157,6 +157,32 @@ describe("task mentions in the composer", () => {
     expect(box.value).toBe("keep these words");
   });
 
+  it.each([
+    ["host", "@app review", "@app re: yoke-msd7.1 review", "app"],
+    ["guest", "@app review", "@app re: yoke-msd7.1 review", "app"],
+    ["guest", "@app", "@app re: yoke-msd7.1", "app"],
+    ["guest", "@app: review", "@app: re: yoke-msd7.1 review", "app"],
+    ["guest", "@app, review", "@app, re: yoke-msd7.1 review", "app"],
+    ["guest", "@app's review", "re: yoke-msd7.1 @app's review", undefined],
+    ["guest", "@nobody review", "re: yoke-msd7.1 @nobody review", undefined],
+  ])("as %s, preserves the routing of %s when a task is picked", async (role, draft, text, cook) => {
+    const { box, type } = await load();
+    app.state.role = role;
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] });
+    try {
+      type(`${draft} @msd7.1`);
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      expect(document.querySelector(".task-mentions .bead-pill")?.textContent).toBe("task-msd7.1");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      const sent = app.call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1];
+      expect([sent?.text, sent?.cook]).toEqual([text, cook]);
+    } finally {
+      app.state.role = "host";
+      app.state.status.delete("p");
+    }
+  });
+
   it("keeps a failed send's pill and doesn't offer another project's ids", async () => {
     const { chat } = await import("../chat");
     const { type } = await load();

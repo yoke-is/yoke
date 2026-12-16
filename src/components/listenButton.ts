@@ -14,6 +14,7 @@ import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
+import { setSpeechPlaying } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -53,6 +54,7 @@ export function shared(): Player {
   p.bindKeys(document);
   onStop(() => p.stop());
   document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
+  p.subscribe(s => setSpeechPlaying(s.status === "playing"));
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
@@ -118,6 +120,9 @@ setVoicePreview((voice, rate) => {
 });
 
 const VOICES_WAIT_MS = 2000;
+/** Settles once the saved voice and speed are loaded, so a reading's first paragraph has them; a
+ *  load that hangs costs only the voice, after VOICES_WAIT_MS. */
+export const voicesReady = () => Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
@@ -171,10 +176,7 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read before each paragraph, so it is loaded before the first;
-    // a load that hangs costs only the voice, after VOICES_WAIT_MS.
-    const voicesReady = Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
-    void Promise.all([readStatus(true), voicesReady])
+    void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;

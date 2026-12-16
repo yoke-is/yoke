@@ -11,6 +11,8 @@ import { ensureBeadIds } from "../chat";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
+import { hasAgentTalk } from "./inboxView";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
@@ -28,7 +30,9 @@ export function remoteGroup(here: Project, agentRow: AgentRowOf): HTMLElement | 
   if (!remote.length) return null;
   const ul = h("ul", { class: "agents remote" });
   for (const r of remote) ul.append(remoteRow(r), remoteCooks(r, agentRow));
-  return h("section", { class: "remote-group" }, h("h2", {}, "Remote"), ul);
+  // Each keeps its own log, so each with one has a button, named for its Mac.
+  const logs = remote.filter((r) => hasAgentTalk(r.id)).map((r) => agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`));
+  return h("section", { class: "remote-group" }, h("div", { class: "panel-head" }, h("h2", {}, "Remote"), ...logs), ul);
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
@@ -51,6 +55,8 @@ function remoteRow(r: Project): HTMLElement {
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
+  const tone = sous ? agentTone(sous) : null;
+  const status = sous && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(sous)) : null;
   const kind = kindOf(sous?.backend);
   const mark = problem ? h("span", { class: "kind" }, icon(problem.connected ? CircleAlert : Unplug)) : kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${problem ? `, ${problem.label}` : sous ? `, ${stateWord(sous)}` : checking ? ", checking connection" : ", no Concierge in swarm"}`);
@@ -78,9 +84,9 @@ function remoteRow(r: Project): HTMLElement {
       : null;
   return h(
     "li",
-    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${tone} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
     mark,
-    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, status, h("span", { class: "badge" }, "remote")),
     more ? h("span", { class: "acts" }, more.button) : null,
     more?.menu,
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),

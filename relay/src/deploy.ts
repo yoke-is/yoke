@@ -3,6 +3,7 @@ import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
 import type { DeployMeter } from "./deployMeter";
+import { jsonWithin } from "./body";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -381,12 +382,42 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   return `https://${name}.${subdomain}.workers.dev`;
 }
 
+/** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
+ * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. The preview is named
+ * by the caller's own id, so nobody reaches another person's. */
+async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
+  if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  const name = await scriptName(person.user, project);
+  const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
+  try {
+    // Taking someone's way in back is never held up by the allowlist, the switch or the limiter.
+    if (id) return await meter.removeLink(id) ? json({ ok: true }, 200) : json({ error: "no_link" }, 404);
+    if (request.method === "GET") return json({ links: await meter.listLinks() }, 200);
+    if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
+    if (env.DEPLOY_ENABLED !== "1") return json({ error: "deploys_off" }, 503);
+    if (!env.DEPLOY_LOGIN_ORIGIN) return json({ error: "access_not_configured" }, 503);
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-link:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
+    if (await env.CREDITS.get(env.CREDITS.idFromName(person.user)).deployBlocked()) return json({ error: "blocked" }, 403);
+    const made = await meter.makeLink(person.user);
+    if (!made.ok) return json({ error: made.error }, made.error === "nothing_live" ? 404 : 409);
+    // In the fragment, which browsers never send, so the secret is in no request address or log.
+    return json({ id: made.id, url: `${env.DEPLOY_LOGIN_ORIGIN}/preview/${name}#link=${made.secret}`, expires: made.expires }, 200);
+  } catch (e) {
+    console.error("preview links failed", e instanceof Error ? e.message : e);
+    return json({ error: "links_unavailable" }, 502);
+  }
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
  * /api/deploys/<project>/rollback re-points it to the upload before. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
+  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64})\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
+  if (shared) return links(request, env, shared, id);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
@@ -397,7 +428,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
   if (action === "/grant") {
     if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
-    const token = await (await meterFor()).issueGrant(person.user);
+    const token = await (await meterFor()).issueGrant(person.user, new URL(request.url).searchParams.get("brief") === "1");
     return token ? json({ token, name: await scriptName(person.user, project), url: await (await meterFor()).previewUrl() }, 200) : json({ error: "nothing_live" }, 404);
   }
   // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
@@ -428,7 +459,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (action === "/access") {
       if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
       if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
-      const body = await request.json<{ access?: unknown; room?: unknown }>().catch(() => null);
+      const readBody = await jsonWithin<{ access?: unknown; room?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
       if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
       const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
       return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
@@ -455,7 +488,10 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
     const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
-    const body = await request.json<{ room?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ room?: unknown }>(request, MAX_BODY_BYTES);
+    // The same answer as the declared-length check above, which the Mac explains.
+    if (readBody instanceof Response) return json({ error: "bundle_too_large" }, 413);
+    const body = readBody.body;
     const room = body?.room;
     if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room))) return json({ error: "invalid_room" }, 400);
     if (typeof room === "string" && !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user)) return json({ error: "not_project_owner" }, 403);

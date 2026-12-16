@@ -3,6 +3,7 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
+use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use security_framework::passwords;
@@ -38,6 +39,9 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// Sign out when the Keychain won't let go of the saved sign-in.
+pub const SIGN_OUT_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -181,6 +185,8 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Where their photo is: `None` without one, or until `read_profile` has asked.
+    pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
     pub org: Option<String>,
     /// That org's name, for display. Clerk puts names in the token only when two or more
@@ -324,6 +330,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                photo: None,
                 org,
                 org_name,
             });
@@ -370,7 +377,9 @@ impl Auth {
         clear(&person.user_id).map_err(AuthError::Account)?;
         // Signed out here either way: a refresh token Clerk didn't hear revoked is still
         // deleted from this Mac's Keychain.
-        let _ = self.revoke();
+        if let Ok(Some(rt)) = self.vault.get() {
+            let _ = self.revoke(&rt);
+        }
         self.forget()
     }
 
@@ -407,27 +416,62 @@ impl Auth {
         }
     }
 
-    /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
-    pub fn sign_out(&mut self) -> Result<(), AuthError> {
-        let revoked = self.revoke();
-        self.forget()?;
-        revoked
+    /// A current token of `expected`'s, refused once someone else is signed in.
+    pub fn token_of(&mut self, expected: &str) -> Result<String, AuthError> {
+        self.confirm(expected)?;
+        self.access_token()
     }
 
-    fn revoke(&mut self) -> Result<(), AuthError> {
-        match self.vault.get().map_err(AuthError::Failed)? {
-            Some(rt) => self
-                .http
-                .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
-                .send_form(&[
-                    ("token", rt.as_str()),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", self.cfg.client_id.as_str()),
-                ])
-                .map(|_| ())
-                .map_err(why),
+    /// `expected` changed their own name or photo and Clerk now holds `kept`, which is who they are
+    /// here from now on. Refused, like any account action, once someone else is signed in.
+    pub fn edited(&mut self, expected: &str, kept: Profile) -> Result<Person, AuthError> {
+        let mut person = self.confirm(expected)?;
+        // Empty is someone who never set a name: they keep showing as they did.
+        if !kept.name.is_empty() {
+            person.name = kept.name;
+        }
+        person.photo = kept.photo;
+        self.person = Some(person.clone());
+        Ok(person)
+    }
+
+    /// Clerk, asked about the person this Mac knew as `before`, holds `kept`. Taken in like an edit,
+    /// except when they have saved one since they were asked about: that is newer, so it stays.
+    pub fn found(&mut self, before: &Person, kept: Profile) -> Result<Person, AuthError> {
+        let now = self.confirm(&before.user_id)?;
+        if now != *before {
+            return Ok(now);
+        }
+        self.edited(&before.user_id, kept)
+    }
+
+    /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
+    /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
+    /// session is still whole, so it isn't revoked either and "still signed in" stays true.
+    pub fn sign_out(&mut self) -> Result<(), AuthError> {
+        // A read the Keychain refuses only skips the revoke: clearing may still work.
+        let saved = self.vault.get().ok().flatten();
+        if self.vault.clear().is_err() {
+            return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
+        }
+        self.access = None;
+        self.person = None;
+        match saved {
+            Some(rt) => self.revoke(&rt),
             None => Ok(()),
         }
+    }
+
+    fn revoke(&self, rt: &str) -> Result<(), AuthError> {
+        self.http
+            .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
+            .send_form(&[
+                ("token", rt),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", self.cfg.client_id.as_str()),
+            ])
+            .map(|_| ())
+            .map_err(why)
     }
 
     fn forget(&mut self) -> Result<(), AuthError> {
@@ -900,6 +944,33 @@ pub fn remove_mac(
     with(|a| a.remove_mac(expected, clear))
 }
 
+pub fn token_of(expected: &str) -> Result<String, AuthError> {
+    with(|a| a.token_of(expected))
+}
+
+/// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
+/// back what Clerk then holds. The lock isn't held while it asks, so a slow upload holds up
+/// nothing else that needs the sign-in.
+pub fn edit_profile(
+    expected: &str,
+    change: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let token = token_of(expected)?;
+    let kept = change(&token).map_err(AuthError::Account)?;
+    with(|a| a.edited(expected, kept))
+}
+
+/// Find out `expected`'s own name and photo: `ask` gets them from the relay with a current token.
+/// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
+pub fn read_profile(
+    expected: &str,
+    ask: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let (token, before) = with(|a| Ok((a.token_of(expected)?, a.confirm(expected)?)))?;
+    let kept = ask(&token).map_err(AuthError::Account)?;
+    with(|a| a.found(&before, kept))
+}
+
 pub fn delete_account(
     expected: &str,
     delete: impl FnOnce(&str) -> Result<(), String>,
@@ -1163,6 +1234,7 @@ mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
             }
@@ -1377,6 +1449,65 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.sign_out(),
+            Err(AuthError::Account(SIGN_OUT_KEPT.into()))
+        );
+        // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
+        // window keeps showing who it is.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
+    fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
+        #[derive(Clone, Default)]
+        struct Unreadable(Mem);
+        impl Vault for Unreadable {
+            fn get(&self) -> Result<Option<String>, String> {
+                Err("denied".into())
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                self.0.clear()
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Unreadable::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.sign_out(), Ok(()));
+        assert_eq!(vault.0.get().unwrap(), None);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn the_local_user_never_asks_clerk_or_refreshes() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
@@ -1510,6 +1641,83 @@ mod tests {
             Err(AuthError::SignedOut)
         );
         assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_token_is_handed_out_only_for_the_person_it_was_asked_for() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(
+            auth.token_of("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(auth.token_of("user_1").unwrap().starts_with("h."));
+    }
+
+    #[test]
+    fn an_edited_name_shows_at_once_and_never_on_someone_elses_sign_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let before = auth.person().unwrap().unwrap();
+        let kept = |name: &str| Profile {
+            name: name.into(),
+            photo: None,
+        };
+        // Someone else signed in while the relay was saving it.
+        assert_eq!(
+            auth.edited("user_other", kept("OTHER")),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(before.clone()));
+        let after = auth.edited("user_1", kept("JANE")).unwrap();
+        assert_eq!(
+            after,
+            Person {
+                name: "JANE".into(),
+                ..before
+            }
+        );
+        assert_eq!(auth.person().unwrap(), Some(after.clone()));
+        // Someone with no name in Clerk keeps showing as they did.
+        assert_eq!(auth.edited("user_1", kept("")), Ok(after));
+    }
+
+    #[test]
+    fn a_profile_read_never_undoes_an_edit_saved_while_it_was_being_read() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let held = |name: &str, photo: Option<&str>| Profile {
+            name: name.into(),
+            photo: photo.map(String::from),
+        };
+        let asked = auth.person().unwrap().unwrap();
+        assert_eq!(asked.photo, None, "not asked yet");
+        let found = auth.found(&asked, held("Jane Doe", Some("old"))).unwrap();
+        assert_eq!(found.photo.as_deref(), Some("old"));
+        assert_eq!(auth.person().unwrap(), Some(found.clone()));
+        // Asked again, and the photo is removed before the answer comes.
+        let edited = auth.edited("user_1", held("JANE", None)).unwrap();
+        assert_eq!(
+            auth.found(&found, held("Jane Doe", Some("old"))),
+            Ok(edited.clone())
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited.clone()));
+        // Someone else signed in meanwhile: nothing of the first person's lands on them.
+        let first = Person {
+            user_id: "user_other".into(),
+            ..edited.clone()
+        };
+        assert_eq!(
+            auth.found(&first, held("OTHER", Some("theirs"))),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited));
     }
 
     #[test]

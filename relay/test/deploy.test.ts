@@ -126,6 +126,11 @@ describe("access routes", () => {
     expect((await call("PUT", "access-site/access", { access: ["public"] })).status).toBe(400);
     expect((await call("PUT", "access-site/access", { access: "permissioned", room: "f".repeat(32) })).status).toBe(403);
     expect((await call("POST", "access-site/grant")).status).toBe(200);
+    expect((await call("POST", "access-site/grant?brief=1")).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "access-site")));
+    await runInDurableObject(meter, async (_, state) => {
+      expect((await state.storage.get<{ brief?: boolean }[]>("access_grants"))!.map(g => g.brief)).toEqual([false, true]);
+    });
     allow = false;
     expect((await call("POST", "access-site/grant")).status).toBe(429);
     expect((await worker.fetch(new Request(`https://relay.test/api/preview-grants/${await scriptName(subject, "access-site")}`, { method: "POST", headers: { authorization: `Bearer ${bearer}` } }), settings)).status).toBe(429);

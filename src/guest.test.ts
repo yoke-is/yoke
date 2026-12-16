@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
@@ -135,9 +135,10 @@ describe("an invite link Yoke was opened with", () => {
     const { takeJoinLink } = await import("./guest");
     app.state.role = "fresh";
     app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
     await takeJoinLink();
-    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "log_ui"]);
     const form = welcome(() => {});
     expect(form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("yoke://join/abc#k=key&i=secret");
   });
@@ -146,6 +147,7 @@ describe("an invite link Yoke was opened with", () => {
     const { takeJoinLink } = await import("./guest");
     Object.assign(app.state, { role: "fresh", relayUp: false });
     app.call.mockReset();
+    app.call.mockResolvedValue(undefined);
     app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
     await takeJoinLink();
     const waiting = welcome(() => {});
@@ -171,11 +173,31 @@ describe("an invite link Yoke was opened with", () => {
     ]) {
       app.state.role = role;
       app.call.mockReset();
+      app.call.mockResolvedValue(undefined);
       app.call.mockResolvedValueOnce("yoke://join/abc#k=key&i=secret");
       await takeJoinLink();
       expect(document.querySelector(".toast")?.textContent).toContain(words);
     }
     expect(welcome(() => {}).querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value).toBe("typed");
+  });
+
+  it("logs the room and what it did with the link, never the key, secret or token", async () => {
+    const { takeJoinLink } = await import("./guest");
+    const room = "0123456789abcdef0123456789abcdef";
+    const logged = [];
+    for (const role of ["fresh", "host", "guest"]) {
+      app.state.role = role;
+      app.call.mockReset();
+      app.call.mockResolvedValue(undefined);
+      app.call.mockResolvedValueOnce(`yoke://join/${room}#i=secret&w=token&k=key`);
+      await takeJoinLink();
+      logged.push(...app.call.mock.calls.filter((c) => c[0] === "log_ui").map((c) => c[1].line));
+    }
+    expect(logged).toEqual([
+      "invite link for room 01234567: put in the Join form",
+      "invite link for room 01234567: refused, this Yoke hosts projects",
+      "invite link for room 01234567: refused, this Yoke is already a guest",
+    ]);
   });
 
   it("does nothing when Yoke wasn't opened with one", async () => {
@@ -214,6 +236,63 @@ describe("watching for invite links", () => {
   });
 });
 
+describe("tasks that concern the guest", () => {
+  let frame!: () => void;
+  const asked = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_task_changes");
+  /** `n` frames, one a second. */
+  const frames = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      frame();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+  };
+  beforeAll(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchGuest } = await import("./guest");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") frame = handler as never;
+      return () => {};
+    });
+    watchGuest();
+  });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stored.clear();
+    Object.assign(app.state, { projects: [], mode: { kind: "view" } });
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true }) : []));
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("are told once all that was missed while away is in, not frame by frame", async () => {
+    await frames(5);
+    expect(asked()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked()).toEqual([["room_task_changes", { id: "r", first: true }]]);
+  });
+
+  it("are told within 10 s in a room that is never quiet", async () => {
+    await frames(9);
+    expect(asked()).toEqual([]);
+    await frames(1);
+    expect(asked()).toHaveLength(1);
+  });
+
+  it("aren't told to someone who turns out to be removed", async () => {
+    await frames(1);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, removed: true }) : []));
+    await frames(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked()).toEqual([]);
+  });
+
+  it("are looked for again when the guest is back at the window", async () => {
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(asked()).toHaveLength(1);
+  });
+});
+
 describe("pending turns", () => {
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
@@ -224,5 +303,15 @@ describe("pending turns", () => {
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+});
+
+describe("an invited person's facts", () => {
+  it("name them by their role, never as a guest", async () => {
+    const { guestFacts } = await import("./guest");
+    app.state.joined = view({ access: "collaborator", admitted: true });
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
+    app.state.joined = view({});
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
   });
 });

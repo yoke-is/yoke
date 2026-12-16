@@ -119,6 +119,17 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
     )?)
 }
 
+/// Use the tracker's dependency rules, including blockers outside this project.
+pub(crate) fn blocked_ids(
+    b: &KitchenBridge,
+    project: &Project,
+) -> Result<std::collections::BTreeSet<String>> {
+    Ok(parse_list(&bd_read(b, project, &["blocked", "--json"])?)?
+        .into_iter()
+        .map(|bead| bead.id)
+        .collect())
+}
+
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer

@@ -16,10 +16,17 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
 #   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS).
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
+# While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
+#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY), with its secret key in
+#   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
+#   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
 # Until they are set, every sign-in is refused.
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
 # `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
+# Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
+# key, email invites go through the host's own mail app.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
@@ -109,6 +116,7 @@ routes = [
   { pattern = "yoke.is/api/speech", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/speech/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/account", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/account/photo", zone_name = "yoke.is" },
   # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
   # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
   { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
