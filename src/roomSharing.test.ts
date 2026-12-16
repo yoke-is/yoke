@@ -808,7 +808,8 @@ it("reads the history again when someone joins, and hides it while a read is fai
   expect(document.querySelector(".share-invite")).toBeNull();
   answer();
   await vi.waitFor(() => expect(find("Try again")).toBeDefined());
-  // Someone joins while the read is failing: it is read again, without Try again.
+  // Someone joins while the read is failing: no read until Try again, so a struggling relay
+  // isn't asked on every change.
   failing = false;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
@@ -821,8 +822,13 @@ it("reads the history again when someone joins, and hides it while a read is fai
     return [];
   });
   room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
+  const failedAt = reads();
   await changed({ payload: p.id });
+  await new Promise((r) => setTimeout(r));
+  expect(reads()).toBe(failedAt);
+  find("Try again")!.click();
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("EveWaiting for Admit"));
+  expect(reads()).toBe(failedAt + 1);
 });
 
 it("a room made from Share reads its invites again when someone joins it", async () => {
@@ -864,7 +870,12 @@ it("a guest removed from the room leaves the card's count and the history at onc
   // Dee is removed (here, or while the host was away): the room tells the window, and Share
   // reads the invites again with the room.
   removed = true;
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(card("Viewer").querySelector(".share-joined")?.textContent).toBe("No one yet"));
+  // One room change, one read.
+  await new Promise((r) => setTimeout(r, 20));
+  expect(reads()).toBe(before + 1);
   expect(document.querySelector(".share-invite")?.textContent).not.toContain("Dee");
 });
