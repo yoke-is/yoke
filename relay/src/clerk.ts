@@ -116,7 +116,7 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   url.searchParams.set("user_id", user);
   let res: Response;
   try {
-    res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` } });
+    res = await fetch(url, { headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000) });
   } catch {
     throw new ClerkUnavailable("unreachable");
   }
