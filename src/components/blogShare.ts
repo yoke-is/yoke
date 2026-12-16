@@ -42,6 +42,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   const compose = h("div", { class: "blog-compose", hidden: "" }, h("label", { class: "blog-title" }, "Title", title), tools, editor);
   const result = h("div", { class: "blog-result", "aria-live": "polite" });
   let boxes: { blog: Blog; box: HTMLInputElement }[] = [];
+  /** Set once a draft is saved, until the post changes, so a second press doesn't save it twice. */
+  let savedAs = "";
   const picked = () => boxes.filter((b) => b.box.checked).map((b) => b.blog);
 
   editor.addEventListener("input", () => {
@@ -60,17 +62,22 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
       saved.push(blog.name);
       result.append(draftRow(blog, drafted));
     }
+    savedAs = post();
+    sync();
     return `Draft saved on ${saved.join(" and ")}. It isn't published.`;
   }, "Couldn't save the draft. Try again.", true));
   save.disabled = true;
 
+  const post = () => JSON.stringify([title.value, editor.innerHTML, picked().map((b) => b.id)]);
+
   function sync() {
     const any = picked().length > 0;
-    if (any && compose.hidden) editor.innerHTML = textToHtml(caption.value);
+    // A post already written keeps its formatting when a blog is ticked again.
+    if (any && compose.hidden && !editor.textContent?.trim()) editor.innerHTML = textToHtml(caption.value);
     compose.hidden = !any;
     captionField.hidden = any;
     save.hidden = !any;
-    save.disabled = !any || !title.value.trim();
+    save.disabled = !any || !title.value.trim() || post() === savedAs;
   }
 
   function draftRow(blog: Blog, drafted: Drafted): HTMLElement {
@@ -91,11 +98,13 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   }
 
   async function load() {
-    let blogs: Blog[] = [];
+    let blogs: Blog[];
     try {
       blogs = await (await call())<Blog[]>("blog_list");
     } catch {
-      blogs = [];
+      section.replaceChildren(h("p", { class: "help" }, "Couldn't read your connected blogs."));
+      controls.splice(0, controls.length);
+      return;
     }
     const before = new Set(picked().map((b) => b.id));
     boxes = blogs.map((blog) => {

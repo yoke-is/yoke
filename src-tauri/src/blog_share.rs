@@ -24,6 +24,8 @@ pub const FILE: &str = "blogs.json";
 pub const LOG: &str = "blog-drafts.jsonl";
 const KEYCHAIN_SERVICE: &str = "is.yoke.app.blog";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// A picture can take a while to send on a slow link.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_TITLE: usize = 300;
 const MAX_HTML: usize = 200_000;
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -152,6 +154,7 @@ pub struct Client {
     key: Option<String>,
     session: Option<String>,
     next: u64,
+    timeout: Duration,
 }
 
 impl Client {
@@ -161,12 +164,13 @@ impl Client {
             key: key.filter(|k| !k.is_empty()),
             session: None,
             next: 1,
+            timeout: TIMEOUT,
         }
     }
 
     fn post(&mut self, body: &Value) -> Result<Option<Value>, BridgeError> {
         let mut req = ureq::AgentBuilder::new()
-            .timeout(TIMEOUT)
+            .timeout(self.timeout)
             .redirects(0)
             .build()
             .post(&self.url)
@@ -392,9 +396,13 @@ pub fn connect(
     if !key.is_empty() {
         keys.set(&blog.id, key)?;
     }
-    let mut all = list(store);
-    all.push(blog.clone());
-    if let Err(e) = save(store, &all) {
+    let saved = {
+        let _g = store.lock();
+        let mut all = list(store);
+        all.push(blog.clone());
+        save(store, &all)
+    };
+    if let Err(e) = saved {
         keys.delete(&blog.id);
         return Err(e);
     }
@@ -410,9 +418,13 @@ pub fn connect(
 
 /// Forget a blog and its key. Drafts already saved stay on the blog.
 pub fn disconnect(store: &Store, keys: &dyn Keys, id: &str, at: i64) -> Result<(), BridgeError> {
-    let blog = find(store, id)?;
-    let rest: Vec<Blog> = list(store).into_iter().filter(|b| b.id != id).collect();
-    save(store, &rest)?;
+    let blog = {
+        let _g = store.lock();
+        let blog = find(store, id)?;
+        let rest: Vec<Blog> = list(store).into_iter().filter(|b| b.id != id).collect();
+        save(store, &rest)?;
+        blog
+    };
     keys.delete(id);
     log(store, entry(&blog, "disconnect", at));
     Ok(())
@@ -447,10 +459,12 @@ pub fn draft(
     }
     let (kind, bytes) = crate::share_image::image_parts(picture)?;
     let ext = kind.rsplit('/').next().unwrap_or("png");
+    let mut uploaded = false;
     let outcome = (|| {
         let mut c = Client::new(&blog.url, keys.get(&blog.id));
         c.start()?;
         use base64::Engine;
+        c.timeout = UPLOAD_TIMEOUT;
         let up = c.call(
             "upload_image",
             json!({
@@ -459,6 +473,7 @@ pub fn draft(
                 "dataBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
             }),
         )?;
+        c.timeout = TIMEOUT;
         let src = str_field(&up, &["url"])
             .filter(|u| u.starts_with("https://") || check_url(u).is_ok())
             .ok_or_else(|| {
@@ -469,13 +484,16 @@ pub fn draft(
             escape_attr(&src),
             escape_attr(title)
         );
+        uploaded = true;
         let made = c.call("create_content", json!({"title": title, "bodyHtml": body}))?;
         let content = str_field(&made, &["id", "contentId"]).ok_or_else(|| {
             BridgeError::Parse("The blog didn’t say which draft it saved.".into())
         })?;
         Ok::<_, BridgeError>((
             content,
-            str_field(&made, &["previewUrl", "preview_url", "url"]),
+            // Only a web address goes to Open draft.
+            str_field(&made, &["previewUrl", "preview_url", "url"])
+                .filter(|u| check_url(u).is_ok()),
         ))
     })();
     let base = entry(&blog, "draft", at);
@@ -490,11 +508,16 @@ pub fn draft(
             },
         )),
         Err(e) => {
+            let why = reason(&e);
             log(
                 store,
                 Entry {
                     ok: false,
-                    reason: Some(reason(&e)),
+                    reason: Some(if uploaded {
+                        format!("{why} The picture was already uploaded to the blog.")
+                    } else {
+                        why
+                    }),
                     ..base
                 },
             );
@@ -532,10 +555,16 @@ pub fn undo(
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
-        .find(|e| e.blog == blog.id && e.content.as_deref() == Some(content));
+        // A failed Undo changed nothing, so the draft's own line still decides.
+        .find(|e| {
+            e.blog == blog.id
+                && e.content.as_deref() == Some(content)
+                && e.ok
+                && (e.action == "draft" || e.action == "undo")
+        });
     match mine {
-        Some(e) if e.action == "draft" && e.ok => {}
-        Some(e) if e.action == "undo" && e.ok => {
+        Some(e) if e.action == "draft" => {}
+        Some(_) => {
             return Err(BridgeError::Refused(
                 "That draft was already deleted.".into(),
             ))
@@ -845,6 +874,54 @@ mod tests {
         assert!(!std::fs::read_to_string(d.path().join(LOG))
             .unwrap()
             .contains("secret"));
+    }
+
+    #[test]
+    fn undo_can_be_tried_again_after_the_delete_failed() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().into());
+        let keys = MapKeys::default();
+        let deletes = Arc::new(Mutex::new(0));
+        let n = deletes.clone();
+        let (url, _) = server(move |req| {
+            let id = req.get("id")?.clone();
+            let result = match req["method"].as_str()? {
+                "tools/list" => {
+                    json!({"tools": [{"name": "upload_image"}, {"name": "create_content"}, {"name": "delete_content"}]})
+                }
+                "tools/call" => match req["params"]["name"].as_str()? {
+                    "upload_image" => {
+                        json!({"structuredContent": {"url": "https://blob.example/a.png"}})
+                    }
+                    // A preview address that isn't a web address is dropped.
+                    "create_content" => {
+                        json!({"structuredContent": {"id": "c1", "previewUrl": "file:///etc/passwd"}})
+                    }
+                    _ => {
+                        *n.lock().unwrap() += 1;
+                        if *n.lock().unwrap() == 1 {
+                            json!({"isError": true, "content": []})
+                        } else {
+                            json!({"structuredContent": {}})
+                        }
+                    }
+                },
+                _ => json!({}),
+            };
+            Some((
+                "application/json".into(),
+                json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            ))
+        });
+        let b = connect(&store, &keys, "B", &url, "", 1).unwrap();
+        let e = draft(&store, &keys, &b.id, "T", "", PNG, 2).unwrap();
+        assert_eq!(e.preview, None);
+        assert!(undo(&store, &keys, &b.id, "c1", 3).is_err());
+        undo(&store, &keys, &b.id, "c1", 4).unwrap();
+        assert_eq!(*deletes.lock().unwrap(), 2);
+        assert!(
+            matches!(undo(&store, &keys, &b.id, "c1", 5), Err(BridgeError::Refused(m)) if m.contains("already deleted"))
+        );
     }
 
     #[test]

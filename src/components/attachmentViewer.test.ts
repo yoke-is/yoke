@@ -266,6 +266,11 @@ describe("the attachment viewer", () => {
     await flush();
     expect(blogCall).toHaveBeenCalledWith("blog_draft", { id: "b1", title: "A title", html: "<p>Look at <strong>this</strong></p>", picture: page(1) });
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Draft saved on Team blog. It isn't published.");
+    // Saved, it can't be saved twice until the post changes.
+    expect(save.disabled).toBe(true);
+    title.value = "A new title";
+    title.dispatchEvent(new Event("input"));
+    expect(save.disabled).toBe(false);
     // Nothing goes to the social or share-sheet commands.
     expect(call).not.toHaveBeenCalled();
     const undo = [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!;
