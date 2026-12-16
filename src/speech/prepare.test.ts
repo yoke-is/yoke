@@ -117,12 +117,27 @@ describe("prepareSpeech", () => {
     expect(p.text).toBe("the docs at yoke.is and v1.2");
   });
 
+  it("keeps a file name that links to its source", () => {
+    const [p] = prepareSpeech(reply(`<p>See <a data-href="https://github.com/yoke-is/yoke/blob/main/src/speech/prepare.ts">prepare.ts</a> and <a data-href="https://github.com/yoke-is/yoke#readme">README.md</a>.</p>`));
+    expect(p.text).toBe("See prepare.ts and README.md.");
+  });
+
+  it("reads a link to a site with an uncommon ending as its host when its words are that address", () => {
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://yoke.app/private?code=1">yoke.app/private?code=1</a></p>`));
+    expect(p.text).toBe("link to yoke.app");
+  });
+
   it("reads a schemeless address with a path in plain text as its host, but keeps file names", () => {
     const el = reply(`<p>Try <span class="code-chip"><code>example.com/private?code=1234</code></span>, src/speech/prepare.ts, README.md and yoke.is.</p>`);
     const [p] = prepareSpeech(el);
     expect(p.text).toBe("Try link to example.com, src/speech/prepare.ts, README.md and yoke.is.");
     const at = p.text.indexOf("link");
     expect(spokenRange(p, at, at + "link to example.com".length)!.toString()).toBe("example.com/private?code=1234");
+  });
+
+  it("reads localhost, an IP address and an address after = as their host, and keeps code references", () => {
+    const [p] = prepareSpeech(reply("<p>Open localhost:1420/dev/mock.html?token=abc, 192.168.1.5/admin?key=x and url=example.com/x?code=1. See prepare.ts#L32, README.md#setup and Node.js/Deno.</p>"));
+    expect(p.text).toBe("Open link to localhost, link to 192.168.1.5 and url=link to example.com. See prepare.ts#L32, README.md#setup and Node.js/Deno.");
   });
 
   it("reads an uppercase HTTPS address in plain text as its host", () => {

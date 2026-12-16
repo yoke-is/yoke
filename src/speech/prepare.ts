@@ -5,6 +5,7 @@
 // Offsets are UTF-16 code units, the unit both JavaScript strings and macOS speech
 // (NSRange) count in, so a range a voice reports can be used as is.
 
+import { DOMAIN_ENDINGS } from "../markdown";
 import { redactSecrets } from "../secretRedaction";
 
 /** A position in the reply's DOM: a text node and an offset in it. */
@@ -27,12 +28,14 @@ type Block = { text: string; src: Source[] };
 
 const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
 const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
-// A URL, or a schemeless address with a path or query (example.com/private?code=1) that starts
-// a word; a bare file name (README.md, src/app.ts) has no domain before its first slash.
-const URL_RUN = /https?:\/\/[^\s<>"'`]+|(?<![^\s(\[<"'`])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?[/?#][^\s<>"'`]+/gi;
-// Link words that are themselves an address: a URL with a scheme, or a bare domain such as
-// example.com/private?code=1 that chat turns into a link.
-const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?)$/i;
+// A host as chat links one (a domain with a common site ending, so "README.md" and "Node.js"
+// stay words), or localhost or an IPv4 address, with an optional port.
+const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:${DOMAIN_ENDINGS}))(?::\d{1,5})?`;
+// A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
+// continue a name, path or email.
+const URL_RUN = new RegExp(String.raw`https?:\/\/[^\s<>"'\x60]+|(?<![\p{L}\p{N}.@/_\\-])${HOST}[/?#][^\s<>"'\x60]+`, "giu");
+// Link words that are themselves an address: a URL with a scheme, or a schemeless address.
+const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|${HOST}(?:[/?#]\S*)?)$`, "iu");
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -117,12 +120,15 @@ class Reader {
   }
 
   /** Reads a link whose words are an address as "link to <host>", so its path and query are
-   *  never spoken or sent to a voice; returns false for a link with ordinary words. */
+   *  never spoken or sent to a voice; returns false for a link with ordinary words, including a
+   *  file name such as "prepare.ts" that links somewhere else. */
   private address(el: Element): boolean {
     const shown = (el.textContent ?? "").trim();
     const span = textSpan(el);
-    if (!span || !ADDRESS.test(shown)) return false;
-    const name = host(/:\/\//.test(shown) ? shown : `https://${shown}`);
+    if (!span || !shown || /\s/.test(shown)) return false;
+    const name = host(/^[a-z][a-z0-9+.-]*:\/\//i.test(shown) ? shown : `https://${shown}`);
+    const target = host(el.getAttribute("data-href") ?? "");
+    if (!ADDRESS.test(shown) && !(name && name === target)) return false;
     this.say(name ? `link to ${name}` : "a link", span);
     return true;
   }
