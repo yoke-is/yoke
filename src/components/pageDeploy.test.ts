@@ -67,6 +67,19 @@ it.each(["public", "permissioned"])("redeploys existing %s access through the cu
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state", "site_deploy", "page_preview_share"]);
 });
 
+// The relay gates both on this deploy, whatever they were before.
+it.each([
+  ["from before the sign-in gate", { access: "ungated", pack: { ...site.pack, state: "live" } }],
+  ["that was taken down elsewhere", { access: null, pack: { ...site.pack, state: "down" } }],
+])("says a preview %s will be Permissioned, not that it keeps its access", async (_, answer) => {
+  app.call.mockImplementation(async () => ({ ...site, live: url, ...answer }));
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.body.textContent).toContain("New previews are Permissioned");
+  expect(document.body.textContent).not.toContain("couldn't be read");
+  button("Close").click(); await done;
+});
+
 it("does not share a refused deployment or a late upload after Stop and Resume", async () => {
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : { ok: false, reason: "Build the site first." });
   const refused = deployPage(project, page);
