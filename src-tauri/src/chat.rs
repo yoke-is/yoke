@@ -1391,7 +1391,12 @@ impl Threads {
                 Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
                 _ => self.send_answers(bridge, &project, deliver),
             };
-            let failed: Vec<_> = [read, left]
+            let directory = if read.is_ok() {
+                agent::publish_directory(bridge, &project, deliver)
+            } else {
+                Ok(())
+            };
+            let failed: Vec<_> = [read, left, directory]
                 .into_iter()
                 .filter_map(|done| Some(done.err()?.to_string()))
                 .collect();
