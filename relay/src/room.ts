@@ -46,8 +46,11 @@ export const MAX_BODY = 256 * 1024;
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
 /** When Clerk can't be reached, how soon an open socket's membership is asked again. */
 export const RETRY_MS = 30 * 1000;
-/** Stored `send` frames a member may have waiting before the host admits them. */
+/** Stored `send` frames a member may have waiting before the host admits them, and key asks at any time. */
 export const HELD_MAX = 20;
+/** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
+ *  exact shape, so a Viewer, who may send nothing else this way, has nowhere to put words. */
+const KEY_ASK = /^keyask\.k1\.[\w-]{43}\.[\w-]{43}$/;
 /** The `from` of frames the relay itself writes. No client can send these. */
 export const RELAY = "relay";
 /** Push devices a control room keeps. */
@@ -706,17 +709,21 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
-    // A Viewer may still send `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
-    if (att.access === "viewer" && type === "send") return this.reject(ws, "viewer");
+    const keyAsk = type === "send" && KEY_ASK.test(msg.body);
+    // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
+    // `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
+    if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
-    if (att.role === "guest" && !att.admitted) {
-      if (type !== "send") return this.reject(ws, "not_admitted");
+    if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
+    if (att.role === "guest" && (!att.admitted || keyAsk)) {
+      // Key asks count only against each other: someone who wrote a lot today can still join again.
       const held = this.sql
         .exec<{ n: number }>(
-          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
+          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND json_extract(frame, '$.body') LIKE ?",
           att.member,
           Date.now() - BACKLOG_MS,
+          keyAsk ? "keyask.%" : "%",
         )
         .one().n;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");
