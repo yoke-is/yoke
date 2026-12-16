@@ -1,0 +1,69 @@
+// @vitest-environment happy-dom
+// A guest's board shows who is Accountable as the host sent it with the tasks; an Owner or
+// Collaborator changes it through the host's app, a Viewer only sees it.
+import { afterEach, expect, it, vi } from "vitest";
+import { boardView, openBead, POLL_MS, stopBoard } from "./board";
+
+const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } as { access: string } } }));
+vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
+vi.mock("./app", () => app);
+
+const room = { id: "room", name: "Project", folder: "", kitchen: { host: "local", name: "project" } };
+const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
+afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); });
+
+async function setup(access: string, sent: () => unknown) {
+  app.state.joined = { access };
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return [{ ...task }];
+    if (cmd === "room_accountable") return sent();
+    if (cmd === "accountable_set") return "";
+    if (cmd === "host_name") return "Sam";
+    return null;
+  });
+  const el = boardView(room as never, call as never, true);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  const acc = () => el.querySelector<HTMLSelectElement>(".drawer select.accountable-pick");
+  return { el, call, acc };
+}
+const texts = (s: HTMLSelectElement | null) => [...(s?.options ?? [])].map((o) => o.textContent);
+const fromHost = (chosen: Record<string, string>) => ({ host: "DROdio", people: ["DROdio", "Ana", "Sam"], chosen });
+
+it("a Collaborator sees the host's choice and changes it through the host's app", async () => {
+  const { acc, call, el } = await setup("collaborator", () => fromHost({ "demo-1": "Ana" }));
+  await vi.waitFor(() => expect(acc()?.value).toBe("Ana"));
+  // The host's people, not this guest's own name as host.
+  expect(texts(acc())).toEqual(["DROdio (project host)", "DROdio", "Ana", "Sam"]);
+  expect(acc()!.disabled).toBe(false);
+  acc()!.value = "Sam";
+  acc()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "room", bead: "demo-1", name: "Sam" }));
+  await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
+  expect(call.mock.calls.some(([cmd]) => cmd === "accountable_list")).toBe(false);
+});
+
+it("a Viewer sees who is Accountable but can't change it", async () => {
+  const { acc } = await setup("viewer", () => fromHost({ "demo-1": "Ana" }));
+  await vi.waitFor(() => expect(acc()?.value).toBe("Ana"));
+  expect(acc()!.disabled).toBe(true);
+  expect(acc()!.title).toContain("Only Owners and Collaborators");
+});
+
+it("a change the host sends with its next tasks shows on the open task", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let chosen: Record<string, string> = {};
+  const { acc } = await setup("owner", () => fromHost(chosen));
+  await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
+  expect(acc()!.value).toBe("");
+  chosen = { "demo-1": "Ana" };
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(acc()!.value).toBe("Ana"));
+});
+
+it("before the host has sent it, a guest's board shows no Accountable row rather than a guess", async () => {
+  const { el } = await setup("owner", () => null);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
+  expect(el.querySelector(".drawer .accountable-label")).toBeNull();
+});

@@ -1234,6 +1234,9 @@ mockIPC(async (cmd, args) => {
       return "Me";
     case "accountable_list":
       return Object.fromEntries(accountable);
+    // A guest's room: who is Accountable, as the host sends it with the tasks.
+    case "room_accountable":
+      return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
       if (name) accountable.set(a.bead, name);
