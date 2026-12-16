@@ -20,6 +20,7 @@ export interface ViewerActions {
   download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
+  requiresAnnotationToChat?: boolean;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -80,7 +81,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     finished.el.remove();
     if (picture) first.src = picture;
     first.hidden = tools.bar.hidden = false;
-    say("");
+    tools.updateChat();
     tools.annotate.focus();
   }
 
@@ -156,13 +157,25 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
   const unavailable = (node: Icon, name: string) => h("button", {
     type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
   }, icon(node));
+  const original = image.src;
+  const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
   const chat = iconButton(MessageSquare, "Chat", () => {
+    if (!canChat()) return;
     const picture = image.src;
     close();
     actions.chat(picture);
   }, "viewer-action");
+  const updateChat = () => {
+    const available = canChat();
+    const explanation = "No text or labeled items in this selection.";
+    chat.title = available ? "Chat" : explanation;
+    if (available) chat.removeAttribute("aria-disabled");
+    else chat.setAttribute("aria-disabled", "true");
+    note.textContent = available ? "" : explanation;
+  };
+  updateChat();
   const buttons = [copy, download, annotate, unavailable(Share2, "Share"), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate };
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page
