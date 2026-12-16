@@ -117,14 +117,48 @@ it("a task opened again shows its last copy while a 45 s read runs, and keeps it
   expect(drawer().textContent).toContain("Comments (1)");
   expect(drawer().textContent).not.toContain("Loading…");
   expect(drawer().querySelector(".error")).toBeNull();
+  // The copy is marked as being read again, so it isn't taken for the current one.
+  expect(drawer().querySelector(".task-updating")?.textContent).toBe("Updating…");
   await vi.advanceTimersByTimeAsync(2_000);
   await opening;
   await vi.waitFor(() => expect(drawer().querySelector(".task-refresh-note")).not.toBeNull());
   expect(drawer().querySelector(".task-refresh-note")!.textContent).toContain("Couldn't refresh this task");
   expect(drawer().textContent).toContain("Comments (1)");
 
+  expect(drawer().querySelector(".task-updating")).toBeNull();
+
   b.store.comments.push({ author: "ops", text: "Second note.", created_at: null });
-  drawer().querySelector<HTMLButtonElement>(".task-refresh-note button")!.click();
+  b.next("bead_show", { after: 1_000 });
+  const shows = () => b.call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
+  const before = shows();
+  const retry = drawer().querySelector<HTMLButtonElement>(".task-refresh-note button")!;
+  retry.click();
+  retry.click();
+  // Two clicks while one read runs start only that one.
+  expect(shows() - before).toBe(1);
+  await vi.waitFor(() => expect(drawer().querySelector<HTMLButtonElement>(".task-refresh-note button")?.disabled).toBe(true));
+  await vi.advanceTimersByTimeAsync(1_500);
   await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (2)"));
   expect(drawer().querySelector(".task-refresh-note")).toBeNull();
+});
+
+it("a task bd no longer has isn't shown from its last copy", async () => {
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  b.next("bead_show", { fail: { kind: "failed", message: "no bead demo-1" } });
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .error")?.textContent).toBe("no bead demo-1"));
+  expect(el.querySelector(".drawer")!.textContent).not.toContain("Comments (1)");
+  // Nor the next time it is opened.
+  b.next("bead_show", { after: 60_000 });
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
 });
