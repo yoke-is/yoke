@@ -198,6 +198,9 @@ pub enum ActionKind {
     Added,
     /// Moved off a shared kitchen to its own. Undo points it back at `before`.
     OwnTeam,
+    /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
+    /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
+    ClaudePointer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
