@@ -291,13 +291,18 @@ impl Threads {
         why: Why,
         over: bool,
     ) -> Result<()> {
-        let id = if over { CUT_SHORT } else { NOT_PICKED_UP };
+        let (id, label) = if over {
+            // Its agent may have started on it before the ticket ended.
+            (CUT_SHORT, "")
+        } else {
+            (NOT_PICKED_UP, "Not picked up: ")
+        };
         self.pickup_line(thread, m, now, id, |agent, message| {
             let screen = format!("Check {agent}'s live screen.");
             let text = match why {
-                Why::Idle => format!("Not picked up: {agent} isn't working on {message}. {screen}"),
-                Why::Held(held) => format!("Not picked up: {agent} is {held}, so it isn't working on {message}. {screen}"),
-                Why::Left => format!("Not picked up: {agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
+                Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
+                Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
+                Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
                 Why::Unclear => format!("Can't tell whether {agent} picked up {message}. {screen}"),
             };
             format!("{NEEDS_ANSWER}\n{text}")
@@ -624,15 +629,21 @@ mod tests {
     fn a_held_agent_is_called_out_whatever_became_of_the_ticket() {
         let on_another =
             serde_json::json!({"busy": true, "active": "t0", "blocked": blocked()["blocked"]});
-        for (cook, agent, status, why) in [
-            ("sous", paused(), "queued", "is paused"),
+        for (cook, agent, status, says) in [
+            ("sous", paused(), "queued", "Not picked up: AP is paused"),
+            ("basil", blocked(), "queued", "Not picked up: AP is blocked"),
+            (
+                "basil",
+                on_another,
+                "queued",
+                "Not picked up: AP is blocked",
+            ),
             // The lead agent's ticket is over once its turn starts, so a turn that fails at once,
-            // as a signed-out one does, shows only as the pause.
-            ("sous", paused(), "completed", "is paused"),
-            ("basil", paused(), "paused", "is paused"),
-            ("basil", paused(), "failed", "is paused"),
-            ("basil", blocked(), "queued", "is blocked"),
-            ("basil", on_another, "queued", "is blocked"),
+            // as a signed-out one does, shows only as the pause. One that failed later looks the
+            // same, so the note can't say the message wasn't picked up.
+            ("sous", paused(), "completed", "AP is paused"),
+            ("basil", paused(), "paused", "AP is paused"),
+            ("basil", paused(), "failed", "AP is paused"),
         ] {
             let s = Swarm::on(LOCAL);
             s.message("m1", "t1");
@@ -640,10 +651,9 @@ mod tests {
             s.looks(270, 600);
             let notes = s.notes();
             assert_eq!(notes.len(), 1, "{cook} {status}: {notes:?}");
-            assert!(
-                notes[0].contains(&format!("Not picked up: AP {why}")),
-                "{notes:?}"
-            );
+            let says =
+                format!("<!-- yoke:needs-answer -->\n{says}, so it isn't working on your message");
+            assert!(notes[0].starts_with(&says), "{cook} {status}: {notes:?}");
             assert_eq!(
                 crate::preamble::kitchen_words(&notes[0]),
                 Vec::<String>::new()
@@ -814,7 +824,7 @@ mod tests {
         s.looks(270, 600);
         let notes = s.notes();
         assert!(
-            notes[0].contains("Not picked up: AP has left the swarm"),
+            notes[0].starts_with("<!-- yoke:needs-answer -->\nAP has left the swarm"),
             "{notes:?}"
         );
         assert!(

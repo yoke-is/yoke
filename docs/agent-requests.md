@@ -12,7 +12,7 @@ Stop blocks resends. Cancellation remains available. A project can have eight un
 
 ## When a message isn't picked up
 
-Yoke checks that the agent a message went to takes it up, for your messages, a guest's and an agent's requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
+Yoke checks that the agent a message went to takes it up, for your messages, a guest's and an agent's requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
 
 When the agent's Mac can't be read for 5 minutes, or its swarm doesn't say whether it took the message, the note says **Can't tell whether** it was picked up.
 
