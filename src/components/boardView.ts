@@ -15,12 +15,13 @@ import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
-/** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current;
- *  nothing else outside the board needs redrawing. */
-function onBeads(id: string, beads: Bead[]) {
+/** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
+ *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
+ *  drawer, such as an assignment, is read here first). */
+export function onBeads(id: string, beads: Bead[]) {
   const changed = lightFactsChange(id, lightCounts(beads));
-  noteBeads(id, beads);
-  if (changed) render();
+  const news = noteBeads(id, beads);
+  if (changed || (news && state.view === "chat")) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */

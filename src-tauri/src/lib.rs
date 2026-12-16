@@ -266,14 +266,11 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
-    // Opening or downloading a Library file acts on the host's Mac; taking items out of a
-    // project's Library, and Undo, are the host's too.
+    // Opening or downloading a Library file acts on the host's Mac.
     "library_open",
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
-    "library_remove",
-    "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -291,6 +288,8 @@ const HOST_ONLY: &[&str] = &[
     "set_ai_enabled",
     // Read-aloud spends the signed-in person's credits.
     "tts_charge",
+    "tts_natural",
+    "tts_natural_preference",
     "tts_voices",
     "tts_speak",
     "tts_preview",
@@ -356,6 +355,9 @@ const GUEST_SAFE: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_edit",
+    "library_remove",
+    "library_restore",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -1661,7 +1663,8 @@ async fn chat_image(
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
-/// ahead of it if given. A guest's message always goes to the room's sous.
+/// ahead of it if given. A guest's message goes to the room's project: to `cook`
+/// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1690,7 +1693,10 @@ async fn chat_send(
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
-            (false, _) => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
+            (false, cook) => {
+                let cook = cook.filter(|c| *c != "sous");
+                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+            }
         })
         .await;
     }
@@ -3082,6 +3088,24 @@ async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
     .await
 }
 
+/// A guest's change to the host's Library: the host's app makes it if their role may.
+async fn library_change_in_room(
+    b: &State<'_, Bridge>,
+    g: &GuestState<'_>,
+    id: String,
+    ask: library_room::Ask,
+    payload: Vec<u8>,
+) -> R<library::Item> {
+    let g = Arc::clone(g.inner());
+    blocking(b, move |_| {
+        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+            (library_room::Reply::Changed { item }, _) => Ok(item),
+            _ => Err(library_room::OTHER_REPLY.into()),
+        }))
+    })
+    .await
+}
+
 /// Save a copy of an item's file in ~/Downloads and show it in Finder. Returns the copy's name.
 #[tauri::command]
 async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<String> {
@@ -3097,20 +3121,77 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
+/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
-async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_edit(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+    change: library::Edit,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        let words = change.text.is_some();
+        let payload = change.text.unwrap_or_default().into_bytes();
+        let ask = library_room::Ask::Edit {
+            item,
+            title: change.title,
+            words,
+            expected: change.expected,
+        };
+        return library_change_in_room(&b, &g, id, ask, payload).await;
+    }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.edit(&item, change, &b.host_author().name, chat::now_ms())?)
     })
     .await
 }
 
-/// Undo a removal.
+/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
 #[tauri::command]
-async fn library_restore(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
+            .await;
+    }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.remove(&item, &b.host_author().name, chat::now_ms())?)
+    })
+    .await
+}
+
+/// Undo a removal or an edit.
+#[tauri::command]
+async fn library_restore(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+    edit: Option<library::UndoEdit>,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(
+            &b,
+            &g,
+            id,
+            library_room::Ask::Restore { item, edit },
+            Vec::new(),
+        )
+        .await;
+    }
+    blocking(&b, move |b| {
+        let lib = project_library(b, &id)?;
+        let host = b.host_author().name;
+        let now = chat::now_ms();
+        Ok(match edit {
+            Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
+            None => lib.restore(&item, &host, now)?,
+        })
     })
     .await
 }
@@ -4988,6 +5069,7 @@ pub fn run() {
             library_open,
             library_add_attachment,
             library_download,
+            library_edit,
             library_remove,
             library_restore,
             memory_read,
@@ -5603,7 +5685,7 @@ mod tests {
 
     #[test]
     fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
-        for cmd in ["tts_charge", "tts_speak"] {
+        for cmd in ["tts_charge", "tts_speak", "tts_natural"] {
             assert_eq!(
                 super::stopped_refusal(true, cmd).unwrap().message,
                 "Everything is stopped. Resume to read a reply aloud."
@@ -5640,6 +5722,8 @@ mod tests {
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
+        assert!(!guest_may("tts_natural"));
+        assert!(!guest_may("tts_natural_preference"));
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
