@@ -203,6 +203,7 @@ pub fn type_line(
         .kitchen_call(&k.host, &k.name, &["peek", "--", cook])
         .and_then(|out| parse_screen(&out));
     if typing == Typing::Unseen {
+        let label = || cook_label(b, project, cook).unwrap_or_else(|_| cook.to_string());
         match &screen {
             Err(e) => {
                 eprintln!(
@@ -211,13 +212,13 @@ pub fn type_line(
                 );
                 return Err(BridgeError::Refused(format!(
                     "Couldn't read {}'s screen, so nothing was typed. Try again.",
-                    cook_label(b, project, cook)?
+                    label()
                 )));
             }
             Ok(s) if s.state == "blocked" || at_question(&s.lines) => {
                 return Err(BridgeError::Refused(format!(
                     "{} is waiting on a question or is blocked, so a typed line could answer it. Answer it first.",
-                    cook_label(b, project, cook)?
+                    label()
                 )));
             }
             Ok(_) => {}
@@ -1563,7 +1564,8 @@ mod tests {
         std::fs::remove_file(rig.dir.path().join("peek.json")).unwrap();
         let e = type_line(&rig.bridge, &p, "failpeek", "y", Typing::Unseen).unwrap_err();
         assert!(
-            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")),
+            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")
+                && !d.contains("no running kitchen")),
             "{e:?}"
         );
         assert!(
