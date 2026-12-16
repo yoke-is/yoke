@@ -13,7 +13,7 @@ let bearer: string;
 /** What Clerk holds for the signed-in person. */
 let me: Record<string, unknown>;
 /** How Clerk answers instead of doing what it was asked. */
-let clerk: "works" | "down" | "garbled" | "redirects" | "someone else" | "keeps the old name" | number;
+let clerk: "works" | "down" | "garbled" | "redirects" | "someone else" | "keeps the old name" | "keeps the first name only" | number;
 const seen: { method: string; url: string; authorization: string | null; json?: unknown; file?: { type: string; bytes: number[] } }[] = [];
 
 beforeEach(async () => {
@@ -47,7 +47,7 @@ beforeEach(async () => {
     if (clerk === "redirects") return new Response(null, { status: 302, headers: { location: `https://elsewhere.test/?${secret}` } });
     if (typeof clerk === "number") return Response.json({ errors: [{ message: secret }] }, { status: clerk });
     if (clerk === "someone else") return Response.json({ ...me, id: "user_victim" });
-    if (method === "PATCH" && clerk === "works") Object.assign(me, call.json);
+    if (method === "PATCH" && clerk !== "keeps the old name") Object.assign(me, call.json, clerk === "keeps the first name only" && { last_name: null });
     if (method === "POST") Object.assign(me, { has_image: true, image_url: "https://img.clerk.com/new" });
     // Clerk still answers with an address then: the picture it draws itself.
     if (method === "DELETE") Object.assign(me, { has_image: false, image_url: "https://img.clerk.com/drawn" });
@@ -111,7 +111,7 @@ describe("PATCH /api/account", () => {
   });
 
   it("refuses a name that is empty, too long, not text or holds invisible characters, without asking Clerk", async () => {
-    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", 7, null, undefined, ["Ada"]]) {
+    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", 7, null, undefined, ["Ada"]]) {
       const r = await rename(name);
       expect(r.status, JSON.stringify(name)).toBe(400);
       expect(await r.text()).toBe('{"error":"bad_name"}');
@@ -120,8 +120,12 @@ describe("PATCH /api/account", () => {
     expect(seen).toEqual([]);
   });
 
-  it("takes the joiners that some scripts and emoji are written with", async () => {
-    for (const name of ["👩\u200d🔬", "می\u200cخواهم"]) expect((await rename(name)).status, JSON.stringify(name)).toBe(200);
+  it("keeps the joiners and selectors that some scripts and emoji are written with", async () => {
+    for (const name of ["👩\u200d🔬", "می\u200cخواهم", "❤\ufe0f", "葛\u{e0100}城"]) {
+      seen.length = 0;
+      expect((await rename(name)).status, JSON.stringify(name)).toBe(200);
+      expect(seen[0].json, JSON.stringify(name)).toEqual({ first_name: name, last_name: null });
+    }
   });
 
   it("says the name was refused when Clerk won't take it", async () => {
@@ -138,6 +142,9 @@ describe("PATCH /api/account", () => {
     const r = await rename("Adele");
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO });
+    // An instance with last names switched off keeps the first word.
+    clerk = "keeps the first name only";
+    expect(await (await rename("Ada King")).json()).toEqual({ name: "Ada", photo: PHOTO });
   });
 });
 
