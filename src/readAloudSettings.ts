@@ -94,7 +94,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     const current = choices.voices[SOURCE]?.default ?? "";
     const rate = resolveSpeed(choices);
 
-    const voice = h("select", { "aria-label": "Default voice" }, h("option", { value: "" }, "Mac voice (system setting)"));
+    const voice = h("select", { "aria-label": "Default voice", "aria-describedby": "read-aloud-voice-help" }, h("option", { value: "" }, "Mac voice (system setting)"));
     for (const g of groupVoices(list)) voice.append(h("optgroup", { label: g.label }, ...g.voices.map((v) => h("option", { value: v.id }, v.name))));
     voice.value = list.some((v) => v.id === current) ? current : "";
     voice.onchange = () => save({ kind: "voice", source: SOURCE, agent: null, voice: voice.value || null }, "voice");
@@ -113,7 +113,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
 
     element.replaceChildren(
       ...header,
-      h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
+      h("p", { class: "help", id: "read-aloud-voice-help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
       ...(hasAgentChoices(choices) ? [h("p", { class: "help" }, "A voice or speed you picked for one agent is no longer used. Every agent uses these.")] : []),
