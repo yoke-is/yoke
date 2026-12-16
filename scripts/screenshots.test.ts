@@ -82,17 +82,30 @@ it("keeps --all, the check of every scene, away from the bundled release picture
   }
 }, 30_000);
 
-/** Whether a template piece builds a class name: a `class`/`className` property, a `.className =`
- *  assignment, a `classList` call, or a `class="` attribute open in the HTML before it. */
+/** Whether a template piece builds a class name: a `class="` attribute still open in the template's
+ *  text so far, or the template's value used as a `class`/`className` property, a `.className =`
+ *  assignment or a `classList` argument (through parentheses, a ?: branch, `+`, `||` or `??`). */
 function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
-  if (/class="[^"]*$/.test(node.text)) return true;
-  // From the whole template up through parentheses and ?: to where its value is used.
-  let use: ts.Node = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
-  while (ts.isParenthesizedExpression(use.parent) || ts.isConditionalExpression(use.parent)) use = use.parent;
-  use = use.parent;
-  if (ts.isPropertyAssignment(use)) return /^["']?class(Name)?["']?$/.test(use.name.getText());
-  if (ts.isBinaryExpression(use)) return /\.className$/.test(use.left.getText());
-  if (ts.isCallExpression(use)) return /\.classList\.(add|toggle|replace)$/.test(use.expression.getText());
+  const template = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
+  if (!ts.isTemplateExpression(template)) return false;
+  let before = template.head.text;
+  for (const span of template.templateSpans) {
+    if (span.literal === node) break;
+    before += "${}" + span.literal.text;
+  }
+  if (/class="[^"]*$/.test(ts.isTemplateHead(node) ? node.text : before)) return true;
+  let use: ts.Node = template;
+  for (;;) {
+    const up = use.parent;
+    if (ts.isParenthesizedExpression(up)) use = up;
+    else if (ts.isConditionalExpression(up) && up.condition !== use) use = up;
+    else if (ts.isBinaryExpression(up) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(up.operatorToken.kind)) use = up;
+    else break;
+  }
+  const at = use.parent;
+  if (ts.isPropertyAssignment(at)) return /^["']?class(Name)?["']?$/.test(at.name.getText());
+  if (ts.isBinaryExpression(at)) return at.operatorToken.kind === ts.SyntaxKind.EqualsToken && /\.className$/.test(at.left.getText());
+  if (ts.isCallExpression(at)) return /\.classList\.(add|toggle|replace)$/.test(at.expression.getText());
   return false;
 }
 
@@ -110,6 +123,17 @@ function literals(file: string, text: string): { text: string; key?: string; hea
   visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
   return out;
 }
+
+it("counts a template's prefix as a class only where it builds one", () => {
+  const prefixes = (code: string) => literals("x.ts", code).filter((l) => l.head && l.cls && /\S$/.test(l.text)).map((l) => l.text.split(/\s+/).pop());
+  expect(prefixes("h('div', { class: `lane lane-${k}` });")).toEqual(["lane-"]);
+  expect(prefixes("el.innerHTML = `<div class=\"lane ${a} tone-${t}\">`;")).toEqual(["tone-"]);
+  expect(prefixes("h('i', { class: on ? `x-${k}` : 'x' });")).toEqual(["x-"]);
+  expect(prefixes("el.className = base + ` y-${k}`;")).toEqual(["y-"]);
+  expect(prefixes("el.classList.add(`z-${k}`);")).toEqual(["z-"]);
+  expect(prefixes("const id = `msg-${k}`; el.dataset.msg = `mem-${k}`;")).toEqual([]);
+  expect(prefixes("h('i', { class: `w-${k}` ? 'a' : 'b' });")).toEqual([]);
+});
 
 it("points every scene at classes the app still draws", async () => {
   // A class renamed or removed in src/ strands its scene until the next release needs it; the
