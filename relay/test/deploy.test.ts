@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
-import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -218,15 +218,24 @@ describe("namespace hosting", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ url: `https://flat-stage--${await scriptName(subject, "flat-stage")}--staging.yoke-site.com` });
   });
-  it.each(["timeout", "network", "gateway"])("retains an uncertain %s PUT for cleanup after its lease", async kind => {
+  it.each(["timeout", "abort", "network", "gateway", "truncated", "408", "425"])("retains an uncertain %s PUT for cleanup after its lease", async kind => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     during = async () => {
-      if (calls.at(-1)?.method === "PUT" && kind !== "gateway") {
-        throw kind === "network" ? new TypeError("connection lost") : new DOMException("timed out", "TimeoutError");
-      }
+      if (calls.at(-1)?.method !== "PUT") return;
+      if (kind === "network") throw new TypeError("connection lost");
+      if (kind === "timeout") throw new DOMException("timed out", "TimeoutError");
+      if (kind === "abort") throw new DOMException("aborted", "AbortError");
     };
     if (kind === "gateway") fail = (_, method) => method === "PUT" ? 504 : null;
+    if (/^\d+$/.test(kind)) fail = (_, method) => method === "PUT" ? Number(kind) : null;
+    let truncate = kind === "truncated";
+    // Cloudflare answered 200 but the body was cut off, so whether it took the script is unknown.
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const res = await answer(input, init);
+      return truncate && init?.method === "PUT" ? new Response('{"success":tr', { status: 200 }) : res;
+    });
     expect((await call("POST", "timeout-upload", site())).status).toBe(502);
     const name = await scriptName(subject, "timeout-upload");
     const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(name));
@@ -235,6 +244,7 @@ describe("namespace hosting", () => {
     expect(calls.some(c => c.method === "DELETE" && c.path.endsWith(attempted + "?force=true"))).toBe(true);
     during = null;
     fail = null;
+    truncate = false;
     await runInDurableObject(meter, async (_, state) => {
       expect(await state.storage.get("namespace_pending")).toEqual([{ script: attempted, expires: expect.any(Number) }]);
       await state.storage.put("namespace_pending", [{ script: attempted, expires: Date.now() - 1 }]);
@@ -242,6 +252,60 @@ describe("namespace hosting", () => {
     calls = [];
     expect((await call("POST", "timeout-upload", site())).status).toBe(200);
     expect(calls.some(c => c.method === "DELETE" && c.path.includes(attempted))).toBe(true);
+  });
+  it("treats a refused 4xx PUT as certain and forgets its script at once", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "refused-put", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "refused-put")));
+    const serving = await meter.namespaceScripts();
+    fail = (_, method) => method === "PUT" ? 429 : null;
+    expect((await call("POST", "refused-put", site())).status).toBe(502);
+    expect(await meter.namespaceScripts()).toEqual(serving);
+    await runInDurableObject(meter, async (_, state) => { expect(await state.storage.get("namespace_pending")).toEqual([]); });
+  });
+  it("deletes an uncertain upload whose lease ran out before the next upload starts", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "sweep-first", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "sweep-first")));
+    fail = (_, method) => method === "PUT" ? 504 : method === "DELETE" ? 503 : null; calls = [];
+    expect((await call("POST", "sweep-first", site())).status).toBe(502);
+    const attempted = calls.find(c => c.method === "PUT")!.path.split("/").pop()!;
+    await runInDurableObject(meter, async (_, state) => { await state.storage.put("namespace_pending", [{ script: attempted, expires: Date.now() - 1 }]); });
+    fail = null; calls = [];
+    expect((await call("POST", "sweep-first", site())).status).toBe(200);
+    const swept = calls.findIndex(c => c.method === "DELETE" && c.path.includes(attempted));
+    expect(swept).toBeGreaterThanOrEqual(0);
+    expect(swept).toBeLessThan(calls.findIndex(c => c.path.endsWith("/assets-upload-session")));
+    expect(await meter.namespaceScripts()).not.toContain(attempted);
+  });
+  it("stops uploading while a sustained outage leaves too many uncertain uploads, then recovers", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "outage", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "outage")));
+    const serving = (await meter.namespaceTarget())!.script;
+    const expire = () => runInDurableObject(meter, async (_, state) => {
+      const pending = await state.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? [];
+      await state.storage.put("namespace_pending", pending.map(p => ({ ...p, expires: Date.now() - 1 })));
+    });
+    fail = (_, method) => method === "PUT" ? 504 : method === "DELETE" ? 503 : null;
+    for (let i = 0; i < MAX_RETAINED_UPLOADS; i++) {
+      expect((await call("POST", "outage", site())).status).toBe(502);
+      await expire();
+    }
+    expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 1);
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    const before = (await account.account()).balance_units;
+    calls = [];
+    const refused = await call("POST", "outage", site());
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).toEqual({ error: "cloudflare_failed" });
+    expect(calls.some(c => c.method === "PUT" || c.path.endsWith("/assets-upload-session"))).toBe(false);
+    expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 1);
+    expect((await account.account()).balance_units).toBe(before);
+    fail = null; calls = [];
+    expect((await call("POST", "outage", site())).status).toBe(200);
+    const current = (await meter.namespaceTarget())!.script;
+    expect((await meter.namespaceScripts()).sort()).toEqual([serving, current].sort());
   });
   it("clears an empty failed namespace before a later legacy deploy and takedown", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
