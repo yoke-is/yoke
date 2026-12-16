@@ -1832,14 +1832,15 @@ mockIPC(async (cmd, args) => {
       return mockVoices();
     case "voices_set": {
       const v = mockVoices();
-      const c = a.change as unknown as { kind: string; source?: string; agent?: string | null; voice?: string | null; speed?: number | null };
-      const pick = <T,>(m: { default?: T | null; agents: Record<string, T> }, value: T | null | undefined) => {
-        if (!c.agent) m.default = value ?? null;
-        else if (value == null) delete m.agents[c.agent];
-        else m.agents[c.agent] = value;
-      };
-      if (c.kind === "voice") pick((v.voices[c.source!] ??= { agents: {} }), c.voice);
-      else pick(v.speed, c.speed);
+      // A change sets a default and drops any agent's own choice, as the app does.
+      const c = a.change as unknown as { kind: string; source?: string; voice?: string | null; speed?: number | null };
+      if (c.kind === "voice") (v.voices[c.source!] ??= { agents: {} }).default = c.voice ?? null;
+      else v.speed.default = c.speed ?? null;
+      v.speed.agents = {};
+      for (const [k, src] of Object.entries(v.voices)) {
+        src.agents = {};
+        if (src.default == null) delete v.voices[k];
+      }
       localStorage.setItem(VOICES_KEY, JSON.stringify(v));
       return v;
     }
