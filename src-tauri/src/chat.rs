@@ -1539,12 +1539,16 @@ impl Threads {
                 }
                 files.push(post.file);
             }
+            let shown: Vec<(String, String)> = ordinary
+                .iter()
+                .map(|o| (o.file.clone(), o.text.clone()))
+                .collect();
             let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
                 let events = self.load(thread)?;
                 let fresh = new_posts(&events, ordinary, now_ms());
                 self.append(thread, &fresh)?;
-                posted_ids(events.iter().chain(&fresh), &files)
+                posted_ids(events.iter().chain(&fresh), &shown)
             };
             // Every file read is recorded now; one a failed move leaves won't show twice.
             bridge.ack_outbox_noting(project, &files, &ids)?;
@@ -1734,21 +1738,24 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
         .collect()
 }
 
-/// (file, message id) for each of `files` a Posted event recorded, the latest when one file
-/// name was posted more than once, so an agent can cite what it posted.
+/// (file, message id) for each post shown now, as (file, text): the Posted event recording those
+/// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
 fn posted_ids<'a>(
     events: impl Iterator<Item = &'a Event>,
-    files: &[String],
+    shown: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let mut ids: HashMap<&str, &str> = HashMap::new();
+    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
     for e in events {
-        if let Event::Posted { id, file, .. } = e {
-            ids.insert(file.as_str(), id.as_str());
+        if let Event::Posted { id, file, text, .. } = e {
+            ids.insert((file.as_str(), text.as_str()), id.as_str());
         }
     }
-    files
+    shown
         .iter()
-        .filter_map(|f| ids.get(f.as_str()).map(|id| (f.clone(), (*id).to_string())))
+        .filter_map(|(f, t)| {
+            ids.get(&(f.as_str(), t.as_str()))
+                .map(|id| (f.clone(), (*id).to_string()))
+        })
         .collect()
 }
 
@@ -3014,6 +3021,13 @@ exit 5
         t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
             .unwrap();
         assert_eq!(posted(&t).len(), 2);
+        // The name reused for something that isn't a posted message drops the old note, so it
+        // can't name a message this file isn't.
+        fs::write(outbox.join("note.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let _ = t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        assert!(outbox.join("sent/note.md").exists());
+        assert_eq!(posted(&t).len(), 2);
+        assert!(!outbox.join("sent/note.md.msg").exists());
     }
 
     #[test]

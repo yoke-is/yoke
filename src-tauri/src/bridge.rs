@@ -2120,13 +2120,14 @@ printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit
 "#;
 
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
-/// `<file>.msg` beside it holding `msg-<id>`.
+/// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
+  rm -f "$d/sent/$n.msg"
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
