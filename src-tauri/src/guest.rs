@@ -3148,6 +3148,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let viewer = role(RoomRole::Viewer);
         h.admit("m1", &sous, &viewer).1.unwrap();
+        crate::store::keep_test_project(&d.path().join("host"), "P");
         let lib = Library::of(&d.path().join("host"), "P").unwrap();
         let kept = lib
             .add(
@@ -4207,6 +4208,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// A room a live-relay test made on a real relay. Dropping it deletes the room, whether the
+    /// test passed or panicked, and checks the host no longer owns it. A cleanup that fails
+    /// fails a passing test; after a panic it only says so, keeping the test's own failure.
+    struct LiveRoom {
+        base: String,
+        token: crate::relay::Token,
+        id: String,
+    }
+
+    impl Drop for LiveRoom {
+        fn drop(&mut self) {
+            let left = crate::relay::delete_room(&self.base, &self.token, &self.id)
+                .and_then(|()| crate::relay::owned_rooms(&self.base, &self.token))
+                .map(|o| o.rooms.iter().any(|r| r.room == self.id));
+            let problem = match left {
+                Ok(false) => {
+                    eprintln!(
+                        "yoke: deleted the test room {}; the host no longer owns it",
+                        self.id
+                    );
+                    return;
+                }
+                Ok(true) => format!(
+                    "the test room {} is still the host's after deleting it",
+                    self.id
+                ),
+                Err(e) => format!("couldn't delete the test room {}: {e}", self.id),
+            };
+            if std::thread::panicking() {
+                eprintln!("yoke: {problem}");
+            } else {
+                panic!("{problem}");
+            }
+        }
+    }
+
     /// The real host and guest connections through a running relay, signed in as two people
     /// (the guest needn't be in the host's organization: the room is shared as the app shares
     /// a project), e.g.
@@ -4233,6 +4270,11 @@ pub(crate) mod tests {
         );
         let d = tempfile::tempdir().unwrap();
         let (room_id, org) = relay::share_project(&base, &host_token, asked.as_deref()).unwrap();
+        let _cleanup = LiveRoom {
+            base: base.clone(),
+            token: host_token.clone(),
+            id: room_id.clone(),
+        };
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();
@@ -5793,7 +5835,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             let (picks, who) = (dir.path(), ["Dan".to_string(), "Sam".to_string()]);
             let none = Default::default();
             crate::accountable::set(picks, "P", "demo-1", "Sam", "Dan", &who, none).unwrap();
-            let kim = ["Kim".to_string()];
+            let kim = ["Kim".into()];
             crate::arci_lists::set(picks, "P", "demo-1", "informed", &kim, "Dan", &who).unwrap();
             *sous.picks.borrow_mut() = Some(picks.to_path_buf());
             *sous.accountable.borrow_mut() = Some(picks.to_path_buf());
@@ -5903,7 +5945,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     fn someone_the_host_adds_while_the_tasks_are_read_is_told() {
         let mut t = Told::new();
         let dir = t.dir.path().to_path_buf();
-        let informed = move |names: &[String]| {
+        let informed = move |names: &[crate::arci_lists::Entry]| {
             let who = ["Dan".to_string()];
             crate::arci_lists::set(&dir, "P", "demo-1", "informed", names, "Dan", &who).unwrap()
         };

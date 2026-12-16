@@ -4,7 +4,7 @@ use crate::{
     store,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +27,8 @@ struct Saved {
     last_shown: Option<String>,
     #[serde(default)]
     problem: Option<String>,
+    #[serde(default)]
+    warned: BTreeSet<String>,
     changes: Vec<Change>,
 }
 #[derive(Serialize, Deserialize)]
@@ -41,6 +43,14 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub last_shown: Option<String>,
     pub problem: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<TaskWarning>,
+}
+#[derive(Serialize)]
+pub struct TaskWarning {
+    project: String,
+    title: String,
+    body: String,
 }
 fn path(bridge: &KitchenBridge) -> std::path::PathBuf {
     bridge.store().dir().join("hands.json")
@@ -53,6 +63,7 @@ fn snapshot(saved: Saved) -> Snapshot {
         items: saved.items.into_values().collect(),
         last_shown: saved.last_shown,
         problem: saved.problem,
+        warnings: Vec::new(),
     }
 }
 pub fn read(bridge: &KitchenBridge) -> Result<Snapshot> {
@@ -186,21 +197,21 @@ mod tests {
 
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
-pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<()> {
+pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
     sync_tasks_at(bridge, allowed, std::time::Instant::now())
 }
 fn sync_tasks_at(
     bridge: &KitchenBridge,
     allowed: &impl Fn() -> bool,
     now: std::time::Instant,
-) -> Result<()> {
+) -> Result<Snapshot> {
     use std::{
-        collections::BTreeSet,
         sync::{Mutex, OnceLock},
         time::{Duration, Instant},
     };
-    if !allowed() || crate::remote_recovery::running(bridge).is_err() {
-        return Ok(());
+    let stopped = || !allowed() || crate::remote_recovery::running(bridge).is_err();
+    if stopped() {
+        return read(bridge);
     }
     if bridge.config().no_reply_review || bridge.config().no_ai_enabled {
         let _lock = bridge.store().lock();
@@ -208,7 +219,7 @@ fn sync_tasks_at(
         if saved.problem.take().is_some() {
             store::write_json(&path(bridge), &saved)?;
         }
-        return Ok(());
+        return Ok(snapshot(saved));
     }
     static CHECKED: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Instant>>> = OnceLock::new();
     let mut checked = CHECKED
@@ -218,14 +229,14 @@ fn sync_tasks_at(
     static SCANNING: Mutex<()> = Mutex::new(());
     let _scan = match SCANNING.try_lock() {
         Ok(guard) => guard,
-        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::WouldBlock) => return read(bridge),
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
     };
     if checked
         .get(&path(bridge))
         .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(60))
     {
-        return Ok(());
+        return read(bridge);
     }
     checked.insert(path(bridge), now);
     drop(checked);
@@ -234,9 +245,10 @@ fn sync_tasks_at(
         .map_err(BridgeError::Invalid)?
         .preamble();
     let mut incomplete = false;
+    let mut warnings = Vec::new();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
-        if !allowed() || crate::remote_recovery::running(bridge).is_err() {
-            return Ok(());
+        if stopped() {
+            return read(bridge);
         }
         let tasks = match crate::beads::list(bridge, &project) {
             Ok(tasks) => tasks,
@@ -252,11 +264,22 @@ fn sync_tasks_at(
                 && b.issue_type != "epic"
                 && b.labels.iter().any(|l| l == "needs-you")
         }) {
-            if !allowed() || crate::remote_recovery::running(bridge).is_err() {
-                return Ok(());
+            if stopped() {
+                return read(bridge);
             }
             let source = format!("task/{}/{}", project.id, task.id);
-            let detail = match crate::beads::show(bridge, &project, &task.id) {
+            let detail = crate::beads::show_checked(bridge, &project, &task.id, || {
+                if stopped() {
+                    return Err(BridgeError::NotDelivered(
+                        "Hands stopped before reading task comments.".into(),
+                    ));
+                }
+                Ok(())
+            });
+            if stopped() {
+                return read(bridge);
+            }
+            let detail = match detail {
                 Ok(detail) => detail,
                 Err(_) => {
                     incomplete = true;
@@ -265,18 +288,30 @@ fn sync_tasks_at(
                 }
             };
             let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
-            wanted.insert(crate::reply_review::key(
-                &project.id,
-                &source,
-                &candidate,
-                &policy,
-            ));
             let reviewed =
                 crate::reply_review::reviewed_text(bridge, &threads, &project, &source, &candidate);
+            if stopped() {
+                return read(bridge);
+            }
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
                 incomplete = true;
                 unknown.insert(source);
+            } else {
+                if reviewed.is_ok_and(|text| {
+                    text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
+                }) {
+                    // The reviewed text contains task comments. Only the task title goes to attention.
+                    warnings.push((
+                        hash.clone(),
+                        TaskWarning {
+                            project: project.id.clone(),
+                            title: detail.bead.title,
+                            body: "Needs you soon. It's on the Board.".into(),
+                        },
+                    ));
+                }
+                wanted.insert(hash);
             }
         }
         let _lock = bridge.store().lock();
@@ -286,16 +321,27 @@ fn sync_tasks_at(
             .values_mut()
             .filter(|i| i.project == project.id && i.source.starts_with("task/"))
         {
-            item.active = wanted.contains(&item.id) || unknown.contains(&item.source);
+            item.active =
+                wanted.contains(&item.id) || item.active && unknown.contains(&item.source);
         }
         store::write_json(&path(bridge), &saved)?;
     }
     let _lock = bridge.store().lock();
+    if stopped() {
+        return read(bridge);
+    }
     let mut saved = load(bridge)?;
+    let warnings = warnings
+        .into_iter()
+        .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
+        .collect();
     saved.problem =
         incomplete.then(|| "Some tasks are still being reviewed or couldn't be checked.".into());
     store::write_json(&path(bridge), &saved)?;
-    Ok(())
+    Ok(Snapshot {
+        warnings,
+        ..snapshot(saved)
+    })
 }
 
 #[cfg(test)]
@@ -303,10 +349,63 @@ mod task_intake_tests {
     use super::*;
     use std::{
         fs,
+        sync::{Mutex, MutexGuard},
         time::{Duration, Instant},
     };
+
+    fn lock_task_sweeps() -> MutexGuard<'static, ()> {
+        // Each fixture must run its sweep rather than lose the production try-lock to a peer test.
+        static SWEEPS: Mutex<()> = Mutex::new(());
+        SWEEPS.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[test]
+    fn hands_stop_between_task_and_comments() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        rig.project("box", "chef", "/");
+        let task = r#"[{"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"]}]"#;
+        fs::write(rig.dir.path().join("list.json"), task).unwrap();
+        fs::write(rig.dir.path().join("show.json"), task).unwrap();
+        let kitchen = rig.dir.path().join("kitchen");
+        let program = fs::read_to_string(&kitchen).unwrap().replacen(
+            "case \"$1\" in\n",
+            &format!(
+                "case \"$1\" in\n  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;\n",
+                crate::stop::FILE
+            ),
+            1,
+        );
+        fs::write(kitchen, program).unwrap();
+        let saved = Saved {
+            problem: Some("Some tasks couldn't be checked.".into()),
+            ..Saved::default()
+        };
+        store::write_json(&path(&rig.bridge), &saved).unwrap();
+
+        sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+
+        let calls = rig.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.first().is_some_and(|arg| arg == "show")),
+            "the task detail read reached the remote Mac"
+        );
+        assert!(rig.bridge.store().dir().join(crate::stop::FILE).is_file());
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.first().is_some_and(|arg| arg == "comments")),
+            "Stop must prevent the next remote read"
+        );
+        assert_eq!(read(&rig.bridge).unwrap().problem, saved.problem);
+    }
+
     #[test]
     fn hands_task_intake_skips_disabled_review_or_ai() {
+        let _sweep = lock_task_sweeps();
         for ai_off in [false, true] {
             let rig = crate::bridge::tests::Rig::new();
             rig.project("box", "chef", "/");
@@ -330,11 +429,10 @@ mod task_intake_tests {
         }
     }
 
-    #[test]
-    fn a_task_label_waits_for_policy_review_and_resolved_tasks_leave_the_list() {
+    fn sign_in_task() -> (crate::bridge::tests::Rig, crate::store::Project) {
         let rig = crate::bridge::tests::Rig::new();
         rig.review_replies();
-        rig.project("box", "chef", "/");
+        let project = rig.project("box", "chef", "/");
         let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","description":"A browser sign-in is required.","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z"});
         let dump = serde_json::json!([task]).to_string();
         fs::write(rig.dir.path().join("list.json"), &dump).unwrap();
@@ -342,12 +440,10 @@ mod task_intake_tests {
         let kitchen = rig.dir.path().join("kitchen");
         let program = fs::read_to_string(&kitchen).unwrap().replacen("case \"$1\" in\n", "case \"$1\" in\n  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;\n", 1);
         fs::write(kitchen, program).unwrap();
-        let now = Instant::now();
-        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
-        assert!(
-            read(&rig.bridge).unwrap().items.is_empty(),
-            "a label alone is not a reviewed human request"
-        );
+        (rig, project)
+    }
+
+    fn answer_task_review(rig: &crate::bridge::tests::Rig, mut verdict: serde_json::Value) {
         let file = fs::read_dir(rig.bridge.store().dir().join("reply-reviews"))
             .unwrap()
             .next()
@@ -356,9 +452,31 @@ mod task_intake_tests {
             .path();
         let meta: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        verdict["review_id"] = meta["id"].clone();
+        verdict["candidate_hash"] = file.file_stem().unwrap().to_str().unwrap().into();
         let replies = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
-        fs::write(replies.join(format!("{}.md", meta["id"].as_str().unwrap())), serde_json::json!({"review_id":meta["id"],"candidate_hash":file.file_stem().unwrap().to_str().unwrap(),"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}).to_string()).unwrap();
+        fs::write(
+            replies.join(format!("{}.md", meta["id"].as_str().unwrap())),
+            verdict.to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_task_label_waits_for_policy_review_and_resolved_tasks_leave_the_list() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        assert!(
+            read(&rig.bridge).unwrap().items.is_empty(),
+            "a label alone is not a reviewed human request"
+        );
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+        );
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert_eq!(snapshot.items.len(), 1);
@@ -370,5 +488,71 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    #[test]
+    fn hands_sweep_surfaces_a_warning_once_without_inventing_an_action() {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"Sign-in expires shortly.","urgent":true}),
+        );
+
+        let warnings = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+        assert_eq!(
+            serde_json::to_value(warnings.warnings).unwrap(),
+            serde_json::json!([{"project":project.id,"title":"Finish sign-in","body":"Needs you soon. It's on the Board."}]),
+        );
+        assert!(read(&rig.bridge).unwrap().items.is_empty());
+        let warnings =
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
+        assert_eq!(
+            serde_json::to_value(warnings.warnings).unwrap(),
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn hands_pending_review_keeps_the_current_item_and_leaves_old_revisions_inactive() {
+        let _sweep = lock_task_sweeps();
+        let (rig, project) = sign_in_task();
+        let source = format!("task/{}/yoke-human", project.id);
+        for (id, step) in [
+            ("old", "Open the old portal."),
+            ("current", "Open Accounts."),
+        ] {
+            collect(
+                &rig.bridge,
+                id,
+                &project.id,
+                &source,
+                Need {
+                    title: "Finish sign-in".into(),
+                    steps: vec![step.into()],
+                },
+            )
+            .unwrap();
+        }
+        set_done(&rig.bridge, "old", true).unwrap();
+
+        sync_tasks_at(&rig.bridge, &|| true, Instant::now()).unwrap();
+        let snapshot = read(&rig.bridge).unwrap();
+        assert!(
+            snapshot.problem.is_some(),
+            "the new revision is still under review"
+        );
+        assert_eq!(
+            snapshot
+                .items
+                .iter()
+                .filter(|i| i.active)
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            ["current"]
+        );
+        assert!(snapshot.items.iter().any(|i| i.id == "old" && i.done));
     }
 }

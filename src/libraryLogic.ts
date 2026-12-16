@@ -15,6 +15,8 @@ export interface LibraryItem {
   url?: string;
   /** The content's file name in the project's Library folder; absent for a link. */
   file?: string;
+  /** Recorded on this Mac and never changed over the room. Older items may omit it. */
+  host_added?: boolean;
   added_by: string;
   added_at: number;
 }
@@ -91,6 +93,16 @@ export function previewOf(i: LibraryItem): Preview {
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);
   return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+}
+
+/** What macOS can thumbnail locally. A stored suffix fills in a missing or generic MIME type. */
+export function localThumbnailKind(i: LibraryItem): "pdf" | "image" | null {
+  if (i.kind !== "file" || !i.file) return null;
+  if (i.mime === "application/pdf") return "pdf";
+  if (/^image\/(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp|x-ms-bmp)$/.test(i.mime)) return "image";
+  if (i.mime && i.mime !== "application/octet-stream") return null;
+  if (/\.pdf$/i.test(i.file)) return "pdf";
+  return /\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp)$/i.test(i.file) ? "image" : null;
 }
 
 export function sizeLabel(bytes: number): string {

@@ -222,6 +222,12 @@ export class CloudflareError extends Error {
   constructor(message: string, readonly status?: number) { super(message); }
 }
 
+/** A scan never gates its request: with the Worker's context it runs after the response. */
+async function scanAfter(ctx: ExecutionContext | undefined, scan: Promise<void>): Promise<void> {
+  if (ctx) ctx.waitUntil(scan);
+  else await scan;
+}
+
 /** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
  * an operator can read its report. A refused or slow scan is only logged: it is a record for
  * review, not a gate on publishing. */
@@ -494,8 +500,14 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
       if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
-      const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
-      return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
+      const meter = await meterFor();
+      const result = await meter.changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
+      if (!result.ok) return json({ error: "not_project_owner" }, 403);
+      if (body.access === "public" && result.before !== "public") {
+        const url = await meter.previewUrl();
+        if (url) await scanAfter(ctx, scanPreview(env, url));
+      }
+      return json({ access: body.access, before: result.before }, 200);
     }
     if (rollback) {
       // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
@@ -633,10 +645,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
-    // The scan never gates the deploy: with the Worker's context it runs after the response.
-    const scan = scanPreview(env, url);
-    if (ctx) ctx.waitUntil(scan);
-    else await scan;
+    // A Permissioned preview shows an anonymous scanner only its sign-in refusal: it is scanned
+    // when it is made Public instead.
+    if (await meter.access() === "public") await scanAfter(ctx, scanPreview(env, url));
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);

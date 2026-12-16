@@ -70,6 +70,13 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
 .compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }
 .compact-guest .app-bar .meta { text-overflow: ellipsis; }
+.window.compact-guest:has(> .joined-owner) { --bar-h: 92px; }
+.compact-guest > .app-bar.joined-owner { flex-wrap: wrap; align-content: center; row-gap: 0; }
+.compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
+.compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
+.compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
+.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts, .stop-act) { order: 3; }
+.compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
 .compact-guest .chat .col { width: min(680px, 100% - 24px); }
@@ -208,7 +215,8 @@ input, select { font: inherit; color: inherit; }
 .needs-you-stepper .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
-.bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-act:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-act:disabled { color: var(--faint); }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
