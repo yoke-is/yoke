@@ -8,7 +8,7 @@ export const APP_NAME: Record<DesktopApp, string> = { grok: "Grok Bot", codex: "
 
 export interface OpenDeps {
   call: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>;
-  copy: (text: string) => Promise<void>;
+  copy: (text: Promise<string>) => Promise<void>;
   toast: (text: string) => void;
 }
 
@@ -17,21 +17,48 @@ function errText(e: unknown): string {
   return String(e);
 }
 
-/** Open `app`, with `text` ready to send when there is some. Says what happened in a toast. */
-export async function openInApp(app: DesktopApp, text: string | null, deps: OpenDeps): Promise<void> {
-  const name = APP_NAME[app];
-  const body = text?.trim() || null;
-  let prefilled: boolean;
+type Draft = string | Promise<string> | null;
+
+async function launch(app: DesktopApp, text: Draft, deps: OpenDeps): Promise<string | null> {
+  let body: string | null;
   try {
-    ({ prefilled } = await deps.call<{ prefilled: boolean }>("open_in_app", body ? { app, text: body } : { app }));
-  } catch (e) {
-    return deps.toast(errText(e));
-  }
-  if (prefilled || !body) return;
-  try {
-    await deps.copy(body);
-    deps.toast(`Opened ${name}. The message is on your clipboard: paste it there.`);
+    body = (await text)?.trim() || null;
   } catch {
-    deps.toast(`Opened ${name}, but Yoke couldn't copy the message. Copy it from the chat.`);
+    deps.toast("Couldn't load this message's images, so it wasn't drafted. Try again.");
+    return null;
   }
+  try {
+    const { prefilled } = await deps.call<{ prefilled: boolean }>("open_in_app", body ? { app, text: body } : { app });
+    return prefilled ? null : body;
+  } catch (e) {
+    deps.toast(errText(e));
+    return null;
+  }
+}
+
+/** Open the app with a draft, falling back to the clipboard if the app can't prefill it. */
+export async function openInApp(app: DesktopApp, text: Draft, deps: OpenDeps): Promise<void> {
+  const opening = launch(app, text, deps);
+  if (text === null) {
+    await opening;
+    return;
+  }
+
+  // Start the clipboard write in the click. Reject its data if launch didn't need a copy.
+  const pendingText = opening.then((body) => {
+    if (body === null) throw new Error("No clipboard fallback needed");
+    return body;
+  });
+  // The clipboard API can also throw before it reads the pending text.
+  void pendingText.catch(() => {});
+  let copied = false;
+  try {
+    await deps.copy(pendingText);
+    copied = true;
+  } catch { /* Report only if launch needed the clipboard. */ }
+  if (!(await opening)) return;
+  const name = APP_NAME[app];
+  deps.toast(copied
+    ? `Opened ${name}. The message is on your clipboard: paste it there.`
+    : `Opened ${name}, but Yoke couldn't copy the message. Copy it from the chat.`);
 }

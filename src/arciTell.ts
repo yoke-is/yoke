@@ -2,13 +2,14 @@ import { call, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MessageAuthor } from "./accountableLogic";
-import { changesBetween, hostHears, noticeFor, type ArciLists } from "./arciNotice";
+import { changesBetween, hostHears, noticeFor, type ArciLists, type TaskChange } from "./arciNotice";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
 
 /** Tell the host of tasks in `projectId` that became blocked or finished between two reads, when
- *  they're Accountable for one or on its Informed list. Guests' Macs tell no one. */
+ *  they're Accountable for one or on its Informed list. A guest's list is cut to fit, so it tells
+ *  no one: `tellGuest` does. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[], messageAuthor?: MessageAuthor) {
   if (state.role === "guest") return;
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
@@ -33,9 +34,36 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor) : null;
     return why ? [{ change, why }] : [];
   });
-  // One notice for the read, so a second change can't replace the first on screen.
+  tell(projectId, heard);
+}
+
+/** One notice for all of `heard`, so a second change can't replace the first on screen. */
+function tell(projectId: string, heard: Parameters<typeof noticeFor>[0]) {
   const notice = noticeFor(heard);
   if (!notice) return;
   const project = state.projects.find((p) => p.id === projectId);
   tellAboutTask(projectId, project ? `${notice.title} · ${project.name}` : notice.title, notice.body);
+}
+
+/** A change as the host's app sends it (`Change` in src-tauri/src/task_changes.rs). */
+interface SentChange extends Pick<TaskChange, "title" | "to"> {
+  at: number;
+  /** Member id → why they are told. */
+  tell: Record<string, "accountable" | "informed">;
+}
+
+/** Tell this guest, `member` in `room`, of the tasks that became blocked or finished and concern
+ *  them. The host's app sends its latest changes every time, so the last one told is kept. What
+ *  changed before this Yoke's first look isn't news, so that look only notes where to start, and
+ *  a browser gives it (`first`) even while the person is at another tab. */
+export async function tellGuest(room: string, member: string) {
+  const key = `yoke.told.${room}.${member}`;
+  const first = localStorage.getItem(key) === null;
+  const sent = await call<SentChange[] | null>("room_task_changes", { id: room, first }).catch(() => null);
+  if (!sent) return;
+  const last = localStorage.getItem(key);
+  const fresh = sent.filter((c) => c.at > Number(last));
+  if (last !== null && !fresh.length) return;
+  localStorage.setItem(key, String(Math.max(Number(last), ...fresh.map((c) => c.at))));
+  if (last !== null) tell(room, fresh.flatMap((c) => (c.tell[member] ? [{ change: c, why: c.tell[member] }] : [])));
 }
