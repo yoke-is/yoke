@@ -314,6 +314,10 @@ impl Threads {
                     target.chief.trim()
                 };
                 let cook = (to.project == thread && to.name != chief).then_some(to.name.as_str());
+                let route = self.dispatch_ticket(message).and_then(|id| {
+                    crate::limit_move::ticket_route(bridge.store(), &target.id, &id)
+                });
+                let cook = route.as_ref().map(|r| r.cook.as_str()).or(cook);
                 {
                     let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
                     if !self
