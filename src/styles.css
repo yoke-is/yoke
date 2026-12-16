@@ -756,6 +756,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
 .viewer-close { flex: none; }
+.image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
+.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
+.viewer-action:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
+.viewer-action:focus-visible { outline-offset: -2px; }
+.viewer-action[aria-disabled="true"] { opacity: .5; cursor: default; }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
 .image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }

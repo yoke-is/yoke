@@ -76,6 +76,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
@@ -386,6 +387,8 @@ const GUEST_SAFE: &[&str] = &[
     "guest_canvas_cursor",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
+    // Reads pixels already visible in the person's own Yoke window.
+    "selection_capture",
     "take_join_link",
     "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
@@ -5108,6 +5111,12 @@ async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     }
 }
 
+/// Read the selected rectangle of this window's web content as a PNG data URL.
+#[tauri::command]
+async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::Rect) -> R<String> {
+    Ok(selection_image::capture(window, rect).await?)
+}
+
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
 #[tauri::command]
 async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) -> R<String> {
@@ -5872,6 +5881,7 @@ pub fn run() {
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
+            selection_capture,
             drawing_save,
             sketch_draft,
             page_preview_open,

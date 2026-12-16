@@ -3,11 +3,11 @@
 /* The box is a spotlight: clear inside, and its spread shadow dims the rest of the window
    (100vmax reaches every edge from anywhere). The popover's z-index puts it above the dim. */
 .yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--white); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgba(21, 20, 15, 0.5); }
-/* A box over nothing to ask about says so for a moment, then goes. */
-.yk-box.empty { display: flex; align-items: center; justify-content: center; box-shadow: none; border-color: var(--faint); animation: yk-fade 1.6s ease-in forwards; }
+/* A capture failure shows where the box was drawn, then clears. */
+.yk-box.capture-failed { display: flex; align-items: center; justify-content: center; box-shadow: none; border-color: var(--faint); animation: yk-fade 1.6s ease-in forwards; }
 .yk-box-note { padding: 3px 8px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 12px; white-space: nowrap; }
 @keyframes yk-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .yk-box.empty { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .yk-box.capture-failed { animation: none; } }
 
 .yk-pop {
   position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 10px;
