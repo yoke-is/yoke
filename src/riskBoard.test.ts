@@ -15,9 +15,9 @@ describe("risk pills", () => {
     await vi.waitFor(() => expect(el.querySelector('[data-bead="risk-e.1"] .risk-pill')?.textContent).toBe("Medium risk"));
     expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.textContent).toBe("Medium risk");
     await openBead(task.id);
-    expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium risk");
+    expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
     await openBead(epic.id);
-    expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium risk");
+    expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
     expect(el.querySelector(".drawer dd.labels")?.textContent ?? "").not.toContain("risk:");
     expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toContain("rated open tasks");
   });
@@ -35,7 +35,8 @@ describe("risk pills", () => {
     await openBead(task.id);
     const details = el.querySelector('.drawer [data-task-section="details"]')!;
     const risk = details.querySelector(".risk-pill")!;
-    expect(risk.textContent).toBe("High risk");
+    expect(risk.textContent).toBe("High");
+    expect(risk.getAttribute("title")).toBe("High risk: Auth, billing, user data.");
     expect(risk.closest("dd")?.previousElementSibling?.textContent).toBe("Risk");
     expect(el.querySelector(".drawer .task-assignee .risk-pill")).toBeNull();
     expect(call.mock.calls.filter(([cmd]) => cmd === "get_settings")).toHaveLength(1);
@@ -88,7 +89,7 @@ describe("risk pills", () => {
     const el = boardView({ ...room, folder: "/work" }, call as never, false);
     await vi.waitFor(() => expect(el.querySelector('[data-bead="risk-n"]')).not.toBeNull());
     await openBead(listed.id);
-    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("High risk"));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("High"));
   });
 
   it("on a guest's board, where the host's settings can't be read, still says it's a risk", async () => {
