@@ -166,8 +166,13 @@ describe("prepareSpeech", () => {
   });
 
   it("reads link words naming another site than the link opens as 'a link'", () => {
-    const [p] = prepareSpeech(reply(`<p><a data-href="https://other.org/x">example.com</a></p>`));
-    expect(p.text).toBe("a link");
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://other.org/x">example.com</a>, <a data-href="https://gist.github.com/x">github.com</a>, <a data-href="mailto:a@b.co">example.com/x</a></p>`));
+    expect(p.text).toBe("a link, link to github.com, link to example.com");
+  });
+
+  it("ends an address at a closing quote", () => {
+    const [p] = prepareSpeech(reply("<p>Try 'a.com/x','b.com/y' and myapp.vercel.app/#/x.</p>"));
+    expect(p.text).toBe("Try 'link to a.com','link to b.com' and link to myapp.vercel.app.");
   });
 
   it("reads an uppercase HTTPS address in plain text as its host", () => {
