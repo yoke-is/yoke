@@ -81,7 +81,8 @@ input, select { font: inherit; color: inherit; }
 .side h2 { font: 600 11px/1 var(--text); color: var(--muted); margin: 0; }
 .side .add-proj { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .side .add-proj:hover { color: var(--ink); background: var(--side-hover); }
-.projects { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.side-lists { overflow: auto; }
+.projects { list-style: none; margin: 0; padding: 0; }
 .proj { width: 100%; text-align: left; display: grid; grid-template-columns: 20px 1fr; align-items: center; gap: 2px 8px; padding: 6px 10px; border-radius: var(--radius-control); }
 .proj .mono { width: 20px; height: 20px; border-radius: 5px; background: var(--ink); color: var(--white); font: 600 11px/20px var(--display); text-align: center; }
 .proj .name { font-weight: 500; }
@@ -98,7 +99,7 @@ input, select { font: inherit; color: inherit; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
 .side .add .icon { width: 20px; color: var(--faint); }
-.side .add[aria-current="page"] { background: var(--side-sel); color: var(--ink); }
+.side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
@@ -903,5 +904,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* Unread counts in the sidebar: a project's chat, and its agents' conversation. */
 .side .unread-badge { display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); font-size: 10px; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; vertical-align: 1px; }
 .side .side-group { margin-top: 14px; }
+.side .side-group .side-head { position: sticky; top: 0; margin: 0; padding: 10px 6px 6px 10px; background: var(--side); }
 .side .agent-talk { list-style: none; margin: 0; padding: 0; }
+.side .agent-talk .add { width: 100%; }
 .side .agent-talk .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .agent-talk .unread-badge { flex: none; }
