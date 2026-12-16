@@ -374,6 +374,25 @@ pub struct Api {
     token: Token,
 }
 
+const MAX_ITEM_SHARE_REPLY: u64 = 256 * 1024;
+pub(crate) const ITEM_SHARE_STOPPED: &str = "Everything is stopped. Resume to share an item.";
+
+pub(crate) enum ItemShareCreated {
+    Created,
+    IdUsed,
+}
+
+fn item_share_error(error: ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(404 | 405, _) => {
+            "This shared item is unavailable. Make a new link if the sharing service supports it."
+                .into()
+        }
+        ureq::Error::Status(413, _) => "This item is too large to share as a link.".into(),
+        error => identity(error),
+    }
+}
+
 impl Api {
     pub fn new(room: &Room) -> Api {
         Api::with_token(room, clerk_token())
@@ -438,6 +457,146 @@ impl Api {
                 .call(),
             &["no_invite", "no_room"],
         )
+    }
+
+    pub(crate) fn is_for_item_room(&self, room: &Room) -> bool {
+        self.url == format!("{}/api/rooms/{}", room.relay, room.room)
+    }
+
+    fn item_request(
+        &self,
+        method: &str,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ureq::Request, String> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("That isn't a shared-item link id.".into());
+        }
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let auth = bearer(&self.token)?;
+        // Getting the access token can refresh it over the network.
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
+        let url = format!(
+            "{}/api/rooms/{room}/shares/{id}",
+            base.trim_end_matches('/')
+        );
+        Ok(ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .request(method, &url)
+            .set("Authorization", &auth))
+    }
+
+    pub(crate) fn create_item_share(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<ItemShareCreated, String> {
+        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        match self.item_request("POST", id, may_send)?.send_json(body) {
+            Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
+            Err(ureq::Error::Status(409, response)) => {
+                let mut reader = response.into_reader();
+                let code: serde_json::Value =
+                    serde_json::from_reader(std::io::Read::take(&mut reader, 512))
+                        .unwrap_or_default();
+                if code["error"] == "share_id_used" {
+                    Ok(ItemShareCreated::IdUsed)
+                } else {
+                    Err(SHARING_FAILED.into())
+                }
+            }
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    pub(crate) fn read_item_share(
+        &self,
+        id: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
+        match self.item_request("GET", id, may_send)?.call() {
+            Ok(response) if response.status() == 200 => {
+                #[derive(serde::Deserialize)]
+                struct Item {
+                    sealed: String,
+                }
+                let item = serde_json::from_reader::<_, Item>(std::io::Read::take(
+                    response.into_reader(),
+                    MAX_ITEM_SHARE_REPLY,
+                ))
+                .map_err(|_| SHARING_FAILED.to_string())?;
+                Ok(Some(item.sealed))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(item_share_error(error)),
+        }
+    }
+
+    fn change_item_share(
+        &self,
+        method: &str,
+        id: &str,
+        body: Option<serde_json::Value>,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let request = self.item_request(method, id, may_send)?;
+        let response = match body {
+            Some(body) => request.send_json(body),
+            None => request.call(),
+        }
+        .map_err(item_share_error)?;
+        if response.status() == 204 {
+            Ok(())
+        } else {
+            Err(SHARING_FAILED.into())
+        }
+    }
+
+    pub(crate) fn replace_item_share(
+        &self,
+        id: &str,
+        sealed: &str,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PUT",
+            id,
+            Some(serde_json::json!({ "sealed": sealed })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn set_item_share_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        self.change_item_share(
+            "PATCH",
+            id,
+            Some(serde_json::json!({ "visibility": visibility })),
+            may_send,
+        )
+    }
+
+    pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
+        self.change_item_share("DELETE", id, None, &|| true)
     }
 }
 

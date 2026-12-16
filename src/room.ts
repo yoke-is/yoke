@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
-import { button, h } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
@@ -14,7 +14,7 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
-import { Check, Copy, History, Link, Mail, Users, X } from "lucide";
+import { Check, ChevronDown, Copy, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -356,8 +356,7 @@ function revokeLink(p: Project, l: LinkView) {
   );
 }
 
-/** One role's card: its name opens it over the others, with the link, copy and Revoke. Closed,
- *  a card without a link offers Create secret link, which makes, copies and opens it. */
+/** Closed cards offer to create a link or open the link that's already there. */
 function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
   const l = linkFor(links.get(p.id), card.role);
   const label = `${card.label} secret link`;
@@ -366,11 +365,13 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
   const unread = !links.has(p.id);
   const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead, canvas), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
-  const name = button(card.label, () => toggleCard(p, card.role), "share-role-name");
+  const toggle = () => toggleCard(p, card.role);
+  const roleKey = `share-role-${p.id}-${card.role}`;
+  const name = focusKeyed(button([card.label, icon(ChevronDown, 14)], toggle, "share-role-name"), roleKey);
   name.setAttribute("aria-expanded", String(open));
-  const body = !open
-    ? [unread ? h("div", { class: "share-joined" }, "…") : l ? joined : create()]
-    : l
+  const body = !l
+    ? [unread ? h("div", { class: "share-joined" }, "…") : create()]
+    : open
       ? [
           h(
             "div",
@@ -382,11 +383,12 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
           ),
           h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
         ]
-      : [unread ? h("div", { class: "share-joined" }, "…") : create()];
+      : [focusKeyed(button("Share secret link", toggle, "btn share-existing"), `${roleKey}-share`, roleKey), joined];
   return h(
     "div",
     { class: `share-role${l ? " has-link" : ""}${open ? " open" : ""}`, "data-at": String(at) },
     name,
+    open ? focusKeyed(iconButton(X, `Close ${card.label} link details`, toggle, "dialog-x"), `${roleKey}-close`, roleKey) : null,
     h("div", { class: "share-role-can" }, card.can),
     ...body,
   );
