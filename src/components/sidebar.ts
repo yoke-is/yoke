@@ -120,6 +120,8 @@ function unreadBadge(n: number, what: string): HTMLElement | null {
 /** Each project whose agents talk to each other, with how much of it is unread; a row opens that
  *  project's agent-to-agent chat log. Grouped apart from the projects' own chats. */
 function agentConversations(navigate: Navigate): HTMLElement | null {
+  // A guest's one room is its chat; the agents are the host's.
+  if (state.role === "guest") return null;
   const rows = state.projects.filter((p) => !isRemoteAgent(p) && hasAgentTalk(p.id));
   if (!rows.length) return null;
   return h(
@@ -128,11 +130,10 @@ function agentConversations(navigate: Navigate): HTMLElement | null {
     h("div", { class: "side-head" }, h("h2", {}, "Agent conversations")),
     h("ul", { class: "agent-talk" }, ...rows.map((p) => {
       const row = button([icon(MessagesSquare), h("span", { class: "name" }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
-        if (state.mode.kind !== "view") state.mode = { kind: "view" };
         select(p.id);
         openAgentChatLog(p.id);
       }), "add");
-      if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "page");
+      if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
       return h("li", {}, withContext(row, controlContext(`Show what ${p.name}'s agents said to each other`, p)));
     })),
   );

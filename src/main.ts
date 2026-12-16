@@ -134,9 +134,10 @@ function renderWindow() {
   }
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
+  // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
+  noteInboxSeen();
   keepingFocus(() => draw(top));
   noteSeen(chat.threads.keys());
-  noteInboxSeen();
   composerShown();
 }
 

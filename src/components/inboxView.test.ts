@@ -142,3 +142,10 @@ it("the agents' conversation is seen while its log is open, beside any view; the
   noteInboxSeen();
   expect(unreadCount("p", "chat")).toBe(0);
 });
+
+
+it("a project whose agents were only hired or retired has no agent conversation to show", async () => {
+  const { hasAgentTalk } = await import("./inboxView");
+  chat.threads = new Map([["p", [...events, { type: "agent_chat", id: "h1", at: 60, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Hired fern.", activity: "hired" }]]]);
+  expect(hasAgentTalk("p")).toBe(false);
+});
