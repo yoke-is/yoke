@@ -459,7 +459,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const readBody = await jsonWithin<{ room?: unknown }>(request, MAX_BODY_BYTES);
-    if (readBody instanceof Response) return readBody;
+    // The same answer as the declared-length check above, which the Mac explains.
+    if (readBody instanceof Response) return json({ error: "bundle_too_large" }, 413);
     const body = readBody.body;
     const room = body?.room;
     if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room))) return json({ error: "invalid_room" }, 400);

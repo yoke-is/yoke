@@ -4,8 +4,9 @@ export const MAX_JSON_BYTES = 16 * 1024;
 /**
  * A request's JSON body, read only up to `limit` bytes, so one huge body can't fill a Worker's or
  * a room's memory. A body declared or found longer stops being read there and gets a 413 to
- * return as is. `body` is null when there is none or it isn't JSON in UTF-8, as a JSON read
- * that swallowed its error gave before.
+ * return as is. `body` is null when there is none or it isn't JSON, as a JSON read that
+ * swallowed its error gave before, and also when it isn't valid UTF-8 (which that read let
+ * through with replacement characters).
  */
 export async function jsonWithin<T>(request: Request, limit = MAX_JSON_BYTES): Promise<{ body: T | null } | Response> {
   const declared = request.headers.get("content-length");
