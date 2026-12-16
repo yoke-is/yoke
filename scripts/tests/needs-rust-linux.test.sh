@@ -17,7 +17,7 @@ expect() { # want, then the changed paths
 }
 
 expect false src/main.ts
-expect false src/agents.ts src/styles.css dev/mock.html docs/ci.md README.md AGENTS.md
+expect false src/agents.ts src/styles.css dev/mock.html docs/ci.md README.md REVIEW.md
 expect false scripts/release-local.sh scripts/changelog/build-changelog.mjs
 expect false ""
 expect false my-src-tauri/notes.md
@@ -29,4 +29,10 @@ expect true .github/workflows/ci.yml
 expect true .github/actions/tauri-linux-deps/action.yml
 expect true scripts/ci/needs-rust-linux.sh
 expect true .cargo/config.toml
+expect true rust-toolchain.toml
+expect true AGENTS.md
+expect true src/shortcuts.json
+expect true test-fixtures/secret-redaction.json
+expect true LICENSES/Apache-2.0.txt
+expect false package.json
 exit $fail
