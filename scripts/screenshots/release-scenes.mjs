@@ -148,7 +148,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      const dialog = page.locator('[role="dialog"][aria-label="Share this Project"]');
+      const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
     },

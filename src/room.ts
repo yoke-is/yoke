@@ -11,8 +11,8 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
-import { icon } from "./components/icons";
-import { Link, Mail, Users } from "lucide";
+import { icon, iconButton } from "./components/icons";
+import { Check, Copy, Link, Mail, Users } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -163,26 +163,102 @@ async function loadLinks(p: Project) {
   render();
 }
 
-/** Make (or show again) the role's secret link, and copy it. */
+/** How long a role's copy icon shows its check. */
+export const COPIED_MS = 2000;
+/** The role whose link was just copied, per project, until COPIED_MS passes. */
+const copied = new Map<string, RoomRole>();
+function showCopied(p: Project, role: RoomRole) {
+  copied.set(p.id, role);
+  render();
+  setTimeout(() => {
+    if (copied.get(p.id) !== role) return;
+    copied.delete(p.id);
+    render();
+  }, COPIED_MS);
+}
+
+/** The role card open over the others, per project. */
+const openCards = new Map<string, RoomRole>();
+function toggleCard(p: Project, role: RoomRole) {
+  if (openCards.get(p.id) === role) openCards.delete(p.id);
+  else openCards.set(p.id, role);
+  render();
+}
+
+/** A clipboard write for text that isn't known yet. The app's webview (WebKit) refuses a write
+ *  that starts after an await, such as the relay making the link, so the write starts now, in the
+ *  click, and takes the text once it is known. `give` resolves true once the text is on the clipboard. */
+function clipboardSlot() {
+  let fill: ((text: string) => void) | undefined;
+  let drop: ((e: unknown) => void) | undefined;
+  let written: Promise<void> | null = null;
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    const text = new Promise<string>((resolve, reject) => ((fill = resolve), (drop = reject)));
+    try {
+      written = navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+    } catch (e) {
+      written = Promise.reject(e);
+    }
+    written.catch(() => {});
+    text.catch(() => {});
+  }
+  // A slot never filled (sign-in abandoned) doesn't hold the clipboard.
+  const stale = setTimeout(() => drop?.(new Error("not copied")), 60_000);
+  return {
+    give(text: string): Promise<boolean> {
+      clearTimeout(stale);
+      const slot = written;
+      written = null;
+      if (slot && fill) {
+        fill(text);
+        return slot.then(() => true, () => false);
+      }
+      // No slot, or a retry after it was used: try a plain write.
+      return Promise.resolve()
+        .then(() => navigator.clipboard.writeText(text))
+        .then(() => true, () => false);
+    },
+    fail(e: unknown) {
+      clearTimeout(stale);
+      drop?.(e);
+      written = null;
+    },
+  };
+}
+
+/** Make (or show again) the role's secret link, open its card, and copy it. */
 function createLink(p: Project, role: RoomRole, bead?: string) {
+  const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
-      const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+      let l: LinkView;
+      try {
+        l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+      } catch (e) {
+        slot.fail(e);
+        throw e;
+      }
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
-      await navigator.clipboard.writeText(linkOn(l.url, bead));
-      notes.set(p.id, copiedNote(role, bead));
+      openCards.set(p.id, role);
+      render();
+      if (await slot.give(linkOn(l.url, bead))) showCopied(p, role);
     }),
   );
 }
 
-const copiedNote = (role: RoomRole, bead?: string) => `${roleLabel(role)} link copied.${bead ? ` It opens on ${bead}.` : ""}`;
-
 function copyLink(p: Project, l: LinkView, bead?: string) {
-  void run(p, async () => {
-    await navigator.clipboard.writeText(linkOn(l.url, bead));
-    notes.set(p.id, copiedNote(l.role, bead));
-  });
+  let write: Promise<void>;
+  // Straight from the click, not after an await or a microtask: WebKit may refuse it then.
+  try {
+    write = navigator.clipboard.writeText(linkOn(l.url, bead));
+  } catch (e) {
+    write = Promise.reject(e);
+  }
+  write.then(
+      () => showCopied(p, l.role),
+      () => (notes.set(p.id, "Couldn't copy. Select the link and copy it."), render()),
+    );
 }
 
 function revokeLink(p: Project, l: LinkView) {
@@ -196,33 +272,39 @@ function revokeLink(p: Project, l: LinkView) {
   );
 }
 
-/** One role's card: Create secret link, or the link with Copy and Revoke. */
-function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], bead?: string): HTMLElement {
+/** One role's card: its name opens it over the others, with the link, copy and Revoke. Closed,
+ *  a card without a link offers Create secret link, which makes, copies and opens it. */
+function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string): HTMLElement {
   const l = linkFor(links.get(p.id), card.role);
   const label = `${card.label} secret link`;
+  const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  return h(
-    "div",
-    { class: `share-role${l ? " has-link" : ""}` },
-    h("div", { class: "share-role-name" }, card.label),
-    h("div", { class: "share-role-can" }, card.can),
-    l
-      ? h(
-          "div",
-          { class: "share-link" },
-          h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead), "aria-label": label }),
+  const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
+  const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
+  const name = button(card.label, () => toggleCard(p, card.role), "share-role-name");
+  name.setAttribute("aria-expanded", String(open));
+  const body = !open
+    ? [unread ? h("div", { class: "share-joined" }, "…") : l ? joined : create()]
+    : l
+      ? [
           h(
             "div",
-            { class: "share-link-acts" },
-            button("Copy", () => copyLink(p, l, bead), "btn"),
-            button("Revoke", () => revokeLink(p, l), "link"),
-            l.joined === null ? null : h("span", { class: "share-joined" }, joinedText(l.joined)),
+            { class: "share-link" },
+            h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead), "aria-label": label }),
+            copied.get(p.id) === card.role
+              ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
+              : iconButton(Copy, `Copy ${label}`, () => copyLink(p, l, bead), "share-copy"),
           ),
-        )
-      : unread
-        ? h("div", { class: "share-joined" }, "…")
-        : withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p)),
+          h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
+        ]
+      : [unread ? h("div", { class: "share-joined" }, "…") : create()];
+  return h(
+    "div",
+    { class: `share-role${l ? " has-link" : ""}${open ? " open" : ""}`, "data-at": String(at) },
+    name,
+    h("div", { class: "share-role-can" }, card.can),
+    ...body,
   );
 }
 
@@ -369,15 +451,14 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   if (r.cut_off) {
     return h("div", { class: "room" }, "Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
-  return h(
+  const root = h(
     "div",
     { class: "room share" },
     r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
     section(
       Link,
       "Share a secret link",
-      h("p", { class: "share-lead" }, "Anyone with the link is added to this project as:"),
-      h("div", { class: "share-roles" }, ...ROLE_CARDS.map((c) => roleCard(p, c, bead))),
+      h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead))),
@@ -415,6 +496,13 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     ),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
+  // A click anywhere but the role cards closes the open one.
+  root.addEventListener("click", (e) => {
+    if (!openCards.has(p.id) || (e.target instanceof Element && e.target.closest(".share-role"))) return;
+    openCards.delete(p.id);
+    render();
+  });
+  return root;
 }
 
 /** When each project's header last tried to read its room and failed. */
