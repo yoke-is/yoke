@@ -4690,7 +4690,7 @@ mod tests {
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
-        // Leaving never makes a host: this Mac goes back to choosing.
+        // A folder that never hosted goes back to choosing.
         assert_eq!(g.mode(), Mode::Fresh);
         let req = t.join().unwrap();
         assert!(
@@ -4727,6 +4727,23 @@ mod tests {
         let (_, again) = pair(&d.path().join("second"));
         g.connect(again);
         assert_eq!(stop(&g), Some(true));
+    }
+
+    #[test]
+    fn leaving_a_room_in_a_folder_that_also_hosts_goes_back_to_host() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(200, "{}");
+        room.j.relay = base;
+        let dir = d.path().join("guest");
+        choose_host(&dir).unwrap();
+        let g = Guest::new(dir);
+        assert_eq!(g.mode(), Mode::Guest, "the joined room outranks hosting");
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        t.join().unwrap();
+        assert_eq!(g.mode(), Mode::Host);
     }
 
     #[test]
