@@ -94,7 +94,13 @@ describe("invite email", () => {
       `${good}&n=a b`,
       `${good}&n=sign-in-at:evil.example`,
       `${good}&n=caf\u00e9`,
-      `${good}&n=${"x".repeat(2048)}`,
+      `${good}&n=${"x".repeat(481)}`,
+      `${good.replace("&r=", `&b=${"x".repeat(81)}&r=`)}`,
+      // A field twice, or out of the app's order.
+      `${at}#i=S&w=${TOKEN}&w=${TOKEN}&r=viewer`,
+      `${at}#w=${TOKEN}&i=S&r=viewer`,
+      good.replace(TOKEN, "your-account-is-locked"),
+      good.replace(TOKEN, `${TOKEN}x`),
     ])
       expect(linkSecret(bad, ROOM, o), bad).toBeNull();
   });

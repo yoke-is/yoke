@@ -1052,8 +1052,10 @@ describe("sockets", () => {
   it(`takes ${HELD_MAX} key asks a day from one member, apart from what else they send`, async () => {
     const r = await createRoom();
     const c = await guest(r, { name: "Cy" });
+    const d = await guest(r, { name: "Di" });
     const host = await authed(r.room, r.hostToken, 2);
     const cc = await authed(r.room, c.token);
+    const dc = await authed(r.room, d.token);
     const ask = { type: "send", body: keyAsk.body };
     const heard = async (n: number, body: string) => {
       for (let i = 0; i < n; i++) expect((await host.next()).body).toBe(body);
@@ -1067,6 +1069,21 @@ describe("sockets", () => {
     expect(await cc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
     cc.send({ type: "send", body: "hi" });
     await heard(1, "hi");
+    dc.send(ask);
+    expect(await host.next()).toMatchObject({ from: d.member, body: keyAsk.body });
+  });
+
+  it("a waiting guest's key asks, one for each time they reconnect, don't use up the messages they may leave", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const host = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: keyAsk.body });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    gc.send({ type: "send", body: "hi" });
+    expect((await host.next()).body).toBe("hi");
+    gc.send({ type: "send", body: keyAsk.body });
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
   });
 
   it("a guest whose role changes while connected is told at once and held to it", async () => {
@@ -2163,7 +2180,7 @@ describe("room quota", () => {
 describe("invite email", () => {
   /** An invite's link as the app writes it. */
   const linkOf = (r: Room_, secret: string, origin = "https://yoke.is", role = "collaborator") =>
-    `${origin}/join/${r.room}#i=${secret}&w=TOKEN&r=${role}&n=Site`;
+    `${origin}/join/${r.room}#i=${secret}&w=${"t".repeat(43)}&r=${role}&n=Site`;
   const link = async (r: Room_, role?: string, origin?: string) => linkOf(r, await invite(r, role), origin, role);
   const send = (r: Room_, body: Msg, tok = r.hostToken) => call(`/api/rooms/${r.room}/invite-email`, { token: tok, body });
 

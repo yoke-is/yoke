@@ -78,7 +78,9 @@ impl GuestSecret {
         *PublicKey::from(&self.0).as_bytes()
     }
 
-    /// The body of the guest's ask for the key, under the invite's `token`.
+    /// The body of the guest's ask for the key, under the invite's `token`. The relay takes one from
+    /// a Viewer only in exactly this shape (`KEY_ASK` in relay/src/room.ts; both sides are tested
+    /// against test-fixtures/key-ask.json).
     pub fn ask_body(&self, token: &str, room: &str, member: &str) -> Option<String> {
         let pk = self.public();
         let mac = ask_mac(&decode32(token)?, room, member, &pk);
