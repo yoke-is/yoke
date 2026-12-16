@@ -17,7 +17,7 @@ function run(cwd: string, remote: string, ...args: string[]) {
 const ghBin = mkdtempSync(join(tmpdir(), "pr-shots-gh-"));
 writeFileSync(
   join(ghBin, "gh"),
-  `#!/bin/sh\n[ -n "$FAKE_GH_ERROR" ] && { echo "$FAKE_GH_ERROR" >&2; exit 1; }\ncase ",$FAKE_PRS," in *",$3,"*) echo "$3" ;; *) echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1 ;; esac\n`,
+  `#!/bin/sh\necho "A new release of gh is available" >&2\n[ -n "$FAKE_GH_ERROR" ] && { echo "$FAKE_GH_ERROR" >&2; exit 1; }\ncase ",$FAKE_PRS," in *",$3,"*) echo "$3" ;; *) echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1 ;; esac\n`,
 );
 chmodSync(join(ghBin, "gh"), 0o755);
 
@@ -118,7 +118,7 @@ it("says gh failed, not that the PR is missing, when gh can't answer", () => {
   const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "shot.png"), png("x"));
   expect(() => runWith({ FAKE_GH_ERROR: "HTTP 401: Bad credentials" }, work, remote, "12", join(dir, "shot.png"))).toThrow(
-    expect.objectContaining({ status: 1, stderr: expect.stringContaining("couldn't check PR #12 with gh: HTTP 401") }),
+    expect.objectContaining({ status: 1, stderr: expect.stringMatching(/couldn't check PR #12 with gh: [^]*HTTP 401/) }),
   );
   expect(git(remote, "branch", "--list")).toBe("");
 });
