@@ -913,26 +913,10 @@ fn take_join_link(j: State<'_, JoinLink>) -> Option<String> {
     j.0.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// An invite a hosting Yoke can't take: its project's name and, asking its `relay`, its browser
-/// join, if any.
+/// The project an invite names, for a hosting Yoke's notice that it can't join it.
 #[tauri::command]
-async fn host_invite(
-    link: String,
-    relay: bool,
-    s: State<'_, Arc<stop::Stop>>,
-) -> R<guest::HostInvite> {
-    // Without `relay`, or stopped: no read from the relay, so no browser join.
-    let ask = relay && !s.is_stopped();
-    // one-shot: reads one invite's join page from its relay, ended by a 5 s timeout
-    tauri::async_runtime::spawn_blocking(move || {
-        let page = |url: &str| ask.then(|| guest::join_page(url)).flatten();
-        guest::host_invite(&link, &relay::base(), page)
-    })
-    .await
-    .map_err(|e| UiError {
-        kind: "failed".into(),
-        message: e.to_string(),
-    })
+fn host_invite(link: String) -> Option<String> {
+    guest::invite_project(&link)
 }
 
 /// Keep an opened `yoke://join/…` link for the window, and tell it one came.

@@ -1289,7 +1289,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_leave",
     "guest_dismiss",
     "take_join_link",
-    // Names an invite's project; its relay isn't read while stopped.
+    // Names an invite's project from the link alone.
     "host_invite",
     "terminal_open",
     "terminal_write",
