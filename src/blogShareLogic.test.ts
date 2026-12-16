@@ -1,0 +1,37 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from "vitest";
+import { plainText, richTextHtml, textToHtml } from "./blogShareLogic";
+
+const box = (html: string) => {
+  const d = document.createElement("div");
+  d.innerHTML = html;
+  return d;
+};
+
+describe("blog post rich text", () => {
+  it("keeps the formatting a post uses and drops everything else", () => {
+    expect(richTextHtml(box("<div>Hi <b>there</b> <i>you</i></div><ul><li>one</li><li><strong>two</strong></li></ul>")))
+      .toBe("<p>Hi <strong>there</strong> <em>you</em></p><ul><li>one</li><li><strong>two</strong></li></ul>");
+    expect(richTextHtml(box('<p onclick="x()">a<script>alert(1)</script><span style="color:red">b</span><img src=x onerror=y></p>')))
+      .toBe("<p>ab</p>");
+    expect(richTextHtml(box("<h2>Title</h2><blockquote>q</blockquote><ol><li>x</li></ol>")))
+      .toBe("<h2>Title</h2><blockquote>q</blockquote><ol><li>x</li></ol>");
+  });
+
+  it("keeps only web and mail links, and escapes text and addresses", () => {
+    expect(richTextHtml(box('<p><a href="https://yoke.is/?a=1&b=&quot;2">site</a> <a href="javascript:alert(1)">bad</a></p>')))
+      .toBe('<p><a href="https://yoke.is/?a=1&amp;b=%222">site</a> bad</p>');
+    expect(richTextHtml(box("<p>1 &lt; 2 &amp; &lt;b&gt;</p>"))).toBe("<p>1 &lt; 2 &amp; &lt;b&gt;</p>");
+  });
+
+  it("wraps loose text in paragraphs and keeps line breaks", () => {
+    expect(richTextHtml(box("first<br>second<div>third</div>"))).toBe("<p>first<br>second</p><p>third</p>");
+    expect(richTextHtml(box("<p></p><div><br></div>"))).toBe("");
+  });
+
+  it("turns a plain caption into paragraphs and a post back into plain text for social posts", () => {
+    expect(textToHtml("Hello <you>\n\nNext & last\nline")).toBe("<p>Hello &lt;you&gt;</p><p>Next &amp; last<br>line</p>");
+    const post = box("<p>Hi <strong>there</strong></p><ul><li>one</li><li>two</li></ul><p>a<br>b</p>");
+    expect(plainText(post)).toBe("Hi there\n\n- one\n- two\n\na\nb");
+  });
+});

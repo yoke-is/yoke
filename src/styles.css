@@ -808,6 +808,23 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-options button:disabled:hover { background: transparent; }
 .viewer-share-caption { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
 .viewer-share-caption textarea { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; resize: vertical; }
+.viewer-share-blogs { display: grid; gap: 4px; padding: 5px 9px 0; font-size: 13px; }
+.viewer-share-blogs .help { margin: 0; color: var(--muted); }
+.viewer-share-blogs[hidden], .viewer-share-blogs [hidden] { display: none; }
+.blog-picks { display: grid; gap: 2px; }
+.blog-picks label { display: flex; align-items: center; gap: 6px; }
+.blog-compose { display: grid; gap: 4px; }
+.blog-title { display: grid; gap: 4px; }
+.blog-title input, .blog-editor { width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; }
+.blog-editor { min-height: 4.5em; max-height: 30vh; overflow: auto; }
+.blog-editor p, .blog-editor ul { margin: 0 0 6px; }
+.blog-format-bar { display: flex; gap: 2px; }
+.viewer-share-options .blog-format-bar button { padding: 3px 7px; }
+.blog-result p { margin: 0; }
+.blog-connect { display: flex; flex-wrap: wrap; gap: 6px; }
+.blog-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.blog-list li { display: flex; align-items: center; gap: 8px; }
+.blog-list .muted { color: var(--muted); }
 /* A PDF: its pages one under another, scrolled inside the viewer. */
 .image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
 .viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
