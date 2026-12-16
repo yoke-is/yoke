@@ -127,18 +127,25 @@ export class DeployMeter extends DurableObject<MeterEnv> {
    * the preview counts as live and its renewal is armed before the upload starts, so no upload
    * can leave a site up without one. Answers the state before, for `uploadFailed`. */
   async beforeDeploy(user: string, project: string, name: string, now = Date.now(), room?: string): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" | "not_project_owner" }> {
+    if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(user, user)) return { ok: false, error: "not_project_owner" };
     return this.ctx.blockConcurrencyWhile(async () => {
-      if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(user, user)) return { ok: false as const, error: "not_project_owner" as const };
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
-      const previousRoom = await this.ctx.storage.get<string>("access_room");
-      if (room) await this.ctx.storage.put("access_room", room); else await this.ctx.storage.delete("access_room");
-      if (previousRoom !== room) await this.ctx.storage.delete("access_grants");
       await this.ctx.storage.setAlarm(meter.paid_until);
       return { ok: true as const, was };
+    });
+  }
+
+  /** Publish sharing scope only after Cloudflare has accepted the build. A failed upload leaves
+   * the old build's room and grants in place. */
+  async commitRoom(room?: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const previous = await this.ctx.storage.get<string>("access_room");
+      if (room) await this.ctx.storage.put("access_room", room); else await this.ctx.storage.delete("access_room");
+      if (previous !== room) await this.ctx.storage.delete("access_grants");
     });
   }
 

@@ -293,6 +293,8 @@ Uploaded previews now run an access gate before every asset. The default is Perm
 
 The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
+Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
+
 `DEPLOY_ACCESS_SERVICE` and `DEPLOY_LOGIN_ORIGIN` are staging/production config, not credentials. No deployment or secret creation is needed to test locally: `node scripts/preview-access-local.mjs` runs the exact generated Worker in `wrangler dev` with local assets and a fake membership service, then cleans it up. Relay unit tests cover signed grants, expiry, project isolation, guest removal, block/takedown, and refusing legacy rollback versions.
 
 A person deploys a project's static site to a preview URL on the account's `workers.dev`

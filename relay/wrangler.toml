@@ -32,7 +32,7 @@ keep_names = false
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/*.html", "**/yoke-logo.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]

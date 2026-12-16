@@ -200,7 +200,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Deploy membership is project-scoped even for legacy organization rooms. */
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
-    if (user === owner) return !!await this.person(user);
+    if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
     return member?.admitted === 1 && !!await this.person(user);
   }

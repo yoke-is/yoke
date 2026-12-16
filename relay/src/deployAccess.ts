@@ -1,6 +1,7 @@
 import { verifyToken, verifyPreviewSession } from "./clerk";
 import type { Env } from "./index";
 import { signInPage } from "./sign-in";
+import previewScript from "./preview-open-client.js";
 
 export type DeployAccess = "public" | "permissioned";
 export const GRANT_MS = 5 * 60 * 1000;
@@ -36,12 +37,14 @@ export function previewLogin(env: Env, name: string, open: boolean): Response {
   if (!open) return signInPage(env, `${origin}/preview-open/${name}`);
   const page = signInPage(env);
   if (page.status !== 200) return page;
+  const policy = page.headers.get("content-security-policy");
+  if (!policy || !/'nonce-[^']+'/.test(policy)) return new Response("Preview sign-in is unavailable.", { status: 503 });
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const config = JSON.stringify({ name, origin, issuer, publishable: env.CLERK_PUBLISHABLE_KEY }).replace(/</g, "\\u003c");
-  const html = `<!doctype html><meta charset="utf-8"><title>Open preview</title><p role="status">Opening your preview…</p><script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${env.CLERK_PUBLISHABLE_KEY}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}">window.addEventListener('load', async () => { const c=${config}; try { await window.Clerk.load(); if(!window.Clerk.session) { const key='yoke-preview-login:'+c.name; if(sessionStorage.getItem(key)) throw Error(); sessionStorage.setItem(key,'1'); location.replace(c.origin+'/preview/'+c.name); return; } sessionStorage.removeItem('yoke-preview-login:'+c.name); const token=await window.Clerk.session.getToken(); const r=await fetch('/api/preview-grants/'+c.name,{method:'POST',headers:{authorization:'Bearer '+token}}); if(!r.ok) throw Error(); const grant=await r.json(); const u=new URL(grant.url); if(u.protocol!=='https:') throw Error(); u.pathname='/__yoke/access'; u.search='';u.hash='';u.searchParams.set('grant',grant.token); location.replace(u.href); } catch { document.querySelector('[role=status]').textContent='This preview is unavailable, or you are not a current project member.'; } });</script>`;
+  const html = `<!doctype html><meta charset="utf-8"><title>Open preview</title><p role="status">Opening your preview…</p><script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${env.CLERK_PUBLISHABLE_KEY}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}" type="module">${previewScript}\nwindow.addEventListener("load", () => openPreview(window.Clerk, ${config}));</script>`;
   const headers = new Headers(page.headers);
-  headers.set("content-security-policy", page.headers.get("content-security-policy")!.replace(/'nonce-[^']+'/g, `'nonce-${nonce}'`));
+  headers.set("content-security-policy", policy.replace(/'nonce-[^']+'/g, `'nonce-${nonce}'`));
   return new Response(html, { headers });
 }
 

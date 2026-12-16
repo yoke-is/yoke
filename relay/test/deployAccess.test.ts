@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
-import { GRANT_MS } from "../src/deployAccess";
+import { GRANT_MS, previewLogin } from "../src/deployAccess";
 import { SignJWT, importPKCS8 } from "jose";
 
 let sequence = 0;
@@ -20,6 +20,21 @@ beforeEach(async () => {
 });
 
 describe("preview access", () => {
+  it("uses the same nonce in the login CSP and scripts and allows only the existing sign-in sources", async () => {
+    const issuer = new URL(env.CLERK_ISSUER).hostname;
+    const configured = { ...env, CLERK_PUBLISHABLE_KEY: "pk_test_" + btoa(issuer + "$").replace(/=+$/, "") } as Env;
+    const page = previewLogin(configured, name, true);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    const nonces = [...html.matchAll(/nonce="([^"]+)"/g)].map(m => m[1]);
+    expect(nonces).toHaveLength(2);
+    expect(new Set(nonces).size).toBe(1);
+    const policy = page.headers.get("content-security-policy")!;
+    expect(policy).toContain(`'nonce-${nonces[0]}'`);
+    expect(policy).toContain("connect-src 'self' " + env.CLERK_ISSUER);
+    expect(policy).toContain("worker-src 'self' blob:");
+    expect(previewLogin({ ...configured, CLERK_PUBLISHABLE_KEY: undefined }, name, true).status).toBe(503);
+  });
   it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
     const fresh = await scriptName(owner, "fresh");
     const freshMeter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(fresh));
@@ -31,6 +46,8 @@ describe("preview access", () => {
     await env.ROOMS.get(env.ROOMS.idFromName(room)).init("org_access", owner, { role: "org:admin", name: "Owner", email: "" }, "project", room, true);
     expect(await meter().setAccess(owner, "permissioned", room)).toBe(true);
     await meter().beforeDeploy(owner, "site", name);
+    await runInDurableObject(meter(), async (_, state) => { expect(await state.storage.get("access_room")).toBe(room); });
+    await meter().commitRoom();
     await runInDurableObject(meter(), async (_, state) => { expect(await state.storage.get("access_room")).toBeUndefined(); });
   });
 
