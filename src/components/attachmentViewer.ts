@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { icon, iconButton } from "./icons";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { writeClipboard } from "./copyButton";
 
 export interface Viewed {
   name: string;
@@ -26,6 +27,8 @@ export interface ViewerActions {
 const BATCH = 4;
 /** How far below the view the next pages start loading. */
 const AHEAD = "1200px";
+/** The maximum URL accepted by the native open_url command. */
+const MAX_OPEN_URL = 4096;
 
 interface Pages {
   total: number;
@@ -88,7 +91,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (e.key !== "Tab") return;
     e.preventDefault();
     const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...tools.flatMap((tool) =>
-      share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.choices] : [tool],
+      share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls.filter((control) => !control.disabled)] : [tool],
     )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
@@ -141,6 +144,8 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
   const panel = h("div", { class: "viewer-share-options", id: "viewer-share-options", role: "group", "aria-label": "Share image", hidden: "" });
+  const caption = h("textarea", { rows: "2" });
+  const captionField = h("label", { class: "viewer-share-caption" }, "Caption", caption);
   let busy = false;
   const trigger = iconButton(Share2, "Share", () => {
     if (busy) return;
@@ -150,7 +155,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
     panel.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    choices[0].focus();
+    controls[0].focus();
   }, "viewer-action");
   trigger.setAttribute("aria-controls", panel.id);
   trigger.setAttribute("aria-expanded", "false");
@@ -161,10 +166,10 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     if (focus) trigger.focus();
   }
 
-  const run = async (action: (picture: string) => Promise<string>, failure: string) => {
+  const run = async (action: (picture: string) => Promise<string>, failure: string, keepOpen = false) => {
     if (busy) return;
     busy = true;
-    dismiss();
+    if (!keepOpen) dismiss();
     trigger.setAttribute("aria-disabled", "true");
     note.textContent = "";
     try {
@@ -180,29 +185,44 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
   };
 
-  const open = (label: string, destination: string, url: string) => button(label, () => void run(async () => {
+  const open = (label: string, destination: string, url: string, prefill: boolean) => button(label, () => void run(async () => {
+    const text = caption.value;
+    const hasCaption = !!text.trim();
+    const link = new URL(url);
+    if (prefill && hasCaption) link.searchParams.set("text", text);
+    const fits = link.href.length <= MAX_OPEN_URL;
     const { call } = await backend();
-    await call("open_url", { url });
+    await call("open_url", { url: fits ? link.href : url });
+    if (hasCaption && !fits) return "The caption was too long for the composer link. Use Copy caption to paste it in your post.";
+    if (hasCaption && !prefill) return `Use Copy caption and add the image to your post in ${destination}.`;
+    if (hasCaption && destination === "LinkedIn") return "Add the image to your post. Use Copy caption if LinkedIn leaves the caption blank.";
     return `Add the image to your post in ${destination}.`;
   }, `Couldn't open ${destination}. Try again.`));
 
-  const choices = [
-    button("Share via macOS", () => void run(async (picture) => {
-      const { left, top, right, bottom } = trigger.getBoundingClientRect();
-      const { call } = await backend();
-      await call("share_image", { picture, rect: { left, top, right, bottom } });
-      return "";
-    }, "Couldn't open the macOS share sheet. Try again.")),
-    open("Open X composer", "X", "https://x.com/intent/tweet"),
-    open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true"),
-    open("Open Facebook", "Facebook", "https://www.facebook.com/"),
-    button("Copy image for Instagram", () => void run(async (picture) => {
-      await copyDisplayedImage(image, picture);
-      return "Image copied for Instagram.";
-    }, "Couldn't copy the image. Try again.")),
+  const native = button("Share via macOS", () => void run(async (picture) => {
+    const { left, top, right, bottom } = trigger.getBoundingClientRect();
+    const { call } = await backend();
+    await call("share_image", { picture, rect: { left, top, right, bottom } });
+    return "";
+  }, "Couldn't open the macOS share sheet. Try again."));
+  const copyCaption = button("Copy caption", () => void run(async () => {
+    await writeClipboard(caption.value);
+    return "Caption copied.";
+  }, "Couldn't copy the caption. Try again.", true));
+  copyCaption.disabled = true;
+  caption.addEventListener("input", () => { copyCaption.disabled = !caption.value.trim(); });
+  const destinations = [
+    open("Open X composer", "X", "https://x.com/intent/tweet", true),
+    open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
+    open("Open Facebook", "Facebook", "https://www.facebook.com/", false),
   ];
-  panel.append(...choices);
-  return { trigger, panel, choices, dismiss };
+  const copyImage = button("Copy image", () => void run(async (picture) => {
+    await copyDisplayedImage(image, picture);
+    return "Image copied.";
+  }, "Couldn't copy the image. Try again."));
+  const controls = [native, caption, copyCaption, ...destinations, copyImage];
+  panel.append(native, captionField, copyCaption, ...destinations, copyImage);
+  return { trigger, panel, controls, dismiss };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page

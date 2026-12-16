@@ -93,6 +93,12 @@ describe("the attachment viewer", () => {
   const shareChoice = (viewer: HTMLElement, label: string) =>
     [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-share-options button")].find((b) => b.textContent === label)!;
   const key = (name: string, shiftKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, shiftKey, bubbles: true }));
+  const captionField = (viewer: HTMLElement) => viewer.querySelector<HTMLTextAreaElement>(".viewer-share-caption textarea")!;
+  function setCaption(viewer: HTMLElement, text: string) {
+    const caption = captionField(viewer);
+    caption.value = text;
+    caption.dispatchEvent(new Event("input"));
+  }
 
   it("opens and dismisses the share disclosure with focus inside the viewer", () => {
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
@@ -102,7 +108,11 @@ describe("the attachment viewer", () => {
     expect(share.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(shareChoice(viewer, "Share via macOS"));
     key("Tab");
+    expect(document.activeElement).toBe(captionField(viewer));
+    key("Tab");
     expect(document.activeElement).toBe(shareChoice(viewer, "Open X composer"));
+    key("Tab", true);
+    expect(document.activeElement).toBe(captionField(viewer));
     key("Escape");
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(share);
@@ -130,6 +140,7 @@ describe("the attachment viewer", () => {
   it("opens the browser destinations without writing the clipboard or sending the image to them", async () => {
     call.mockResolvedValue(undefined);
     const write = vi.spyOn(navigator.clipboard, "write");
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     for (const [label, url] of [
       ["Open X composer", "https://x.com/intent/tweet"],
@@ -143,10 +154,70 @@ describe("the attachment viewer", () => {
     }
     expect(call).toHaveBeenCalledTimes(3);
     expect(write).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Add the image to your post in Facebook.");
   });
 
-  it("copies the currently displayed PNG for Instagram from the click, without opening a browser", async () => {
+  it("prefills X and LinkedIn and keeps the drafted caption out of Facebook's URL", async () => {
+    call.mockResolvedValue(undefined);
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const text = "Yoke & friends #launch + demo\n東京 🎉";
+    const share = shareButton(viewer);
+    share.click();
+    setCaption(viewer, text);
+    for (const [label, href] of [
+      ["Open X composer", "https://x.com/intent/tweet"],
+      ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
+      ["Open Facebook", "https://www.facebook.com/"],
+    ]) {
+      expect(captionField(viewer).value).toBe(text);
+      shareChoice(viewer, label).click();
+      await flush();
+      expect(call.mock.lastCall?.[0]).toBe("open_url");
+      const url = new URL(call.mock.lastCall?.[1].url);
+      const base = new URL(href);
+      expect(url.searchParams.get("text")).toBe(label === "Open Facebook" ? null : text);
+      url.searchParams.delete("text");
+      expect(url.href).toBe(base.href);
+      share.click();
+    }
+    expect(writeText).not.toHaveBeenCalled();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("Use Copy caption");
+    key("Escape");
+    key("Escape");
+    const next = openViewer({ name: "Another.png", picture: page(2) })!;
+    shareButton(next).click();
+    expect(captionField(next).value).toBe("");
+  });
+
+  it("opens an unfilled composer for an oversized caption and keeps the complete text available to copy", async () => {
+    call.mockResolvedValue(undefined);
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const share = shareButton(viewer);
+    share.click();
+    const copy = shareChoice(viewer, "Copy caption");
+    expect(copy.disabled).toBe(true);
+    const text = "🎉".repeat(400);
+    setCaption(viewer, text);
+    expect(copy.disabled).toBe(false);
+    shareChoice(viewer, "Open X composer").click();
+    await flush();
+    expect(call).toHaveBeenCalledExactlyOnceWith("open_url", { url: "https://x.com/intent/tweet" });
+    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("too long");
+    expect(writeText).not.toHaveBeenCalled();
+
+    share.click();
+    copy.click();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+    await flush();
+    expect(share.getAttribute("aria-expanded")).toBe("true");
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Caption copied.");
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("copies the currently displayed PNG from the click, without opening a browser", async () => {
     const item = vi.fn();
     const NativeClipboardItem = globalThis.ClipboardItem;
     globalThis.ClipboardItem = class { constructor(data: Record<string, Blob>) { item(data); } } as unknown as typeof ClipboardItem;
@@ -155,15 +226,15 @@ describe("the attachment viewer", () => {
       const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
       viewer.querySelector("img")!.src = page(3);
       shareButton(viewer).click();
-      shareChoice(viewer, "Copy image for Instagram").click();
+      shareChoice(viewer, "Copy image").click();
       expect(write).toHaveBeenCalledOnce();
       expect(await item.mock.calls[0][0]["image/png"].text()).toBe("page3");
       await flush();
       expect(call).not.toHaveBeenCalled();
-      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied for Instagram.");
+      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied.");
       write.mockRejectedValueOnce(new Error("Clipboard refused"));
       shareButton(viewer).click();
-      shareChoice(viewer, "Copy image for Instagram").click();
+      shareChoice(viewer, "Copy image").click();
       await flush();
       expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the image. Try again.");
       expect(call).not.toHaveBeenCalled();
@@ -172,7 +243,7 @@ describe("the attachment viewer", () => {
     }
   });
 
-  it("starts the Instagram clipboard write before converting a displayed JPEG", async () => {
+  it("starts the image clipboard write before converting a displayed JPEG", async () => {
     const item = vi.fn();
     const NativeClipboardItem = globalThis.ClipboardItem;
     globalThis.ClipboardItem = class { constructor(data: Record<string, Promise<Blob>>) { item(data); } } as unknown as typeof ClipboardItem;
@@ -192,7 +263,7 @@ describe("the attachment viewer", () => {
       });
 
       shareButton(viewer).click();
-      shareChoice(viewer, "Copy image for Instagram").click();
+      shareChoice(viewer, "Copy image").click();
       expect(write).toHaveBeenCalledOnce();
       expect(drawImage).not.toHaveBeenCalled();
       decoded();
@@ -200,7 +271,7 @@ describe("the attachment viewer", () => {
       expect(drawImage).toHaveBeenCalledExactlyOnceWith(picture, 0, 0);
       await flush();
       expect(call).not.toHaveBeenCalled();
-      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied for Instagram.");
+      expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied.");
     } finally {
       globalThis.ClipboardItem = NativeClipboardItem;
     }
