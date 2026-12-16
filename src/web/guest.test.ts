@@ -142,14 +142,22 @@ it('drops what the old socket still had queued behind the key, and asks once per
   expect(Object.keys(g.record.events!)).toEqual(['e1']);
   g.stop();
 });
-it('asks for the key once a page, however often the socket comes back', async () => {
+it('asks for the key again only every two hours, however often the socket comes back', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const wire: any[] = [];
+  let now = 1000;
   const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
-  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 });
+  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => now });
   await g.connect();
-  for (let i = 0; i < 3; i++) await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: false, access: 'viewer' });
+  const hello = () => g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: false, access: 'viewer' });
+  for (let i = 0; i < 3; i++) { await hello(); now += 60_000; }
   expect(wire.filter(f => f.type === 'send')).toHaveLength(1);
+  // One lost on the way, or let go by the relay after a day, is made good later.
+  now = 1000 + 2 * 60 * 60 * 1000; await hello();
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
+  // The host still shows as there while the guest waits.
+  await g.onFrame({ type: 'presence', from: 'h', body: 'p1.v2.unreadable', seq: 9 });
+  expect(g.view().host_online).toBe(true); expect(g.record.last_seq).toBeUndefined();
   g.stop();
 });
 it('keeps the one-time secret and token through a sign-out', async () => {
