@@ -78,3 +78,12 @@ it("keeps --all, the check of every scene, away from the bundled release picture
     expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
   }
 }, 30_000);
+
+it("starts capturing when the mock is ready, not when some on-screen copy shows", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("./screenshots/capture.mjs", import.meta.url), "utf8");
+  // Up to the first view: what capture.mjs takes as the sign that the app has loaded.
+  const loaded = source.slice(source.indexOf("page.goto("), source.indexOf("const views"));
+  expect(loaded).toContain("html[data-mock-ready]");
+  expect(loaded).not.toMatch(/textContent|getByText|hasText/);
+});
