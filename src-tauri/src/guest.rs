@@ -458,6 +458,8 @@ const LIBRARY_NO_ANSWER: &str =
 /// Where a guest's Library ask stands in its room.
 #[derive(Debug, PartialEq)]
 pub enum LibraryAsk {
+    /// Its answer (or why it ended) is in, to take.
+    Done,
     Sending,
     Sent(Instant),
     Unknown,
@@ -1264,6 +1266,9 @@ impl GuestRoom {
     /// Where request `req` stands: some of it still to send, all of it sent (when its last part
     /// left), or unknown to this room, as after the room was opened again since it was asked.
     pub fn library_state(&self, req: &str) -> LibraryAsk {
+        if self.library_done.contains_key(req) {
+            return LibraryAsk::Done;
+        }
         match self.library_sent.get(req) {
             Some(&at) => LibraryAsk::Sent(at),
             None if self.library_waiting.contains(req) => LibraryAsk::Sending,
@@ -1949,6 +1954,8 @@ impl Guest {
             // part has left, however long a slow upload takes.
             let sent = match self.with(id, |r| r.library_state(&req))? {
                 LibraryAsk::Sent(at) => at,
+                // Ended since the answer was checked: take it on the next turn.
+                LibraryAsk::Done => continue,
                 LibraryAsk::Sending => {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
@@ -3177,6 +3184,8 @@ mod tests {
         // Stop: nothing more of it leaves, and the wait ends at once.
         g.stop_library();
         assert!(!g.library_pending());
+        // Ended, not unknown: the window is told it stopped, not that the room went offline.
+        assert_eq!(g.library_state(&req), LibraryAsk::Done);
         assert_eq!(g.library_answer(&req), Some(Err(LIBRARY_STOPPED.into())));
     }
 
