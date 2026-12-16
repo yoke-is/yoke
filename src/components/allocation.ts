@@ -31,6 +31,7 @@ function load(): Allocation {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<Allocation> | null;
     return {
       shares: saved?.shares ?? {},
+      hosts: saved?.hosts,
       agents: typeof saved?.agents === "number" ? saved.agents : null,
       ...(Number.isInteger(saved?.macs) && saved!.macs! >= 1 ? { macs: saved!.macs } : {}),
     };
