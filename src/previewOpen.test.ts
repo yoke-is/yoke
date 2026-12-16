@@ -145,6 +145,15 @@ describe("a link for one person", () => {
     expect(sessionStorage.getItem(key)).toBe(secret);
   });
 
+  it("is the one this tab holds when Open is pressed", async () => {
+    const page = arrive(no, yes);
+    await openPreview(signedIn(), config, page);
+    sessionStorage.setItem(key, "a newer link");
+    button()!.click();
+    await vi.waitFor(() => expect(page.location.replace).toHaveBeenCalledOnce());
+    expect(page.fetch.mock.calls[1][1].body).toBe(JSON.stringify({ link: "a newer link" }));
+  });
+
   it("is offered only for its own product", async () => {
     const page = arrive(no);
     await openPreview(signedIn(), { ...config, name: "ydp-other" }, page);

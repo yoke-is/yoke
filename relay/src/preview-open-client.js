@@ -32,12 +32,12 @@ export async function openPreview(clerk, config, options = {}) {
   };
   // Using a link puts this account on the product's list, so it takes a press: arriving here,
   // signing in or being redirected never sends it.
-  const offer = (link) => {
+  const offer = () => {
     const button = status.ownerDocument.createElement('button');
     button.type = 'button'; button.textContent = 'Open';
     button.addEventListener('click', async () => {
       button.disabled = true; status.textContent = 'Opening your preview…';
-      const response = await ask(link).catch(() => null);
+      const response = await ask(storage.getItem(linkKey)).catch(() => null);
       if (response?.ok) {
         button.remove();
         await enter(response).catch(() => explain(refused));
@@ -71,8 +71,7 @@ export async function openPreview(clerk, config, options = {}) {
     }
     storage.removeItem(key);
     const response = await ask();
-    const link = storage.getItem(linkKey);
-    if (response.status === 403 && link) { offer(link); return; }
+    if (response.status === 403 && storage.getItem(linkKey)) { offer(); return; }
     if (!response.ok) throw Error('preview_refused');
     await enter(response);
   } catch { explain(refused); }
