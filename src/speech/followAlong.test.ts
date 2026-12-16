@@ -87,6 +87,30 @@ describe("followAlong", () => {
     expect(scrolled).toHaveBeenCalledTimes(2);
   });
 
+  it("leaves a person who scrolled away from the reading where they are, and follows again once they're back", () => {
+    const thread = document.createElement("div");
+    thread.style.overflowY = "auto";
+    document.body.append(thread);
+    const root = reply("<p>One two.</p><p>Three four.</p><p>Five six.</p><p>Seven.</p>");
+    thread.append(root);
+    const [p1, p2, p3, p4] = [...root.querySelectorAll("p")];
+    // The thread shows 0–800px; the reply is far below it, at the end of the thread.
+    const box = (el: Element, top: number) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ top, bottom: top + 40 } as DOMRect);
+    box(thread, 0).mockReturnValue({ top: 0, bottom: 800 } as DOMRect);
+    for (const [i, el] of [root, p1, p2, p3, p4].entries()) box(el, 2000 + i * 40);
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    follow(playing(root, 1, [0, 5]));
+    expect(scrolled).not.toHaveBeenCalled();
+    // The person scrolls back down to the reading: the next paragraph is followed.
+    box(p2, 400);
+    follow(playing(root, 2, [0, 4]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(p3);
+  });
+
   it("follows the reply onto the page a chat redraw put up, and clears when reading ends", () => {
     const first = reply(HTML);
     const s = playing(first, 0, at(first, 0, "pass"));

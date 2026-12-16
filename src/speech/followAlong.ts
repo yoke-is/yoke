@@ -3,6 +3,7 @@
 // (macOS 13), the paragraph being read is outlined instead.
 import { prepareSpeech, spokenRange, type SpokenParagraph } from "./prepare";
 import type { PlayerState } from "./player";
+import { followsReading, type Span } from "./followAlongLogic";
 
 export type Painter = {
   /** `word` is the word being said, `said` what was read before it, `block` its paragraph. */
@@ -60,6 +61,8 @@ function blockOf(range: Range | null): Element | null {
  *  now: a chat redraw replaces the nodes the reading was prepared from. */
 export function followAlong(bodyOf: (key: string) => Element | null, painter: Painter = cssPainter()): (s: PlayerState) => void {
   let key: string | null = null;
+  /** The paragraph last painted, to tell whether the person is still watching the reading. */
+  let lastBlock: Element | null = null;
   let paragraph = -1;
   let start = -1;
   let len = 0;
@@ -70,6 +73,7 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     paragraph = -1;
     start = -1;
     fresh = null;
+    lastBlock = null;
     painter.clear();
   };
 
@@ -113,6 +117,18 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     if (start > 0) said.push(spokenRange(p, 0, start));
     const block = blockOf(word ?? spokenRange(p, 0, p.text.length));
     painter.paint(word, said.filter((r): r is Range => r !== null), block);
-    if (newParagraph) block?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    if (newParagraph && block) {
+      const reading = lastBlock?.isConnected ? lastBlock : (block.closest(".reply-body") ?? block);
+      if (followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }
+    lastBlock = block;
   };
+}
+
+/** The part of the page `el` scrolls in: its nearest scrolling ancestor, else the window. */
+function viewOf(el: Element): Span {
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY)) return a.getBoundingClientRect();
+  }
+  return { top: 0, bottom: window.innerHeight };
 }
