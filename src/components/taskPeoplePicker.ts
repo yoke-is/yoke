@@ -56,7 +56,8 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
   input.setAttribute("aria-controls", list.id);
   // Keep the combobox focused while clicking within its popup.
   list.addEventListener("mousedown", event => event.preventDefault());
-  root.append(input, list);
+  const status = h("span", { class: "visually-hidden", role: "status" });
+  root.append(input, list, status);
   let options: HTMLElement[] = [];
   let active = -1;
   const highlight = (next: number) => {
@@ -72,17 +73,21 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
     list.hidden = true;
     input.setAttribute("aria-expanded", "false");
     highlight(-1);
+    status.textContent = "";
   };
   const show = (activeId: string | null = null) => {
     if (busy) return;
     const query = input.value.trim().toLocaleLowerCase();
     const rows: HTMLElement[] = [];
     options = [];
-    let group: string | undefined;
+    let group: HTMLElement | null = null;
     for (const [index, choice] of choices.entries()) {
       if (!choice.name.toLocaleLowerCase().includes(query)) continue;
-      if (choice.group && choice.group !== group) rows.push(h("div", { class: "task-people-group", role: "presentation" }, choice.group));
-      group = choice.group;
+      if (choice.group !== (group?.getAttribute("aria-label") ?? undefined)) {
+        group = choice.group ? h("div", { role: "group", "aria-label": choice.group },
+          h("div", { class: "task-people-group", "aria-hidden": "true" }, choice.group)) : null;
+        if (group) rows.push(group);
+      }
       const option = h("div", {
         id: `${list.id}-${index}-${encodeURIComponent(choice.name)}`, class: "task-people-option", role: "option", "aria-selected": "false",
       }, choice.name);
@@ -91,10 +96,12 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
         hide();
         choice.pick(input);
       });
-      rows.push(option);
+      if (group) group.append(option);
+      else rows.push(option);
       options.push(option);
     }
-    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "task-people-group", role: "presentation" }, "No matches")]));
+    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "task-people-group", "aria-hidden": "true" }, "No matches")]));
+    status.textContent = options.length ? "" : "No matches";
     list.hidden = false;
     input.setAttribute("aria-expanded", "true");
     highlight(options.findIndex(option => option.id === activeId));
@@ -116,7 +123,9 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
       highlight(next);
       options[active].scrollIntoView?.({ block: "nearest" });
     } else if (!list.hidden && event.key === "Enter") {
-      const choice = options[active] ?? (options.length === 1 ? options[0] : null);
+      const only = options.length === 1 ? options[0] : null;
+      const exact = only?.textContent?.toLocaleLowerCase() === input.value.trim().toLocaleLowerCase();
+      const choice = options[active] ?? (exact ? only : null);
       if (choice) {
         event.preventDefault();
         choice.click();
