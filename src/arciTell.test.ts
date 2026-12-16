@@ -57,20 +57,53 @@ it("says nothing when someone else is Accountable and the host isn't Informed", 
   expect(tellAboutTask).not.toHaveBeenCalled();
 });
 
-it("keeps what the host was told for the Inbox until the change no longer holds", async () => {
-  const { tellArci } = await import("./arciTell");
+it("keeps what the host was told for the Inbox until a read shows it no longer holds", async () => {
+  const { noteTaskNews, tellArci } = await import("./arciTell");
   const { readTaskNews } = await import("./taskNews");
   const open = [bead({ id: "n1" }), bead({ id: "n2", title: "Test it" })];
   const changed = [bead({ id: "n1", status: "closed", closed_at: "c1" }), bead({ id: "n2", title: "Test it", status: "blocked", updated_at: "u5" })];
+  noteTaskNews("p", changed);
   await tellArci("p", open, changed);
   expect(readTaskNews().map((n) => [n.id, n.title, n.to, n.why])).toEqual(
     expect.arrayContaining([["n1", "Ship it", "done", "accountable"], ["n2", "Test it", "blocked", "accountable"]]),
   );
   // Unblocked: that news no longer holds, and goes; the finished task's stays.
-  await tellArci("p", changed, [changed[0], bead({ id: "n2", title: "Test it", updated_at: "u6" })]);
+  noteTaskNews("p", [changed[0], bead({ id: "n2", title: "Test it", updated_at: "u6" })]);
   expect(readTaskNews().map((n) => n.id)).toEqual(["n1"]);
   // Gone from the list (deleted, or the project's tasks moved): it goes too.
-  await tellArci("p", changed, []);
+  noteTaskNews("p", []);
+  expect(readTaskNews()).toEqual([]);
+});
+
+it("drops news that stopped holding while Yoke was quit at the first read after a launch", async () => {
+  const { noteTaskNews, tellArci } = await import("./arciTell");
+  const blocked = [bead({ id: "q1", status: "blocked", updated_at: "u2" })];
+  noteTaskNews("p", blocked);
+  await tellArci("p", [bead({ id: "q1" })], blocked);
+  vi.resetModules();
+  const fresh = await import("./arciTell");
+  const { readTaskNews } = await import("./taskNews");
+  expect(readTaskNews().map((n) => n.id)).toEqual(["q1"]);
+  fresh.noteTaskNews("p", [bead({ id: "q1", updated_at: "u3" })]);
+  expect(readTaskNews()).toEqual([]);
+});
+
+it("doesn't keep news a newer read already showed untrue while this one waited", async () => {
+  const { noteTaskNews, tellArci } = await import("./arciTell");
+  const { readTaskNews } = await import("./taskNews");
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  call.mockImplementation(async (cmd: string) => {
+    await held;
+    return cmd === "host_name" ? "DROdio" : cmd === "room_view" ? null : {};
+  });
+  const blocked = [bead({ id: "w1", status: "blocked", updated_at: "u2" })];
+  noteTaskNews("p", blocked);
+  const telling = tellArci("p", [bead({ id: "w1" })], blocked);
+  noteTaskNews("p", [bead({ id: "w1", updated_at: "u3" })]);
+  release();
+  await telling;
+  expect(tellAboutTask).toHaveBeenCalledTimes(1);
   expect(readTaskNews()).toEqual([]);
 });
 
