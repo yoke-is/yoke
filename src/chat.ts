@@ -18,7 +18,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, eventKey, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -325,7 +325,6 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   render();
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
-    savedToo(p.id, e);
     chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
@@ -380,7 +379,6 @@ export async function record(p: Project, e: ChatEvent): Promise<boolean> {
     chat.sendError.set(p.id, `couldn't save to the thread; what's shown stays until Yoke quits: ${(err as UiError).message}`);
   }
   const mine = e.type === "bot" && e.role === "me";
-  if (saved) savedToo(p.id, e);
   if (saved || !mine) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
   noteThread(p.id, chat.threads.get(p.id) ?? [], chat.viewer);
   render();
@@ -513,10 +511,8 @@ async function sendTo(p: Project, to: string, text: string, context?: string, co
     text = await withSavedKeys(p, text);
     const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
-    if (e) {
-      savedToo(p.id, e);
-      chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
-    } else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
+    if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+    else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
     render();
     if (to !== p.id) refreshProject(to);
     return true;
@@ -542,15 +538,10 @@ function tookBackendCopy(id: string, events: ChatEvent[]): boolean {
   const was = savedCopies.get(id);
   savedCopies.set(id, events);
   countRoomConversations(id, events);
-  return !was || was.length !== events.length || (events.length > 0 && was[was.length - 1] !== events[events.length - 1]);
+  // By key: each answer is parsed afresh, so the same line is never the same object twice.
+  return !was || was.length !== events.length || (events.length > 0 && eventKey(was[was.length - 1]) !== eventKey(events[events.length - 1]));
 }
 
-/** A line the backend just confirmed it saved, drawn before the next poll brings it: it joins the
- *  saved copy now, so the person who watched it arrive has seen it. */
-function savedToo(id: string, e: ChatEvent) {
-  const copy = savedCopies.get(id);
-  if (copy) savedCopies.set(id, [...copy, e]);
-}
 
 /** Tell `onRoomConversation` of each marked answer new in `events`. The thread's first backend
  *  snapshot is history, never counted: what it shows before then may be only local lines. */
