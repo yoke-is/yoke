@@ -1,13 +1,14 @@
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker, { type Env } from "../src/index";
 import { JOIN_HTML, joinPage } from "../src/join";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 
 function fakeWindow(url: string) {
   const u = new URL(url);
-  const els: Record<string, { hidden: boolean; href: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "name", "mark", "invitation"]) els[id] = { hidden: true, href: "#", textContent: "" };
+  const els: Record<string, { hidden: boolean; href: string; className: string; textContent: string }> = {};
+  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" };
   const replaced: string[] = [];
   const w = {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
@@ -18,6 +19,39 @@ function fakeWindow(url: string) {
 }
 
 describe("join page", () => {
+  it("keeps Mac as the primary action until the invitation relay's web app is ready", () => {
+    const staging = "https://relay-staging.yoke.is";
+    for (const webRelay of ["", "https://yoke.is"]) {
+      const { w, els } = fakeWindow(`${staging}/join/${ROOM}#k=KEY&i=INV&r=viewer`);
+      joinPage(w, webRelay, "https://app.yoke.is");
+      expect(els.open.hidden).toBe(true);
+      expect(els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#k=KEY&i=INV&r=viewer&relay=${staging}` });
+      expect(els.download.hidden).toBe(false);
+    }
+  });
+
+  it("hands the unchanged role-bearing fragment to the browser on the matching relay", () => {
+    for (const [relay, app] of [["https://yoke.is", "https://app.yoke.is"], ["https://relay-staging.yoke.is", "https://app-staging.yoke.is"]]) {
+      const fragment = "k=KEY&i=INV&n=Arcanist&r=viewer&b=task";
+      const { w, els, replaced } = fakeWindow(`${relay}/join/${ROOM}#${fragment}`);
+      joinPage(w, relay, app);
+      expect(els.open.href).toBe(`${app}/join/${ROOM}#${fragment}&relay=${relay}`);
+      expect(els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}&relay=${relay}`);
+      expect(els.download.hidden).toBe(true);
+      expect(replaced).toEqual([`/join/${ROOM}`]);
+    }
+  });
+
+  it.each([
+    [undefined, "", ""],
+    ['https://untrusted.example/"', "", ""],
+    ["https://yoke.is", "https://yoke.is", "https://app.yoke.is"],
+    ["https://relay-staging.yoke.is", "https://relay-staging.yoke.is", "https://app-staging.yoke.is"],
+  ])("serves only a configured official browser destination (%s)", async (webRelay, relay, app) => {
+    const res = await worker.fetch(new Request(`https://yoke.is/join/${ROOM}`), { ...env as Env, WEB_JOIN_RELAY: webRelay });
+    expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
+  });
+
   it("is served for a room id with no outside scripts, no analytics and no network access", async () => {
     const res = await SELF.fetch(`https://yoke.is/join/${ROOM}`);
     expect(res.status).toBe(200);
@@ -47,9 +81,45 @@ describe("join page", () => {
     const { w, els, replaced } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV`);
     joinPage(w);
     expect(replaced).toEqual([`/join/${ROOM}`]);
-    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV`);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
+  });
+
+  it("tells the app which relay the room is on: the link's own, else this page's", () => {
+    const named = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&relay=https://relay-staging.yoke.is&n=S`);
+    joinPage(named.w);
+    expect(named.els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://relay-staging.yoke.is&n=S`);
+    const old = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV`);
+    joinPage(old.w);
+    expect(old.els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://relay-staging.yoke.is`);
+    // A role (`r=`) is not a relay: the page still adds its own, and keeps the link's.
+    const role = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV&r=viewer`);
+    joinPage(role.w);
+    expect(role.els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=viewer&relay=https://relay-staging.yoke.is`);
+    const both = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&r=owner&relay=https://relay-staging.yoke.is`);
+    joinPage(both.w);
+    expect(both.els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=owner&relay=https://relay-staging.yoke.is`);
+    const empty = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV&relay=`);
+    joinPage(empty.w);
+    expect(empty.els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=&relay=https://relay-staging.yoke.is`);
+  });
+
+  it("keeps an explicit staging relay unchanged while choosing its matching web app", () => {
+    const fragment = "k=KEY&i=INV&r=viewer&relay=HTTPS://RELAY-STAGING.YOKE.IS/";
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
+    joinPage(w, "https://relay-staging.yoke.is", "https://app-staging.yoke.is");
+    expect(els.open.href).toBe(`https://app-staging.yoke.is/join/${ROOM}#${fragment}`);
+  });
+
+  it.each(["https://custom.example", "https%3A%2F%2Frelay-staging.yoke.is", "https://relay-staging.yoke.is:443", "https://relay-staging.yoke.is/path"])("keeps an unsupported relay on the existing Mac path: %s", relay => {
+    const fragment = `k=KEY&i=INV&r=viewer&relay=${relay}`;
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
+    joinPage(w, "https://yoke.is", "https://app.yoke.is");
+    expect(els.open.hidden).toBe(true);
+    expect(els.open.href).toBe("#");
+    expect(els.mac.hidden).toBe(false);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
   });
 
   it("names the project from the link, as plain text, with its first letter as the icon", () => {
@@ -57,7 +127,7 @@ describe("join page", () => {
     joinPage(w);
     expect(els.name.textContent).toBe("Site <b>host</b>");
     expect(els.mark.textContent).toBe("S");
-    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1`);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1&relay=https://yoke.is`);
   });
 
   it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
@@ -106,7 +176,7 @@ describe("join page", () => {
   it("names collaboration or viewing from the link's role hint", () => {
     for (const [role, wording] of [["owner", "collaborate on"], ["collaborator", "collaborate on"], ["viewer", "view"], ["", "join"], ["unknown", "join"]]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=Arcanist&r=${role}`);
-      joinPage(w);
+      joinPage(w, "https://yoke.is", "https://app.yoke.is");
       expect(els.invitation.textContent).toBe(`You're invited to ${wording}`);
       expect(els.name.textContent).toBe("Arcanist");
       expect(`${els.invitation.textContent} ${els.name.textContent}`).toBe(`You're invited to ${wording} Arcanist`);
@@ -114,10 +184,13 @@ describe("join page", () => {
     }
   });
 
-  it("offers only Open in Yoke and Download, with no paste-the-link instructions", () => {
+  it("offers an installer text link alongside the browser and Mac opening actions", () => {
     expect(JOIN_HTML).toContain("You're invited to join");
     expect(JOIN_HTML).toContain("Open in Yoke");
-    expect(JOIN_HTML).toContain("Download Yoke for Mac");
+    expect(JOIN_HTML).toContain('class="mac" id="download" href="https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg" hidden>Download Yoke for Mac');
+    expect(JOIN_HTML).toContain('class="button" id="open"');
+    expect(JOIN_HTML).toContain('class="mac" id="mac"');
+    expect(JOIN_HTML).toContain("Open in browser");
     expect(JOIN_HTML).not.toMatch(/does nothing|Join with a link|Paste this link|id="link"/);
     const shown = JOIN_HTML.replace(/<script>[\s\S]*?<\/script>|<style>[\s\S]*?<\/style>/g, "");
     expect(shown).not.toMatch(/\broom\b/i);
@@ -131,6 +204,13 @@ describe("join page", () => {
       expect(els.missing.hidden).toBe(false);
       expect(els.invite.hidden).toBe(true);
       expect(els.open.href).toBe("#");
+      expect(els.download.hidden).toBe(false);
     }
   });
+});
+it("keeps a preview-host invitation with no named relay on the Mac path", () => {
+  const { w, els } = fakeWindow(`https://custom.example/join/${ROOM}#k=KEY&i=INV`);
+  joinPage(w);
+  expect(els.open.hidden).toBe(true);
+  expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://custom.example`);
 });

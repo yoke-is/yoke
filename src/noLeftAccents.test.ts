@@ -8,7 +8,6 @@ const SRC = fileURLToPath(new URL(".", import.meta.url));
 const DIVIDERS = new Set([
   "board.css:.board-view .lane", "board.css:.board-view .drawer",
   "agents.css:.live-view", "styles.css:.panel", "styles.css:.side-panel", "canvas/canvas.css:.board-view .canvas-panel",
-  "swarms.css:.swarm-branches",
 ]);
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

@@ -6,6 +6,10 @@ on:
     paths:
       - 'src/**'
       - 'dev/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.*'
+      - 'src-tauri/tauri.conf.json'
       - 'scripts/screenshots/**'
       - 'scripts/screenshots.test.ts'
       - 'scripts/check-ui.py'

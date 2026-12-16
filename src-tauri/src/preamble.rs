@@ -184,7 +184,8 @@ YOKE_AGENT_JSON
   an agent in this project. Duplicate Concierge names require a unique project
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
-  this project's chat; check Show agent chats to see them. Replies use the
+  this project's Agent-to-agent chat log, and the project chat shows a
+  summary row for them. Replies use the
   normal reply files and appear here on subsequent polls. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
@@ -577,6 +578,7 @@ pub fn render_with_risks(
             ("room_ok", ROOM_OK),
             ("share", &share),
             ("agent_names", &agent_names),
+            ("presence_read", &crate::presence::agent_read()),
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
@@ -708,13 +710,17 @@ mod tests {
         ] {
             assert!(first.contains(reason), "{reason}: {first}");
         }
-        // Other levels, and a guest's message at YOLO, don't get it.
+        // Another level gets its own instructions; a guest's message gets none.
         let teammate = crate::risk::Definitions {
             autonomy: Some(crate::risk::Autonomy::Teammate),
             ..Default::default()
         };
         let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &teammate);
-        assert!(!t.contains("Act on everything below"), "{t}");
+        let (first, _) = t.split_once("This message is for the project").unwrap();
+        assert!(
+            first.contains("Autonomy is Teammate. Act on everything below Medium risk"),
+            "{first}"
+        );
         let guest = render_with_risks(
             "01J",
             &scope("P"),
@@ -820,6 +826,7 @@ mod tests {
         }
         assert!(prose.contains("Never write raw yoke-xxxx"));
         assert!(prose.contains("Never put a typed id in parentheses"));
+        assert!(prose.contains("put [A], [R], [C] or [I] right before their @mention"));
         let instructions = include_str!("../../AGENTS.md");
         assert!(instructions.contains("In every message a person reads"));
         assert!(instructions.contains("task-760w.1"));
@@ -1419,7 +1426,8 @@ kitchen() {{ {ticket}; }}",
     fn a_host_message_carries_no_guest_lines() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(!t.contains("guest"));
-        assert!(t.contains("nothing else about how you work changes.\n- This message is for"));
+        assert!(t.contains("nothing else about how you work changes.\n- Autonomy is Teammate."));
+        assert!(t.contains(".\n- This message is for"));
     }
 
     #[test]
@@ -1593,6 +1601,19 @@ kitchen() {{ {ticket}; }}",
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    #[test]
+    fn agents_are_told_where_to_read_here_or_away() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        assert!(t.contains(&crate::presence::agent_read()), "{t}");
+        let minutes = crate::presence::AGENT_STALE_SECS / 60;
+        assert!(
+            t.contains(&format!("more than {minutes} minutes old")),
+            "{t}"
+        );
+        assert!(t.contains("\"here\": only Yoke reaches them"), "{t}");
+        assert!(!t.contains("{{presence_read}}"), "{t}");
     }
 
     #[test]

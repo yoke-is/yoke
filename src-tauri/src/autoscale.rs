@@ -1,0 +1,1962 @@
+//! Opt-in staffing, bounded once per host and never interrupting a working agent.
+use crate::bridge::{AgentState, BridgeError, KitchenBridge};
+use crate::store::{self, Project};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+pub const EVERY: Duration = Duration::from_secs(60);
+const COOLDOWN: i64 = 300;
+const IDLE: i64 = 600;
+const FILE: &str = "autoscaler.json";
+type ReadinessCache = BTreeMap<String, (Instant, bool)>;
+static READINESS: LazyLock<Mutex<ReadinessCache>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
+fn cached_readiness(key: String, check: impl FnOnce() -> bool) -> bool {
+    let hit = READINESS.lock().ok().and_then(|m| m.get(&key).copied());
+    if let Some((_, ready)) = hit.filter(|(at, _)| at.elapsed() < Duration::from_secs(300)) {
+        return ready;
+    }
+    let ready = check();
+    if let Ok(mut cache) = READINESS.lock() {
+        cache.insert(key, (Instant::now(), ready));
+    }
+    ready
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Change {
+    pub project: String,
+    pub host: String,
+    pub name: String,
+    pub backend: String,
+    pub hire: bool,
+    #[serde(default)]
+    pub work: bool,
+    #[serde(default)]
+    pub owner_since: Option<u64>,
+    pub at: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Managed {
+    pub change: Change,
+    pub owner_since: u64,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    pub enabled: bool,
+    pub note: String,
+    pub last: Option<Change>,
+    pub pending: Option<Change>,
+    #[serde(default)]
+    pub kept: BTreeSet<String>,
+    #[serde(default)]
+    managed: Vec<Managed>,
+    #[serde(default)]
+    idle_since: BTreeMap<String, i64>,
+    #[serde(default)]
+    changed: BTreeMap<String, i64>,
+    #[serde(default)]
+    observed: i64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Pool {
+    project: Project,
+    ready: usize,
+    agents: Vec<AgentState>,
+    owned: BTreeMap<String, u64>,
+    reserved: BTreeSet<String>,
+    available: BTreeSet<String>,
+}
+pub(crate) struct Host {
+    name: String,
+    capacity: usize,
+    idle: f64,
+    count: usize,
+    codex: usize,
+    claude: usize,
+    pools: Vec<Pool>,
+}
+
+/// All in: 4 GiB and one logical core per agent, with 8 GiB reserved for the Mac.
+fn budget(cores: f64, bytes: f64) -> Option<usize> {
+    if !cores.is_finite() || !(1.0..=4096.0).contains(&cores) || !bytes.is_finite() || bytes <= 0.0
+    {
+        return None;
+    }
+    Some(
+        (((bytes / 1_073_741_824.0 - 8.0) / 4.0)
+            .floor()
+            .max(0.0)
+            .min(cores) as usize)
+            .max(1),
+    )
+}
+fn free(a: &AgentState) -> bool {
+    matches!(a.role.as_str(), "cook" | "eng" | "")
+        && !a.name.to_ascii_lowercase().starts_with("reviewer")
+        && a.state == "idle"
+        && a.active.is_none()
+        && a.queued == Some(0)
+        && a.blocked.is_none()
+        && a.paused.is_none()
+}
+fn key(project: &str, name: &str) -> String {
+    format!("{project}/{name}")
+}
+fn ready(beads: &[crate::beads::Bead]) -> usize {
+    let open: BTreeSet<_> = beads
+        .iter()
+        .filter(|b| b.status != "closed")
+        .map(|b| b.id.as_str())
+        .collect();
+    beads
+        .iter()
+        .filter(|b| {
+            b.status == "open"
+                && b.issue_type != "epic"
+                && b.assignee.as_deref().is_none_or(str::is_empty)
+                && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                && !b
+                    .dependencies
+                    .iter()
+                    .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
+        })
+        .count()
+}
+fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
+    state.managed.iter().any(|m| {
+        m.change.project == pool.project.id
+            && m.change.host == pool.project.kitchen.host
+            && m.change.name == a.name
+            && a.backend.as_deref() == Some(m.change.backend.as_str())
+            && pool.owned.get(&a.name) == Some(&m.owner_since)
+    })
+}
+fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
+    for h in hosts {
+        for p in &h.pools {
+            state.managed.retain(|m| {
+                if m.change.project != p.project.id {
+                    return true;
+                }
+                if m.change.host != p.project.kitchen.host {
+                    return false;
+                }
+                if p.owned
+                    .get(&m.change.name)
+                    .is_some_and(|since| *since != m.owner_since)
+                {
+                    return false;
+                }
+                match p.agents.iter().find(|a| a.name == m.change.name) {
+                    None => now.saturating_sub(m.change.at) < COOLDOWN,
+                    Some(a) if a.backend.is_none() => true,
+                    Some(a) => {
+                        a.backend.as_deref() == Some(m.change.backend.as_str())
+                            && (p.owned.get(&a.name) == Some(&m.owner_since)
+                                || (m.owner_since == 0 && !p.owned.contains_key(&a.name)))
+                    }
+                }
+            });
+        }
+    }
+    let mut idle = BTreeMap::new();
+    for h in hosts {
+        for p in &h.pools {
+            for a in &p.agents {
+                if free(a) && managed(state, p, a) {
+                    let k = key(&p.project.id, &a.name);
+                    idle.insert(k.clone(), *state.idle_since.get(&k).unwrap_or(&now));
+                }
+            }
+        }
+    }
+    state.idle_since = idle;
+    for h in hosts {
+        if state
+            .changed
+            .get(&h.name)
+            .is_some_and(|at| now.saturating_sub(*at) < COOLDOWN)
+        {
+            continue;
+        }
+        for p in &h.pools {
+            if p.ready > 0 && h.idle >= 35.0 && h.count <= h.capacity {
+                if let Some(a) = p.agents.iter().find(|a| {
+                    free(a)
+                        && managed(state, p, a)
+                        && a.backend.as_ref().is_some_and(|b| p.available.contains(b))
+                }) {
+                    return Some(Change {
+                        project: p.project.id.clone(),
+                        host: h.name.clone(),
+                        name: a.name.clone(),
+                        backend: a.backend.clone()?,
+                        hire: false,
+                        work: true,
+                        owner_since: p.owned.get(&a.name).copied(),
+                        at: now,
+                    });
+                }
+            }
+        }
+        // Shrink only our own agents, after a sustained idle interval. Low CPU alone never adds staff.
+        for p in &h.pools {
+            for a in &p.agents {
+                if free(a)
+                    && managed(state, p, a)
+                    && !state.kept.contains(&format!("{}:{}", p.project.id, a.name))
+                    && state
+                        .idle_since
+                        .get(&key(&p.project.id, &a.name))
+                        .is_some_and(|at| now.saturating_sub(*at) >= IDLE)
+                    && (p.ready == 0 || h.count > h.capacity || h.idle < 15.0)
+                {
+                    return Some(Change {
+                        project: p.project.id.clone(),
+                        host: h.name.clone(),
+                        name: a.name.clone(),
+                        backend: a.backend.clone()?,
+                        hire: false,
+                        work: false,
+                        owner_since: p.owned.get(&a.name).copied(),
+                        at: now,
+                    });
+                }
+            }
+        }
+        if h.count >= h.capacity || h.idle < 35.0 {
+            continue;
+        }
+        // Prefer the largest unmet queue; one action globally per pass also gives builds time to settle.
+        let Some(p) = h
+            .pools
+            .iter()
+            .filter(|p| {
+                !p.available.is_empty() && p.ready > p.agents.iter().filter(|a| free(a)).count()
+            })
+            .max_by_key(|p| {
+                p.ready
+                    .saturating_sub(p.agents.iter().filter(|a| free(a)).count())
+            })
+        else {
+            continue;
+        };
+        let Some(name) = include_str!("../agent-names.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .find(|n| !p.reserved.contains(&n.to_ascii_lowercase()))
+        else {
+            continue;
+        };
+        return Some(Change {
+            project: p.project.id.clone(),
+            host: h.name.clone(),
+            name: name.into(),
+            backend: if p.available.contains("codex")
+                && (h.codex <= h.claude || !p.available.contains("claude"))
+            {
+                "codex"
+            } else {
+                "claude"
+            }
+            .into(),
+            hire: true,
+            work: false,
+            owner_since: None,
+            at: now,
+        });
+    }
+    None
+}
+
+pub struct Runner {
+    dir: PathBuf,
+    lock: Mutex<()>,
+    inflight: AtomicBool,
+}
+struct Flight<'a> {
+    flag: &'a AtomicBool,
+    active: bool,
+}
+impl Flight<'_> {
+    fn finish(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+        self.active = false;
+    }
+}
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.flag.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Why staffing that is on does nothing right now. Guests never reach these commands (`HOST_ONLY`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pause {
+    Stopped,
+    Autonomy,
+    UnreadableAutonomy,
+}
+
+/// The pause Settings names: Stop first, then Autonomy (the gates of `Live::paused` a host sees).
+pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
+    if stopped {
+        return Some(Pause::Stopped);
+    }
+    autonomy_pause(dir)
+}
+
+/// Autonomy that asks before medium-risk actions, or can't be read, holds staffing (`Live::paused`).
+pub fn autonomy_pause(dir: &Path) -> Option<Pause> {
+    match crate::risk::load(dir) {
+        Err(_) => Some(Pause::UnreadableAutonomy),
+        Ok(r) if r.action_threshold() <= crate::risk::Level::Medium => Some(Pause::Autonomy),
+        Ok(_) => None,
+    }
+}
+
+/// The state Settings shows: a paused staffing says so instead of "waits for ready work".
+/// A note the runner left (an uncertain change, a sign-in problem) still wins.
+pub fn shown(mut state: State, pause: Option<Pause>) -> State {
+    if state.enabled && state.note.is_empty() {
+        if let Some(p) = pause {
+            state.note = match p {
+                Pause::Stopped => "Automatic staffing is on, paused while everything is stopped.",
+                Pause::Autonomy => {
+                    "Automatic staffing is on, paused: Autonomy asks before medium-risk actions."
+                }
+                Pause::UnreadableAutonomy => {
+                    "Automatic staffing is on, paused: Autonomy settings can't be read."
+                }
+            }
+            .into();
+        }
+    }
+    state
+}
+
+impl Runner {
+    pub(crate) fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.into(),
+            lock: Mutex::new(()),
+            inflight: AtomicBool::new(false),
+        }
+    }
+    pub(crate) fn state(&self) -> Result<State> {
+        store::read_json(&self.dir.join(FILE))
+            .map(|s| s.unwrap_or_default())
+            .map_err(|e| e.to_string())
+    }
+    fn save(&self, state: &State) -> Result<()> {
+        store::write_json(&self.dir.join(FILE), state).map_err(|e| e.to_string())
+    }
+    pub(crate) fn set(&self, enabled: bool) -> Result<State> {
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut s = self.state()?;
+        s.enabled = enabled;
+        if !enabled && !self.inflight.load(Ordering::SeqCst) {
+            s.pending = None;
+        }
+        self.save(&s)?;
+        Ok(s)
+    }
+    pub(crate) fn keep(&self, kept: BTreeSet<String>) -> Result<()> {
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut s = self.state()?;
+        s.kept = kept;
+        self.save(&s)
+    }
+    fn audit(&self, change: &Change, outcome: &str) -> Result<()> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("autoscaler-actions.jsonl"))
+            .map_err(|e| e.to_string())?;
+        writeln!(
+            f,
+            "{}",
+            serde_json::json!({"change":change,"outcome":outcome})
+        )
+        .map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())
+    }
+    fn record_outcome(&self, state: &mut State, change: &Change, outcome: &str) -> Result<()> {
+        // The state is authoritative for ownership and Undo; try both records even if one fails.
+        let saved = self.save(state);
+        let audited = self.audit(change, outcome);
+        saved?;
+        if let Err(error) = audited {
+            state
+                .note
+                .push_str(". The staffing audit log needs checking.");
+            let _ = self.save(state);
+            crate::applog::write(&format!(
+                "Automatic staffing audit could not be written: {error}"
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
+        let s = self.state()?;
+        if !s.enabled || world.paused() {
+            return Ok(());
+        }
+        if s.pending.is_some() {
+            return Ok(());
+        }
+        let hosts = world.snapshot(&s)?;
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut s = self.state()?;
+        if !s.enabled || s.pending.is_some() || world.paused() {
+            return Ok(());
+        }
+        if now < s.observed || now.saturating_sub(s.observed) > 120 {
+            s.idle_since.clear();
+        }
+        s.observed = now;
+        let change = pick(&mut s, &hosts, now);
+        self.save(&s)?;
+        drop(_lock);
+        if let Some(c) = change {
+            self.apply_in(world, &mut s, c, true, None)?;
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn apply(&self, world: &dyn World, state: &mut State, change: Change) -> Result<bool> {
+        self.apply_in(world, state, change, false, None)
+    }
+    fn apply_in(
+        &self,
+        world: &dyn World,
+        state: &mut State,
+        c: Change,
+        automatic: bool,
+        expected: Option<Change>,
+    ) -> Result<bool> {
+        {
+            let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+            let mut current = self.state()?;
+            if current.pending.is_some() {
+                return Err("A staffing change is in progress or needs checking.".into());
+            }
+            if automatic
+                && (!current.enabled
+                    || current
+                        .changed
+                        .get(&c.host)
+                        .is_some_and(|at| c.at.saturating_sub(*at) < COOLDOWN))
+            {
+                *state = current;
+                return Ok(false);
+            }
+            if expected
+                .as_ref()
+                .is_some_and(|old| current.last.as_ref() != Some(old))
+            {
+                return Err("The latest staffing change has changed.".into());
+            }
+            if automatic
+                && !c.hire
+                && !c.work
+                && current.kept.contains(&format!("{}:{}", c.project, c.name))
+            {
+                *state = current;
+                return Ok(false);
+            }
+            if world.paused() {
+                return Err(
+                    "Automatic staffing is paused by Stop, guest mode, or Autonomy.".into(),
+                );
+            }
+            current.pending = Some(c.clone());
+            current.changed.insert(c.host.clone(), c.at);
+            self.save(&current)?;
+            if let Err(error) = self.audit(&c, "attempted") {
+                current.pending = None;
+                current.note =
+                    "Staffing did not start because its audit log needs checking.".into();
+                self.save(&current)?;
+                *state = current;
+                return Err(error);
+            }
+            self.inflight.store(true, Ordering::SeqCst);
+            *state = current;
+        }
+        let mut flight = Flight {
+            flag: &self.inflight,
+            active: true,
+        };
+        // Preferences remain writable while a bounded runtime command is in flight.
+        let result = world.apply(&c);
+        let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+        let mut current = self.state()?;
+        if current.pending.as_ref() != Some(&c) {
+            current.note="The staffing record changed during a command. Check that agent's swarm before continuing.".into();
+            let _ = self.record_outcome(&mut current, &c, "unconfirmed_metadata_changed");
+            *state = current;
+            flight.finish();
+            return Err(
+                "The staffing record changed during the command; check its outcome.".into(),
+            );
+        }
+        let (confirmed, outcome) = match result {
+            Ok(applied) => {
+                if !c.work {
+                    current
+                        .managed
+                        .retain(|m| m.change.project != c.project || m.change.name != c.name);
+                    if c.hire {
+                        current.managed.push(Managed {
+                            change: c.clone(),
+                            owner_since: applied.owner_since.unwrap_or(0),
+                        });
+                    }
+                }
+                current.note = format!(
+                    "{} {} ({})",
+                    if c.work {
+                        "Queued ready work for"
+                    } else if c.hire {
+                        "Added"
+                    } else {
+                        "Retired"
+                    },
+                    c.name,
+                    c.backend
+                );
+                if applied.follow_up {
+                    current
+                        .note
+                        .push_str(". Assignment or a local record needs checking.");
+                }
+                if !c.work {
+                    current.last = if expected.is_some() {
+                        None
+                    } else {
+                        Some(c.clone())
+                    };
+                }
+                current.pending = None;
+                (
+                    true,
+                    if applied.follow_up {
+                        "confirmed_needs_check"
+                    } else {
+                        "confirmed"
+                    }
+                    .to_string(),
+                )
+            }
+            Err(ApplyError::Refused(reason)) => {
+                current.pending = None;
+                if !current.note.contains("needs checking") {
+                    current.note =
+                        "Staffing skipped because conditions changed; it will check again.".into();
+                }
+                (false, format!("refused: {reason}"))
+            }
+            Err(ApplyError::Unknown(error)) => {
+                current.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
+                self.record_outcome(&mut current, &c, "unconfirmed")?;
+                *state = current;
+                flight.finish();
+                return Err(error);
+            }
+        };
+        self.record_outcome(&mut current, &c, &outcome)?;
+        *state = current;
+        flight.finish();
+        Ok(confirmed)
+    }
+    pub(crate) fn undo(&self, world: &dyn World, now: i64) -> Result<State> {
+        let (mut state, original) = {
+            let _lock = self.lock.lock().map_err(|e| e.to_string())?;
+            let mut state = self.state()?;
+            state.enabled = false;
+            self.save(&state)?;
+            if state.pending.is_some() {
+                return Err(
+                    "A staffing change is in progress or needs checking before Undo.".into(),
+                );
+            }
+            let last = state.last.clone().ok_or("No staffing change to undo")?;
+            (state, last)
+        };
+        let mut c = original.clone();
+        if c.hire {
+            if state.kept.contains(&format!("{}:{}", c.project, c.name)) {
+                return Err(
+                    "This agent is kept. Turn off Keep before undoing its addition.".into(),
+                );
+            }
+            let hosts = world.snapshot(&state)?;
+            let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
+                p.project.id == c.project
+                    && p.agents
+                        .iter()
+                        .any(|a| a.name == c.name && free(a) && managed(&state, p, a))
+            });
+            if !safe {
+                return Err(
+                    "That agent has work or has changed; it cannot be retired by Undo.".into(),
+                );
+            }
+        }
+        c.hire = !c.hire;
+        c.owner_since = if c.hire {
+            None
+        } else {
+            state
+                .managed
+                .iter()
+                .find(|m| m.change.project == c.project && m.change.name == c.name)
+                .map(|m| m.owner_since)
+        };
+        c.at = now;
+        if !self.apply_in(world, &mut state, c, false, Some(original))? {
+            return Err(
+                "The undo was refused because conditions changed. Check staffing and try again."
+                    .into(),
+            );
+        }
+        Ok(state)
+    }
+}
+
+pub struct Live<'a> {
+    pub b: &'a KitchenBridge,
+    pub paused: &'a dyn Fn() -> bool,
+}
+#[derive(Default)]
+pub(crate) struct Applied {
+    owner_since: Option<u64>,
+    follow_up: bool,
+}
+#[derive(Debug)]
+pub(crate) enum ApplyError {
+    Refused(String),
+    Unknown(String),
+}
+fn action_error(error: BridgeError) -> ApplyError {
+    if matches!(&error, BridgeError::Invalid(_)) {
+        ApplyError::Refused(error.to_string())
+    } else {
+        ApplyError::Unknown(error.to_string())
+    }
+}
+impl From<String> for ApplyError {
+    fn from(s: String) -> Self {
+        Self::Refused(s)
+    }
+}
+impl From<&str> for ApplyError {
+    fn from(s: &str) -> Self {
+        Self::Refused(s.into())
+    }
+}
+pub(crate) trait World {
+    fn paused(&self) -> bool;
+    fn snapshot(&self, state: &State) -> Result<Vec<Host>>;
+    fn apply(&self, change: &Change) -> std::result::Result<Applied, ApplyError>;
+}
+impl Live<'_> {
+    fn readiness_key(&self, p: &Project, kind: &str) -> String {
+        format!(
+            "{:?}",
+            (self.b.store().dir(), &p.kitchen.host, &p.folder, kind)
+        )
+    }
+    fn runtime_ready(&self, p: &Project, backend: &str) -> bool {
+        if self.paused() {
+            return false;
+        }
+        cached_readiness(self.readiness_key(p, backend), || {
+            let script = format!(
+                "set -- {} {} ''\n{}",
+                crate::quote::sh_quote(backend),
+                crate::quote::sh_quote(&p.folder),
+                crate::agents::HIRE_CHECK
+            );
+            self.b
+                .run_script(&p.kitchen.host, &script)
+                .is_ok_and(|o| o.success())
+        })
+    }
+    fn work_ready(&self, p: &Project, fresh: bool) -> Result<bool> {
+        if self.paused() {
+            return Ok(false);
+        }
+        let check = || {
+            let script = format!(
+                r#"cd {} || exit 1
+u=$(git remote get-url origin 2>/dev/null || true)
+case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#,
+                crate::quote::sh_quote(&p.folder)
+            );
+            self.b
+                .run_script(&p.kitchen.host, &script)
+                .is_ok_and(|o| o.success())
+        };
+        Ok(if fresh {
+            check()
+        } else {
+            cached_readiness(self.readiness_key(p, "github"), check)
+        })
+    }
+    fn ticket(&self, p: &Project, name: &str) -> crate::bridge::Result<()> {
+        self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|())
+    }
+}
+impl World for Live<'_> {
+    fn paused(&self) -> bool {
+        (self.paused)() || autonomy_pause(self.b.store().dir()).is_some()
+    }
+    fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
+        let projects = self
+            .b
+            .store()
+            .load_projects()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let me = crate::owners::current(self.b);
+        let mut seen_kitchens = BTreeSet::new();
+        let owners = crate::owners::load(self.b.store()).map_err(|e| e.to_string())?;
+        let aliases = crate::agents::load_aliases(self.b.store()).map_err(|e| e.to_string())?;
+        let mut hosts = Vec::new();
+        for host in projects
+            .iter()
+            .map(|p| p.kitchen.host.clone())
+            .collect::<BTreeSet<_>>()
+        {
+            if self.paused() {
+                break;
+            }
+            // Missing metrics or any unreadable running swarm makes this host ineligible, not empty.
+            let read = (|| -> Result<Host> {
+                let metrics = self
+                    .b
+                    .run(
+                        &host,
+                        None,
+                        &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                        Duration::from_secs(10),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !metrics.success() {
+                    return Err("CPU probe failed".into());
+                }
+                let v: Vec<f64> = metrics
+                    .stdout
+                    .split_whitespace()
+                    .map(str::parse)
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| "CPU probe invalid")?;
+                if v.len() != 4
+                    || !v.iter().all(|n| n.is_finite())
+                    || !(0.0..=100.0).contains(&v[3])
+                    || !(0.0..=100.0).contains(&v[2])
+                {
+                    return Err("CPU probe incomplete".into());
+                }
+                let mut h = Host {
+                    name: host.clone(),
+                    capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
+                    idle: if v[2] < 20.0 { 0.0 } else { v[3] },
+                    count: 0,
+                    codex: 0,
+                    claude: 0,
+                    pools: Vec::new(),
+                };
+                let kitchens = self.b.list_kitchens(&host).map_err(|e| e.to_string())?;
+                for k in kitchens.into_iter().filter(|k| k.running) {
+                    if self.paused() {
+                        return Err("Staffing is paused".into());
+                    }
+                    if !seen_kitchens.insert(k.id.clone()) {
+                        return Err("This Mac is already counted under another connection".into());
+                    }
+                    let text = self
+                        .b
+                        .kitchen_call(&host, &k.id, &["status"])
+                        .map_err(|e| e.to_string())?;
+                    let roster = crate::bridge::parse_status(&text).map_err(|e| e.to_string())?;
+                    let active: Vec<_> = roster
+                        .agents
+                        .iter()
+                        .filter(|a| a.state != "exited")
+                        .collect();
+                    h.count += active.len();
+                    h.codex += active
+                        .iter()
+                        .filter(|a| a.backend.as_deref() == Some("codex"))
+                        .count();
+                    h.claude += active
+                        .iter()
+                        .filter(|a| a.backend.as_deref() == Some("claude"))
+                        .count();
+                    let matches: Vec<_> = projects
+                        .iter()
+                        .filter(|p| {
+                            p.kitchen.host == host
+                                && (p.kitchen.name == k.id || p.kitchen.name == k.name)
+                        })
+                        .collect();
+                    // A shared or undiscovered swarm has no unambiguous work queue, so keep its staff.
+                    if matches.len() != 1 {
+                        continue;
+                    }
+                    let p = matches[0];
+                    if !self.work_ready(p, false)? {
+                        continue;
+                    }
+                    let beads = match crate::beads::ready_work(self.b, p) {
+                        Ok(beads) => beads,
+                        Err(e) => {
+                            crate::applog::write(&format!(
+                                "Automatic staffing could not read ready work for {}: {e}",
+                                p.name
+                            ));
+                            continue;
+                        }
+                    };
+                    let mut reserved: BTreeSet<_> = roster
+                        .agents
+                        .iter()
+                        .map(|a| a.name.to_ascii_lowercase())
+                        .collect();
+                    for p in &projects {
+                        reserved.insert(
+                            p.name
+                                .split(|c: char| !c.is_ascii_alphanumeric())
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join("-")
+                                .to_ascii_lowercase(),
+                        );
+                        reserved.insert(p.chief.to_ascii_lowercase());
+                    }
+                    reserved.extend(["sous".into(), "concierge".into()]);
+                    if let Some(names) = aliases.projects.get(&p.id) {
+                        reserved.extend(names.values().map(|n| n.to_ascii_lowercase()));
+                    }
+                    h.pools.push(Pool {
+                        project: p.clone(),
+                        ready: ready(&beads),
+                        agents: roster.agents,
+                        owned: owners
+                            .projects
+                            .get(&p.id)
+                            .into_iter()
+                            .flat_map(|m| m.iter())
+                            .filter(|(_, o)| Some(&o.who) == me.as_ref())
+                            .map(|(n, o)| (n.clone(), o.since))
+                            .collect(),
+                        available: if ready(&beads) > 0 {
+                            ["codex", "claude"]
+                                .into_iter()
+                                .filter(|backend| self.runtime_ready(p, backend))
+                                .map(str::to_string)
+                                .collect()
+                        } else {
+                            BTreeSet::new()
+                        },
+                        reserved,
+                    });
+                }
+                Ok(h)
+            })();
+            match read {
+                Ok(h) => hosts.push(h),
+                Err(e) if !self.paused() => {
+                    crate::applog::write(&format!("Automatic staffing skipped {host}: {e}"))
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(hosts)
+    }
+    fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+        if self.paused() {
+            return Err("Staffing is paused".into());
+        }
+        let p = self
+            .b
+            .store()
+            .get_project(&c.project)
+            .map_err(|e| e.to_string())?;
+        if p.kitchen.host != c.host {
+            return Err("Project moved to another Mac".into());
+        }
+        if !c.hire {
+            let owners = crate::owners::load(self.b.store()).map_err(|e| e.to_string())?;
+            let owner = owners.projects.get(&p.id).and_then(|m| m.get(&c.name));
+            if !owner.is_some_and(|o| {
+                Some(o.since) == c.owner_since
+                    && Some(o.who.clone()) == crate::owners::current(self.b)
+            }) {
+                return Err("That agent's owner has changed".into());
+            }
+        }
+        if c.work {
+            let roster = self.b.status(&p).map_err(|e| e.to_string())?;
+            if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
+                return Err("Agent is no longer idle".into());
+            }
+            if self.paused() {
+                return Err("Staffing is paused".into());
+            }
+            self.ticket(&p, &c.name).map_err(action_error)?;
+            return Ok(Applied::default());
+        }
+        if c.hire {
+            // Work on a GitHub checkout needs that Mac's own GitHub sign-in; plain folders do not.
+            if !self.work_ready(&p, true)? {
+                return Err("This Mac needs its GitHub sign-in before taking work.".into());
+            }
+            if self.paused() {
+                return Err("Staffing is paused".into());
+            }
+            let profile = crate::agents::Profile::default();
+            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
+                .map_err(action_error)?
+            {
+                crate::agents::Hire::Hired => {}
+                crate::agents::Hire::Problem { message, .. } => {
+                    return Err(ApplyError::Refused(message))
+                }
+            }
+            // Once hire succeeds, later bookkeeping or ticket failures cannot erase that fact.
+            let mut follow_up = crate::owners::hired(
+                self.b.store(),
+                &p.id,
+                &c.name,
+                crate::owners::current(self.b),
+            )
+            .is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
+                owners
+                    .projects
+                    .get(&p.id)
+                    .and_then(|m| m.get(&c.name))
+                    .map(|o| o.since)
+            });
+            follow_up |= since.is_none();
+            if !self.paused() {
+                follow_up |= self.ticket(&p, &c.name).is_err();
+            } else {
+                follow_up = true;
+            }
+            Ok(Applied {
+                owner_since: since,
+                follow_up,
+            })
+        } else {
+            let roster = self.b.status(&p).map_err(|e| e.to_string())?;
+            if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
+                return Err("Agent is no longer idle".into());
+            }
+            if self.paused() {
+                return Err("Staffing is paused".into());
+            }
+            let latest: State = store::read_json(&self.b.store().dir().join(FILE))
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            if latest.kept.contains(&format!("{}:{}", p.id, c.name)) {
+                return Err("That agent is kept".into());
+            }
+            crate::agents::clock_out(self.b, &p, &c.name, false).map_err(action_error)?;
+            let follow_up = crate::owners::retired(self.b.store(), &p.id, &c.name).is_err();
+            Ok(Applied {
+                owner_since: None,
+                follow_up,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fake {
+        paused: std::cell::Cell<bool>,
+        fail: bool,
+        calls: std::cell::RefCell<Vec<Change>>,
+    }
+    impl World for Fake {
+        fn paused(&self) -> bool {
+            self.paused.get()
+        }
+        fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+            Ok(vec![host()])
+        }
+        fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+            self.calls.borrow_mut().push(c.clone());
+            if self.fail {
+                Err(ApplyError::Unknown("uncertain".into()))
+            } else {
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
+            }
+        }
+    }
+    #[test]
+    fn settings_says_why_staffing_that_is_on_is_paused() {
+        let on = State {
+            enabled: true,
+            ..State::default()
+        };
+        assert_eq!(shown(on.clone(), None).note, "");
+        assert!(shown(on.clone(), Some(Pause::Stopped))
+            .note
+            .contains("everything is stopped"));
+        assert!(shown(on.clone(), Some(Pause::Autonomy))
+            .note
+            .contains("Autonomy asks before medium-risk"));
+        assert!(shown(on.clone(), Some(Pause::UnreadableAutonomy))
+            .note
+            .contains("can't be read"));
+        // Off says nothing about a pause, and a note the runner left still wins.
+        assert_eq!(shown(State::default(), Some(Pause::Stopped)).note, "");
+        let noted = State {
+            note: "Staffing stopped. Check this Mac.".into(),
+            ..on
+        };
+        assert_eq!(
+            shown(noted, Some(Pause::Autonomy)).note,
+            "Staffing stopped. Check this Mac."
+        );
+    }
+    #[test]
+    fn stop_then_autonomy_pause_staffing() {
+        let dir = tempfile::tempdir().unwrap();
+        // Shipped default: merges ask at Medium, so the profile is Teammate and actions ask at High.
+        assert_eq!(pause(false, dir.path()), None);
+        assert_eq!(pause(true, dir.path()), Some(Pause::Stopped));
+        for (level, paused) in [
+            (crate::risk::Autonomy::Intern, true),
+            (crate::risk::Autonomy::Apprentice, true),
+            (crate::risk::Autonomy::Teammate, false),
+            (crate::risk::Autonomy::Yolo, false),
+        ] {
+            let d = crate::risk::Definitions {
+                autonomy: Some(level),
+                ..crate::risk::Definitions::default()
+            };
+            crate::risk::save(dir.path(), &d).unwrap();
+            let want = paused.then_some(Pause::Autonomy);
+            assert_eq!(pause(false, dir.path()), want, "{level:?}");
+            assert_eq!(
+                pause(true, dir.path()),
+                Some(Pause::Stopped),
+                "Stop is named first"
+            );
+        }
+        std::fs::write(dir.path().join("risk-levels.json"), "not json").unwrap();
+        assert_eq!(pause(false, dir.path()), Some(Pause::UnreadableAutonomy));
+    }
+    #[test]
+    fn stopped_disabled_and_unknown_outcomes_never_start_or_retry_staffing() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: true,
+            calls: Default::default(),
+        };
+        r.tick(&w, 100).unwrap();
+        assert!(w.calls.borrow().is_empty());
+        r.set(true).unwrap();
+        w.paused.set(true);
+        r.tick(&w, 100).unwrap();
+        assert!(w.calls.borrow().is_empty());
+        w.paused.set(false);
+        assert!(r.tick(&w, 100).is_err());
+        assert_eq!(w.calls.borrow().len(), 1);
+        r.tick(&w, 1000).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
+        assert!(r.state().unwrap().pending.is_some());
+        assert!(
+            std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl"))
+                .unwrap()
+                .contains("unconfirmed")
+        );
+    }
+    #[test]
+    fn confirmed_hire_is_logged_and_cooldown_survives_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        r.tick(&w, 100).unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        Runner::new(d.path()).tick(&w, 200).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
+        let log = std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl")).unwrap();
+        assert!(log.contains("attempted") && log.contains("confirmed"));
+    }
+    #[test]
+    fn ready_work_reuses_only_a_managed_idle_agent_and_preserves_undo() {
+        let mut h = host();
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[0]);
+        let c = pick(&mut s, &[h.clone_for_test()], 100).unwrap();
+        assert!(c.work);
+        assert!(!c.hire);
+        assert_eq!(c.name, "Atlas");
+        assert_eq!(c.owner_since, Some(42));
+        h.idle = 10.0;
+        assert!(pick(&mut s, &[h], 101).is_none());
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let previous = s.managed[0].change.clone();
+        s.last = Some(previous.clone());
+        r.save(&s).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        r.apply(&w, &mut s, c).unwrap();
+        assert_eq!(s.last, Some(previous));
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.note.contains("Queued ready work"));
+    }
+    #[test]
+    fn unavailable_runtime_is_skipped_and_an_available_other_vendor_can_work() {
+        let mut h = host();
+        h.pools[0].available = BTreeSet::from(["claude".into()]);
+        assert_eq!(
+            pick(&mut State::default(), &[h.clone_for_test()], 0)
+                .unwrap()
+                .backend,
+            "claude"
+        );
+        h.pools[0].available.clear();
+        assert!(pick(&mut State::default(), &[h], 0).is_none());
+    }
+    #[test]
+    fn undo_turns_staffing_off_even_when_a_busy_agent_or_stop_prevents_it() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        s.last = Some(pick(&mut State::default(), &[host()], 0).unwrap());
+        r.save(&s).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        assert!(r.undo(&w, 100).is_err());
+        assert!(!r.state().unwrap().enabled);
+        assert!(w.calls.borrow().is_empty());
+        s.last.as_mut().unwrap().hire = false;
+        r.save(&s).unwrap();
+        w.paused.set(true);
+        assert!(r.undo(&w, 100).is_err());
+        assert!(w.calls.borrow().is_empty());
+        w.paused.set(false);
+        let s = r.undo(&w, 100).unwrap();
+        assert!(!s.enabled);
+        assert!(s.last.is_none());
+        assert!(w.calls.borrow()[0].hire);
+    }
+    #[test]
+    fn keep_prevents_scaler_retirement_and_the_setting_survives_restart() {
+        let mut h = host();
+        h.pools[0].ready = 0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[0]);
+        s.idle_since.insert(key("p", "Atlas"), 0);
+        s.kept.insert("p:Atlas".into());
+        assert!(pick(&mut s, &[h], 1000).is_none());
+        let d = tempfile::tempdir().unwrap();
+        Runner::new(d.path()).keep(s.kept).unwrap();
+        assert!(Runner::new(d.path())
+            .state()
+            .unwrap()
+            .kept
+            .contains("p:Atlas"));
+    }
+    #[test]
+    fn retirement_roundtrips_through_a_fake_remote_cli_and_records_the_confirmed_action() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let mut s = State::default();
+        s.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+        r.apply(
+            &Live {
+                b: &rig.bridge,
+                paused: &|| false,
+            },
+            &mut s,
+            c,
+        )
+        .unwrap();
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "clock-out")));
+        assert!(s.managed.is_empty());
+        assert!(!r.state().unwrap().last.unwrap().hire);
+        assert!(
+            std::fs::read_to_string(rig.bridge.store().dir().join("autoscaler-actions.jsonl"))
+                .unwrap()
+                .contains("confirmed")
+        );
+    }
+    #[test]
+    fn a_known_busy_refusal_does_not_leave_an_unknown_pending_action() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"busy","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        r.apply(
+            &Live {
+                b: &rig.bridge,
+                paused: &|| false,
+            },
+            &mut State::default(),
+            c,
+        )
+        .unwrap();
+        assert!(r.state().unwrap().pending.is_none());
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "clock-out")));
+    }
+    #[test]
+    fn switching_off_does_not_wait_for_a_remote_snapshot() {
+        struct Waiting {
+            began: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl World for Waiting {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                self.began.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                panic!("Off must be rechecked after the snapshot")
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = std::sync::Arc::new(Runner::new(d.path()));
+        r.set(true).unwrap();
+        let (began, seen) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let tick = std::thread::spawn(move || {
+            runner.tick(
+                &Waiting {
+                    began,
+                    release: wait,
+                },
+                100,
+            )
+        });
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, observed) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let setter = std::thread::spawn(move || {
+            let result = runner.set(false);
+            done.send(result.is_ok()).unwrap();
+        });
+        let immediate = observed.recv_timeout(Duration::from_secs(2)).ok();
+        release.send(()).unwrap();
+        setter.join().unwrap();
+        let result = tick.join();
+        assert_eq!(
+            immediate,
+            Some(true),
+            "Off was blocked by a remote snapshot"
+        );
+        result.unwrap().unwrap();
+        assert!(!r.state().unwrap().enabled);
+    }
+    #[test]
+    fn a_confirmed_hire_remains_managed_and_undoable_when_its_ticket_needs_retry() {
+        struct Partial {
+            calls: std::cell::RefCell<Vec<Change>>,
+        }
+        impl World for Partial {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                let mut h = host();
+                if let Some(c) = self.calls.borrow().first() {
+                    h.pools[0].agents.push(agent(&c.name, &c.backend));
+                    h.pools[0].owned.insert(c.name.clone(), 42);
+                }
+                Ok(vec![h])
+            }
+            fn apply(&self, c: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.calls.borrow_mut().push(c.clone());
+                Ok(Applied {
+                    owner_since: if c.hire { Some(42) } else { None },
+                    follow_up: c.hire,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let w = Partial {
+            calls: Default::default(),
+        };
+        r.tick(&w, 100).unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("needs checking"));
+        let s = r.undo(&w, 200).unwrap();
+        assert!(!s.enabled);
+        assert!(s.last.is_none());
+        assert_eq!(w.calls.borrow().len(), 2);
+        assert!(!w.calls.borrow()[1].hire);
+    }
+    #[test]
+    fn a_replaced_or_absent_agent_loses_its_stale_staffing_record() {
+        let mut s = State::default();
+        let mut h = host();
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].owned.insert("Atlas".into(), 43);
+        pick(&mut s, &[h.clone_for_test()], 100);
+        assert!(s.managed.is_empty());
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].agents.clear();
+        pick(&mut s, &[h], 400);
+        assert!(s.managed.is_empty());
+    }
+    #[test]
+    fn readiness_checks_are_cached_for_five_minutes_without_holding_the_cache_lock() {
+        let d = tempfile::tempdir().unwrap();
+        let key = d.path().display().to_string();
+        let calls = std::cell::Cell::new(0);
+        assert!(cached_readiness(key.clone(), || {
+            calls.set(calls.get() + 1);
+            true
+        }));
+        assert!(cached_readiness(key.clone(), || panic!(
+            "readiness should be cached"
+        )));
+        READINESS.lock().unwrap().insert(
+            key.clone(),
+            (Instant::now() - Duration::from_secs(301), false),
+        );
+        assert!(cached_readiness(key, || {
+            calls.set(calls.get() + 1);
+            true
+        }));
+        assert_eq!(calls.get(), 2);
+    }
+    #[test]
+    fn live_hire_keeps_its_record_when_the_fake_remote_ticket_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let codex = rig.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nprintf 'Logged in\\n'\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(rig.dir.path().join("ticket-fails"), "temporary refusal").unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "Finch".into(),
+            backend: "codex".into(),
+            hire: true,
+            work: false,
+            owner_since: None,
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        r.apply(
+            &Live {
+                b: &rig.bridge,
+                paused: &|| false,
+            },
+            &mut State::default(),
+            c,
+        )
+        .unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("needs checking"));
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "hire")));
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+    }
+    #[test]
+    fn live_work_rechecks_the_idle_owner_before_ticketing_the_fake_cli() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: true,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        }
+        .apply(&c)
+        .unwrap();
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "ticket")));
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "hire" || arg == "clock-out")));
+    }
+    #[test]
+    fn missing_remote_metrics_skip_a_host_and_autonomy_or_stop_pauses_live_staffing() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.project("down", "chef", "/work/chef");
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        assert!(live.snapshot(&State::default()).unwrap().is_empty());
+        assert!(!live.paused());
+        let policy = crate::risk::Definitions {
+            ask_before_acting_at: Some(crate::risk::Level::Medium),
+            ..Default::default()
+        };
+        crate::risk::save(rig.bridge.store().dir(), &policy).unwrap();
+        assert!(live.paused());
+        assert!(Live {
+            b: &rig.bridge,
+            paused: &|| true
+        }
+        .paused());
+    }
+    #[test]
+    fn off_and_keep_remain_responsive_during_a_runtime_command() {
+        struct Waiting {
+            began: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl World for Waiting {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.began.send(()).unwrap();
+                self.release.recv().unwrap();
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = std::sync::Arc::new(Runner::new(d.path()));
+        r.set(true).unwrap();
+        let (began, seen) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let tick = std::thread::spawn(move || {
+            runner.tick(
+                &Waiting {
+                    began,
+                    release: wait,
+                },
+                100,
+            )
+        });
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (done, observed) = std::sync::mpsc::channel();
+        let runner = std::sync::Arc::clone(&r);
+        let setter = std::thread::spawn(move || {
+            let state = runner.set(false).unwrap();
+            runner.keep(BTreeSet::from(["p:Atlas".into()])).unwrap();
+            done.send(!state.enabled && state.pending.is_some())
+                .unwrap();
+        });
+        let immediate = observed.recv_timeout(Duration::from_secs(2)).ok();
+        release.send(()).unwrap();
+        setter.join().unwrap();
+        let result = tick.join();
+        assert_eq!(
+            immediate,
+            Some(true),
+            "Off or Keep waited for the runtime command"
+        );
+        result.unwrap().unwrap();
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert!(s.kept.contains("p:Atlas"));
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+    }
+    #[test]
+    fn known_refusals_keep_the_host_cooldown_and_audit_the_reason() {
+        struct Refusing(std::cell::Cell<usize>);
+        impl World for Refusing {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                self.0.set(self.0.get() + 1);
+                Err(ApplyError::Refused("runtime signed out".into()))
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let w = Refusing(std::cell::Cell::new(0));
+        r.tick(&w, 100).unwrap();
+        r.tick(&w, 160).unwrap();
+        assert_eq!(w.0.get(), 1);
+        assert!(r.state().unwrap().pending.is_none());
+        assert!(
+            std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl"))
+                .unwrap()
+                .contains("runtime signed out")
+        );
+        r.tick(&w, 400).unwrap();
+        assert_eq!(w.0.get(), 2);
+    }
+    #[test]
+    fn a_new_hire_survives_status_lag_and_a_temporarily_unknown_backend() {
+        let mut s = State::default();
+        let mut h = host();
+        track(&mut s, &mut h.pools[0]);
+        h.pools[0].agents.clear();
+        pick(&mut s, &[h.clone_for_test()], 60);
+        assert_eq!(s.managed.len(), 1);
+        let mut a = agent("Atlas", "claude");
+        a.backend = None;
+        h.pools[0].agents.push(a);
+        pick(&mut s, &[h.clone_for_test()], 400);
+        assert_eq!(s.managed.len(), 1);
+        h.pools[0].agents[0].backend = Some("claude".into());
+        assert!(managed(&s, &h.pools[0], &h.pools[0].agents[0]));
+    }
+    #[test]
+    fn tracker_readiness_uses_unassigned_non_retro_unlimited_results() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let replacement="case \"$1\" in\n  ready) echo '[{\"id\":\"ready-one\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  instructions)";
+        std::fs::write(&path, script.replacen(needle, replacement, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let beads = crate::beads::ready_work(&rig.bridge, &p).unwrap();
+        assert_eq!(beads[0].id, "ready-one");
+        assert!(rig.calls().iter().any(|args| args
+            == &[
+                "ready",
+                "--json",
+                "--unassigned",
+                "--exclude-label",
+                "retro",
+                "--limit",
+                "0"
+            ]));
+    }
+    #[test]
+    fn a_failed_confirmation_audit_cannot_erase_a_confirmed_hire() {
+        struct BrokenAudit(PathBuf);
+        impl World for BrokenAudit {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                let path = self.0.join("autoscaler-actions.jsonl");
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        r.tick(&BrokenAudit(d.path().into()), 100).unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("audit"));
+    }
+    #[test]
+    fn undo_explains_that_keep_must_be_released_and_preserves_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let c = pick(&mut State::default(), &[host()], 100).unwrap();
+        s.last = Some(c);
+        r.save(&s).unwrap();
+        r.keep(BTreeSet::from(["p:Atlas".into()])).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        let error = r.undo(&w, 200).err().unwrap();
+        assert!(error.contains("kept"));
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert!(s.last.is_some());
+        assert!(w.calls.borrow().is_empty());
+    }
+    #[test]
+    fn moving_a_project_never_adopts_a_same_named_agent_on_another_mac() {
+        let mut state = State::default();
+        let mut h = host();
+        h.pools[0].ready = 0;
+        track(&mut state, &mut h.pools[0]);
+        state.idle_since.insert(key("p", "Atlas"), 0);
+        h.name = "another-mac".into();
+        h.pools[0].project.kitchen.host = h.name.clone();
+        assert!(pick(&mut state, &[h], 1000).is_none());
+        assert!(state.managed.is_empty());
+    }
+    #[test]
+    fn an_unwritable_attempt_log_starts_nothing_and_does_not_create_an_unknown_outcome() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let path = d.path().join("autoscaler-actions.jsonl");
+        std::fs::create_dir(&path).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        assert!(r.tick(&w, 100).is_err());
+        assert!(w.calls.borrow().is_empty());
+        assert!(r.state().unwrap().pending.is_none());
+        std::fs::remove_dir(&path).unwrap();
+        r.tick(&w, 400).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
+    }
+    fn agent(name: &str, backend: &str) -> AgentState {
+        AgentState {
+            name: name.into(),
+            role: "eng".into(),
+            state: "idle".into(),
+            queued: Some(0),
+            backend: Some(backend.into()),
+            ..Default::default()
+        }
+    }
+    fn pool(id: &str, ready: usize) -> Pool {
+        Pool {
+            project: Project {
+                id: id.into(),
+                name: id.into(),
+                folder: "/work".into(),
+                kitchen: store::KitchenRef {
+                    host: "local".into(),
+                    name: id.into(),
+                },
+                chief: "AP".into(),
+                subtitle: String::new(),
+                remote_agent: None,
+                improving: false,
+            },
+            ready,
+            agents: vec![],
+            owned: BTreeMap::new(),
+            reserved: BTreeSet::new(),
+            available: BTreeSet::from(["codex".into(), "claude".into()]),
+        }
+    }
+    fn host() -> Host {
+        Host {
+            name: "local".into(),
+            capacity: 18,
+            idle: 60.0,
+            count: 2,
+            codex: 1,
+            claude: 1,
+            pools: vec![pool("p", 3)],
+        }
+    }
+    fn track(s: &mut State, p: &mut Pool) {
+        let a = agent("Atlas", "claude");
+        p.owned.insert(a.name.clone(), 42);
+        s.managed.push(Managed {
+            change: Change {
+                project: p.project.id.clone(),
+                host: "local".into(),
+                name: a.name.clone(),
+                backend: "claude".into(),
+                hire: true,
+                work: false,
+                owner_since: None,
+                at: 0,
+            },
+            owner_since: 42,
+        });
+        p.agents.push(a);
+    }
+    #[test]
+    fn conservative_capacity_and_invalid_metrics() {
+        assert_eq!(budget(18.0, 128.0 * 1_073_741_824.0), Some(18));
+        assert_eq!(budget(16.0, 24.0 * 1_073_741_824.0), Some(4));
+        assert_eq!(budget(4.0, 4.0 * 1_073_741_824.0), Some(1));
+        assert_eq!(budget(f64::NAN, 10.0), None);
+        assert_eq!(budget(0.0, 10.0), None);
+        assert_eq!(budget(2.0, f64::INFINITY), None);
+    }
+    #[test]
+    fn only_unmet_ready_work_grows_and_backends_balance() {
+        let mut h = host();
+        let mut s = State::default();
+        let c = pick(&mut s, &[h.clone_for_test()], 100).unwrap();
+        assert!(c.hire);
+        assert_eq!(c.backend, "codex");
+        h.codex = 2;
+        assert_eq!(
+            pick(&mut s, &[h.clone_for_test()], 100).unwrap().backend,
+            "claude"
+        );
+        h.pools[0].ready = 0;
+        assert!(pick(&mut s, &[h.clone_for_test()], 100).is_none());
+        h.pools[0].ready = 1;
+        h.pools[0].agents.push(agent("Finch", "codex"));
+        assert!(pick(&mut s, &[h], 100).is_none());
+    }
+    impl Host {
+        fn clone_for_test(&self) -> Self {
+            Self {
+                name: self.name.clone(),
+                capacity: self.capacity,
+                idle: self.idle,
+                count: self.count,
+                codex: self.codex,
+                claude: self.claude,
+                pools: self.pools.clone(),
+            }
+        }
+    }
+    #[test]
+    fn all_agents_share_host_budget_and_busy_cpu_refuses_growth() {
+        let mut h = host();
+        h.pools.push(pool("another", 100));
+        h.count = 18;
+        assert!(pick(&mut State::default(), &[h.clone_for_test()], 100).is_none());
+        h.count = 2;
+        h.idle = 34.0;
+        assert!(pick(&mut State::default(), &[h], 100).is_none());
+    }
+    #[test]
+    fn unavailable_first_host_does_not_hide_work_on_another_mac() {
+        let mut a = host();
+        a.pools.clear();
+        let mut b = host();
+        b.name = "other-mac".into();
+        assert_eq!(
+            pick(&mut State::default(), &[a, b], 100).unwrap().host,
+            "other-mac"
+        );
+    }
+    #[test]
+    fn retires_only_own_continuously_idle_agent_after_ten_minutes() {
+        let mut s = State::default();
+        let mut h = host();
+        h.pools[0].ready = 0;
+        track(&mut s, &mut h.pools[0]);
+        assert!(pick(&mut s, &[h.clone_for_test()], 100).is_none());
+        assert!(pick(&mut s, &[h.clone_for_test()], 699).is_none());
+        let c = pick(&mut s, &[h.clone_for_test()], 700).unwrap();
+        assert!(!c.hire);
+        assert_eq!(c.name, "Atlas");
+        h.pools[0].owned.insert("Atlas".into(), 43);
+        assert!(pick(&mut s, &[h], 800).is_none());
+    }
+    #[test]
+    fn never_retires_busy_queued_unknown_or_manual_agents() {
+        for field in [
+            "busy", "queued", "unknown", "active", "blocked", "paused", "sous", "reviewer",
+        ] {
+            let mut s = State::default();
+            let mut h = host();
+            h.pools[0].ready = 0;
+            track(&mut s, &mut h.pools[0]);
+            let a = &mut h.pools[0].agents[0];
+            match field {
+                "busy" => a.state = "busy".into(),
+                "queued" => a.queued = Some(1),
+                "unknown" => a.queued = None,
+                "active" => a.active = Some("ticket".into()),
+                "blocked" => a.blocked = Some(serde_json::json!({})),
+                "paused" => a.paused = Some("limit".into()),
+                "sous" => a.role = "sous".into(),
+                _ => a.name = "reviewer39".into(),
+            }
+            s.idle_since.insert(key("p", "Atlas"), 0);
+            assert!(pick(&mut s, &[h], 1000).is_none(), "{field}");
+        }
+        let mut h = host();
+        h.pools[0].ready = 0;
+        h.pools[0].agents.push(agent("manual", "claude"));
+        assert!(pick(&mut State::default(), &[h], 1000).is_none());
+    }
+    #[test]
+    fn a_busy_interval_resets_idle_timer_and_each_host_has_cooldown() {
+        let mut h = host();
+        h.pools[0].ready = 0;
+        let mut s = State::default();
+        track(&mut s, &mut h.pools[0]);
+        pick(&mut s, &[h.clone_for_test()], 0);
+        h.pools[0].agents[0].state = "busy".into();
+        pick(&mut s, &[h.clone_for_test()], 500);
+        h.pools[0].agents[0].state = "idle".into();
+        assert!(pick(&mut s, &[h.clone_for_test()], 600).is_none());
+        s.changed.insert("local".into(), 1100);
+        assert!(pick(&mut s, &[h], 1200).is_none());
+    }
+    #[test]
+    fn names_respect_saved_aliases_and_handles() {
+        let mut h = host();
+        h.pools[0].reserved.extend(["atlas".into(), "cedar".into()]);
+        assert_eq!(pick(&mut State::default(), &[h], 0).unwrap().name, "Finch");
+    }
+    #[test]
+    fn ready_queue_excludes_people_retros_epics_assigned_and_blocked_tasks() {
+        fn bead(id: &str) -> crate::beads::Bead {
+            serde_json::from_value(serde_json::json!({"id":id,"status":"open","issue_type":"task"}))
+                .unwrap()
+        }
+        let good = bead("ready");
+        let mut needs = bead("needs");
+        needs.labels.push("needs-you".into());
+        let mut retro = bead("retro");
+        retro.labels.push("retro".into());
+        let mut epic = bead("epic");
+        epic.issue_type = "epic".into();
+        let mut assigned = bead("assigned");
+        assigned.assignee = Some("Finch".into());
+        let mut blocked = bead("blocked");
+        blocked.dependencies =
+            serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
+                .unwrap();
+        assert_eq!(ready(&[good, needs, retro, epic, assigned, blocked]), 1);
+    }
+    #[test]
+    fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        assert!(!r.state().unwrap().enabled);
+        let mut s = r.set(true).unwrap();
+        s.pending = Some(pick(&mut State::default(), &[host()], 0).unwrap());
+        r.save(&s).unwrap();
+        let off = r.set(false).unwrap();
+        assert!(!off.enabled);
+        assert!(off.pending.is_none());
+        assert!(r.set(true).unwrap().last.is_none());
+    }
+}

@@ -293,21 +293,28 @@ impl Threads {
             }
             self.append(&source.id, &[event])?;
         }
-        if let Err(error) = transport.send(&target, &cook, &message) {
-            eprintln!("yoke: agent request {id}: {error}");
-            if matches!(error, BridgeError::NotDelivered(_)) {
-                self.not_delivered_note(&source.id, &id, deliver())?;
-                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
-                    crate::report::record(&format!(
-                        "not-delivered receipt could not be saved: {error}"
-                    ));
+        match transport.send(&target, &cook, &message) {
+            Err(error) => {
+                eprintln!("yoke: agent request {id}: {error}");
+                if matches!(error, BridgeError::NotDelivered(_)) {
+                    self.not_delivered_note(&source.id, &id, deliver())?;
+                    if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                        crate::report::record(&format!(
+                            "not-delivered receipt could not be saved: {error}"
+                        ));
+                    }
+                } else {
+                    self.uncertain_note(&source.id, &id)?;
+                    crate::store::write_json(&self.dispatch_path(&id), &false)?;
                 }
-            } else {
-                self.uncertain_note(&source.id, &id)?;
-                crate::store::write_json(&self.dispatch_path(&id), &false)?;
             }
-        } else {
-            crate::store::write_json(&self.dispatch_path(&id), &true)?;
+            // The receipt names the recipient's ticket when there is one, so a later check can
+            // ask its kitchen whether it was picked up.
+            Ok(Some(ticket)) => crate::store::write_json(
+                &self.dispatch_path(&id),
+                &serde_json::json!({ "ticket": ticket }),
+            )?,
+            Ok(None) => crate::store::write_json(&self.dispatch_path(&id), &true)?,
         }
         Ok(true)
     }
@@ -355,6 +362,37 @@ impl Threads {
         Ok(())
     }
 
+    /// Says once that an agent request is waiting in the outbox rather than holding it silently.
+    /// Stop or an automatic review can hold it, and either can start while the outbox is read, so
+    /// the note names both. It names no sender or recipient, since agent coordination stays off
+    /// what a room's guests see.
+    pub(super) fn held_agent_note(&self, thread: &str, post: &Outgoing) -> Result<()> {
+        let key = held_key(thread, post);
+        if self
+            .held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+        {
+            return Ok(());
+        }
+        let file = format!("agent-held-{}.md", &key[key.len() - 16..]);
+        self.agent_note(thread, &file, "Held: an agent request is waiting in this project's outbox. Yoke sends it once Stop is off and no automatic review is running.")?;
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        Ok(())
+    }
+
+    /// Forgets that `post` was held, once it has gone out.
+    pub(super) fn held_agent_sent(&self, thread: &str, post: &Outgoing) {
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&held_key(thread, post));
+    }
+
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
@@ -370,8 +408,9 @@ impl Threads {
         Ok(())
     }
 
-    /// Where an attempt's outcome is kept: true once delivery was confirmed, false when the
-    /// attempt ended unconfirmed. Missing while the attempt is under way.
+    /// Where an attempt's outcome is kept: `{"ticket": id}` (or `true` when kitchen gave no id)
+    /// once delivery was confirmed, false when the attempt ended unconfirmed. Missing while the
+    /// attempt is under way.
     pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
@@ -405,11 +444,22 @@ impl Threads {
         Ok(())
     }
 
+    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
+    fn receipt(&self, id: &str) -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
+    }
+
+    /// The ticket request `id` became in its recipient's swarm, when the receipt names one.
+    pub(super) fn dispatch_ticket(&self, id: &str) -> Option<String> {
+        Some(self.receipt(id)?.get("ticket")?.as_str()?.to_string())
+    }
+
     pub(super) fn dispatch_confirmed(&self, id: &str) -> bool {
-        fs::read(self.dispatch_path(id))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
-            == Some(true)
+        match self.receipt(id) {
+            Some(serde_json::Value::Bool(ok)) => ok,
+            Some(serde_json::Value::Object(o)) => o.contains_key("ticket"),
+            _ => false,
+        }
     }
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
@@ -461,6 +511,12 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
     )
 }
 
+/// One held request: its outbox file and words, within `thread`.
+fn held_key(thread: &str, post: &Outgoing) -> String {
+    let hash = Sha256::digest(format!("{}\n{}", post.file, post.text).as_bytes());
+    format!("{thread}/{hash:x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,11 +546,64 @@ mod tests {
     }
 
     #[test]
+    fn a_held_request_says_so_once_and_sends_on_resume() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let held = |t: &Threads| {
+            t.load(&source.id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
+                .count()
+        };
+        for _ in 0..3 {
+            t.outbox_while(&rig.bridge, &source.id, &|| false).unwrap();
+        }
+        assert_eq!(held(&t), 1);
+        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+        // A restart forgets what it noted, and finds the note already in the thread.
+        let restarted = Threads::new(rig.bridge.store().dir());
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| false)
+            .unwrap();
+        assert_eq!(held(&restarted), 1);
+        let Some(Event::Posted { text, .. }) = restarted.load(&source.id).unwrap().pop() else {
+            panic!("expected the note")
+        };
+        assert!(!text.contains("AD") && !text.contains("ping"), "{text}");
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| true)
+            .unwrap();
+        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        assert_eq!(held(&restarted), 1);
+    }
+
+    #[test]
+    fn the_same_request_text_held_again_from_a_new_file_gets_its_own_note() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "one.md", "AD", "@AP ping");
+        request(&rig, &source, "two.md", "AD", "@AP ping");
+        t.outbox_holding(&rig.bridge, &source.id, true, &|| false, None)
+            .unwrap();
+        let notes = t
+            .load(&source.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
+            .count();
+        assert_eq!(notes, 2);
+    }
+
+    #[test]
     fn stopped_and_uncertain_transport_dispatches_are_never_retried() {
         use crate::agent_transport::{Message, Transport};
         struct Uncertain(std::cell::Cell<usize>);
         impl Transport for Uncertain {
-            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<()> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
                 self.0.set(self.0.get() + 1);
                 Err(invalid("connection lost after acceptance"))
             }
@@ -534,7 +643,12 @@ mod tests {
             calls: std::cell::RefCell<Vec<Message>>,
         }
         impl Transport for Capture<'_> {
-            fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<()> {
+            fn send(
+                &self,
+                target: &Project,
+                agent: &str,
+                message: &Message,
+            ) -> Result<Option<String>> {
                 assert_eq!(target.id, message.to.project);
                 assert_eq!(agent, "sous");
                 let stored = serde_json::to_value(self.threads.load(self.source)?).unwrap();
@@ -550,7 +664,7 @@ mod tests {
                 }
                 assert!(wire.get("ts").is_none() && wire.get("project").is_none());
                 self.calls.borrow_mut().push(message.clone());
-                Ok(())
+                Ok(Some("t9".into()))
             }
         }
         let rig = crate::bridge::tests::Rig::new();
@@ -572,7 +686,28 @@ mod tests {
         }
         assert_eq!(capture.calls.borrow().len(), 1);
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
-        assert!(threads.dispatch_confirmed(&capture.calls.borrow()[0].id));
+        let id = &capture.calls.borrow()[0].id;
+        assert!(threads.dispatch_confirmed(id));
+        // The receipt names the recipient's ticket.
+        assert_eq!(
+            threads.receipt(id),
+            Some(serde_json::json!({ "ticket": "t9" }))
+        );
+    }
+
+    #[test]
+    fn a_receipt_reads_as_confirmed_with_or_without_a_ticket_id() {
+        let rig = crate::bridge::tests::Rig::new();
+        let t = Threads::new(rig.bridge.store().dir());
+        let receipt = |id: &str, v: serde_json::Value| {
+            crate::store::write_json(&t.dispatch_path(id), &v).unwrap();
+            t.dispatch_confirmed(id)
+        };
+        assert!(receipt("a", serde_json::json!(true)));
+        assert!(receipt("b", serde_json::json!({ "ticket": "t1" })));
+        assert!(!receipt("c", serde_json::json!(false)));
+        assert!(!receipt("d", serde_json::json!({})));
+        assert!(!t.dispatch_confirmed("missing"));
     }
 
     #[test]
@@ -764,12 +899,15 @@ mod tests {
         let paused = t
             .outbox_with_delivery(&rig.bridge, &source.id, false)
             .unwrap();
-        assert!(
-            matches!(&paused.events[..], [Event::Posted { text, .. }] if text == "Ordinary update")
-        );
+        // The held request says so once, beside the ordinary post.
+        assert!(matches!(
+            &paused.events[..],
+            [Event::Posted { text: held, .. }, Event::Posted { text, .. }]
+                if held.starts_with("Held:") && text == "Ordinary update"
+        ));
         assert!(dir.join("claimed/ask.md").exists());
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
-        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 2);
+        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 3);
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
 
@@ -788,7 +926,11 @@ mod tests {
                 !rig.calls().iter().any(|a| a[0] == "ticket")
             })
             .unwrap();
-        assert_eq!(result.events.len(), 1);
+        // The first request, then a note that Stop holds the second.
+        assert!(matches!(
+            &result.events[..],
+            [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held:")
+        ));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
         assert!(rig
             .dir
