@@ -536,6 +536,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
         shut(ws, 4002, "token expired");
+      // A socket that kept its issuer wins over one that didn't (undefined: not kept).
       } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
     for (const [user, issuer] of recheck) {
