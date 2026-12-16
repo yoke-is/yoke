@@ -10,6 +10,7 @@ import { closeX } from "./closeX";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
+import { menuFocusKey } from "./menuFocus";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
 type WhatsNew = { version: string; notes: string };
@@ -222,12 +223,14 @@ export function updateMenuItems(close: () => void): HTMLElement[] {
   }, "item check-item");
   auto.setAttribute("role", "menuitemcheckbox");
   auto.setAttribute("aria-checked", String(automatic));
+  menuFocusKey(auto, "auto-update");
   return [
     h("div", { class: "menu-version" }, h("span", {}, `Yoke v${updates.version}`), note.text ? h("span", { class: `update-note ${note.tone}`, role: "status" }, note.text) : null),
-    menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }),
-    note.restart
+    menuFocusKey(menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }), "whats-new"),
+    // One place for both, so focus stays on it when Check for updates turns into Update now.
+    menuFocusKey(note.restart
       ? menuItem("Update now", () => { close(); void restartToUpdate(); })
-      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }),
+      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }), "update"),
     auto,
   ];
 }

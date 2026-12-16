@@ -177,6 +177,16 @@ pub struct Sent {
     pub ticket: String,
 }
 
+impl Sent {
+    /// The id kitchen gave the ticket, as `kitchen status --full` lists it; None when it
+    /// printed something else.
+    pub fn ticket_id(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(self.ticket.trim()).ok()?;
+        let id = v.get("ticket")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+}
+
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
 /// Library item it names, from the Library of `thread`'s project. A guest's message, and any
 /// message to an agent on another Mac, goes as written: guests don't see the Library, and the
@@ -1548,6 +1558,20 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
+        self.no_guest()?;
+        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let out = self.run_script(host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "writing presence: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
@@ -2043,6 +2067,12 @@ for f in "$c"/*.md; do
 done
 "#;
 
+/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
+t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
+printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
+"#;
+
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
 mkdir -p "$d/sent" || exit 1
 for n; do
@@ -2478,6 +2508,31 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn a_ticket_id_is_read_from_what_kitchen_printed() {
+        let sent = |out: &str| Sent {
+            message_id: "m".into(),
+            ticket: out.into(),
+        };
+        assert_eq!(
+            sent(r#"{"status":"queued","ticket":"t1"}"#)
+                .ticket_id()
+                .as_deref(),
+            Some("t1")
+        );
+        let pretty = "{\n  \"status\": \"queued\",\n  \"ticket\": \"8dec2bd0\"\n}\n";
+        assert_eq!(sent(pretty).ticket_id().as_deref(), Some("8dec2bd0"));
+        for other in [
+            "",
+            "queued",
+            r#"{"status":"queued"}"#,
+            r#"{"ticket":""}"#,
+            r#"{"ticket":7}"#,
+        ] {
+            assert_eq!(sent(other).ticket_id(), None, "{other}");
+        }
+    }
+
+    #[test]
     fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
@@ -2659,6 +2714,33 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
+        let home = tempfile::tempdir().unwrap();
+        let write = |json: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let d = home.path().join(".yoke");
+        write(r#"{"mode":"away","automatic":true}"#);
+        write(r#"{"mode":"here","automatic":false}"#);
+        assert_eq!(
+            fs::read_to_string(d.join("presence.json")).unwrap(),
+            "{\"mode\":\"here\",\"automatic\":false}\n"
+        );
+        let names: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["presence.json"]);
     }
 
     #[test]
