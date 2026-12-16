@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { scriptName } from "../src/deploy";
-import { GRANT_MS, previewLogin } from "../src/deployAccess";
+import { GRANT_MS, PREVIEW_SESSION_MS, previewLogin, previewReturn } from "../src/deployAccess";
 import { SignJWT, importPKCS8 } from "jose";
 
 let sequence = 0;
@@ -20,6 +20,40 @@ beforeEach(async () => {
 });
 
 describe("preview access", () => {
+  it("exchanges a one-use five-minute link for a bounded browser session", async () => {
+    const bootstrap = await meter().issueGrant(owner);
+    const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
+    const response = await exchange(bootstrap!);
+    expect(response.status).toBe(200);
+    const answer = await response.json<{ session: string; expires_in: number }>();
+    expect(answer.session).toMatch(/^[a-f0-9]{64}\.[a-f0-9]{64}$/);
+    expect(answer.session).not.toBe(bootstrap);
+    expect(answer.expires_in).toBe(8 * 60 * 60);
+    expect(await meter().checkAccess(bootstrap!)).toBe(false);
+    expect((await exchange(bootstrap!)).status).toBe(403);
+    expect((await exchange(answer.session)).status).toBe(403);
+    expect(await meter().checkAccess(answer.session)).toBe(true);
+    await meter().setAccess(owner, "public"); await meter().setAccess(owner, "permissioned");
+    expect(await meter().checkAccess(answer.session)).toBe(false);
+  });
+  it("rejects forged exchanges even on public previews and expires browser sessions on the server", async () => {
+    await meter().setAccess(owner, "public");
+    const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
+    expect((await exchange("a".repeat(64) + "." + "b".repeat(64))).status).toBe(403);
+    await meter().setAccess(owner, "permissioned");
+    const session = await meter().exchangeGrant((await meter().issueGrant(owner))!);
+    await runInDurableObject(meter(), async (_, state) => {
+      const grants = await state.storage.get<{ expires: number; kind: string }[]>("access_grants");
+      expect(grants).toHaveLength(1); expect(grants![0].kind).toBe("session");
+      expect(grants![0].expires - Date.now()).toBeGreaterThan(PREVIEW_SESSION_MS - 5000);
+      await state.storage.put("access_grants", grants!.map(g => ({ ...g, expires: Date.now() - 1 })));
+    });
+    expect(await meter().checkAccess(session!)).toBe(false);
+  });
+  it("keeps only same-origin relative return paths", () => {
+    expect(previewReturn("/settings/profile?tab=security#section")).toBe("/settings/profile?tab=security#section");
+    for (const value of [null, "https://evil.example", "//evil.example/path", "/\\evil.example", "/__yoke/access?grant=x"]) expect(previewReturn(value)).toBe("/");
+  });
   it("uses the same nonce in the login CSP and scripts and allows only the existing sign-in sources", async () => {
     const issuer = new URL(env.CLERK_ISSUER).hostname;
     const configured = { ...env, CLERK_PUBLISHABLE_KEY: "pk_test_" + btoa(issuer + "$").replace(/=+$/, "") } as Env;
@@ -34,6 +68,11 @@ describe("preview access", () => {
     expect(policy).toContain("connect-src 'self' " + env.CLERK_ISSUER);
     expect(policy).toContain("worker-src 'self' blob:");
     expect(previewLogin({ ...configured, CLERK_PUBLISHABLE_KEY: undefined }, name, true).status).toBe(503);
+    const signIn = previewLogin(configured, name, false);
+    const signInBody = await signIn.text();
+    const captureNonce = /'nonce-([^']+)'/.exec(signIn.headers.get("content-security-policy")!)![1];
+    expect(signInBody).toContain(`<script nonce="${captureNonce}">try{const value=new URLSearchParams(location.hash`);
+    expect(signInBody.indexOf("history.replaceState")).toBeLessThan(signInBody.indexOf(`${env.CLERK_ISSUER}/npm/@clerk/`));
   });
   it("validates room ownership before charging and clears closed sharing on a redeploy", async () => {
     const fresh = await scriptName(owner, "fresh");
@@ -137,8 +176,11 @@ describe("preview access", () => {
     const grant = await meter().issueGrant("user_guest");
     expect(grant).not.toBeNull();
     expect(await meter().checkAccess(grant!)).toBe(true);
+    const session = await meter().exchangeGrant(grant!);
+    expect(await meter().checkAccess(session!)).toBe(true);
     await runInDurableObject(stub, async (_, state) => { state.storage.sql.exec("DELETE FROM members WHERE id = ?", "user_guest"); });
     expect(await meter().checkAccess(grant!)).toBe(false);
+    expect(await meter().checkAccess(session!)).toBe(false);
     expect(await meter().issueGrant("user_guest")).toBeNull();
   });
 });

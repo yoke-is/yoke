@@ -5,7 +5,8 @@ export async function openPreview(clerk, config, options = {}) {
   const status = options.status ?? document.querySelector('[role="status"]');
   const now = options.now ?? Date.now;
   const fetcher = options.fetch ?? fetch;
-  const login = config.origin + '/preview/' + config.name;
+  let login = config.origin + '/preview/' + config.name;
+  const returnKey = 'yoke-preview-return:' + config.name;
   const explain = (text) => {
     status.textContent = text + ' ';
     const link = status.ownerDocument.createElement('a');
@@ -13,6 +14,15 @@ export async function openPreview(clerk, config, options = {}) {
   };
   try {
     await clerk.load();
+    const requested = config.returnTo ?? new URLSearchParams((location.hash ?? '').slice(1)).get('return') ?? storage.getItem(returnKey);
+    let returnTo = '/';
+    try {
+      const target = new URL(requested ?? '/', 'https://preview.invalid');
+      if (requested?.startsWith('/') && target.origin === 'https://preview.invalid' && target.pathname !== '/__yoke/access') returnTo = target.pathname + target.search + target.hash;
+    } catch {}
+    if (returnTo !== '/') {
+      const url = new URL(login); url.hash = new URLSearchParams({ return: returnTo }).toString(); login = url.href;
+    }
     const key = 'yoke-preview-login:' + config.name;
     if (!clerk.session) {
       const previous = Number(storage.getItem(key));
@@ -27,6 +37,9 @@ export async function openPreview(clerk, config, options = {}) {
     const url = new URL(grant.url);
     if (url.protocol !== 'https:' || url.username || url.password || typeof grant.token !== 'string') throw Error('invalid_preview');
     url.pathname = '/__yoke/access'; url.search = ''; url.hash = '';
-    url.searchParams.set('grant', grant.token); location.replace(url.href);
+    url.searchParams.set('grant', grant.token);
+    if (returnTo !== '/') url.searchParams.set('return', returnTo);
+    storage.removeItem(returnKey);
+    location.replace(url.href);
   } catch { explain("Couldn't open this preview. Try again or ask the project's host for access."); }
 }
