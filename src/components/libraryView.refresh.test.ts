@@ -70,6 +70,17 @@ describe("the Library list while it's on screen", () => {
     }
   });
 
+  it("waits for a slow read instead of starting another", async () => {
+    let answer: (v: unknown) => void = () => {};
+    app.call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const before = lists();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(lists()).toBe(before + 1);
+    answer(listed);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lists()).toBe(before + 2);
+  });
+
   it("doesn't redraw for a list that came back unchanged", async () => {
     app.render.mockClear();
     await vi.advanceTimersByTimeAsync(10_000);
