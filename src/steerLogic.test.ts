@@ -20,8 +20,18 @@ describe("steerRefusal", () => {
 
   it("lets an Owner guest steer, and refuses other guests and windows in no room", () => {
     expect(steerRefusal("guest", cook("go"), undefined, "owner")).toEqual({ project: "p", cook: "eng1", body: "go" });
-    for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only the host or an Owner/);
-    expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only the host or an Owner/);
+    for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only an Owner can steer/);
+    expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only an Owner can steer/);
+  });
+
+  it("tells each role who may steer in words that name Owners, never the host as a role of its own", () => {
+    const refused = "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
+    const said = (role: "host" | "guest" | "fresh", access?: string) => steerRefusal(role, cook("go"), undefined, access);
+    expect(said("host")).toMatchObject({ body: "go" });
+    expect(said("guest", "owner")).toMatchObject({ body: "go" });
+    expect(said("guest", "collaborator")).toBe(refused);
+    expect(said("guest", "viewer")).toBe(refused);
+    expect(said("fresh")).toBe(refused);
   });
 
   it("refuses anything but one cook", () => {

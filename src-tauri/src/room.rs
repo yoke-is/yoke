@@ -632,12 +632,12 @@ pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
-pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
+pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
-pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
+pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
-    "Only an Owner or Collaborator the host has let in can change who is Accountable";
+    "Only an Owner or Collaborator who has been let in can change who is Accountable";
 /// Why the host turns down an Accountable change for a task not in its task list.
 pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
@@ -1826,7 +1826,7 @@ impl HostRoom {
             &self.room.room,
             &Seen {
                 from: HOST.into(),
-                name: "Host".into(),
+                name: "Owner".into(),
                 cursor: c.clone(),
             },
         ))

@@ -150,7 +150,7 @@ describe("@ a cook", () => {
     Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only the host or an Owner can steer/);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only an Owner can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
     Object.assign(app.state, { joined: { access: "owner" } });
     vi.resetModules();
