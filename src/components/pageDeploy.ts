@@ -46,9 +46,11 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (cancelled) return;
         site = value;
         if (deployed && value.live !== deployed) deployed = null;
+        // One the relay took down, or that predates its sign-in gate, starts over as a new one.
+        const keeps = value.live && value.access !== "ungated" && value.pack?.state !== "down";
         facts.replaceChildren(
           h("p", {}, value.site === null ? "No built site found. Build the project before deploying." : `Publishes ${value.site || "the project folder"}. This shares uploaded files, not the dev server.`),
-          h("p", {}, value.live ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
+          h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
           h("p", {}, packLine(value.pack, !!value.live).text));
         status.textContent = value.local ? "" : "Deploy this project from its host Mac.";
       } catch { status.textContent = "Couldn't read preview settings. Refresh to try again."; }
