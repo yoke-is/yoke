@@ -36,6 +36,9 @@ import {
   columnTitle,
   commentTicket,
   newestComments,
+  splitComments,
+  auditLog,
+  type AccountableChange,
   moveComment,
   moveTicket,
   assignTicket,
@@ -206,6 +209,13 @@ class Board {
   private flash: string | null = null;
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
+  /** The panel's audit log is open; closed again for each card opened. */
+  private auditOpen = false;
+  /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
+   *  couldn't be read; absent while the first read is out. */
+  private accountableChanges = new Map<string, AccountableChange[] | "failed">();
+  /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
+  private changeReads = new Map<string, number>();
   private expandedMentions = new Set<string>();
   /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
   private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
@@ -357,6 +367,7 @@ class Board {
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
+      this.auditOpen = false;
       this.expandedMentions.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
@@ -387,8 +398,9 @@ class Board {
   private async readDetail(id: string) {
     if (this.readingDetails.has(id)) return;
     this.readingDetails.add(id);
-    const latest = this.startDetailRead(id);
+    const latest = this.startRead(this.detailReads, id);
     try {
+      void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
@@ -415,11 +427,11 @@ class Board {
     }
   }
 
-  /** Note a read of `id` starting; the answer says whether it is still the latest. */
-  private startDetailRead(id: string): () => boolean {
-    const n = (this.detailReads.get(id) ?? 0) + 1;
-    this.detailReads.set(id, n);
-    return () => this.detailReads.get(id) === n;
+  /** Note a read of `id` starting, in `reads`; the answer says whether it is still the latest. */
+  private startRead(reads: Map<string, number>, id: string): () => boolean {
+    const n = (reads.get(id) ?? 0) + 1;
+    reads.set(id, n);
+    return () => reads.get(id) === n;
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -547,6 +559,21 @@ class Board {
     return h("label", { class: "assignee-label accountable-label" }, label, pick);
   }
 
+  /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
+  private async readAccountableChanges(id: string) {
+    const latest = this.startRead(this.changeReads, id);
+    const answer = await this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null);
+    if (!latest()) return;
+    const changes = Array.isArray(answer) ? answer : "failed";
+    // Every poll reads them again: the same answer leaves the log, and the focus in it, alone.
+    if (JSON.stringify(changes) === JSON.stringify(this.accountableChanges.get(id))) return;
+    this.accountableChanges.set(id, changes);
+    // Only the log changes: replace it alone, so focus and a half-written comment stay put.
+    const data = this.detail?.id === id ? this.detail.data : null;
+    const shown = this.el.querySelector(".drawer .task-audit");
+    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(id, splitComments(data.comments).notes));
+  }
+
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
   private async makeAccountable(b: Bead, to: string) {
     const before = this.accountable[b.id] ?? "";
@@ -571,14 +598,16 @@ class Board {
     this.accounting.delete(b.id);
     this.accountableGen++;
     if (!ok) set(before);
+    else await this.readAccountableChanges(b.id);
     this.render();
     if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
-    const latest = this.startDetailRead(id);
+    const latest = this.startRead(this.detailReads, id);
     try {
+      void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
@@ -1619,9 +1648,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.taskSection(`Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
-        )),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the host's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1642,6 +1669,34 @@ class Board {
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     closesOnEscape(panel, () => void this.close());
     return panel;
+  }
+
+  /** Comments, then the audit log of notes marked "Log:" and Accountable changes. */
+  private commentsAndLog(b: Bead, all: BeadDetail["comments"]): HTMLElement[] {
+    const { comments, notes } = splitComments(all);
+    const section = this.taskSection(`Comments (${comments.length})`, this.commentBox(b), ...newestComments(comments).map((c) =>
+      h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
+    ));
+    return [section, this.auditSection(b.id, notes)];
+  }
+
+  /** The audit log of `id`: its log notes and Accountable changes, closed until opened. */
+  private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
+    const changes = this.accountableChanges.get(id);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : []);
+    const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
+      h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
+      changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
+      changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
+      entries.length
+        ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
+            h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),
+            h("div", { class: "text" }, ...(e.change ? [e.text] : this.mediaProse(e.text))))))
+        : Array.isArray(changes) ? h("p", { class: "muted" }, "Nothing logged yet.") : null);
+    decorateMessageReferences(log, (m) => this.links.show(m));
+    log.open = this.auditOpen;
+    log.addEventListener("toggle", () => { if (log.isConnected) this.auditOpen = log.open; });
+    return log;
   }
 
   /** A part of the task page under its heading, always shown. */

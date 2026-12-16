@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle } from "./libraryLogic";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -85,14 +85,16 @@ describe("library logic", () => {
 });
 
 describe("libraryRights", () => {
-  it("lets the host do everything, Owners and Collaborators add, and Viewers only look", () => {
-    expect(libraryRights("host", null)).toEqual({ add: true, remove: true });
-    expect(libraryRights("guest", "owner")).toEqual({ add: true, remove: false });
-    expect(libraryRights("guest", "collaborator")).toEqual({ add: true, remove: false });
-    expect(libraryRights("guest", "viewer")).toEqual({ add: false, remove: false });
+  it("lets the host and Owners do everything, Collaborators add, and Viewers only look", () => {
+    const all = { add: true, edit: true, remove: true };
+    const none = { add: false, edit: false, remove: false };
+    expect(libraryRights("host", null)).toEqual(all);
+    expect(libraryRights("guest", "owner")).toEqual(all);
+    expect(libraryRights("guest", "collaborator")).toEqual({ ...none, add: true });
+    expect(libraryRights("guest", "viewer")).toEqual(none);
     // A role this app doesn't know is the least: look only.
-    expect(libraryRights("guest", "admin")).toEqual({ add: false, remove: false });
-    expect(libraryRights("guest", undefined)).toEqual({ add: false, remove: false });
+    expect(libraryRights("guest", "admin")).toEqual(none);
+    expect(libraryRights("guest", undefined)).toEqual(none);
   });
 });
 
@@ -122,5 +124,28 @@ describe("replyTitle", () => {
     expect(replyTitle("___ \nB")).toBe("B");
     expect(replyTitle("---foo")).toBe("---foo");
     expect(replyTitle(`${"x".repeat(78)}😀😀😀`)).toBe(`${"x".repeat(78)}😀…`);
+  });
+});
+
+describe("the item editor", () => {
+  it("offers Save on a text item only once its words are read, never while saving", () => {
+    expect(canSaveEdit({ id: "a", saving: false })).toBe(true);
+    expect(canSaveEdit({ id: "a", saving: true })).toBe(false);
+    expect(canSaveEdit({ id: "a", read: 1, words: "loading", saving: false })).toBe(false);
+    expect(canSaveEdit({ id: "a", read: 1, words: { failed: "gone" }, saving: false })).toBe(false);
+    expect(canSaveEdit({ id: "a", read: 1, words: { saved: "" }, saving: false })).toBe(true);
+    expect(canSaveEdit({ id: "a", read: 1, words: { saved: "hi" }, saving: true })).toBe(false);
+  });
+
+  it("takes a read's answer only for the editor still waiting on it", () => {
+    const open = { id: "a", read: 2, words: "loading" as const, saving: false };
+    expect(readAnswers(open, "a", 2)).toBe(true);
+    // A read from an editor since closed and reopened (out of order), or for another item.
+    expect(readAnswers(open, "a", 1)).toBe(false);
+    expect(readAnswers(open, "b", 2)).toBe(false);
+    expect(readAnswers(undefined, "a", 2)).toBe(false);
+    // Already answered, whether the words came or the read failed.
+    expect(readAnswers({ ...open, words: { saved: "x" } }, "a", 2)).toBe(false);
+    expect(readAnswers({ ...open, words: { failed: "x" } }, "a", 2)).toBe(false);
   });
 });

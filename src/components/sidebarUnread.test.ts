@@ -48,6 +48,16 @@ it("lists Agent conversations only for projects whose agents talk, and a row ope
   expect(openAgentChatLog).toHaveBeenCalledWith("p");
 });
 
+it("keeps both lists in one scroll, projects first, so agent conversations never squeeze them out", () => {
+  inbox.talk = new Set(["p"]);
+  expect([...sidebar().querySelector(".side-lists")!.children].map((x) => x.className)).toEqual(["projects", "side-group"]);
+});
+
+it("a shortened project name shows in full on hover", () => {
+  inbox.talk = new Set(["p"]);
+  expect(sidebar().querySelector(".agent-talk .name")!.getAttribute("title")).toBe("Yoke");
+});
+
 it("a guest sees no Agent conversations", () => {
   app.state.role = "guest";
   inbox.talk = new Set(["p"]);
