@@ -19,12 +19,13 @@ export type SecretShareItem = {
   link?: SecretShareLink;
 };
 
-/** Actions bound to the selected item. The service confirms changes before the dialog shows them. */
+/** Actions bound to the selected item. Observe cancellation before starting new work.
+ * A link already committed must remain discoverable when the item is reopened. */
 export type SecretShareActions = {
-  createLink(visibility: SecretLinkVisibility): Promise<SecretShareLink>;
-  setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility): Promise<SecretShareLink>;
-  emailLink(link: SecretShareLink, recipient: string): Promise<void>;
-  revokeLink(link: SecretShareLink): Promise<void>;
+  createLink(visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
+  setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
+  emailLink(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
+  revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
 };
 
 const visibilityKey = "yoke.secret-share.visibility";
@@ -47,6 +48,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let link = item.link;
   let visibility = link?.visibility ?? defaultVisibility();
   let busy = false;
+  const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
   const select = h("select", { "aria-label": "Visibility" },
     h("option", { value: "anyone" }, "Anyone with this link can view"),
@@ -60,7 +62,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       void run("copying the link", "Link copied.", "Couldn't copy the link.", () => writeClipboard(url));
     } else {
       void run("creating a link", "Link created.", "Couldn't create the link.", async () => {
-        link = await actions.createLink(visibility);
+        link = await actions.createLink(visibility, lifetime.signal);
         visibility = link.visibility;
       }, true);
     }
@@ -81,7 +83,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     const current = link;
     if (!current) return;
     void run("revoking the link", "Link revoked.", "Couldn't revoke the link.", async () => {
-      await actions.revokeLink(current);
+      await actions.revokeLink(current, lifetime.signal);
       link = undefined;
       visibility = defaultVisibility();
     }, true);
@@ -114,6 +116,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   }
 
   function cleanup() {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
     unsubscribe();
     dialog.remove();
   }
@@ -166,7 +170,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       return;
     }
     void run("changing link visibility", "Visibility updated.", "Couldn't change link visibility.", async () => {
-      link = await actions.setVisibility(current, next);
+      link = await actions.setVisibility(current, next, lifetime.signal);
       visibility = link.visibility;
       rememberVisibility(visibility, version);
     }, true);
@@ -177,7 +181,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (!current || !email.checkValidity()) return;
     const recipient = email.value.trim();
     void run("emailing the link", "Link sent.", "Couldn't send the link.", async () => {
-      await actions.emailLink(current, recipient);
+      await actions.emailLink(current, recipient, lifetime.signal);
       if (dialog.open) email.value = "";
     }, true);
   });

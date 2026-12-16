@@ -16,10 +16,10 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboar
 
 function service() {
   return {
-    createLink: vi.fn(async (visibility: Visibility) => ({ url, visibility })),
-    setVisibility: vi.fn(async (link: Link, visibility: Visibility) => ({ ...link, visibility })),
-    emailLink: vi.fn(async (_link: Link, _recipient: string) => {}),
-    revokeLink: vi.fn(async (_link: Link) => {}),
+    createLink: vi.fn(async (visibility: Visibility, _signal: AbortSignal) => ({ url, visibility })),
+    setVisibility: vi.fn(async (link: Link, visibility: Visibility, _signal: AbortSignal) => ({ ...link, visibility })),
+    emailLink: vi.fn(async (_link: Link, _recipient: string, _signal: AbortSignal) => {}),
+    revokeLink: vi.fn(async (_link: Link, _signal: AbortSignal) => {}),
   };
 }
 
@@ -90,7 +90,7 @@ it("remembers a draft choice without publishing and uses each existing link's ow
   expect(actions.setVisibility).not.toHaveBeenCalled();
   button(another, "Create link").click();
   await vi.waitFor(() => expect(button(another, "Copy link").disabled).toBe(false));
-  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members");
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", expect.any(AbortSignal));
 });
 
 it("restores the confirmed visibility after a failed change and keeps the default", async () => {
@@ -104,7 +104,7 @@ it("restores the confirmed visibility after a failed change and keeps the defaul
   const dialog = open({ ...item, link }, actions);
   choose(dialog, "anyone");
   await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
-  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone");
+  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone", expect.any(AbortSignal));
   expect(visibility(dialog).value).toBe("members");
   button(dialog, "Close").click();
 
@@ -118,7 +118,7 @@ it("remembers a successful visibility change without creating a new link", async
   const dialog = open({ ...item, link }, actions);
   choose(dialog, "members");
   await vi.waitFor(() => {
-    expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "members");
+    expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "members", expect.any(AbortSignal));
     expect(visibility(dialog).disabled).toBe(false);
     expect(visibility(dialog).value).toBe("members");
   });
@@ -179,11 +179,11 @@ it("sends and revokes only the current confirmed link when explicitly asked", as
   recipient.dispatchEvent(new Event("input", { bubbles: true }));
   expect(actions.emailLink).not.toHaveBeenCalled();
   button(dialog, "Send link").click();
-  await vi.waitFor(() => expect(actions.emailLink).toHaveBeenCalledExactlyOnceWith(link, "reader@example.test"));
+  await vi.waitFor(() => expect(actions.emailLink).toHaveBeenCalledExactlyOnceWith(link, "reader@example.test", expect.any(AbortSignal)));
   await vi.waitFor(() => expect(button(dialog, "Revoke link").disabled).toBe(false));
   expect(actions.revokeLink).not.toHaveBeenCalled();
   button(dialog, "Revoke link").click();
-  await vi.waitFor(() => expect(actions.revokeLink).toHaveBeenCalledExactlyOnceWith(link));
+  await vi.waitFor(() => expect(actions.revokeLink).toHaveBeenCalledExactlyOnceWith(link, expect.any(AbortSignal)));
   await vi.waitFor(() => expect(button(dialog, "Create link").disabled).toBe(false));
   expect(actions.createLink).not.toHaveBeenCalled();
 });
@@ -195,10 +195,13 @@ it("closes on Stop without exposing a link from an in-flight request", async () 
   const { stopped } = await import("../stopSignal");
   const dialog = open(item, actions);
   button(dialog, "Create link").click();
-  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone"));
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", expect.any(AbortSignal)));
+  const signal = actions.createLink.mock.calls[0][1];
+  expect(signal.aborted).toBe(false);
 
   stopped();
   await vi.waitFor(() => expect(dialog.open).toBe(false));
+  expect(signal.aborted).toBe(true);
   finish({ url, visibility: "anyone" });
   await Promise.resolve();
   expect(document.querySelector("dialog[open]")).toBeNull();
