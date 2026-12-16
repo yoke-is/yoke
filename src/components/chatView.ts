@@ -12,7 +12,7 @@ import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
-import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, reviewNotice, threadTurns, writableAgents } from "../chat";
+import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -40,7 +40,7 @@ import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
@@ -173,8 +173,7 @@ function groupTurns(turns: Turn[]) {
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
-  const held = reviewNotice();
-  const reviewLine = held ? h("p", { class: "notice review-notice", role: "status" }, held) : null;
+  const held = reviewLine();
   const s = scroller(p.id);
   const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
@@ -296,7 +295,7 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
-  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, reviewLine, composer(p), terminalDrawer(p));
+  return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
