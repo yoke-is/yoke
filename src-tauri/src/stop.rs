@@ -1027,6 +1027,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("page_preview_share", "share a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
+    ("product_links", "read a product's links"),
+    ("product_link_make", "add people to a product"),
+    ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
@@ -3155,6 +3158,9 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in [
             "chat_history",
             "beads_list",

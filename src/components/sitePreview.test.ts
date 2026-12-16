@@ -18,7 +18,7 @@ it("asks before a preview goes public, and claims nothing until it has", () => {
   const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
   const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
   const view = draw();
-  expect(view.textContent).toContain("only signed-in project members");
+  expect(view.textContent).toContain("Permissioned: only signed-in project members, and anyone who used a link from Shipped, can open it.");
   expect(pick(view, "public").value).toBe("permissioned");
   expect(changed).not.toHaveBeenCalled();
   expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
@@ -283,7 +283,7 @@ it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] a
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.textContent).toContain(state === "down" ? "This preview is down." : "Preview paused."));
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
-  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "only signed-in project members can open it."));
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "Permissioned: only signed-in project members"));
   expect(sitePreview(p)!.textContent).not.toMatch(/is down|paused/i);
 });
 

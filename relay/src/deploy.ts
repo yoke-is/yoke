@@ -383,8 +383,9 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 }
 
 /** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
- * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. The preview is named
- * by the caller's own id, so nobody reaches another person's. */
+ * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. `<project>` is the
+ * project's own preview, or `<project>.<product>` for a named product's. The preview is named by
+ * the caller's own id, so nobody reaches another person's. */
 async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
   if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
@@ -418,7 +419,7 @@ async function links(request: Request, env: Env, project: string, id?: string): 
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64})\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
+  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
   if (shared) return links(request, env, shared, id);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
