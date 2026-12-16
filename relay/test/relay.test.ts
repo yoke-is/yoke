@@ -678,7 +678,7 @@ describe("invites", () => {
     expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
   });
 
-  it("a member who redeems a second invite takes its role, and the host is told only when it changes", async () => {
+  it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
     const r = await createRoom();
     const host = await authed(r.room, r.hostToken);
     const ada = seat(r.org, "Ada");
@@ -689,8 +689,10 @@ describe("invites", () => {
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "viewer" });
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
+    // The same role through another invite: nothing about Ada's access moves, but the host's
+    // invite history names which invite she came through, so it is told.
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
-    await host.quiet();
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[ada, "owner"]]);
   });
@@ -760,11 +762,22 @@ describe("invites", () => {
     expect(once.expires).toBe(once.created + 7 * 86400_000);
     const ada = seat(r.org, "Ada");
     expect(await (await redeem(r.room, once.secret, await token(ada))).json()).toMatchObject({ role: "owner", admitted: false });
-    const { invites } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    const { invites, people } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(invites).toEqual([
       { id: once.id, role: "owner", created: once.created, reusable: false, expires: once.expires, used: true, joined: 1 },
       { id: link.id, role: "collaborator", created: link.created, reusable: true, expires: null, used: false, joined: 0 },
     ]);
+    expect(people).toEqual([{ id: ada, invite: once.id }]);
+  });
+
+  it("names who joined through a revoked link, by id only", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const listed = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(listed).toEqual({ invites: [], people: [{ id: ada, invite: link.id }] });
   });
 
   it("a guest waiting for Admit is let in at once by opening a reusable link", async () => {
