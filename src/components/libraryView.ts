@@ -98,8 +98,7 @@ const REFRESH_FAILED = "Couldn't refresh the Library:";
 /** Makes a change the host confirmed to the list shown, and keeps it so a list read that
  *  started before it can't undo it on screen. */
 function confirmed(s: Shelf, c: Omit<LocalChange, "turn">) {
-  if (!Array.isArray(s.items)) return;
-  s.items = applyChange(s.items, c);
+  if (Array.isArray(s.items)) s.items = applyChange(s.items, c);
   s.local.push({ turn: s.reads.started, ...c });
 }
 
