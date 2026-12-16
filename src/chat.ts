@@ -70,6 +70,15 @@ const polling = new Set<string>();
 /** Each thread's backend copy as of the cursor its last poll returned. */
 const held = new Map<string, Held>();
 
+/** Who sent message `id` in the project's thread, when a person did (agents' messages are other
+ *  kinds); null when it isn't there. */
+export function messageAuthor(projectId: string, id: string): { name: string; host: boolean } | null {
+  const e = chat.threads.get(projectId)?.find((x) => x.type === "sent" && x.id === id);
+  if (!e || e.type !== "sent") return null;
+  const author = e.author ?? HOST;
+  return { name: author.name, host: author.role === "host" };
+}
+
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
 }
