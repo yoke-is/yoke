@@ -388,8 +388,11 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
-    /// Library asks' parts, until the socket sends them.
-    library_out: Vec<Frame>,
+    /// Library asks' parts with their request, until the socket sends them: one per pass,
+    /// after everything else, so a big add never holds up chat, canvas, pings or Stop.
+    library_out: std::collections::VecDeque<(String, Frame)>,
+    /// When each request's last part left, so its wait for an answer starts there.
+    library_sent: HashMap<String, Instant>,
     /// The host's Library answers coming in, and each whole answer by request until taken.
     library_in: crate::library_room::Assembler,
     library_waiting: HashSet<String>,
@@ -452,6 +455,10 @@ const LIBRARY_NO_ANSWER: &str =
     "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
 
 /// Why a guest's Library can't be shown or added to.
+/// How long the socket's read waits between Library parts.
+const LIBRARY_READ: Duration = Duration::from_millis(5);
+/// Why a Library ask ends when everything is stopped.
+const LIBRARY_STOPPED: &str = "Everything is stopped, so this ended. Check the Library before trying again: the host may already have it.";
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
 
@@ -598,7 +605,8 @@ impl GuestRoom {
             on_canvas: None,
             cursors_in: Vec::new(),
             cursor_out: None,
-            library_out: Vec::new(),
+            library_out: Default::default(),
+            library_sent: HashMap::new(),
             library_in: crate::library_room::Assembler::default(),
             library_waiting: HashSet::new(),
             library_done: HashMap::new(),
@@ -900,6 +908,7 @@ impl GuestRoom {
         self.cursor_out = None;
         // The host's answer can't come on a socket that's gone: the window's wait ends now.
         self.library_out.clear();
+        self.library_sent.clear();
         for req in std::mem::take(&mut self.library_waiting) {
             self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
         }
@@ -1195,7 +1204,6 @@ impl GuestRoom {
     fn take_canvas_out(&mut self) -> Vec<Frame> {
         let mut out = std::mem::take(&mut self.canvas_out);
         out.extend(self.cursor_out.take());
-        out.append(&mut self.library_out);
         out
     }
 
@@ -1223,7 +1231,8 @@ impl GuestRoom {
         let req = crate::library_room::new_req();
         let frames =
             crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
-        self.library_out.extend(frames);
+        self.library_out
+            .extend(frames.into_iter().map(|f| (req.clone(), f)));
         self.library_waiting.insert(req.clone());
         Ok(req)
     }
@@ -1239,6 +1248,28 @@ impl GuestRoom {
     pub fn forget_library(&mut self, req: &str) {
         self.library_waiting.remove(req);
         self.library_done.remove(req);
+        self.library_sent.remove(req);
+        // A part not yet sent for it never leaves.
+        self.library_out.retain(|(r, _)| r != req);
+    }
+
+    /// When request `req`'s last part left; None while some of it is still to send.
+    pub fn library_sent(&self, req: &str) -> Option<Instant> {
+        self.library_sent.get(req).copied()
+    }
+
+    /// Whether Library parts wait to be sent: the socket then reads only briefly between them.
+    fn library_pending(&self) -> bool {
+        !self.library_out.is_empty()
+    }
+
+    /// Stop: no part of an add leaves after it, and the window's wait ends now.
+    fn stop_library(&mut self) {
+        self.library_out.clear();
+        self.library_sent.clear();
+        for req in std::mem::take(&mut self.library_waiting) {
+            self.library_done.insert(req, Err(LIBRARY_STOPPED.into()));
+        }
     }
 
     /// A part of the host's Library answer: kept only for a request this window is waiting on.
@@ -1298,6 +1329,13 @@ impl GuestRoom {
                 .filter(|a| a.answer.is_none() && !sent.contains(&a.id))
                 .map(|a| (Some(a.id.clone()), a.frame.clone())),
         );
+        // One Library part per pass, after everything else.
+        if let Some((req, f)) = self.library_out.pop_front() {
+            if !self.library_out.iter().any(|(r, _)| r == &req) {
+                self.library_sent.insert(req, Instant::now());
+            }
+            out.push((None, f));
+        }
         out
     }
 
@@ -1528,7 +1566,22 @@ fn session(
     // Sent on this connection; a new one sends every unacked message again.
     let mut sent: HashSet<String> = HashSet::new();
     let mut shown = false;
+    // While Library parts wait, a read waits only briefly, so the parts go out one per pass
+    // without slowing to the idle read's pace.
+    let mut brief = false;
     loop {
+        let pending = lock().library_pending();
+        if pending != brief {
+            brief = pending;
+            let wait = if brief {
+                LIBRARY_READ
+            } else {
+                crate::relay::READ_EVERY
+            };
+            if crate::relay::read_for(&ws, wait).is_err() {
+                return greeted;
+            }
+        }
         if stop.load(Ordering::Relaxed) {
             let _ = ws.close(None);
             return greeted;
@@ -1879,8 +1932,14 @@ impl Guest {
                     Err(_) => Err(OTHER_ANSWER.into()),
                 };
             }
+            // The host can't answer before it has the whole ask: the wait starts once the last
+            // part has left, however long a slow upload takes.
+            let Some(sent) = self.with(id, |r| r.library_sent(&req))? else {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
             let heard = self.with(id, |r| r.library_seen)?.filter(|&t| t > start);
-            if heard.unwrap_or(start).elapsed() >= LIBRARY_QUIET {
+            if heard.map_or(sent, |h| h.max(sent)).elapsed() >= LIBRARY_QUIET {
                 let _ = self.with(id, |r| r.forget_library(&req));
                 return Err(LIBRARY_NO_ANSWER.into());
             }
@@ -2052,8 +2111,11 @@ impl crate::stop::Halt for Guest {
     fn halt(&self) {
         let live = self.live.lock().unwrap();
         self.halted.store(true, Ordering::SeqCst);
-        if let Some((_, stop)) = live.as_ref() {
+        if let Some((room, stop)) = live.as_ref() {
             stop.store(true, Ordering::Relaxed);
+            room.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stop_library();
         }
     }
 
@@ -2768,7 +2830,20 @@ mod tests {
         let req = g.queue_library(&ask, payload)?;
         let sous = FakeSous::default();
         let mut back = Vec::new();
-        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+        // The socket's passes, one Library part each.
+        let mut parts = Vec::new();
+        let mut sent = HashSet::new();
+        while g.library_pending() {
+            for (id, f) in g.outgoing(&sent) {
+                sent.extend(id);
+                parts.push(f);
+            }
+        }
+        assert!(
+            g.library_sent(&req).is_some(),
+            "the last part's time is kept"
+        );
+        for f in relayed(parts, "m1", &mut 0) {
             assert!(
                 !f.body.as_deref().unwrap().contains("meeting notes"),
                 "sealed"
@@ -2987,7 +3062,13 @@ mod tests {
         // Removed by the host: their asks go unanswered.
         h.room.revoked.push("m1".into());
         let req = g.queue_library(&Ask::List {}, &[]).unwrap();
-        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+        let parts: Vec<_> = g
+            .outgoing(&HashSet::new())
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+        assert!(!parts.is_empty());
+        for f in relayed(parts, "m1", &mut 0) {
             assert!(h.on_frame(f, &sous, &collab).is_empty());
         }
         assert!(g.library_answer(&req).is_none());
@@ -3034,7 +3115,49 @@ mod tests {
         // The socket goes: the wait ends at once, and nothing queued is sent later.
         g.disconnected();
         assert_eq!(g.library_answer(&req), Some(Err(LIBRARY_OFFLINE.into())));
-        assert!(g.take_canvas_out().is_empty());
+        assert!(!g.library_pending());
+        assert!(g.outgoing(&HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn a_big_library_add_goes_one_part_per_pass_after_chat_and_stop_ends_it() {
+        use crate::library::Kind;
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        // A few MB: several parts.
+        let add = Ask::Add {
+            kind: Kind::Text,
+            title: "notes".into(),
+            mime: String::new(),
+            url: None,
+        };
+        let req = g.queue_library(&add, &vec![b'x'; 3 * 1024 * 1024]).unwrap();
+        let parts = g.library_out.len();
+        assert!(parts > 3, "{parts} parts");
+        // The first pass sends one part; a message sent during the add goes out in the next
+        // pass, before the add's last part.
+        let first = g.outgoing(&HashSet::new());
+        assert_eq!(first.len(), 1);
+        g.queue("While it uploads", None).unwrap();
+        let second: Vec<String> = g
+            .outgoing(&HashSet::new())
+            .into_iter()
+            .map(|(_, f)| f.kind)
+            .collect();
+        assert_eq!(second.first().map(String::as_str), Some("send"));
+        assert_eq!(second.len(), 2, "the message, then one part");
+        assert!(g.library_pending());
+        // Still sending: its wait for an answer hasn't started.
+        assert_eq!(g.library_sent(&req), None);
+        // Stop: nothing more of it leaves, and the wait ends at once.
+        g.stop_library();
+        assert!(!g.library_pending());
+        assert_eq!(g.library_answer(&req), Some(Err(LIBRARY_STOPPED.into())));
     }
 
     #[test]
