@@ -34,6 +34,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[])
   if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
   return keyless ? { room, relay, key: '', secret, key_token: token } : { room, relay, key, secret };
 }
+const ASK_EVERY = 2 * 60 * 60 * 1000;
 export function takeFragment(location: Pick<Location, 'href' | 'hash'>, history: Pick<History, 'replaceState'>) {
   if (!location.hash) return null;
   const link = location.href; history.replaceState(null, '', link.split('#')[0]); return link;
@@ -47,7 +48,7 @@ export class GuestRoom {
   removed = false; deleted = false; left_org = false; problem: string | null = null;
   private stopped = false; private backoff = 1000; private timer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
-  private frames = Promise.resolve(); private rejoin = false; private asked = false;
+  private frames = Promise.resolve(); private rejoin = false; private askedAt: number | null = null;
   constructor(readonly store: BrowserStore, readonly sub: string, public record: RoomRecord, readonly env: GuestEnv) {}
   async save() { try { await this.store.write(this.sub, this.record); } catch (e) { this.stop(); this.env.stale(); throw e; } }
   async redeem(persist = true) {
@@ -117,7 +118,7 @@ export class GuestRoom {
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
     if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
-    if (this.waiting()) return;
+    if (this.waiting()) { if (f.type === 'presence') { this.hostSeen = this.env.now(); this.env.changed(); } return; }
     const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
     const body = JSON.parse(new TextDecoder().decode(opened.plain));
     if (f.type === 'presence') { this.hostSeen = this.env.now(); this.env.changed(); return; }
@@ -135,13 +136,15 @@ export class GuestRoom {
   }
   /** Whether this guest's link had no room key and the host's app hasn't handed it over yet. */
   waiting() { return !!this.record.key_ask; }
-  /** Without the key only the ask for it goes. The host keeps it and wraps the key at Admit, so it
-   * goes once per page: a browser reconnects after a minute's silence, and the relay holds 20 a day. */
+  /** Without the key only the ask for it goes. The host keeps it and wraps the key at Admit. A
+   * browser reconnects after a minute's silence and the relay holds 20 asks a day, so it goes again
+   * only every two hours: enough for one lost on the way, or one the relay let go after a day. */
   private ask() {
     const { key_ask, key_token, room, member } = this.record;
-    if (this.asked || !key_ask || !key_token || !member || !this.socket) return;
+    if (!key_ask || !key_token || !member || !this.socket) return;
+    if (this.askedAt !== null && this.env.now() - this.askedAt < ASK_EVERY) return;
     const body = askBody(key_ask, key_token, room, member);
-    if (body) { this.socket.send(JSON.stringify({ v: 1, type: 'send', body })); this.asked = true; }
+    if (body) { this.socket.send(JSON.stringify({ v: 1, type: 'send', body })); this.askedAt = this.env.now(); }
   }
   /** The room key, wrapped to this guest's one-time key. Another guest's, or one after the key came, is passed over. */
   private async onKey(body: string, seq?: number) {
@@ -156,7 +159,9 @@ export class GuestRoom {
     await this.save(); await this.env.persist();
     // Frames already queued on this socket are dropped, so `last_seq` stays where the wait began.
     const old = this.socket; this.socket = null; this.connected = false;
-    this.rejoin = true; old?.close(); this.env.changed();
+    // A socket already gone has its own reconnect coming, which starts from the same place.
+    if (old) { this.rejoin = true; old.close(); }
+    this.env.changed();
   }
   async send(text: string, context?: unknown, cook?: string) {
     if (!text.trim()) throw new Error('Say something first.');
