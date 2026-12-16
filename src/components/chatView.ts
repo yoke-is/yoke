@@ -35,6 +35,7 @@ import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
+import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments } from "../attachLogic";
@@ -647,7 +648,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), ...sentTools),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, h("b", {}, authorName(t.author)), h("span", {}, `${authorPlace(t.author)}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",
@@ -661,6 +662,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         ) : null,
         ...(mine ? sentTools : []),
       ),
+      reactionRow(p, t.id),
     );
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
     const recipients = group.map((member) => member.label).join(", ");
@@ -694,12 +696,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
+        reactionAdd(p, replyKey),
         copyButton(copyReply, "Copy message"),
         ...replyActions(replyKey, copyReply, replies, {
           share: messageSecretLink(p, replyKey, who, () => display),
           addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
         })),
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
+      reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));

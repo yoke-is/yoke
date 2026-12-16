@@ -36,7 +36,12 @@ export type ChatEvent =
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
   /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number };
+  | { type: "cancelled"; id: string; at: number }
+  /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
+  | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
+
+/** Who reacted: a person, as any author, or an agent by its roster name. */
+export type ReactionAuthor = Author | { id?: string; name: string; role: "agent" };
 
 export interface ReplyPart {
   at: number;
@@ -399,6 +404,7 @@ export function eventKey(e: ChatEvent): string {
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
   if (e.type === "cancelled") return `cancelled|${e.id}`;
+  if (e.type === "reaction") return `reaction|${e.id}`;
   return `sent|${e.id}`;
 }
 

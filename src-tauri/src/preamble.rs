@@ -877,6 +877,17 @@ mod tests {
     }
 
     #[test]
+    fn offers_agents_a_reaction_instead_of_a_whole_message() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:react -->"));
+        assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","to":"msg-<id>","emoji":"👍"}"#));
+        for emoji in crate::chat::REACTIONS {
+            assert!(t.contains(emoji), "{emoji}");
+        }
+        assert!(t.contains("never replaces the reply"));
+    }
+
+    #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
         let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");

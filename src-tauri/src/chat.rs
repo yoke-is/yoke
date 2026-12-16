@@ -20,6 +20,8 @@ mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
+mod reaction;
+pub use reaction::EMOJI as REACTIONS;
 mod review_queue;
 
 /// An agent as named in the project's roster, or a session connected to the project. Project ids
@@ -229,6 +231,18 @@ pub enum Event {
     },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
     Cancelled { id: String, at: u64 },
+    /// `author` put `emoji` on message `target`, a reply source as the window names it
+    /// (`message|id`, `reply|id|file` or `posted|id`); `on` false takes it back. The latest line
+    /// for an author, target and emoji holds. Nothing is sent and no one waits on it.
+    Reaction {
+        id: String,
+        at: u64,
+        target: String,
+        emoji: String,
+        on: bool,
+        #[serde(default)]
+        author: Author,
+    },
 }
 
 /// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),
@@ -361,7 +375,7 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } | Event::Interrupted { .. } => Vec::new(),
+        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
     }
 }
 
@@ -458,7 +472,7 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Posted { text, .. }
         | Event::Bot { text, .. }
         | Event::Steered { text, .. } => vec![text],
-        Event::Cancelled { .. } | Event::Interrupted { .. } => Vec::new(),
+        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -1640,6 +1654,11 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
+                if post.text.starts_with(reaction::MARKER) {
+                    let _ = self.agent_reaction(thread, &post.text)?;
+                    files.push(post.file);
+                    continue;
+                }
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
                         if let Err(error) = self.held_agent_note(thread, &post) {
