@@ -1,5 +1,5 @@
-// What the version label says about updates. Background checks speak only when an
-// update is ready; a click on the version always gets an answer.
+// What the account menu says about updates beside the version. A background check that
+// failed stays quiet; a click on Check for updates always gets an answer.
 
 export type Outcome = { kind: "up-to-date" } | { kind: "ready"; version: string } | { kind: "error"; message: string };
 
@@ -27,11 +27,9 @@ export function updateNote(s: UpdateState): UpdateNote {
       return { text: "Restarting…", tone: "muted", restart: false };
     case "done": {
       const o = s.outcome;
-      if (o.kind === "ready") return { text: `v${o.version} is ready`, tone: "ready", restart: true };
-      if (!s.manual) return quiet;
-      return o.kind === "up-to-date"
-        ? { text: "Up to date", tone: "muted", restart: false }
-        : { text: `Couldn't update: ${o.message}`, tone: "error", restart: false };
+      if (o.kind === "ready") return { text: "Update ready", tone: "ready", restart: true };
+      if (o.kind === "up-to-date") return { text: "Up to date", tone: "muted", restart: false };
+      return s.manual ? { text: "Couldn't check", tone: "error", restart: false } : quiet;
     }
   }
 }

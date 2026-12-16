@@ -70,6 +70,13 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
       return { mime: s.item.mime, data: s.data };
     }
+    // The real ones open the file on the host Mac, or copy it into ~/Downloads and return its name.
+    case "library_open":
+    case "library_download": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
+      return cmd === "library_open" ? null : s.item.title;
+    }
     case "library_remove": {
       const at = shelf.findIndex((x) => x.item.id === a.item);
       if (at < 0) throw { kind: "invalid", message: "no Library item" };

@@ -6,7 +6,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
-import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
@@ -60,7 +60,7 @@ import { agentVoice } from "../voices";
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
  *  the reader scrolls elsewhere or the view is put somewhere else). `grown` watches the drawn
  *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -108,15 +108,19 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => e.id);
-  if (jump?.project === p.id) wanted.push(jump.key.split("#")[0]);
-  const start = windowStart(s.win, turns.map((t) => t.id), wanted);
+  const ids = turns.map((t) => t.id);
+  if (jump?.project === p.id) showAround(s.win, ids, jump.key.split("#")[0]);
+  const start = windowStart(s.win, ids, wanted);
+  const end = windowEnd(s.win, ids);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
+  s.later ??= button("", () => { showLater(s.win, threadTurns(p.id).map((t) => t.id)); render(); }, "link chat-earlier chat-later");
+  s.later.textContent = laterLabel(s.win, ids.length - end);
   const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, turns, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -160,6 +164,20 @@ export function chatView(p: Project): HTMLElement {
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
+}
+
+/** The turns from `start` to `end`. A window that stops short of the end ends with `later`, and
+ *  below it any turn of `waiting` past the window: a question still waiting on the person is
+ *  never left undrawn. */
+function windowed(p: Project, turns: Turn[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts);
+  const wait = new Set(waiting);
+  const beyond = turns.slice(end).filter((t) => wait.has(t.id));
+  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts);
+  const from = new Set(beyond.map((t) => t.id));
+  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
+  nodes.splice(at < 0 ? nodes.length : at, 0, later);
+  return nodes;
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
@@ -320,7 +338,8 @@ function scroller(id: string): Scroller {
       made.top = el.scrollTop;
       const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
       // Only a reader at the end follows new turns; one any way up keeps their place on a redraw.
-      made.win.atBottom = fromEnd <= AT_END_PX;
+      // The end of a window that stops short of the thread's end isn't the newest message.
+      made.win.atBottom = fromEnd <= AT_END_PX && !made.win.last;
       // Still exactly at the end (the thread shrank and the browser moved the view): keep
       // following. A reader who scrolled up at all stops following, however little.
       made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
@@ -379,7 +398,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       "div",
       { class: "bubble" },
       ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
-      files ? sentAttachmentStrip(files.files) : null,
+      // A guest's message names its files itself: the host's Finder never goes where a guest points it.
+      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
