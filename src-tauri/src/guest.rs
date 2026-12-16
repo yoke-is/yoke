@@ -5819,7 +5819,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             let (picks, who) = (dir.path(), ["Dan".to_string(), "Sam".to_string()]);
             let none = Default::default();
             crate::accountable::set(picks, "P", "demo-1", "Sam", "Dan", &who, none).unwrap();
-            let kim = ["Kim".to_string()];
+            let kim = ["Kim".into()];
             crate::arci_lists::set(picks, "P", "demo-1", "informed", &kim, "Dan", &who).unwrap();
             *sous.picks.borrow_mut() = Some(picks.to_path_buf());
             *sous.accountable.borrow_mut() = Some(picks.to_path_buf());
@@ -5929,7 +5929,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     fn someone_the_host_adds_while_the_tasks_are_read_is_told() {
         let mut t = Told::new();
         let dir = t.dir.path().to_path_buf();
-        let informed = move |names: &[String]| {
+        let informed = move |names: &[crate::arci_lists::Entry]| {
             let who = ["Dan".to_string()];
             crate::arci_lists::set(&dir, "P", "demo-1", "informed", names, "Dan", &who).unwrap()
         };
