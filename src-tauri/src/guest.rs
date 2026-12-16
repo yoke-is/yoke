@@ -757,14 +757,14 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } => matches!(self.j.access, Owner | Collaborator),
+            OwnerAsk::Accountable { .. } | OwnerAsk::Steer { .. } => {
+                matches!(self.j.access, Owner | Collaborator)
+            }
             _ => self.j.access == Owner,
         };
         if !may {
             return Err(match ask {
-                OwnerAsk::Steer { .. } => {
-                    "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
-                }
+                OwnerAsk::Steer { .. } => "Only an Owner or Collaborator can steer an agent.",
                 OwnerAsk::Accountable { .. } => {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
@@ -5693,8 +5693,8 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn an_owner_steers_through_the_hosts_app_unless_held_and_no_one_else_can() {
-        use crate::room::RoomRole::{Collaborator, Owner};
+    fn owners_and_collaborators_steer_through_the_hosts_app_unless_held_and_viewers_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         let relay = people(Owner, Collaborator);
@@ -5739,16 +5739,32 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::STEER_HELD)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
-        // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
+        // A Collaborator steers too.
         h.set_hold(false);
         let relay = people(Collaborator, Collaborator);
         h.refresh(&relay).unwrap();
+        g.hello(true, None, Some(Collaborator));
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Steered(_)))));
+        assert_eq!(sous.steered.borrow().len(), 2);
+        // A Viewer, as the host knows them, can't, whatever their window thinks.
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        g.hello(true, None, Some(Owner));
         let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
         assert_eq!(
             g.answer(&id),
-            Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
+            Some(Err(
+                "Only an Owner or Collaborator who has been let in can steer an agent.".into()
+            ))
         );
-        assert_eq!(sous.steered.borrow().len(), 1);
+        assert_eq!(sous.steered.borrow().len(), 2);
+        // A Viewer's own Yoke doesn't ask.
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(steer()).err().as_deref(),
+            Some("Only an Owner or Collaborator can steer an agent.")
+        );
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is

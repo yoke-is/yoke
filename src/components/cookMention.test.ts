@@ -92,7 +92,7 @@ describe("@ a cook", () => {
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const asCollaborator = await open();
-    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask one agent");
+    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask one agent, ⌥↩ to steer one mid-task");
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
@@ -146,17 +146,20 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
-  it("lets an Owner guest steer through the host, and no other guest", async () => {
-    Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
+  it("lets an Owner or Collaborator guest steer through the host, and not a Viewer", async () => {
+    Object.assign(app.state, { role: "guest", joined: { access: "viewer" } });
     let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only an Owner can steer/);
+    expect(m.chat.sendError.get("p")).toBe("Only an Owner or Collaborator can steer an agent. Press Enter to send it to the Concierge.");
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
-    Object.assign(app.state, { joined: { access: "owner" } });
-    vi.resetModules();
-    m = await load();
-    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
-    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
+    for (const access of ["collaborator", "owner"]) {
+      Object.assign(app.state, { joined: { access } });
+      vi.resetModules();
+      m = await load();
+      call.mockClear();
+      expect(await m.steerMessage(p as never, "@codex-1 stop that"), access).toBe(true);
+      expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
+    }
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {

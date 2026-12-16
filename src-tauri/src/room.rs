@@ -651,7 +651,7 @@ pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
-pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
+pub const STEER_ROLE: &str = "Only an Owner or Collaborator who has been let in can steer an agent";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can change who is Accountable";
@@ -1212,12 +1212,13 @@ impl HostRoom {
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
-        // Who is Accountable is a Collaborator's to change too; every other ask is an Owner's.
+        let steer = matches!(a.ask, OwnerAsk::Steer { .. });
+        // Who is Accountable, and steering an agent, are a Collaborator's too; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || (accountable && m.role == RoomRole::Collaborator))
+                        || ((accountable || steer) && m.role == RoomRole::Collaborator))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -1229,14 +1230,13 @@ impl HostRoom {
         } else {
             Ok(())
         };
-        let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !allowed(self) {
             let why = if accountable {
                 ACCOUNTABLE_ROLE
             } else if steer {
-                OWNERS_STEER
+                STEER_ROLE
             } else {
                 OWNERS_ONLY
             };
