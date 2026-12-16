@@ -319,7 +319,7 @@ export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER)
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples in code or prose are not attention instructions.
-const hasMarker = (text: string, marker: string) => text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, "")
+const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "")
   .split(/\r?\n/).some(line => line.trim() === marker);
 
 /** The two notices emitted by reply_review are metadata, including in saved quotes. */
