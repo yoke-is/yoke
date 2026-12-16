@@ -761,7 +761,8 @@ pub fn hosted_at(base: &str, token: &Token) -> Option<Vec<Hosted>> {
 
 /// `project`'s previews that are up on the relay but not live in this Mac's log: the relay
 /// published and charged a deploy, and Yoke stopped before writing its line. They keep renewing
-/// until taken down.
+/// until taken down. The log isn't told apart by account, so after switching accounts a preview
+/// this Mac logged as live under the other one hides the same id here.
 pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted> {
     hosted
         .into_iter()
@@ -772,6 +773,21 @@ pub fn unlisted(store: &Store, project: &str, hosted: Vec<Hosted>) -> Vec<Hosted
                 && live(store, &h.id).is_none()
         })
         .collect()
+}
+
+/// `unlisted`, with the list `read` from the relay, while no deploy or takedown of `project` holds
+/// `write`, and none starts until it's done: a deploy in flight can be up on the relay before its
+/// line is logged, and Take down would remove what is being deployed. Empty while one runs.
+pub fn unlisted_while_quiet(
+    store: &Store,
+    project: &str,
+    write: &std::sync::Mutex<()>,
+    read: impl FnOnce() -> Option<Vec<Hosted>>,
+) -> Vec<Hosted> {
+    let Ok(_quiet) = write.try_lock() else {
+        return Vec::new();
+    };
+    read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
 }
 
 /// Take project `id`'s preview down.
@@ -2044,6 +2060,17 @@ pub(crate) mod tests {
                 .map(|h| h.id.as_str())
                 .collect::<Vec<_>>(),
             ["p1.c"]
+        );
+
+        // While p1's deploy is in flight, its preview may be up before the line is written.
+        let write = std::sync::Mutex::new(());
+        let busy = write.lock().unwrap();
+        let read = || Some(vec![found[1].clone()]);
+        assert_eq!(unlisted_while_quiet(&store, "p1", &write, read), []);
+        drop(busy);
+        assert_eq!(
+            unlisted_while_quiet(&store, "p1", &write, || Some(vec![found[1].clone()])),
+            [found[1].clone()]
         );
 
         let (base, _) = relay(vec![

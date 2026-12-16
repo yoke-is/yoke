@@ -425,11 +425,13 @@ async function hosted(request: Request, env: Env): Promise<Response> {
   if (!person) return json({ error: "unauthorized" }, 401);
   try {
     const live = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).liveDeploys();
-    const previews = await Promise.all(live.map(async (id) => {
+    // One preview whose meter can't answer is left out, not every other one with it.
+    const read = await Promise.allSettled(live.map(async (id) => {
       const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, id)));
       return { id, url: await meter.previewUrl(), ...await meter.status() };
     }));
-    return json({ previews }, 200);
+    if (read.some((r) => r.status === "rejected")) console.error("deploy list: a preview's meter failed");
+    return json({ previews: read.flatMap((r) => r.status === "fulfilled" ? [r.value] : []) }, 200);
   } catch (e) {
     console.error("deploy list failed", e instanceof Error ? e.message : e);
     return json({ error: "status_unavailable" }, 502);
