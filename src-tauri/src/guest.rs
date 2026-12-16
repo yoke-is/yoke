@@ -158,22 +158,6 @@ fn unescape(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The log line for an invite Yoke was opened with: its room, never its key or secret, and
-/// what Yoke did with it.
-pub fn invite_log(link: &str, mode: Mode) -> String {
-    let did = match mode {
-        Mode::Host => "refused it: this Yoke hosts projects",
-        Mode::Guest => "refused it: already in a project",
-        Mode::Fresh => "put it in the Join form",
-    };
-    format!("yoke: the invite to room {}: {did}", invite_room(link))
-}
-
-/// An invite link's room, for the log.
-pub fn invite_room(link: &str) -> String {
-    parse_link(link, "").map_or_else(|_| "?".into(), |i| i.room)
-}
-
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`. Either form may name the
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
@@ -2212,25 +2196,6 @@ mod tests {
             host_invite("yoke://settings", "", |_| panic!("asked the relay")),
             HostInvite::default()
         );
-    }
-
-    #[test]
-    fn the_log_names_an_opened_invites_room_and_what_yoke_did_but_not_its_secrets() {
-        let key = RoomKey::random().encode();
-        let link = format!("yoke://join/{ROOM}#k={key}&i=s3cret&n=Site");
-        let lines = [Mode::Host, Mode::Guest, Mode::Fresh].map(|m| invite_log(&link, m));
-        let opened = format!("yoke: the invite to room {ROOM}:");
-        assert_eq!(
-            lines,
-            [
-                format!("{opened} refused it: this Yoke hosts projects"),
-                format!("{opened} refused it: already in a project"),
-                format!("{opened} put it in the Join form"),
-            ]
-        );
-        assert!(lines
-            .iter()
-            .all(|l| !l.contains(&key) && !l.contains("s3cret")));
     }
 
     #[test]

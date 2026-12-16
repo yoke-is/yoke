@@ -909,10 +909,8 @@ struct JoinLink(std::sync::Mutex<Option<String>>);
 
 /// The invite link Yoke was opened with, once; the window puts it in the Join form.
 #[tauri::command]
-fn take_join_link(j: State<'_, JoinLink>, g: GuestState<'_>) -> Option<String> {
-    let link = j.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-    eprintln!("{}", guest::invite_log(&link, g.mode()));
-    Some(link)
+fn take_join_link(j: State<'_, JoinLink>) -> Option<String> {
+    j.0.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// An invite a hosting Yoke can't take: its project's name and, asking its `relay`, its browser
@@ -941,10 +939,6 @@ async fn host_invite(
 fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
     if let Some(link) = guest::join_link_in(urls.iter().map(tauri::Url::as_str)) {
-        eprintln!(
-            "yoke: opened with an invite to room {}",
-            guest::invite_room(&link)
-        );
         *app.state::<JoinLink>()
             .0
             .lock()
