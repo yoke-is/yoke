@@ -672,13 +672,17 @@ mod tests {
         ] {
             assert!(first.contains(reason), "{reason}: {first}");
         }
-        // Other levels, and a guest's message at YOLO, don't get it.
+        // Another level gets its own instructions; a guest's message gets none.
         let teammate = crate::risk::Definitions {
             autonomy: Some(crate::risk::Autonomy::Teammate),
             ..Default::default()
         };
         let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &teammate);
-        assert!(!t.contains("Act on everything below"), "{t}");
+        let (first, _) = t.split_once("This message is for the project").unwrap();
+        assert!(
+            first.contains("Autonomy is Teammate. Act on everything below Medium risk"),
+            "{first}"
+        );
         let guest = render_with_risks(
             "01J",
             &scope("P"),
@@ -1249,7 +1253,8 @@ mod tests {
     fn a_host_message_carries_no_guest_lines() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(!t.contains("guest"));
-        assert!(t.contains("nothing else about how you work changes.\n- This message is for"));
+        assert!(t.contains("nothing else about how you work changes.\n- Autonomy is Teammate."));
+        assert!(t.contains(".\n- This message is for"));
     }
 
     #[test]
