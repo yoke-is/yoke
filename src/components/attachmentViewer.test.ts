@@ -2,6 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
+import { createViewerAnnotation } from "./viewerAnnotation";
+
+vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
 
 const page = (n: number) => `data:image/png;base64,${btoa(`page${n}`)}`;
 const flush = async () => {
@@ -91,6 +94,33 @@ describe("the attachment viewer", () => {
     viewer.querySelector<HTMLButtonElement>('[aria-label="Download"]')!.click();
     await flush();
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("");
+  });
+
+  it("makes Chat available for a selection with no text after applying an annotation", () => {
+    const editor = { el: document.createElement("section"), mount: vi.fn(), dispose: vi.fn() };
+    const annotation = vi.mocked(createViewerAnnotation).mockReturnValue(editor);
+    const ask = vi.fn();
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, {
+      copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
+    })!;
+    const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    expect(chat.getAttribute("aria-disabled")).toBe("true");
+    chat.click();
+    expect(ask).not.toHaveBeenCalled();
+    annotate.click();
+    expect(viewer.querySelector("img")?.hidden).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(editor.dispose).toHaveBeenCalledOnce();
+    expect(chat.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(annotate);
+
+    annotate.click();
+    annotation.mock.lastCall?.[1](page(1));
+    expect(editor.dispose).toHaveBeenCalledTimes(2);
+    expect(chat.getAttribute("aria-disabled")).toBeNull();
+    chat.click();
+    expect(ask).toHaveBeenCalledExactlyOnceWith(page(1));
   });
 
   it("shows a PDF's first page at once, then its pages from this Mac", async () => {

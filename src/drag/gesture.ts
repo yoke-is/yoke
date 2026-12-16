@@ -140,7 +140,9 @@ export function installDragToChat(): void {
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
     const items = collect(sel);
-    const block = contextBlock(selectionFor(items, items.length ? "" : visibleText(sel)), where());
+    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    const location = where();
+    const block = picked.length ? contextBlock(picked, location) : null;
     const { view, mode } = state;
     const guest = isGuestIn(p.id);
     const stillHere = () => state.selected === p.id && state.view === view && state.mode.kind === mode.kind && isGuestIn(p.id) === guest;
@@ -161,14 +163,16 @@ export function installDragToChat(): void {
       openViewer({ name: "Selection", picture }, opener, pngViewerActions(name, (shown) => {
         const current = selectedProject();
         if (!current || !stillHere()) return;
-        document.body.append(outline);
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
-        const pop = openPopover(current, sel, block, () => {
+        if (block === null && !attachment) return;
+        if (rect.left < window.innerWidth && rect.top < window.innerHeight) document.body.append(outline);
+        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;
         }, attachment);
         popover = pop;
-      }));
+      }, block === null));
     } catch {
       if (capture === rect && stillHere()) captureFailed(outline);
     } finally {
