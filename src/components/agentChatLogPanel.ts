@@ -17,6 +17,13 @@ let openFor: string | null = null;
 
 export const agentChatLogOpen = (project: string) => openFor === project;
 
+/** Opens the log for `project`, leaving it open if it already is. */
+export function openAgentChatLog(project: string): void {
+  if (openFor === project) return;
+  openFor = project;
+  render();
+}
+
 export function toggleAgentChatLog(project: string): void {
   openFor = openFor === project ? null : project;
   render();
