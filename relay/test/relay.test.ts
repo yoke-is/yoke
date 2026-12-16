@@ -2538,6 +2538,7 @@ describe("a 4 MB request body", () => {
     for (const [path, tok] of [
       ["/api/rooms", r.hostToken],
       [`/api/rooms/${r.room}/invites`, r.hostToken],
+      [`/api/rooms/${r.room}/invite-email`, r.hostToken],
       [`/api/rooms/${r.room}/redeem`, g],
       [`/api/rooms/${control.room}/devices`, control.hostToken],
       ["/api/speech/charge", g],
