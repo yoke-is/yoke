@@ -301,7 +301,13 @@ export class Room extends DurableObject<RoomEnv> {
           used: r.used === 1,
           joined: r.joined,
         }));
-      return json({ invites });
+      // Which invite each member last joined through, for the host's invite history. Ids only:
+      // the host names them from its own member list.
+      const people = this.sql
+        .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
+        .toArray()
+        .map(({ id, invite }) => ({ id, invite }));
+      return json({ invites, people });
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
     if (m && method === "DELETE") {

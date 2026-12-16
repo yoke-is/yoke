@@ -228,6 +228,9 @@ pub struct Room {
     /// Guests' Sends to agents released to the host's window, until it answers each.
     #[serde(default)]
     asking: Vec<Held>,
+    /// Secret links revoked while this room was open, newest last, at most `REVOKED_KEPT`.
+    #[serde(default)]
+    pub revoked_links: Vec<RevokedLink>,
 }
 
 /// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it.
@@ -239,6 +242,27 @@ pub struct SecretLink {
     secret: String,
     /// Milliseconds since the epoch.
     pub created: u64,
+    /// The Owner guest who made it; None when the host did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// How many revoked secret links a room remembers for its invite history.
+pub const REVOKED_KEPT: usize = 50;
+
+/// A secret link that was revoked: no secret, only what the invite history shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RevokedLink {
+    pub id: String,
+    pub role: RoomRole,
+    pub created: u64,
+    /// The Owner guest who made it; None when the host did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub revoked: u64,
+    /// The Owner guest who revoked it; None when the host did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_by: Option<String>,
 }
 
 /// A secret link as the host's window shows it. `url` carries the room key: show it, never log it.
@@ -272,12 +296,43 @@ impl LinkView {
     }
 }
 
-/// An invite as the relay lists it.
+/// An invite as the relay lists it. A relay from before the invite history sends only `id`
+/// and `joined`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RelayInvite {
     pub id: String,
     #[serde(default)]
     pub joined: u32,
+    #[serde(default)]
+    pub role: RoomRole,
+    /// Milliseconds since the epoch; None from a relay that didn't record it.
+    #[serde(default)]
+    pub created: Option<u64>,
+    /// A secret link rather than a single-use invite.
+    #[serde(default)]
+    pub reusable: bool,
+    /// When a single-use invite stops working; None for a secret link.
+    #[serde(default)]
+    pub expires: Option<u64>,
+    /// A single-use invite someone has opened.
+    #[serde(default)]
+    pub used: bool,
+}
+
+/// A member of the room and the invite they last joined through, as the relay lists them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Joiner {
+    pub id: String,
+    pub invite: String,
+}
+
+/// The relay's invites with who joined through each.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct InviteList {
+    pub invites: Vec<RelayInvite>,
+    /// Empty from a relay from before the invite history.
+    #[serde(default)]
+    pub people: Vec<Joiner>,
 }
 
 /// The relay's routes for reusable secret links.
@@ -286,6 +341,50 @@ pub trait Links {
     fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String>;
     /// Every invite the relay still holds for the room.
     fn invites(&self) -> Result<Vec<RelayInvite>, String>;
+    /// Every invite the relay still holds, with who joined through each.
+    fn history(&self) -> Result<InviteList, String> {
+        Ok(InviteList {
+            invites: self.invites()?,
+            people: Vec::new(),
+        })
+    }
+}
+
+/// Where an invite stands, for the invite history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InviteStatus {
+    Active,
+    Used,
+    Expired,
+    Revoked,
+}
+
+/// Someone who joined through an invite, and where they are now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InvitePerson {
+    pub name: String,
+    /// Admitted by the host; false while they wait for Admit.
+    pub admitted: bool,
+}
+
+/// One invite or secret link in the Share dialog's history. Never the link itself.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InviteView {
+    pub id: String,
+    pub role: RoomRole,
+    /// A reusable secret link; false for a single-use (email) invite.
+    pub reusable: bool,
+    pub created: Option<u64>,
+    pub expires: Option<u64>,
+    pub status: InviteStatus,
+    /// When it was revoked, for a revoked link.
+    pub revoked: Option<u64>,
+    /// Who made it, by name; None when the host did.
+    pub by: Option<String>,
+    /// Who revoked it, by name; None when the host did or it isn't revoked.
+    pub revoked_by: Option<String>,
+    pub people: Vec<InvitePerson>,
 }
 
 /// What a room needs from the app: the room project's sous and its state.
@@ -414,6 +513,8 @@ pub const NOT_IN_ROOM: &str = "They aren't in this project";
 pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 /// Why the host turns down a link ask when its relay can't make links.
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
+/// Who made or revoked a link, in the invite history, once they have left the project.
+pub const FORMER_OWNER: &str = "a former Owner";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
@@ -883,12 +984,14 @@ impl HostRoom {
                 }
                 OwnerAsk::Link { role } => {
                     let links = members.links().expect("checked above");
-                    let done = self.link(*role, links).map(|(view, made)| {
-                        if made {
-                            self.log_link(member, "create", &view.id, *role, "revoke the link");
-                        }
-                        Answer::Links(self.link_views())
-                    });
+                    let done = self
+                        .link_by(*role, links, Some(member))
+                        .map(|(view, made)| {
+                            if made {
+                                self.log_link(member, "create", &view.id, *role, "revoke the link");
+                            }
+                            Answer::Links(self.link_views())
+                        });
                     (Vec::new(), done)
                 }
                 OwnerAsk::Links => {
@@ -912,13 +1015,15 @@ impl HostRoom {
                     (Vec::new(), Err(NOT_A_LINK.into()))
                 }
                 OwnerAsk::RevokeLink { link } => {
-                    let done = self.revoke_link(link, members).map(|gone| {
-                        if let Some(l) = gone {
-                            let undo = "create a new link for this role";
-                            self.log_link(member, "revoke", &l.id, l.role, undo);
-                        }
-                        Answer::Links(self.link_views())
-                    });
+                    let done = self
+                        .revoke_link_by(link, members, Some(member))
+                        .map(|gone| {
+                            if let Some(l) = gone {
+                                let undo = "create a new link for this role";
+                                self.log_link(member, "revoke", &l.id, l.role, undo);
+                            }
+                            Answer::Links(self.link_views())
+                        });
                     (Vec::new(), done)
                 }
             }
@@ -1400,6 +1505,16 @@ impl HostRoom {
     /// The host's reusable link for `role`, made on the relay if there is none yet; and whether
     /// it was made now.
     pub fn link(&mut self, role: RoomRole, links: &dyn Links) -> Result<(LinkView, bool), String> {
+        self.link_by(role, links, None)
+    }
+
+    /// `link`, made for the Owner guest `by` when it isn't the host.
+    fn link_by(
+        &mut self,
+        role: RoomRole,
+        links: &dyn Links,
+        by: Option<&str>,
+    ) -> Result<(LinkView, bool), String> {
         if let Some(l) = self.room.links.iter().find(|l| l.role == role) {
             return Ok((self.link_view(l, None), false));
         }
@@ -1409,6 +1524,7 @@ impl HostRoom {
             role,
             secret,
             created,
+            by: by.map(String::from),
         };
         self.room.invites.push(id);
         self.room.links.push(l.clone());
@@ -1445,14 +1561,109 @@ impl HostRoom {
         id: &str,
         members: &dyn Members,
     ) -> Result<Option<SecretLink>, String> {
+        self.revoke_link_by(id, members, None)
+    }
+
+    /// `revoke_link`, done for the Owner guest `by` when it isn't the host.
+    fn revoke_link_by(
+        &mut self,
+        id: &str,
+        members: &dyn Members,
+        by: Option<&str>,
+    ) -> Result<Option<SecretLink>, String> {
         let Some(l) = self.room.links.iter().find(|l| l.id == id).cloned() else {
             return Ok(None);
         };
         members.drop_invite(id)?;
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
+        self.room.revoked_links.push(RevokedLink {
+            id: l.id.clone(),
+            role: l.role,
+            created: l.created,
+            by: l.by.clone(),
+            revoked: crate::chat::now_ms(),
+            revoked_by: by.map(String::from),
+        });
+        let over = self.room.revoked_links.len().saturating_sub(REVOKED_KEPT);
+        self.room.revoked_links.drain(..over);
         self.persist();
         Ok(Some(l))
+    }
+
+    /// Every invite this room has made, newest first: the relay's (single-use invites and
+    /// secret links, with who joined through each) and the secret links revoked here.
+    /// Names come from the host's own member list, as does whether each person is admitted.
+    pub fn invite_history(&self, links: &dyn Links, now: u64) -> Result<Vec<InviteView>, String> {
+        let list = links.history()?;
+        let name = |id: &str| self.member(id).map(|m| m.name.clone());
+        let people = |invite: &str| -> Vec<InvitePerson> {
+            list.people
+                .iter()
+                .filter(|j| j.invite == invite)
+                .filter_map(|j| self.member(&j.id))
+                .map(|m| InvitePerson {
+                    name: m.name.clone(),
+                    admitted: m.admitted,
+                })
+                .collect()
+        };
+        let made_by = |id: &str| {
+            self.room
+                .links
+                .iter()
+                .find(|l| l.id == id)
+                .and_then(|l| l.by.as_deref())
+                .map(|by| name(by).unwrap_or_else(|| FORMER_OWNER.into()))
+        };
+        let mut all: Vec<InviteView> = list
+            .invites
+            .iter()
+            .map(|i| InviteView {
+                id: i.id.clone(),
+                role: i.role,
+                reusable: i.reusable,
+                created: i.created,
+                expires: i.expires,
+                status: if i.reusable {
+                    InviteStatus::Active
+                } else if i.used {
+                    InviteStatus::Used
+                } else if i.expires.is_some_and(|e| e <= now) {
+                    InviteStatus::Expired
+                } else {
+                    InviteStatus::Active
+                },
+                revoked: None,
+                by: made_by(&i.id),
+                revoked_by: None,
+                people: people(&i.id),
+            })
+            .collect();
+        let named = |by: &Option<String>| {
+            by.as_deref()
+                .map(|by| name(by).unwrap_or_else(|| FORMER_OWNER.into()))
+        };
+        all.extend(
+            self.room
+                .revoked_links
+                .iter()
+                .filter(|r| !list.invites.iter().any(|i| i.id == r.id))
+                .map(|r| InviteView {
+                    id: r.id.clone(),
+                    role: r.role,
+                    reusable: true,
+                    created: Some(r.created),
+                    expires: None,
+                    status: InviteStatus::Revoked,
+                    revoked: Some(r.revoked),
+                    by: named(&r.by),
+                    revoked_by: named(&r.revoked_by),
+                    people: people(&r.id),
+                }),
+        );
+        all.sort_by_key(|v| std::cmp::Reverse(v.created.unwrap_or(0)));
+        Ok(all)
     }
 
     fn link_view(&self, l: &SecretLink, joined: Option<u32>) -> LinkView {
@@ -2147,6 +2358,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         shown,
         snapshots: BTreeMap::new(),
         asking: Vec::new(),
+        revoked_links: Vec::new(),
     }
 }
 
@@ -3841,21 +4053,165 @@ pub(crate) mod tests {
         made: RefCell<u32>,
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
+        people: RefCell<Vec<Joiner>>,
     }
 
     impl Links for FakeLinks {
-        fn create_link(&self, _: RoomRole) -> Result<(String, String, u64), String> {
+        fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String> {
             let n = *self.made.borrow();
             *self.made.borrow_mut() += 1;
             self.held.borrow_mut().push(RelayInvite {
                 id: format!("l{n}"),
                 joined: 0,
+                role,
+                created: Some(100 + u64::from(n)),
+                reusable: true,
+                expires: None,
+                used: false,
             });
             Ok((format!("l{n}"), format!("secret{n}"), 100 + u64::from(n)))
         }
         fn invites(&self) -> Result<Vec<RelayInvite>, String> {
             Ok(self.held.borrow().clone())
         }
+        fn history(&self) -> Result<InviteList, String> {
+            Ok(InviteList {
+                invites: self.held.borrow().clone(),
+                people: self.people.borrow().clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn the_invite_history_says_who_made_each_its_state_and_who_joined_through_it() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.joined("user_ana", "Ana", RoomRole::Owner);
+        h.joined("user_bo", "Bo", RoomRole::Viewer);
+        h.joined("user_cy", "Cy", RoomRole::Collaborator);
+        h.room.members[0].admitted = true;
+        h.room.members[1].admitted = true;
+        // Ana, an Owner, makes the Viewer link and later revokes it; the host makes Collaborator's.
+        h.link_by(RoomRole::Viewer, &relay, Some("user_ana"))
+            .unwrap();
+        h.link(RoomRole::Collaborator, &relay).unwrap();
+        relay.held.borrow_mut().extend([
+            RelayInvite {
+                id: "once".into(),
+                joined: 1,
+                role: RoomRole::Owner,
+                created: Some(50),
+                reusable: false,
+                expires: Some(1_000),
+                used: true,
+            },
+            RelayInvite {
+                id: "stale".into(),
+                joined: 0,
+                role: RoomRole::Viewer,
+                created: Some(40),
+                reusable: false,
+                expires: Some(500),
+                used: false,
+            },
+            RelayInvite {
+                id: "fresh".into(),
+                joined: 0,
+                role: RoomRole::Collaborator,
+                created: Some(300),
+                reusable: false,
+                expires: Some(9_000),
+                used: false,
+            },
+        ]);
+        *relay.people.borrow_mut() = vec![
+            Joiner {
+                id: "user_bo".into(),
+                invite: "l0".into(),
+            },
+            Joiner {
+                id: "user_ana".into(),
+                invite: "once".into(),
+            },
+            Joiner {
+                id: "user_cy".into(),
+                invite: "l1".into(),
+            },
+            Joiner {
+                id: "user_gone".into(),
+                invite: "l1".into(),
+            },
+        ];
+        h.revoke_link_by("l0", &relay, Some("user_ana")).unwrap();
+        let got = h.invite_history(&relay, 600).unwrap();
+        let row = |id: &str| got.iter().find(|v| v.id == id).unwrap().clone();
+        assert_eq!(
+            got.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["fresh", "l1", "l0", "once", "stale"],
+            "newest first"
+        );
+        let revoked = row("l0");
+        assert_eq!(
+            (
+                revoked.status,
+                revoked.by.as_deref(),
+                revoked.revoked_by.as_deref()
+            ),
+            (InviteStatus::Revoked, Some("Ana"), Some("Ana"))
+        );
+        assert!(revoked.revoked.is_some());
+        assert_eq!(
+            revoked.people,
+            [InvitePerson {
+                name: "Bo".into(),
+                admitted: true
+            }]
+        );
+        let host_link = row("l1");
+        assert_eq!(
+            (host_link.status, host_link.by),
+            (InviteStatus::Active, None)
+        );
+        assert_eq!(
+            host_link.people,
+            [InvitePerson {
+                name: "Cy".into(),
+                admitted: false
+            }],
+            "someone no longer in the project isn't listed"
+        );
+        assert_eq!(row("once").status, InviteStatus::Used);
+        assert_eq!(row("stale").status, InviteStatus::Expired);
+        assert_eq!(row("fresh").status, InviteStatus::Active);
+        // Kept with the room, so the history survives a restart.
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(saved.room.revoked_links.len(), 1);
+        assert_eq!(saved.room.links[0].by, None);
+    }
+
+    #[test]
+    fn a_former_owners_link_is_credited_to_a_former_owner() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link_by(RoomRole::Viewer, &relay, Some("user_left"))
+            .unwrap();
+        let got = h.invite_history(&relay, 0).unwrap();
+        assert_eq!(got[0].by.as_deref(), Some(FORMER_OWNER));
+    }
+
+    #[test]
+    fn revoked_links_are_kept_to_a_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        for _ in 0..REVOKED_KEPT + 3 {
+            let (l, _) = h.link(RoomRole::Viewer, &relay).unwrap();
+            h.revoke_link(&l.id, &relay).unwrap();
+        }
+        assert_eq!(h.room.revoked_links.len(), REVOKED_KEPT);
+        assert_eq!(h.room.revoked_links[0].id, "l3", "the oldest go first");
     }
 
     impl Members for FakeLinks {

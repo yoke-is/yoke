@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinedText, linkFor, linkOn, ROLE_CARDS } from "./shareLogic";
+import { inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the three roles, most access first", () => {
@@ -17,5 +17,29 @@ describe("share logic", () => {
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);
+  });
+
+  describe("invite history", () => {
+    const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+    const base: InviteView = { id: "a", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: null, revoked_by: null, people: [] };
+    it("names the kind of invite and its role", () => {
+      expect(inviteTitle(base)).toBe("Viewer secret link");
+      expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+    });
+    it("says who made it, and when", () => {
+      expect(inviteMade(base)).toBe("Made by you · Dec 14");
+      expect(inviteMade({ ...base, by: "Ana", created: null })).toBe("Made by Ana");
+    });
+    it("says whether it is open, used, expired or revoked", () => {
+      expect(inviteState(base)).toBe("Open · never expires");
+      expect(inviteState({ ...base, reusable: false, expires: dec(21) })).toBe("Open · expires Dec 21");
+      expect(inviteState({ ...base, reusable: false, status: "used" })).toBe("Used");
+      expect(inviteState({ ...base, reusable: false, status: "expired", expires: dec(10) })).toBe("Expired Dec 10");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15) })).toBe("Revoked Dec 15");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: "Ana" })).toBe("Revoked Dec 15 by Ana");
+    });
+    it("says what became of each person", () => {
+      expect([personOutcome({ admitted: true }), personOutcome({ admitted: false })]).toEqual(["In the project", "Waiting for Admit"]);
+    });
   });
 });
