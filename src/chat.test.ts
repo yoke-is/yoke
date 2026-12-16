@@ -329,7 +329,7 @@ describe("reply review status", () => {
 });
 
 describe("messageAuthor", () => {
-  it("names a person's message author, the host's as the host, and nothing for anything else", async () => {
+  it("names a person's message author by id and name, the host's as the host, and nothing for anything else", async () => {
     const { chat, messageAuthor } = await import("./chat");
     chat.threads.set("ma", [
       { type: "sent", id: "m-host", at: 1, text: "hi", to: "ma", label: "Concierge" },
@@ -338,10 +338,10 @@ describe("messageAuthor", () => {
       { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
       { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
     ]);
-    expect(messageAuthor("ma", "m-steer")).toEqual({ name: "Ben", host: false });
+    expect(messageAuthor("ma", "m-steer")).toEqual({ id: "b", name: "Ben", host: false });
     expect(messageAuthor("ma", "m-bot")).toBeNull();
     expect(messageAuthor("ma", "m-host")).toEqual({ name: "", host: true });
-    expect(messageAuthor("ma", "m-ana")).toEqual({ name: "Ana", host: false });
+    expect(messageAuthor("ma", "m-ana")).toEqual({ id: "a", name: "Ana", host: false });
     expect(messageAuthor("ma", "m-post")).toBeNull();
     expect(messageAuthor("ma", "nope")).toBeNull();
     expect(messageAuthor("other", "m-ana")).toBeNull();

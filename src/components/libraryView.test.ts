@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 const items = [
   { id: "f1", kind: "file", title: "deck.pdf", mime: "application/pdf", size: 4, excerpt: "", file: "f1.pdf", added_by: "AD", added_at: 2 },
@@ -84,5 +84,182 @@ describe("Library file items", () => {
     button("Open deck.pdf")!.click();
     await flush();
     expect(show().querySelector('[role="alert"]')!.textContent).toBe("Couldn't open deck.pdf: This file can only be downloaded.");
+  });
+});
+
+describe("Library list freshness", () => {
+  it("reads the list again each time the Library is opened, not on every redraw", async () => {
+    const { leaveLibrary } = await import("./libraryView");
+    leaveLibrary();
+    show();
+    await flush();
+    app.call.mockClear();
+    show();
+    await flush();
+    expect(calls("library_list")).toEqual([]);
+    const added = { id: "t9", kind: "text", title: "Teammate's notes", mime: "text/plain", size: 5, excerpt: "notes", file: "t9.txt", added_by: "Sam", added_at: 3 };
+    items.unshift(added);
+    try {
+      leaveLibrary();
+      show();
+      await flush();
+      expect(calls("library_list")).toEqual([{ id: "p1" }]);
+      expect(show().textContent).toContain("Teammate's notes");
+    } finally {
+      items.shift();
+    }
+  });
+});
+
+describe("adding while a save is in flight", () => {
+  const open = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === label)!.click();
+  const press = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === label)!.click();
+  /** Holds each library_add until the returned release is called. */
+  const holdAdds = () => {
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let release = () => {};
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd !== "library_add") return base(cmd);
+      await new Promise<void>((r) => (release = r));
+      return { id: "n1", kind: "text", title: "Saved", mime: "text/plain", size: 1, excerpt: "", file: "n1.txt", added_by: "AD", added_at: 9 };
+    });
+    return { release: () => release(), restore: () => call.mockImplementation(base) };
+  };
+
+  it("keeps what was typed into the paste fields after pressing Add", async () => {
+    const hold = holdAdds();
+    try {
+      open("Paste content");
+      const paste = show().querySelector<HTMLTextAreaElement>(".lib-paste")!;
+      const title = show().querySelector<HTMLInputElement>(".lib-title")!;
+      paste.value = "first";
+      title.value = "One";
+      press("Add to Library");
+      await flush();
+      paste.value = "second, typed while saving";
+      hold.release();
+      await flush();
+      await flush();
+      expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")?.value).toBe("second, typed while saving");
+      expect(title.value).toBe("");
+    } finally {
+      hold.restore();
+    }
+  });
+
+  it("keeps a web address typed after pressing Add link", async () => {
+    const hold = holdAdds();
+    try {
+      open("Add a URL");
+      const url = show().querySelector<HTMLInputElement>(".lib-url")!;
+      url.value = "https://one.example";
+      press("Add link");
+      await flush();
+      url.value = "https://two.example";
+      hold.release();
+      await flush();
+      await flush();
+      expect(show().querySelector<HTMLInputElement>(".lib-url")?.value).toBe("https://two.example");
+    } finally {
+      hold.restore();
+    }
+  });
+});
+
+describe("a list read that predates an add", () => {
+  it("doesn't drop the added item when it answers after the add", async () => {
+    const { leaveLibrary } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    const added = { id: "n2", kind: "url", title: "new.example", mime: "", size: 0, excerpt: "https://new.example", url: "https://new.example", added_by: "AD", added_at: 9 };
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const old = [{ ...items[0], id: "t8", title: "From a teammate" }, ...items];
+        await new Promise<void>((r) => (answerList = r));
+        return old;
+      }
+      if (cmd === "library_add") return added;
+      return base(cmd);
+    });
+    try {
+      leaveLibrary();
+      show();
+      const tab = [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!;
+      if (tab.getAttribute("aria-expanded") !== "true") tab.click();
+      show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://new.example";
+      [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === "Add link")!.click();
+      await flush();
+      answerList();
+      await flush();
+      expect(show().textContent).toContain("new.example");
+      expect(show().textContent).toContain("From a teammate");
+    } finally {
+      call.mockImplementation(base);
+    }
+  });
+});
+
+describe("a pill's recheck while an add finishes", () => {
+  it("keeps an unknown item loading until the recheck answers, then shows what it found", async () => {
+    const { libraryItem } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    const fresh = { id: "t7", kind: "text", title: "Pill item", mime: "text/plain", size: 1, excerpt: "", file: "t7.txt", added_by: "Sam", added_at: 5 };
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const list = [fresh, ...items];
+        await new Promise<void>((r) => (answerList = r));
+        return list;
+      }
+      if (cmd === "library_add") return { id: "n3", kind: "url", title: "x.example", mime: "", size: 0, excerpt: "", url: "https://x.example", added_by: "AD", added_at: 9 };
+      return base(cmd);
+    });
+    const state = app.state as { projects?: unknown[] };
+    state.projects = [project];
+    try {
+      expect(libraryItem("p1", "t7")).toBe("loading");
+      const tab = [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!;
+      if (tab.getAttribute("aria-expanded") !== "true") tab.click();
+      show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://x.example";
+      [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === "Add link")!.click();
+      await flush();
+      expect(libraryItem("p1", "t7")).toBe("loading");
+      answerList();
+      await flush();
+      expect(libraryItem("p1", "t7")).toMatchObject({ id: "t7" });
+    } finally {
+      delete state.projects;
+      call.mockImplementation(base);
+    }
+  });
+});
+
+describe("a reply kept from the chat before the Library's first list arrives", () => {
+  it("is shown once that list answers without it", async () => {
+    vi.resetModules();
+    const { keptInLibrary, libraryView: fresh } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const list = [...items];
+        await new Promise<void>((r) => (answerList = r));
+        return list;
+      }
+      return base(cmd);
+    });
+    try {
+      fresh(project);
+      keptInLibrary("p1", { id: "k1", kind: "text", title: "Kept reply", mime: "text/plain", size: 1, excerpt: "", file: "k1.txt", added_by: "AD", added_at: 9 } as never);
+      answerList();
+      await flush();
+      expect(fresh(project).textContent).toContain("Kept reply");
+    } finally {
+      call.mockImplementation(base);
+    }
   });
 });

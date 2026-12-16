@@ -12,7 +12,7 @@ interface PeoplePicker {
   inputClass: string;
   names: readonly string[];
   choices: readonly Choice[];
-  remove?: (name: string) => void;
+  remove?: (name: string, index: number) => void;
   busy?: boolean;
   readOnly?: boolean;
   title?: string;
@@ -34,14 +34,14 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
     autocomplete: "off", spellcheck: "false", placeholder: "Type a name…",
   }), key);
   input.readOnly = !!busy;
-  for (const name of names) {
+  for (const [index, name] of names.entries()) {
     const chip = h("span", { class: `arci-chip${remove ? "" : " arci-default"}`, title: chipTitle ?? name }, h("span", { class: "arci-person" }, name));
     if (remove && !readOnly) {
       const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${name} from ${label}` }, "×");
       x.disabled = !!busy;
       x.addEventListener("click", () => {
         input.focus({ preventScroll: true });
-        remove(name);
+        remove(name, index);
       });
       chip.append(x);
     }

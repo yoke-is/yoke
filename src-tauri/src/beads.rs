@@ -48,6 +48,10 @@ pub struct Bead {
     /// Who created it, as bd recorded them: a person or an agent.
     #[serde(default)]
     pub created_by: Option<String>,
+    /// What the closer wrote when closing it (bd `close_reason`): for most shipped work, the
+    /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -326,11 +330,22 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
+    show_checked(b, project, id, || Ok(()))
+}
+
+/// Read a bead with a caller check between the detail and comments commands.
+pub(crate) fn show_checked(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    before_comments: impl FnOnce() -> Result<()>,
+) -> Result<BeadDetail> {
     check_bead_id(id)?;
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+    before_comments()?;
     let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
@@ -1264,7 +1279,7 @@ mod tests {
        "dependencies":[{"issue_id":"demo-bx9.3","depends_on_id":"demo-bx9","type":"parent-child"}],
        "parent":"demo-bx9"},
       {"id":"demo-bx9.1","title":"Columns","status":"closed","issue_type":"task","closed_at":"2026-12-11T06:34:30Z",
-       "dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
+       "close_reason":"Merged in #12","dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
       {"id":"demo-bx9","title":"Board view","status":"open","issue_type":"epic","assignee":"eng1"}
     ]"#;
 
@@ -1277,6 +1292,8 @@ mod tests {
         assert_eq!(beads[1].labels, vec!["stalled"]);
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
+        assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        assert_eq!(beads[0].close_reason, None);
     }
 
     #[test]

@@ -55,7 +55,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openDialog } from "./dialogs";
+import { openDialog, openJobs } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -80,7 +80,8 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
@@ -167,12 +168,13 @@ export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
+  const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
   // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
   // is kept by the message at the top of the view rather than by a distance from the top. A
   // reader at the very top stays there, to see the notice and project details above the turns.
-  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
@@ -236,28 +238,40 @@ export function chatView(p: Project): HTMLElement {
     }, SHOWN_MS);
   }
   if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
-  queueMicrotask(() => {
+  // Selection can redraw a reattached thread before its scroll is restored. Use the
+  // final draw's elements and keep the reader's place from before the first redraw.
+  s.restore = {
+    anchor,
+    target: target?.dataset.msg ?? pendingRestore?.target ?? null,
+    refocus: refocus || !!pendingRestore?.refocus,
+  };
+  if (!pendingRestore) queueMicrotask(() => {
+    const restore = s.restore;
+    const fromBottom = s.fromBottom;
+    s.restore = null;
+    s.fromBottom = null;
     s.anchor = null;
-    if (target) {
-      target.scrollIntoView({ block: "center" });
+    if (!restore || !s.el.isConnected) return;
+    const destination = restore.target === null ? null : msg(restore.target);
+    if (destination) {
+      destination.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.win.atBottom = false;
       s.pinned = null;
-    } else if (s.fromBottom !== null) {
-      s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+    } else if (fromBottom !== null) {
+      s.el.scrollTop = s.el.scrollHeight - fromBottom;
       s.pinned = null;
-      keepFromBottom(s.el, s.fromBottom);
+      keepFromBottom(s.el, fromBottom);
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
-      if (anchor) holdAnchor(s.el, anchor);
+      if (restore.anchor) holdAnchor(s.el, restore.anchor);
       s.top = s.el.scrollTop;
-      s.anchor = anchor;
+      s.anchor = restore.anchor;
       s.pinned = null;
     }
-    s.fromBottom = null;
     // The button that had focus is gone: put the keyboard on the oldest message instead.
-    const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+    const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
     if (first) {
       first.tabIndex = -1;
       first.focus({ preventScroll: true });
@@ -521,7 +535,8 @@ function earlier(s: Scroller) {
 
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
-  if (!el.isConnected) return;
+  // Until the queued restore runs, a reattached box can report its reset position.
+  if (s.restore || !el.isConnected) return;
   const top = el.scrollTop;
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
@@ -537,8 +552,9 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null };
     el.addEventListener("scroll", () => {
+      if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
       if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
@@ -975,6 +991,8 @@ function facts(p: Project): HTMLElement {
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
+      h("dt", {}, "Jobs"),
+      h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
     ),
     factsContext(p, label),
   );

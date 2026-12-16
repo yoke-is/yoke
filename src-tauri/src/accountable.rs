@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
+use crate::chat::{Author, Role};
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
 
@@ -83,23 +84,74 @@ pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     Ok(saved.get(project).cloned().unwrap_or_default())
 }
 
-/// Who is Accountable for `bead`, as the board works it out (`accountableFor` in
-/// src/accountableLogic.ts): its own pick, else its epic's person, else whoever created it, else
-/// whoever wrote the first chat message it cites (`author`, by message id), each only when they're
-/// one of `people`. None when no one is: it's the host's by default.
+pub type MemberNames = BTreeMap<String, Vec<String>>;
+
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Only fall back to a name for an older record that has no member id. A name means whoever has it
+/// now; an earlier name counts only while no one has it and only one person has had it.
+pub fn member_for_identity<'a>(
+    members: impl IntoIterator<Item = &'a Member>,
+    prior_names: &MemberNames,
+    name: &str,
+    id: Option<&str>,
+) -> Option<&'a Member> {
+    let members: Vec<_> = members.into_iter().filter(|m| m.admitted).collect();
+    if let Some(id) = id.filter(|id| !id.is_empty()) {
+        return members.into_iter().find(|m| m.id == id);
+    }
+    let name = name_key(name);
+    if name.is_empty() {
+        return None;
+    }
+    let one = |mut found: Vec<&'a Member>| (found.len() == 1).then(|| found.remove(0));
+    let now: Vec<_> = members
+        .iter()
+        .copied()
+        .filter(|m| name_key(&m.name) == name)
+        .collect();
+    if !now.is_empty() {
+        return one(now);
+    }
+    let had: Vec<_> = (prior_names.iter())
+        .filter(|(_, names)| names.iter().any(|n| name_key(n) == name))
+        .collect();
+    let person = one(members
+        .into_iter()
+        .filter(|m| had.iter().any(|(id, _)| **id == m.id))
+        .collect())?;
+    (had.len() == 1).then_some(person)
+}
+
+/// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
+/// does not identify a member to notify, nor does a pick of a current name that two members have
+/// had.
 pub fn person_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,
     chosen: &BTreeMap<String, String>,
-    people: &'a [String],
-    author: impl Fn(&str) -> Option<String>,
-) -> Option<&'a str> {
+    host: &str,
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    author: impl Fn(&str) -> Option<&'a Author>,
+) -> Option<&'a Member> {
+    enum Person<'a> {
+        Host,
+        Member(&'a Member),
+        Unknown,
+    }
     static CITED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
-    let person = |name: &str| {
-        (people.iter())
-            .find(|p| p.to_lowercase() == name.trim().to_lowercase())
-            .map(String::as_str)
+    let host = name_key(host);
+    let person = |name: &str, id: Option<&str>| {
+        if id.is_none() && !host.is_empty() && name_key(name) == host {
+            return Some(Person::Host);
+        }
+        // A Viewer is never Accountable, so a name is matched among those who may be.
+        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+        member_for_identity(eligible, prior_names, name, id).map(Person::Member)
     };
     // The task, its epic, and so on up.
     let mut line = vec![bead];
@@ -109,14 +161,39 @@ pub fn person_for<'a>(
         }
         line.push(up);
     }
-    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?));
-    picked.or_else(|| {
+    let eligible = |m: &&Member| m.admitted && m.role != RoomRole::Viewer;
+    let picked = line.iter().find_map(|b| {
+        let name = chosen.get(&b.id)?;
+        let shared = || {
+            members
+                .iter()
+                .filter(eligible)
+                .any(|m| name_key(&m.name) == name_key(name))
+        };
+        person(name, None)
+            .or_else(|| (!name_key(name).is_empty() && shared()).then_some(Person::Unknown))
+    });
+    let accountable = picked.or_else(|| {
         line.iter().rev().find_map(|b| {
             let mut asked = CITED.captures_iter(&b.description);
-            (b.created_by.as_deref().and_then(person))
-                .or_else(|| asked.find_map(|m| person(&author(&m[1])?)))
+            // bd records the creator by name (its --actor), never by sign-in id.
+            let creator = b.created_by.as_deref().and_then(|name| person(name, None));
+            creator.or_else(|| {
+                asked.find_map(|m| {
+                    let by = author(&m[1])?;
+                    if by.role == Role::Host {
+                        Some(Person::Host)
+                    } else {
+                        person(&by.name, (!by.id.is_empty()).then_some(by.id.as_str()))
+                    }
+                })
+            })
         })
-    })
+    });
+    match accountable {
+        Some(Person::Member(m)) => Some(m),
+        _ => None,
+    }
 }
 
 /// One change of who is Accountable for a task.
@@ -314,12 +391,84 @@ mod tests {
         let of = |key: &str| shared[key].clone();
         let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
         let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let host: String = serde_json::from_value(of("host")).unwrap();
         let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let mut members: Vec<Member> = (people.iter().filter(|p| **p != host))
+            .map(|p| member(p, RoomRole::Collaborator, true))
+            .collect();
+        members.push(member("Cy", RoomRole::Viewer, true));
+        let authors: HashMap<&str, Author> = (shared["messages"].as_object().unwrap().iter())
+            .map(|(id, name)| {
+                let name = name.as_str().unwrap();
+                let role = if name == host {
+                    Role::Host
+                } else {
+                    Role::Guest
+                };
+                let author = Author {
+                    name: name.into(),
+                    role,
+                    ..Default::default()
+                };
+                (id.as_str(), author)
+            })
+            .collect();
         let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
-        let author = |id: &str| shared["messages"][id].as_str().map(String::from);
-        let of = |b| person_for(b, &by_id, &chosen, &people, author).unwrap_or("Dan");
+        let none = MemberNames::new();
+        let author = |id: &str| authors.get(id);
+        let of = |b| {
+            person_for(b, &by_id, &chosen, &host, &members, &none, author)
+                .map_or("Dan", |m| m.name.as_str())
+        };
         let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
         assert_eq!(serde_json::json!(found), shared["accountable"]);
+    }
+
+    #[test]
+    fn a_pick_of_a_name_two_members_share_stands_but_tells_neither() {
+        let sam = |id: &str| Member {
+            id: id.into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [sam("s1"), sam("s2"), member("Ben", RoomRole::Owner, true)];
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Ben"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let pick = |name: &str| BTreeMap::from([("t".to_string(), name.to_string())]);
+        let none = MemberNames::new();
+        let of = |chosen| person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
+        assert!(of(pick("sam")).is_none());
+        assert_eq!(of(pick("Zoe")).map(|m| m.id.as_str()), Some("ben"));
+    }
+
+    #[test]
+    fn someone_new_who_takes_a_name_another_member_gave_up_is_the_one_it_means() {
+        let samuel = Member {
+            id: "m1".into(),
+            ..member("Samuel", RoomRole::Collaborator, true)
+        };
+        let sam = Member {
+            id: "m3".into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [samuel, sam];
+        let earlier = MemberNames::from([("m1".to_string(), vec!["Sam".to_string()])]);
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Sam"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let of = |chosen: &BTreeMap<String, String>| {
+            person_for(&bead, &by_id, chosen, "Dan", &members, &earlier, |_| None)
+                .map(|m| m.id.as_str())
+        };
+        assert_eq!(
+            of(&BTreeMap::from([("t".into(), "Sam".into())])),
+            Some("m3")
+        );
+        assert_eq!(of(&BTreeMap::new()), Some("m3"));
+        // A name only an earlier one is still theirs.
+        let both = MemberNames::from([("m1".to_string(), vec!["Samwise".to_string()])]);
+        let had = member_for_identity(&members, &both, "samwise", None);
+        assert_eq!(had.map(|m| m.id.as_str()), Some("m1"));
     }
 
     #[test]

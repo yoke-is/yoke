@@ -1,5 +1,6 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { settingsSearch } from "./settingsSearch";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -136,6 +137,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       else button.removeAttribute("aria-current");
     }
   };
+  const search = settingsSearch(nav, () => sections, highlight);
+  el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -165,12 +168,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
   // Scroll does not bubble; capture observes the main pane even when it is reparented.
   document.addEventListener("scroll", onScroll, true);
-  // Integrations can load their headings later or hide unavailable features.
-  const observer = new MutationObserver(updateNav);
-  observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  // Integrations can add controls or change their labels after a section first appears.
+  const observer = new MutationObserver((changes) => {
+    updateNav();
+    search.scheduleRefresh(changes);
+  });
+  observer.observe(content, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["hidden", "aria-hidden", "aria-label", "aria-labelledby", "aria-describedby"],
+  });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
+    search.dispose();
   };
   let data: SettingsData | null = null;
   let status = "";
@@ -229,11 +239,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let risksLoaded = false;
   let risksSaving = false;
   let switchSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
+  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
-  const autonomyDescription = h("p", { class: "help" });
+  const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
   const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
@@ -674,7 +684,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();
