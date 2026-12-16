@@ -76,6 +76,8 @@ describe("loading the read-aloud voices", () => {
     });
     const m = await import("./voices");
     await m.ensureVoices();
+    await m.ensureVoices();
+    expect(reads("voices_get")).toBe(1);
     expect(m.voices.choices).toBeNull();
     fail = false;
     await m.ensureVoices(Date.now() + 61_000);
