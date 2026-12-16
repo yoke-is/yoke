@@ -2,12 +2,13 @@ import { call, render, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
-import { inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, type Inbox, type InboxItem } from "../inboxLogic";
+import { agentsCursor, inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, unreadIn, type Inbox, type InboxItem, type UnreadKind } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import type { ChatEvent } from "../thread";
 import { firstLine } from "../attention";
 import { showInChat } from "./chatView";
+import { agentChatLogOpen } from "./agentChatLogPanel";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -94,11 +95,36 @@ export function inboxBadge(): number {
 
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
-  if (state.role === "guest" || state.mode.kind !== "view" || state.view !== "chat" || !state.selected) return;
+  if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
   const events = savedThread(state.selected);
-  if (events) markSeen([[state.selected, events]]);
+  if (!events) return;
+  const seen: [string, readonly ChatEvent[]][] = [];
+  if (state.view === "chat") seen.push([state.selected, events]);
+  // The agents' conversation is read in its log, which stays open beside any project view.
+  if (agentChatLogOpen(state.selected)) seen.push([agentsCursor(state.selected), events]);
+  if (seen.length) markSeen(seen);
+}
+
+/** How many lines of `kind` in a project the host hasn't seen; 0 for a guest. A thread first seen
+ *  here starts at its end, as the inbox's do, so old history doesn't count. */
+export function unreadCount(project: string, kind: UnreadKind): number {
+  if (state.role === "guest") return 0;
+  const events = savedThread(project);
+  if (!events) return 0;
+  const key = kind === "agents" ? agentsCursor(project) : project;
+  const cursor = readCursors(chat.viewer)[key];
+  if (!cursor) {
+    saveCursors(chat.viewer, { [key]: seenAll(events) });
+    return 0;
+  }
+  return unreadIn(events, cursor, chat.viewer, kind);
+}
+
+/** Whether a project's agents have talked to each other at all: its row under Agent conversations. */
+export function hasAgentTalk(project: string): boolean {
+  return state.role !== "guest" && !!savedThread(project)?.some((e) => e.type === "agent_chat");
 }
 
 function open(item: InboxItem) {

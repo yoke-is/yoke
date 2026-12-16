@@ -169,3 +169,30 @@ export function startCursors(projects: readonly { id: string }[], threads: Reado
 export function inboxCount(inbox: Inbox): number {
   return inbox.answer.length + inbox.mentions.length + inbox.replies.length;
 }
+
+/** What a sidebar count counts in a thread: "chat", the lines the project chat shows from others;
+ *  "agents", what the project's agents said to each other (the agent-to-agent chat log). */
+export type UnreadKind = "chat" | "agents";
+
+/** The key a thread's agent-to-agent cursor is kept under, apart from its chat's. */
+export const agentsCursor = (project: string) => `${project}#agents`;
+
+/** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
+ *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count. */
+export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
+  if (!cursor) return 0;
+  let n = 0;
+  for (let i = firstNew(events, cursor); i < events.length; i++) {
+    const e = events[i];
+    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (kind === "agents") {
+      if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
+      continue;
+    }
+    if (e.type === "agent_chat" || writtenBy(e, viewer)) continue;
+    if (e.type === "reply" && !e.is_final) continue;
+    if (e.type === "bot" && e.role !== "bot") continue;
+    n++;
+  }
+  return n;
+}
