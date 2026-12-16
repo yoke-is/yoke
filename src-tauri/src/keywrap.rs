@@ -334,6 +334,24 @@ mod tests {
     }
 
     #[test]
+    fn an_ask_is_shaped_as_the_relay_lets_a_viewer_send_it() {
+        #[derive(Deserialize)]
+        struct Ask {
+            secret: String,
+            token: String,
+            room: String,
+            member: String,
+            body: String,
+        }
+        let a: Ask =
+            serde_json::from_str(include_str!("../../test-fixtures/key-ask.json")).unwrap();
+        let body = GuestSecret::decode(&a.secret)
+            .unwrap()
+            .ask_body(&a.token, &a.room, &a.member);
+        assert_eq!(body.as_deref(), Some(a.body.as_str()));
+    }
+
+    #[test]
     fn the_guest_secret_survives_a_save() {
         let (g, token) = (GuestSecret::random(), new_token());
         let again = GuestSecret::decode(&g.encode()).unwrap();
