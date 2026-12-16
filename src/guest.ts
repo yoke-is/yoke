@@ -121,6 +121,7 @@ const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releas
 let browserOpen = 0;
 let openingRoom: string | null = null;
 export async function openBrowserRoom(id: string, start?: () => void) {
+  if (busy) return;
   const opening = ++browserOpen;
   openingRoom = id;
   try {
@@ -135,6 +136,57 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
+}
+
+async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
+  if (busy) return;
+  busy = true;
+  joinError = null;
+  render();
+  try {
+    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    becomeGuest(room);
+    if (browserGuest) {
+      // An earlier project open can finish late. This successful join owns the selection.
+      ++browserOpen;
+      openingRoom = null;
+      leaving = false;
+      state.selected = room.room;
+      state.mode = { kind: "view" };
+    }
+    const card = cardOf(invite);
+    if (card) {
+      (await import("./board")).landOn(card, true, canvasOf(invite));
+      state.view = "board";
+    } else if (state.role === "host") state.view = "chat";
+    joined();
+  } catch (error) {
+    failed(error as UiError);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+/** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */
+export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
+  const status = h("p", { role: "status" }, "Opening your project…");
+  const fallback = button("Open Yoke", () => void open(), "btn primary");
+  const notice = h("aside", { class: "web-join-return" }, status, fallback);
+  async function open() {
+    if (busy || fallback.disabled) return;
+    fallback.disabled = true;
+    status.textContent = "Opening your project…";
+    await joinRoom(invite, () => {
+      notice.remove();
+      joined();
+    }, (error) => {
+      status.textContent = error.message;
+    });
+    fallback.disabled = false;
+  }
+  root.before(notice);
+  void open();
 }
 
 /** Join someone's room with their link; `joined` runs once the window is in it. */
@@ -156,37 +208,19 @@ function joinForm(joined: () => void): HTMLElement {
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
-  const joinRoom = async (invite: string, retried = false) => {
-    if (busy) return;
-    busy = true;
-    joinError = null;
-    render();
-    try {
-      const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
-      becomeGuest(room);
-      if (browserGuest) state.selected = room.room;
-      const card = cardOf(invite);
-      if (card) {
-        (await import("./board")).landOn(card, true, canvasOf(invite));
-        state.view = "board";
-      } else if (state.role === "host") state.view = "chat";
-      joined();
-    } catch (e) {
-      if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
-    } finally {
-      busy = false;
-      render();
-    }
-  };
+  const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
+    if (retried || !signInAgain(error, "join this project", () => void submit(invite, true))) joinError = error.message;
+  });
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (busy) return;
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
     if (browserGuest) {
       try { await call("web_prepare_invite", { link: invite }); }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
-    signedIn("join this project", () => void joinRoom(invite));
+    signedIn("join this project", () => void submit(invite));
   });
   return form;
 }

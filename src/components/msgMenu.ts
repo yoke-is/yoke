@@ -1,5 +1,5 @@
-// A message's "More" menu: open its text in the Grok or Codex desktop app.
-import { Ellipsis } from "lucide";
+// A message's "More" menu contains Library and desktop draft actions.
+import { Ellipsis, Library } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
@@ -21,7 +21,7 @@ export interface MessageMenuReference {
   show: (key: string) => void;
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -47,6 +47,11 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
+      if (addToLibrary) {
+        const library = button([icon(Library, 14), "Add to Library"], () => { close(); addToLibrary(); }, "item");
+        library.setAttribute("role", "menuitem");
+        items.prepend(library);
+      }
     }
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(idRow(reference));
   });

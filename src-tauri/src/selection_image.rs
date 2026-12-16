@@ -22,7 +22,7 @@ impl Rect {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use mac::capture;
+pub(crate) use mac::{capture, clipped};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) async fn capture(
@@ -59,7 +59,7 @@ mod mac {
     }
 
     /// WKWebView's coordinates increase down from the top, as CSS client coordinates do.
-    fn clipped(rect: Rect, bounds: NSRect, zoom: f64) -> Option<NSRect> {
+    pub(crate) fn clipped(rect: Rect, bounds: NSRect, zoom: f64) -> Option<NSRect> {
         let edges = [rect.left, rect.top, rect.right, rect.bottom].map(|edge| edge * zoom);
         if !rect.is_area()
             || edges.iter().any(|edge| !edge.is_finite())

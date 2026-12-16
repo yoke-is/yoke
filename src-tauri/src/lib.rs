@@ -82,6 +82,7 @@ mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod share_image;
 mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -397,6 +398,7 @@ const GUEST_SAFE: &[&str] = &[
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
     "selection_capture",
+    "share_image",
     "take_join_link",
     "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
@@ -1028,6 +1030,12 @@ async fn take_shared_item_link(
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
+    if let (true, Some(window)) = (
+        urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL),
+        app.get_webview_window("main"),
+    ) {
+        bring_forward(&window);
+    }
     keep_join_link(app, urls);
     if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
         *app.state::<SharedItemLink>()
@@ -1349,6 +1357,9 @@ struct SiteState {
     can_roll_back: bool,
     /// With the project's own preview: its named products that are up.
     products: Vec<site_deploy::Listed>,
+    /// With the project's own preview: its previews the relay has up that this Mac never logged
+    /// (`site_deploy::unlisted`).
+    unlisted: Vec<site_deploy::Hosted>,
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
@@ -1383,9 +1394,24 @@ async fn site_deploy_state(
                     .to_string()
             });
         let live = site_deploy::live_deploy(b.store(), &id);
-        let pack = (local && !stop.is_stopped())
-            .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
-            .flatten();
+        let write = b.preview_write(&p.id);
+        let store = b.store();
+        let (pack, unlisted) = std::thread::scope(|scope| {
+            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+                scope.spawn(|| {
+                    site_deploy::unlisted_while_quiet(store, &id, &write, || {
+                        site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                    })
+                })
+            });
+            let pack = (local && !stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten();
+            (
+                pack,
+                unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
+            )
+        });
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1404,6 +1430,7 @@ async fn site_deploy_state(
             } else {
                 Vec::new()
             },
+            unlisted,
         })
     })
     .await
@@ -1852,6 +1879,7 @@ async fn site_take_down(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
+    unlisted: Option<bool>,
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -1861,6 +1889,16 @@ async fn site_take_down(
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
             return Err(err);
+        }
+        // Pressed on a preview listed as missing from this Mac: a deploy since then may have
+        // logged it, and this would take down what was just deployed.
+        if let Some(message) =
+            site_deploy::refuse_unlisted_take_down(b.store(), &id, unlisted == Some(true))
+        {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message,
+            });
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
@@ -5264,6 +5302,16 @@ async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::
     Ok(selection_image::capture(window, rect).await?)
 }
 
+/// Present the Mac's share sheet with the image shown in this window.
+#[tauri::command]
+async fn share_image(
+    window: tauri::WebviewWindow,
+    picture: String,
+    rect: selection_image::Rect,
+) -> R<()> {
+    Ok(share_image::show(window, picture, rect).await?)
+}
+
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
 #[tauri::command]
 async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) -> R<String> {
@@ -6049,6 +6097,7 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             selection_capture,
+            share_image,
             drawing_save,
             sketch_draft,
             page_preview_open,
