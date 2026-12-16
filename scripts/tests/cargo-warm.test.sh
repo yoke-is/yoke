@@ -20,8 +20,8 @@ expect() { # name want got
 # Three third-party crates. `app` shares its name with the checkouts' own crate, as the ICU crate
 # `yoke` does with this app. `leaf` has a build script, whose path goes into the compiled crate, so
 # each checkout's copy differs, as serde's does. The script also names its sources, in cargo's home,
-# as tauri's does. LEAF picks where it keeps a file that `leaf` looks for when it runs, or what else
-# it prints.
+# as tauri's does, and its own output folder. LEAF picks what else it names, and where it keeps a file
+# that `leaf` looks for when it runs.
 crate() { # name version [dependencies]
   mkdir -p "$tmp/vendor/$1/src"
   printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\n[dependencies]\n%s\n' "$1" "$2" "${3:-}" > "$tmp/vendor/$1/Cargo.toml"
@@ -51,7 +51,7 @@ fn main() {
         _ => format!("{}/build.rs", env::var("CARGO_MANIFEST_DIR").unwrap()),
     };
     if !Path::new(&kept).exists() { fs::write(&kept, "").unwrap(); }
-    if leaf == "above" { println!("cargo:rustc-link-search={out}/../.."); }
+    println!("cargo:rustc-link-search={out}{}", if leaf == "above" { "/../.." } else { "" });
     if leaf != "written" { println!("cargo:rustc-env=KEPT={kept}"); }
     let value = if leaf == "written" { format!("{kept:?}") } else { "env!(\"KEPT\")".into() };
     fs::write(format!("{out}/kept.rs"), format!("pub const KEPT: &str = {value};")).unwrap();
