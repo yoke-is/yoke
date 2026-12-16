@@ -40,14 +40,17 @@ export interface InviteView {
   status: "active" | "used" | "expired" | "revoked";
   revoked: number | null;
   /** Who made it; null when unknown. */
-  by: Who | null;
+  by: Maker | null;
   /** Who revoked it; null when unknown or it isn't revoked. */
-  revoked_by: Who | null;
+  revoked_by: Maker | null;
   /** Member ids of the people in the room who last joined through it. */
   people: string[];
 }
-export type Who = { kind: "you" } | { kind: "owner"; name: string };
-const whoText = (w: Who) => (w.kind === "you" ? "you" : w.name);
+/** The host, or an Owner guest by member id. */
+export type Maker = "host" | { owner: string };
+/** A member's name in the room as it is now; undefined once they have left. */
+export type NameOf = (member: string) => string | undefined;
+const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
 
 const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
@@ -58,21 +61,21 @@ export function inviteTitle(v: InviteView): string {
 }
 
 /** Who made it and when: "Made by you · Dec 14", or "Made Dec 14" when who is unknown. */
-export function inviteMade(v: InviteView): string {
+export function inviteMade(v: InviteView, nameOf: NameOf): string {
   const when = v.created ? day(v.created) : "";
   if (!v.by) return when && `Made ${when}`;
-  return `Made by ${whoText(v.by)}${when && ` · ${when}`}`;
+  return `Made by ${whoText(v.by, nameOf)}${when && ` · ${when}`}`;
 }
 
 /** Where it stands: open (and until when), used, expired or revoked (and by whom). */
-export function inviteState(v: InviteView): string {
+export function inviteState(v: InviteView, nameOf: NameOf): string {
   switch (v.status) {
     case "used":
       return "Used";
     case "expired":
       return v.expires ? `Expired ${day(v.expires)}` : "Expired";
     case "revoked":
-      return `Revoked${v.revoked ? ` ${day(v.revoked)}` : ""}${v.revoked_by ? ` by ${whoText(v.revoked_by)}` : ""}`;
+      return `Revoked${v.revoked ? ` ${day(v.revoked)}` : ""}${v.revoked_by ? ` by ${whoText(v.revoked_by, nameOf)}` : ""}`;
     default:
       return v.reusable || !v.expires ? "Open · never expires" : `Open · expires ${day(v.expires)}`;
   }
