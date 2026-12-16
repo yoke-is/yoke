@@ -261,7 +261,7 @@ export class Room extends DurableObject<RoomEnv> {
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
     const { photo, ...rest } = m;
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, ...(photo && { photo }) });
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
 
@@ -390,11 +390,11 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole }>(
-          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        .exec<{ id: string; name: string; email: string; photo: string | null; admitted: number; created: number; role: RoomRole; back: number }>(
+          "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
-        .map((r) => ({ ...r, admitted: r.admitted === 1, online: this.sockets(r.id).length > 0 }));
+        .map(({ back, ...r }) => ({ ...r, admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
       return json({ members });
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
@@ -509,7 +509,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
-    if (reusable && this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length) return error("removed", 403);
+    // Removed by the host: they stay removed until the host admits them again. A reusable link
+    // can't bring them back at all; a single-use invite lets them wait for that Admit.
+    const removed = this.isRemoved(member);
+    if (reusable && removed) return error("removed", 403);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
     const won = reusable
@@ -517,7 +520,6 @@ export class Room extends DurableObject<RoomEnv> {
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
     if (!reusable) {
-      this.sql.exec("DELETE FROM removed WHERE id = ?", member);
       // They ask for the room key anew under this invite, so what they asked under one before is void,
       // and doesn't count against the new ask.
       this.sql.exec(
@@ -535,9 +537,9 @@ export class Room extends DurableObject<RoomEnv> {
     const raised = !reusable && !!was && power(role) > power(was.role);
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, raised ? 1 : 0,
+      member, Date.now(), role, invite.id, raised || removed ? 1 : 0,
     );
-    const admitted = reusable || (was?.admitted === 1 && !raised);
+    const admitted = !removed && (reusable || (was?.admitted === 1 && !raised));
     const { name, email, photo } = caller.person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
@@ -559,7 +561,7 @@ export class Room extends DurableObject<RoomEnv> {
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
     if (moved || changed) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
@@ -620,9 +622,16 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** Whether the host removed `member` and hasn't admitted them since. */
+  private isRemoved(member: string): boolean {
+    return this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length > 0;
+  }
+
   private admit(member: string): Response {
     const n = this.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", member).rowsWritten;
     if (!n) return error("no_member", 404);
+    // Only an Admit ends a removal.
+    this.sql.exec("DELETE FROM removed WHERE id = ?", member);
     for (const ws of this.sockets(member)) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.admitted) continue;
