@@ -3,6 +3,8 @@
 # Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
 # Markdown image line per file to paste into the PR. It never checks anything out or touches
 # your index: it builds the commit in a temporary index and pushes it as a fast-forward.
+# It refuses a number that isn't a PR in the repo, which it asks a signed-in `gh` about, and a
+# file that isn't a PNG, JPEG, GIF or WebP.
 # PR_SCREENSHOTS_REMOTE (default origin) and PR_SCREENSHOTS_REPO (default yoke-is/yoke) exist
 # for tests.
 set -euo pipefail
@@ -11,7 +13,7 @@ repo=${PR_SCREENSHOTS_REPO:-yoke-is/yoke}
 branch=pr-screenshots
 
 pr=${1:-}
-if ! [[ $pr =~ ^[0-9]+$ ]] || [ $# -lt 2 ]; then
+if ! [[ $pr =~ ^[1-9][0-9]*$ ]] || [ $# -lt 2 ]; then
   echo "usage: $0 PR_NUMBER IMAGE..." >&2
   exit 2
 fi
@@ -22,7 +24,26 @@ for file in "$@"; do
     echo "rename $file: use only letters, digits, '.', '_' and '-'" >&2
     exit 2
   fi
+  # PNG, JPEG, GIF or WebP, by their first bytes.
+  magic=
+  if [ -f "$file" ]; then magic=$(od -An -tx1 -N12 -- "$file" | tr -d ' \n'); fi
+  case $magic in
+    89504e470d0a1a0a* | ffd8ff* | 47494638* | 52494646????????57454250) ;;
+    *) echo "$file isn't a PNG, JPEG, GIF or WebP image" >&2; exit 2 ;;
+  esac
 done
+# A typo or a probe would otherwise push a folder for a PR that doesn't exist.
+# Keeps gh's stderr only (stdout is dropped), all of it: the cause and gh's hints can come in any order.
+if ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
+  # gh's wording for a missing PR. If it changes, a missing PR is still refused, as a gh failure.
+  if [[ $err =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
+    echo "$repo has no PR #$pr" >&2
+    exit 2
+  fi
+  echo "couldn't check PR #$pr with gh:" >&2
+  sed 's/^/  /' <<<"${err:-(gh failed with no message)}" >&2
+  exit 1
+fi
 
 index=$(mktemp)
 trap 'rm -f "$index"' EXIT

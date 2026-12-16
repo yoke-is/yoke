@@ -1,12 +1,14 @@
 import { h } from "../dom";
 import type { ReplyReference } from "../replyLogic";
 import { messagePill } from "./messageReference";
+import { messageImage } from "./messageImage";
 import { iconButton } from "./icons";
 import { X } from "lucide";
 import "../reply.css";
 
-/** A compact snapshot whose link is resolved against the current thread when clicked. */
-export function replyQuote(ref: ReplyReference, show: (() => void) | null, remove?: () => void): HTMLElement {
+/** A compact snapshot whose link is resolved against the current thread when clicked. A quote of
+ *  one image shows that `image` small, opening large on a click, and its words only if it can't. */
+export function replyQuote(ref: ReplyReference, show: (() => void) | null, remove?: () => void, image?: { src: string; alt: string } | null): HTMLElement {
   const pill = messagePill(ref.id, () => show?.());
   if (!show) {
     pill.disabled = true;
@@ -16,5 +18,8 @@ export function replyQuote(ref: ReplyReference, show: (() => void) | null, remov
   const header = h("div", { class: "reply-quote-head ref-chip" }, h("span", {}, "RE: "), pill, h("span", { class: "reply-quote-from" }, ref.from));
   if (!show) header.append(h("span", { class: "reply-quote-from" }, "Original unavailable"));
   if (remove) header.append(iconButton(X, "Cancel reply", remove, "reply-cancel"));
-  return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, h("div", { class: "reply-quote-text" }, ref.text));
+  const text = h("div", { class: "reply-quote-text" }, ref.text);
+  if (!image) return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, text);
+  const media: HTMLElement = h("div", { class: "reply-quote-media" }, messageImage(image.src, image.alt, undefined, ref.image, () => media.replaceWith(text)));
+  return h("blockquote", { class: "reply-quote", "data-reply-source": ref.source }, header, media);
 }

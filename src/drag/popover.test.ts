@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), state: { projects: [] as unknown[], role: "host" } };
 vi.mock("../app", () => app);
@@ -10,8 +10,9 @@ vi.mock("../components/composer", () => ({
 const sent = vi.fn(async (..._args: unknown[]) => true);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage: (...a: unknown[]) => sent(...a) }));
 const noted = vi.fn();
+let composerSend: ((text: string) => void | Promise<void>) | null = null;
 vi.mock("../voice/composer", () => ({
-  createVoiceComposer: () => ({
+  createVoiceComposer: (opts: { send: (text: string) => void | Promise<void> }) => (composerSend = opts.send, {
     el: document.createElement("div"),
     focus: () => {},
     destroy: () => {},
@@ -22,6 +23,10 @@ vi.mock("../voice/composer", () => ({
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
+  beforeEach(() => { composerSend = null; });
+  // A failed assertion mustn't leave fake timers for the next test.
+  afterEach(() => { vi.useRealTimers(); });
+
   it("tells the person when the selection contains redactions", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
@@ -65,12 +70,17 @@ describe("selection popover", () => {
     expect(chat.onRoomConversation).toBe(main);
   });
 
-  it("asks the opening question at once with the selection, and keeps the box for follow-ups", async () => {
-    const { openPopover, OPENING_QUESTION } = await import("./popover");
+  it("asks the opening question with the selection after a short grace, and keeps the box for follow-ups", async () => {
+    const { openPopover, OPENING_QUESTION, OPENING_GRACE_MS } = await import("./popover");
     app.state.projects = [p];
     sent.mockClear();
+    vi.useFakeTimers();
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] y", () => {});
     expect(OPENING_QUESTION).toBe("Tell me about this.");
+    vi.advanceTimersByTime(OPENING_GRACE_MS - 1);
+    expect(sent).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
     expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y");
     await new Promise((r) => setTimeout(r, 0));
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
@@ -80,13 +90,57 @@ describe("selection popover", () => {
     await pop.close();
   });
 
-  it("says so when the opening question can't be sent", async () => {
-    const { chat } = await import("../chat");
+  it("sends nothing when it closes (Esc, ×) before the opening question goes", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] w", () => {});
+      vi.advanceTimersByTime(OPENING_GRACE_MS - 100);
+      await pop.close();
+      vi.advanceTimersByTime(OPENING_GRACE_MS * 4);
+      expect(sent).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("sends the opening question first when the person asks their own in the grace", async () => {
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    vi.useFakeTimers();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] v", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(composerSend).not.toBeNull();
+    await composerSend!("Is this broken?");
+    expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this.", "Is this broken?"]);
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
+    expect(sent).toHaveBeenCalledTimes(2);
+    await pop.close();
+  });
+
+  it("asks nothing from a send that its closing flushes", async () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
+    sent.mockClear();
+    vi.useFakeTimers();
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(composerSend).not.toBeNull();
+    await pop.close();
+    await composerSend!("half-dictated words");
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("says so when the opening question can't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
     sent.mockImplementationOnce(async () => (chat.sendError.set("p", "Kitchen is down."), false));
+    vi.useFakeTimers();
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] z", () => {});
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS);
+    vi.useRealTimers();
     expect(pop.el.textContent).toContain("Couldn't ask “Tell me about this.”: Kitchen is down.");
     expect(chat.sendError.has("p")).toBe(false);
     await pop.close();
