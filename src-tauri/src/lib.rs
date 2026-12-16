@@ -1437,7 +1437,9 @@ async fn site_deploy(
             &who,
             account.origin(&relay),
         );
-        screenshot(b.store(), &entry, &stop);
+        let by = b.host_author().name;
+        keep_deployed_preview(b.store(), &p, &entry, &by);
+        screenshot(b.store(), &entry, &stop, by);
         Ok(entry)
     })
     .await
@@ -1467,9 +1469,32 @@ async fn page_preview_share(
     .await
 }
 
+fn keep_deployed_preview(store: &Store, project: &Project, entry: &site_deploy::Entry, by: &str) {
+    let Some(url) = entry
+        .url
+        .as_deref()
+        .filter(|_| entry.ok && entry.action == "deploy")
+    else {
+        return;
+    };
+    let name = entry
+        .product
+        .as_ref()
+        .map_or(project.name.as_str(), |product| product.name.as_str());
+    let preview = library::Artifact::Preview {
+        url,
+        title: &format!("{name} preview"),
+    };
+    if let Err(err) =
+        library::Library::keep_artifact(store, &project.id, preview, by, chat::now_ms())
+    {
+        eprintln!("yoke: couldn't keep the deploy preview in the Library: {err}");
+    }
+}
+
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
 /// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
-fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
+fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>, by: String) {
     if !entry.ok || entry.url.is_none() || stop.is_stopped() {
         return;
     }
@@ -1487,8 +1512,7 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
         };
         let shoot =
             |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
-        let shoot = products::shoot_as_host(&open, &shoot);
-        products::refresh(&store, &entry, &stopped, &shoot);
+        products::refresh_preview(&store, &entry, &by, &stopped, &open, &shoot);
     });
 }
 
@@ -1575,7 +1599,7 @@ async fn site_roll_back(
             &who,
             account.origin(&relay),
         );
-        screenshot(b.store(), &entry, &stop);
+        screenshot(b.store(), &entry, &stop, b.host_author().name);
         Ok(entry)
     })
     .await
@@ -5895,6 +5919,80 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn only_a_successful_deploy_keeps_its_bare_link_under_the_hosts_name() {
+        use crate::site_deploy::{log_by, Outcome, Who};
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let url = "https://project.workers.dev";
+        let who = Who {
+            by: Some("account@example.test".into()),
+            ..Who::default()
+        };
+        let library = crate::library::Library::of(store.dir(), &project.id).unwrap();
+        let roll_back = log_by(
+            store,
+            &project.id,
+            "roll_back",
+            &Outcome::RolledBack { url: url.into() },
+            1,
+            &who,
+        );
+        super::keep_deployed_preview(store, &project, &roll_back, "Ada");
+        let refused = log_by(
+            store,
+            &project.id,
+            "deploy",
+            &Outcome::Refused {
+                reason: "offline".into(),
+            },
+            2,
+            &who,
+        );
+        super::keep_deployed_preview(store, &project, &refused, "Ada");
+        assert!(library.list().unwrap().is_empty());
+
+        let deployed = Outcome::Deployed {
+            url: url.into(),
+            skipped: vec![],
+        };
+        for at in [3, 4] {
+            let entry = log_by(store, &project.id, "deploy", &deployed, at, &who);
+            super::keep_deployed_preview(store, &project, &entry, "Ada");
+        }
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url.as_deref(), Some(url));
+        assert_eq!(items[0].added_by, "Ada");
+        library
+            .remove(&items[0].id, "Ada", crate::chat::now_ms())
+            .unwrap();
+        let entry = log_by(store, &project.id, "deploy", &deployed, 5, &who);
+        super::keep_deployed_preview(store, &project, &entry, "Ada");
+        assert!(library.list().unwrap().is_empty());
+
+        let entry = log_by(
+            store,
+            &format!("{}.status", project.id),
+            "deploy",
+            &Outcome::Deployed {
+                url: "https://status.workers.dev".into(),
+                skipped: vec![],
+            },
+            6,
+            &Who {
+                product: Some(crate::site_deploy::Named {
+                    name: "Status board".into(),
+                    folder: "status".into(),
+                }),
+                ..who
+            },
+        );
+        super::keep_deployed_preview(store, &project, &entry, "Ada");
+        assert_eq!(library.list().unwrap()[0].title, "Status board preview");
+    }
 
     #[test]
     fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
