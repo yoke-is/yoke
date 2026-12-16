@@ -13,6 +13,7 @@ import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
+import { withArci } from "./arciPill";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -24,7 +25,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = /\b(?:PRs?|pull requests?)\b/i.test(prose(xs));
-    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context)));
+    return xs.flatMap(x => inline(x, t => prText(t, project, withArci(decorate), call, context)));
   };
   let images = 0;
   let pastes = 0;
