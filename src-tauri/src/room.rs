@@ -2483,7 +2483,8 @@ impl HostRoom {
         self.room.shown
     }
 
-    /// Thread events not yet broadcast, as `event` frames.
+    /// Thread events not yet broadcast, as `event` frames. Runs with the room locked (from `apply`),
+    /// which holds up the relay connection: keep it fast, and do slow work in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         let from = self.room.shown.min(events.len());
         let mut out = Vec::new();
@@ -2567,7 +2568,10 @@ impl HostRoom {
         Some(self.out(kind, &format!("{kind}-{hash:x}"), value))
     }
 
-    /// Frames for what `gather` found.
+    /// Frames for what `gather` found. Runs with the room locked, which holds up the relay
+    /// connection (`relay::session`): keep it fast. Slow work (process calls, image conversion)
+    /// goes in `gather` or `Gathered::shrink`, which run unlocked; take the guard for `shrink`'s
+    /// `from` in a statement of its own, or it is held for the whole call.
     pub fn apply(&mut self, g: Gathered) -> Vec<Frame> {
         if self.closed {
             return Vec::new();
