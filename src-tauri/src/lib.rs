@@ -1,5 +1,6 @@
 pub mod account_launch;
 pub mod account_signin;
+pub mod accountable;
 pub mod accounts;
 pub mod agent_models;
 pub mod agent_transport;
@@ -190,6 +191,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "accountable_list",
+    "accountable_set",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -2031,6 +2034,36 @@ async fn bead_write(
         let actor = b.host_author().name;
         beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
         Ok(actor)
+    })
+    .await
+}
+
+/// Bead id → the person chosen as Accountable for it; tasks not listed use the default.
+#[tauri::command]
+async fn accountable_list(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, String>> {
+    blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+}
+
+/// Make `name` Accountable for `bead` as the host (empty: back to the default);
+/// refused unless it names the host or an admitted Owner or Collaborator.
+#[tauri::command]
+async fn accountable_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    bead: String,
+    name: String,
+) -> R<String> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let people = accountable::people(&host, &members);
+        accountable::set(b.store().dir(), &id, &bead, &name, &host, &people)?;
+        Ok(host)
     })
     .await
 }
@@ -4729,6 +4762,8 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            accountable_list,
+            accountable_set,
             host_name,
             canvas_load,
             canvas_stamp,
