@@ -118,7 +118,7 @@ it("says gh failed, not that the PR is missing, when gh can't answer", () => {
   const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "shot.png"), png("x"));
   expect(() => runWith({ FAKE_GH_ERROR: "HTTP 401: Bad credentials" }, work, remote, "12", join(dir, "shot.png"))).toThrow(
-    expect.objectContaining({ status: 1, stderr: expect.stringMatching(/couldn't check PR #12 with gh:\n[^]*HTTP 401: Bad credentials/) }),
+    expect.objectContaining({ status: 1, stderr: expect.stringContaining("couldn't check PR #12 with gh:\n  A new release of gh is available\n  HTTP 401: Bad credentials\n") }),
   );
   expect(git(remote, "branch", "--list")).toBe("");
 });

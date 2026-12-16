@@ -41,7 +41,7 @@ if ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
     exit 2
   fi
   echo "couldn't check PR #$pr with gh:" >&2
-  printf '  %s\n' "${err:-(gh failed with no message)}" >&2
+  sed 's/^/  /' <<<"${err:-(gh failed with no message)}" >&2
   exit 1
 fi
 
