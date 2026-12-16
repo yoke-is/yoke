@@ -2,7 +2,7 @@
 .deploy-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .deploy-title h2 { margin: 10px 0; font: 650 24px var(--display); overflow-wrap: anywhere; }
 .deploy-breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); }
-.deploy-breadcrumb button { overflow: hidden; text-overflow: ellipsis; }
+.deploy-breadcrumb button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .deploy-breadcrumb button, .deploy-chat-link { cursor: pointer; text-decoration: underline; }
 .deploy-chat-link { color: var(--muted); font-size: 12px; }
 .deploy-view p { color: var(--muted); margin: 6px 0 12px; }

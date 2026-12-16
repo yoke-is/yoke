@@ -18,6 +18,7 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("previous inspection");
  expect(view.textContent).toContain("Checks unavailable");
  expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
+ expect(view.querySelector("h2")?.textContent).toBe("How the Search project ships");
  expect(view.textContent).toContain("Check run: Vercel preview");
  expect(view.querySelector(".deploy-document")).toBeNull();
 });
