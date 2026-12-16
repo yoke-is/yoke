@@ -174,11 +174,11 @@ export const SCENES = {
     },
   },
   'build-deploy-shipped': {
-    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build',
+    alt: 'The Build, Deploy and Ship tabs in the top bar, with Chat and Board under Build',
     steps: [
       { text: 'Chat and Board sit under Build. Click either one to switch.', at: '.build-bar .build-views' },
       { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
-      { text: 'Shipped lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
+      { text: 'Ship lists what your projects have deployed.', at: ".app-bar .view-toggle > button[aria-label='Ship']" },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
@@ -291,7 +291,7 @@ export const SCENES = {
     },
   },
   shipped: {
-    alt: 'Shipped: what each project has deployed, with a picture of each',
+    alt: 'Ship: what each project has deployed, with a picture of each',
     steps: [
       { text: 'Each tile is something one of your projects has deployed, with a picture of it.', at: '.shipped-tile img.shipped-thumb' },
       { text: 'Open one to see its details and go to it.', at: '.shipped-tile .shipped-open' },

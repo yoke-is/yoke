@@ -18,7 +18,7 @@
 
 Yoke is the open-source, multiplayer software factory. Bring your people, your Claude Code and your Codex into one room, and ship.
 
-**Build → Deploy → Shipped.**
+**Build → Deploy → Ship.**
 
 ## Build
 
@@ -36,7 +36,7 @@ Yoke is the open-source, multiplayer software factory. Bring your people, your C
 
 ![Yoke Deploy tab: a live preview address with Deploy again, Roll back and Take down, and a history of who deployed](docs/readme/deploy.webp)
 
-## Shipped
+## Ship
 
 **Everything you've made, in one place.** The gallery is coming. For now, live previews are in Deploy.
 

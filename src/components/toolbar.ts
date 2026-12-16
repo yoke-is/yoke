@@ -18,7 +18,7 @@ import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 import { memberAvatars } from "../room";
 
-/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
+/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Ship tabs, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -45,7 +45,7 @@ export function toolbar(): HTMLElement {
   // Deploy and the products it shipped are the host's (D9).
   if (state.role !== "guest") {
     toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
-    toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
+    toggle.append(tab(PackageCheck, "Ship", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
 
   const bar = h(

@@ -121,7 +121,7 @@ Accepted risk: like any end-to-end-encrypted web client, the server that serves 
 
 ## 7. What stays Mac-only
 
-Running and steering agents (except an Owner's one-line steer, which the host's Mac carries out), the terminal and live agent view, adding projects or agents, the swarm (`kitchen`, `bd`), Library and Memory on disk, local files and attachments (file pickers, screenshots, PDFs), Deploy and Shipped, 1Password, Knightwatch, worker setup, phone pairing, voice dictation and read-aloud, the updater, Dock badges and notifications, global shortcuts, and hosting a project at all. The web app is a guest only. The download banner says so in one line.
+Running and steering agents (except an Owner's one-line steer, which the host's Mac carries out), the terminal and live agent view, adding projects or agents, the swarm (`kitchen`, `bd`), Library and Memory on disk, local files and attachments (file pickers, screenshots, PDFs), Deploy and Ship, 1Password, Knightwatch, worker setup, phone pairing, voice dictation and read-aloud, the updater, Dock badges and notifications, global shortcuts, and hosting a project at all. The web app is a guest only. The download banner says so in one line.
 
 ### DROdio's steps (about 10 minutes)
 

@@ -313,10 +313,10 @@ describe("toolbar", () => {
     stop.state = null;
   });
 
-  it("puts Build, Deploy and Shipped in one row right after the project name, and Chat | Board in Build's own bar", async () => {
+  it("puts Build, Deploy and Ship in one row right after the project name, and Chat | Board in Build's own bar", async () => {
     const { buildBar, toolbar } = await import("./toolbar");
     const toggle = toolbar().querySelector("h1 + .view-toggle")!;
-    expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Deploy", "false"], ["Shipped", "false"]]);
+    expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Deploy", "false"], ["Ship", "false"]]);
     expect([...toggle.children].every((c) => c.tagName === "BUTTON")).toBe(true);
     const [build, deploy, shipped] = toggle.querySelectorAll("button");
     expect([await drawn(build, "Hammer"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true]);
@@ -361,7 +361,7 @@ describe("toolbar", () => {
     try { expect(first(withBuildBar(main("chat"), p))).toBe(""); } finally { app.state.mode = { kind: "view" }; }
   });
 
-  it("gives a guest Build alone: Deploy and Shipped are the host's", async () => {
+  it("gives a guest Build alone: Deploy and Ship are the host's", async () => {
     app.state.role = "guest";
     const { buildBar, toolbar } = await import("./toolbar");
     expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build"]);
@@ -377,7 +377,7 @@ describe("toolbar", () => {
       app.state.view = "deploy";
       app.lastBuildView.mockReturnValueOnce("board");
       const bar = toolbar();
-      expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Deploy", "Shipped"]);
+      expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Deploy", "Ship"]);
       bar.querySelector<HTMLElement>(".view-toggle button[aria-label=Build]")!.click();
       expect(app.setView).toHaveBeenLastCalledWith("board");
     } finally { app.state.view = "chat"; }
