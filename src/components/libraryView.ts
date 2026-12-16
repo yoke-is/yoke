@@ -2,7 +2,7 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
@@ -723,7 +723,7 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     { class: "lib-actions" },
     iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
-    i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
+    i.url ? iconButton(Link, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
     // Open and Download act on the host's Mac (host-only commands): a guest previews instead.
     // Each redraws the Library; the keys hand focus to the new buttons.
     i.file && roleIn(p.id) === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,

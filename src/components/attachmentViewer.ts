@@ -1,8 +1,8 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
+import { Copy, Download, MessageSquare, SquarePen } from "lucide";
 import { h } from "../dom";
-import { icon, iconButton, type Icon } from "./icons";
+import { icon, iconButton, ShareBoxIcon, type Icon } from "./icons";
 
 export interface Viewed {
   name: string;
@@ -125,7 +125,7 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
     close();
     ask();
   }, "viewer-action") : unavailable(MessageSquare, "Chat", noContext);
-  const buttons = [copy, download, unavailable(Pencil, "Annotate"), unavailable(Share2, "Share"), chat];
+  const buttons = [copy, download, unavailable(SquarePen, "Annotate"), unavailable(ShareBoxIcon, "Share"), chat];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons };
 }
 
