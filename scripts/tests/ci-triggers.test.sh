@@ -186,6 +186,55 @@ done
 capture_case workflow_dispatch "" true
 capture_case schedule "" true
 
+# Run the three Chromium install steps with the Ubuntu runner's Microsoft feed down.
+chromium_install() (
+  apt_fixture=$(mktemp -d) || exit 1
+  trap 'rm -rf "$apt_fixture"' EXIT
+  export apt_fixture
+  export RUNNER_OS="$3" install_status="$4"
+  touch "$apt_fixture/ubuntu.sources" "$apt_fixture/microsoft-prod.list"
+  sudo() {
+    [ "$*" = 'rm -f /etc/apt/sources.list.d/microsoft-prod.list' ] || return 2
+    rm -f "$apt_fixture/microsoft-prod.list"
+  }
+  npx() {
+    [ "$*" = 'playwright-core install --with-deps chromium' ] || return 2
+    if [ "$RUNNER_OS" = Linux ] && [ -f "$apt_fixture/microsoft-prod.list" ]; then
+      echo 'packages.microsoft.com 403 Forbidden' >&2
+      return 100
+    fi
+    touch "$apt_fixture/attempted"
+    return "$install_status"
+  }
+  export -f sudo npx
+  install=$(awk -v job="$2" '
+    $0 == "  " job ":" { found = 1; next }
+    found && /^  [^ ]/ { exit }
+    found && /run: .*install.*chromium/ { sub(/^.*run: /, ""); print; exit }
+  ' "$1")
+  [ -n "$install" ] || exit 1
+  status=0
+  bash -eu -c "$install" || status=$?
+  [ "$status" = "$install_status" ] && [ -f "$apt_fixture/attempted" ] && [ -f "$apt_fixture/ubuntu.sources" ] || exit 1
+  if [ "$RUNNER_OS" = macOS ]; then
+    [ -f "$apt_fixture/microsoft-prod.list" ]
+  fi
+)
+for wf in .github/workflows/ci.yml .github/workflows/screenshots.yml; do
+  if chromium_install "$wf" capture Linux 0 && chromium_install "$wf" capture Linux 42; then
+    echo "ok   $wf capture installs Chromium during a Microsoft APT outage and propagates install failures"
+  else
+    echo "FAIL $wf capture must install Chromium during a Microsoft APT outage and propagate install failures"
+    fail=1
+  fi
+done
+if chromium_install .github/workflows/ci.yml app-bar-fit macOS 0; then
+  echo "ok   app-bar-fit installs Chromium on macOS without touching APT"
+else
+  echo "FAIL app-bar-fit must install Chromium on macOS without touching APT"
+  fail=1
+fi
+
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
 # input saves on every ref, and every actions/cache/save step needs a main-only condition.
