@@ -5,6 +5,8 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
+import { registerSecretItemPublisher } from "./components/secretLinkButton";
+import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
 import { browserGuest } from "./platform";
@@ -318,6 +320,7 @@ async function boot() {
     setInterval(tickClocks, 1000);
     return;
   }
+  registerSecretItemPublisher(itemSharePublisher);
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();
