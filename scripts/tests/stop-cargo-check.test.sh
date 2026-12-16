@@ -61,5 +61,29 @@ run '{}'; expect "a failed state is checked again on the next turn" 2 $?
 run '{"stop_hook_active": true}'; expect "second stop after a failure is let through" 0 $?
 run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works without jq" 0 $?
 
+
+# Without cargo the check can't run, and complaining would only send the agent back to
+# write about the hook (a roborev review stores that message in place of its review).
+reset; echo '// edit' >> "$r/src-tauri/src/main.rs"
+run '{}' /usr/bin:/bin; expect "no cargo on PATH: stops quietly" "0 skipped" "$? $(called)"
+expect "no cargo on PATH: says nothing" "" "$(cat "$tmp/err")"
+
+# A roborev review session runs under the roborev daemon. A stand-in daemon named roborev
+# (a script, so it shows as `bash .../roborev`) runs the hook as its descendant.
+mkdir -p "$tmp/rr"
+cat > "$tmp/rr/roborev" <<'SH'
+#!/usr/bin/env bash
+bash -c 'bash "$HOOK"'
+SH
+chmod +x "$tmp/rr/roborev"
+touch "$tmp/fail"; rm -f "$tmp/calls"
+printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/roborev" daemon run >/dev/null 2>"$tmp/err"
+expect "inside a roborev review: stops quietly without checking" "0 skipped" "$? $(called)"
+expect "inside a roborev review: says nothing" "" "$(cat "$tmp/err")"
+run '{}'; expect "outside roborev the same failing change still sends the agent back" 2 $?
+mv "$tmp/rr/roborev" "$tmp/rr/not-roborev"; rm -f "$tmp/calls"
+printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/not-roborev" roborev >/dev/null 2>&1
+expect "an ancestor merely mentioning roborev in its arguments still checks" "2 checked" "$? $(called)"
+
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
