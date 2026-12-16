@@ -1478,11 +1478,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_cannot_be_shown_does_not_make_its_swarm_unreadable() {
+    fn invalid_review_settings_do_not_hold_replies_or_stop_pickup_checks() {
         let mut s = Swarm::on("box");
         s.sent = now_ms() - 5 * MINUTE;
         s.message("m1", "t1");
-        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        s.message("m2", "t2");
+        s.says(
+            &[("sous", idle())],
+            &[("t1", "sous", "completed"), ("t2", "sous", "completed")],
+        );
         let replies = s.rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&replies).unwrap();
         fs::write(replies.join("m1.1.md"), "On it").unwrap();
@@ -1495,7 +1499,20 @@ mod tests {
         fs::write(settings, "not JSON").unwrap();
         s.rig.review_replies();
         let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
-        assert_eq!(polled.errors.len(), 1, "{:?}", polled.errors);
-        assert_eq!(s.status_reads(), 1);
+        assert!(matches!(&polled.errors[..], [(id, why)]
+            if id == "m1" && why.contains("Autonomy instructions could not be read")));
+        assert!(polled.events.iter().any(|event| {
+            matches!(event, Event::Reply { id, text, .. } if id == "m1" && text.contains("On it"))
+        }));
+        let asked: Vec<_> = s
+            .rig
+            .calls()
+            .into_iter()
+            .filter(|call| call[0] == "status")
+            .collect();
+        assert_eq!(
+            asked,
+            [["status", "--kitchen", "k", "--full", "--tickets", "t2"]]
+        );
     }
 }
