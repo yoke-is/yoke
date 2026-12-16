@@ -1,12 +1,16 @@
 .settings { max-width: 940px; display: flex; flex-direction: column; gap: 8px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
 /* Every section stays listed down to the smallest window (520 px tall): the box starts 92 px below
-   the window's top and ends 12 px above its bottom. Rows are about 26 px in a window taller than
-   740 px (room for about one section more than there are), and about 17 px in one 740 px or shorter. */
+   the window's top and ends 12 px above its bottom, and the search box takes about 24 px of it.
+   Rows are about 26 px in a window taller than 780 px, about 17 px in one 780 px or shorter, and
+   about 15 px in one 560 px or shorter. */
 .settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 0; max-height: calc(100vh - 104px); overflow-y: auto; padding: 6px 0; }
 .settings .settings-nav button { border: 0; background: none; padding: 4px 10px; line-height: 1.3; text-align: left; color: var(--ink-2); }
-@media (max-height: 740px) {
+@media (max-height: 780px) {
   .settings .settings-nav button { padding: 1px 10px; font-size: 12px; line-height: 1.25; }
+}
+@media (max-height: 560px) {
+  .settings .settings-nav button { padding: 0 10px; line-height: 1.2; }
 }
 .settings .settings-nav button:hover { background: var(--side); }
 .settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); font-weight: 600; }
@@ -98,3 +102,11 @@
 .settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); font-weight: 600; }
 .settings .knightwatch .warn { color: var(--danger); }
 .settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }
+
+.settings .settings-search { margin: 0 6px 3px; padding: 2px 8px; line-height: 1.3; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); font: inherit; font-size: 12px; min-width: 0; }
+.settings-nav-list { display: flex; flex-direction: column; }
+.settings .settings-nav .settings-result { display: flex; flex-direction: column; gap: 1px; padding: 4px 10px; }
+.settings .settings-nav .settings-result.section .settings-result-label { font-weight: 600; }
+.settings-result-section { color: var(--muted); font-size: 11px; }
+.settings-no-match { margin: 4px 10px; color: var(--muted); font-size: 12px; }
+.settings .settings-found { background: rgba(255, 178, 0, 0.2); border-radius: var(--radius-control); }
