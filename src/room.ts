@@ -166,7 +166,7 @@ async function loadLinks(p: Project) {
     if ((linkEdits.get(p.id) ?? 0) === at) links.set(p.id, read);
     linkErrors.delete(p.id);
   } catch (e) {
-    linkErrors.set(p.id, (e as UiError).message);
+    if ((linkEdits.get(p.id) ?? 0) === at) linkErrors.set(p.id, (e as UiError).message);
   } finally {
     loadingLinks.delete(p.id);
   }

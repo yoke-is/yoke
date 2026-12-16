@@ -571,3 +571,27 @@ it("shows each person as the room has them now, and forgets the history when the
   await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
   expect(document.querySelector(".share-history")).toBeNull();
 });
+
+it("drops a links read error that arrives after the room went", async () => {
+  let fail!: (e: unknown) => void;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return new Promise((_, reject) => (fail = reject));
+    if (cmd === "room_invites") return [];
+    return null;
+  });
+  const p = project("sharing-links-late-error");
+  mount(p);
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  // The room goes while the read is out; its failure then belongs to no room.
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_act" ? null : cmd === "room_invites" ? [] : null));
+  await prepareInvite(p);
+  fail({ message: "The old room's links failed." });
+  await new Promise((r) => setTimeout(r));
+  app.call.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? new Promise(() => {}) : cmd === "room_invites" ? [] : null,
+  );
+  find("Invite someone to this project")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
+  expect(document.body.textContent).not.toContain("The old room's links failed.");
+});
