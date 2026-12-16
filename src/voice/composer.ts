@@ -8,9 +8,10 @@
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
 import { onStop } from "../stopSignal";
+import { onSpeechPlaying } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 const activeControllers = new Set<VoiceController>();
@@ -218,6 +219,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
   activeControllers.add(controller);
+  const unplayback = onSpeechPlaying(active => controller.setPlayback(active));
   const unstop = onStop(() => controller.setMode("send"));
 
   function render(v: VoiceView) {
@@ -264,11 +266,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
       // The selected voice mode carries the mic's state: amber live, red failed.
-      const paused = m === "speak" && v.background;
-      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld);
+      const paused = m === "speak" && (v.background || v.outputPlaying);
+      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? BACKGROUND : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -375,6 +377,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
+      unplayback();
       activeControllers.delete(controller);
       shortcutRoots.delete(root);
       controller.destroy();
