@@ -27,7 +27,7 @@ const changes = new Map<string, Promise<unknown>>();
 /** Change who can open `project`'s preview. */
 export function setAccess(project: string, access: "public" | "permissioned"): Promise<void> {
   const change = call<void>("site_access_set", { id: project, access });
-  changes.set(project, Promise.allSettled([changes.get(project), change]));
+  changes.set(project, Promise.allSettled([changes.get(project), change]).then(() => {}));
   return change;
 }
 
