@@ -1,4 +1,5 @@
 import { parseKey, validId, seal, open } from './seal';
+import { inviteRoom } from '../invitePath';
 import { BrowserStore, RoomChangedError, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 
@@ -25,7 +26,7 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
   if (!trusted.includes(relay)) throw new Error('This invite names an untrusted relay. Ask the host for a new link.');
-  const room = /^join\/([a-fA-F0-9]{32})\/*$/.exec(path)?.[1].toLowerCase();
+  const room = inviteRoom('/' + path.replace(/\/+$/, ''))?.toLowerCase();
   if (!room) throw bad();
   const key = field('k'), secret = field('i'), token = field('w');
   // A single-use invite carries a one-time token in place of the room key: the guest asks the

@@ -6,6 +6,7 @@
 // (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
+import { inviteRoom } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
@@ -48,7 +49,9 @@ const FRAGMENT =
  *  says; else null. The link goes into the email exactly as given. */
 export function linkSecret(link: string, room: string, origins: string[]): string | null {
   const at = link.indexOf("#");
-  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`)) return null;
+  if (at < 0 || link.length > 2048) return null;
+  const head = link.slice(0, at);
+  if (head.endsWith("/") || !origins.some((origin) => head.startsWith(origin) && inviteRoom(head.slice(origin.length)) === room)) return null;
   return FRAGMENT.exec(link.slice(at + 1))?.[1] ?? null;
 }
 
