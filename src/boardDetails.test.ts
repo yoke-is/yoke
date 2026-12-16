@@ -267,8 +267,19 @@ describe("the host's card panel and moves", () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${__dirname}/board.css`, "utf8");
     // One rule gives both pills their shape; the size's own rule only outlines it.
-    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill \{[^}]*border-radius: var\(--radius-chip\)/);
+    expect(css).toMatch(/\.board-view \.prio, \.bead-pill \.prio, \.board-view \.size-pill,[^{}]*\{[^}]*border-radius: var\(--radius-chip\)/);
     expect(css).toMatch(/\.board-view \.size-pill \{[^}]*background: transparent; border: 1px solid var\(--ink, #15140F\)/);
+  });
+
+  it.each([
+    ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["very-high", "Very high"],
+  ])("shows the %s risk level in the task fields and marks the displayed blocked status", async (code, name) => {
+    const { el } = setup("open", { labels: ["blocked", `risk:${code}`] });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead(task.id);
+    expect(drawer(el)!.querySelector("dd[data-status=blocked]")?.textContent).toBe("Blocked");
+    expect(drawer(el)!.querySelector(`.task-risk[data-risk=${code}]`)?.textContent).toBe(name);
+    expect(card(el).querySelector(".risk-pill")?.textContent).toBe(`${name} risk`);
   });
 
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {

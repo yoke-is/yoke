@@ -1,15 +1,23 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
-vi.mock("../app", () => ({ selectedProject: () => project, state: app.state }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
+const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
+vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
 
+const picture = "data:image/png;base64,cGljdHVyZQ==";
+beforeEach(() => {
+  ask.mockClear();
+  view.mockClear();
+  app.call.mockReset().mockResolvedValue(picture);
+});
 afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
 // Its listeners stay on the window for the whole file: install them once.
 let install: Promise<void> | null = null;
@@ -60,6 +68,17 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
   expect(document.querySelector(".yk-box")).not.toBeNull();
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+  expect(view.mock.calls[0]?.[0]).toEqual({ name: "Selection", picture });
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(app.call).toHaveBeenCalledWith("selection_capture", { rect: { left: 205, top: 205, right: 280, bottom: 250 } });
+  expect(document.querySelector(".yk-box")).toBeNull();
+  const actions = view.mock.calls[0]?.[2] as { chat: () => void; download: () => Promise<boolean> };
+  app.call.mockResolvedValueOnce(null);
+  expect(await actions.download()).toBe(false);
+  expect(app.call).toHaveBeenLastCalledWith("canvas_export", { name: "Yoke selection.png", png: "cGljdHVyZQ==" });
+  expect(ask).toHaveBeenCalledTimes(1);
+  actions.chat();
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask.mock.calls[1]?.[2]).toContain("non-text target");
 });
@@ -117,9 +136,29 @@ it("Esc cancels a box drag at any point, from the press on: the box goes and not
   expect(document.querySelector(".yk-box")).toBeNull();
   release();
   expect([ask.mock.calls.length, clicked.mock.calls.length]).toEqual([0, 0]);
-  // The next drag still asks.
+  // The next drag still opens the selection viewer.
   blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
   blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
-  expect(ask).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it("discards a pending screenshot when Escape ends the selection", async () => {
+  await installed();
+  let reply!: (data: string) => void;
+  app.call.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve; }));
+  const blank = document.createElement("div");
+  document.body.append(blank);
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+  blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
+  blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+  expect(app.call).toHaveBeenCalledTimes(1);
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  window.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(true);
+  reply(picture);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(view).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
 });

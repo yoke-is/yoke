@@ -14,11 +14,12 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>) {
+async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null) {
   let chosen: Record<string, string> = {};
+  const bead = { ...task, assignee };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...task }];
-    if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
+    if (cmd === "beads_list") return [{ ...bead }];
+    if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
     if (cmd === "accountable_list") return list ? list() : { ...chosen };
@@ -48,12 +49,27 @@ it("Accountable offers only people, defaulting to the host for an agent-made tas
   expect(peoplePicker(acc())!.querySelector(".arci-remove")).toBeNull();
 });
 
+it("shows the default project owner by role when Responsible already names them", async () => {
+  const { acc, resp } = await setup(false, false, undefined, undefined, "drodio");
+  expect(selectedPerson(acc())).toBe("Project owner");
+  expect(selectedPerson(resp())).toBe("DROdio");
+  expect(optionTexts(acc())).toContain("DROdio");
+});
+
 it("Responsible offers people, then the project's agents", async () => {
   const { resp } = await setup();
   expect(optionTexts(resp())).toEqual(["DROdio", "Ana", "Cy", "fern", "cl-106"]);
   expect([...peoplePicker(resp())!.querySelectorAll(".task-people-group")].map((group) => group.textContent)).toEqual(["People", "Agents"]);
   expect(resp()!.getAttribute("aria-label")).toBe("Responsible");
   expect(selectedPerson(resp())).toBeUndefined();
+});
+
+it("uses a pill shape on the Responsible tag when an agent is selected", async () => {
+  const { resp } = await setup(false, false, undefined, undefined, "fern");
+  expect(selectedPerson(resp())).toBe("fern");
+  const picker = peoplePicker(resp())!;
+  expect(picker.matches(".task-agent-pick")).toBe(true);
+  expect(picker.querySelector(".arci-chip")?.textContent).toContain("fern");
 });
 
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {

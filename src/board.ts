@@ -508,7 +508,7 @@ class Board {
     this.reread();
   }
 
-  private assigneePicker(b: Bead): HTMLElement {
+  private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
     const p = this.people;
     const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
     const options = (names: string[], group?: string) => names.map((name) => ({ name, group, pick: () => void this.assign(b, name) }));
@@ -526,7 +526,9 @@ class Board {
     const pick = taskPeoplePicker({
       key, label: "Responsible", inputClass: "assignee-pick",
       names: current ? [current] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
+      title: worker ? workerLine([worker]) : undefined,
     });
+    if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
     return h("div", { class: "assignee-label" }, h("label", { for: key, class: "muted" }, "Responsible"), pick);
   }
 
@@ -547,13 +549,15 @@ class Board {
     const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author);
     // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
     const unsure = this.room && cites;
+    const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
+    const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
     const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());
     const readOnly = !!this.room && !sent?.canChange;
     const key = `accountable-pick:${b.id}`;
     const label = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
     const pick = taskPeoplePicker({
       key, label: "Accountable", inputClass: "accountable-pick",
-      names: [selected ?? (unsure ? "Default (the project owner's Mac works it out)" : defaultLabel(fallback))],
+      names: [selected ?? defaultOption],
       choices: people.map((name) => ({ name, pick: () => void this.makeAccountable(b, name) })),
       // Removing a manual choice restores the inherited default.
       remove: selected ? () => void this.makeAccountable(b, "") : undefined,
@@ -1471,18 +1475,23 @@ class Board {
     return el;
   }
 
-  private riskPill(b: Bead): HTMLElement | null {
+  private riskPill(b: Bead, inDetails = false): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
     if (!risk) return null;
     this.askRiskMeanings();
-    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-risk-epic": "" } : {}) }, `${risk.name} risk`);
+    const pill = h("span", {
+      class: inDetails ? "risk-pill task-risk" : "risk-pill",
+      "data-risk": risk.code,
+      ...(isEpic(b) ? { "data-risk-epic": "" } : {}),
+    }, inDetails ? risk.name : `${risk.name} risk`);
     pill.title = this.riskTitle(pill);
     return pill;
   }
 
   private riskTitle(pill: HTMLElement): string {
     const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
-    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+    const label = pill.classList.contains("task-risk") ? `${pill.textContent} risk` : pill.textContent;
+    return `${label}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
   }
 
   /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
@@ -1615,13 +1624,16 @@ class Board {
   private readonly starting = new Set<string>();
 
   /** Who has the task, and for an unassigned one a way to start it. */
-  private assigneeRow(b: Bead): Node | string {
+  private assigneeRow(b: Bead, worker?: Worker): Node | string {
     // The host picks who has a task; a guest sees who does.
     if (!this.room && b.issue_type !== "epic" && b.status !== "closed") {
-      const pick = this.assigneePicker(b);
+      const pick = this.assigneePicker(b, worker);
       if (b.assignee || this.onCards.get(b.id)?.length) return pick;
       const start = this.startRow(b);
       return h("div", { class: "assignee-row" }, pick, start);
+    }
+    if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
+      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
     }
     if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
@@ -1685,31 +1697,32 @@ class Board {
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
       const assignee = { ...known, assignee: b.assignee || known.assignee };
-      const lane = COLUMNS.find((c) => c.key === statusColumn(known, this.beads ?? [], byId))?.title ?? b.status;
+      const status = statusColumn(known, this.beads ?? [], byId);
       const parent = known.parent ? byId.get(known.parent) : undefined;
-      const on = this.onCards.get(b.id);
-      const worked = on?.length ? workerLine(on) : null;
+      const workers = this.onCards.get(b.id) ?? [];
+      const responsible = workers.find((w) => w.agent.toLowerCase() === assignee.assignee?.trim().toLowerCase());
+      const otherWorkers = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill({ ...known, labels: b.labels });
+      const risk = this.riskPill({ ...known, labels: b.labels }, true);
       const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
-        h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
+        h("div", { class: "task-assignee" }, this.accountableRow(assignee, byId), this.assigneeRow(assignee, responsible), this.startAvailability(assignee)),
         this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
-          h("dd", { title: `bd status: ${b.status}` }, lane),
+          h("dd", { "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status)),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           risk ? h("dt", {}, "Risk") : null,
           risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
-          worked ? h("dt", {}, "Agent") : null,
-          worked ? h("dd", { class: "worker" }, worked) : null,
+          otherWorkers.length ? h("dt", {}, otherWorkers.length === 1 ? "Agent" : "Agents") : null,
+          otherWorkers.length ? h("dd", { class: "worker" }, ...otherWorkers.map((w) => taskAgent(w))) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
@@ -2279,6 +2292,12 @@ window.addEventListener("focus", () => current?.refresh());
 
 function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
+}
+
+function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
+  const details = workerLine([{ ...worker, agent: name }]);
+  return h("span", { class: "task-agent", role: "group", "aria-label": details, title: details },
+    h("span", { "aria-hidden": "true" }, name));
 }
 
 

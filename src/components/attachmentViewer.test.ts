@@ -47,6 +47,49 @@ describe("the attachment viewer", () => {
     expect(document.querySelector(".image-scrim")).toBeNull();
   });
 
+  it("offers each image action, keeps the viewer open for copy and download, and closes for Chat", async () => {
+    const copy = vi.fn(async () => {});
+    const download = vi.fn(async () => true);
+    const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
+    const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
+    for (const button of buttons.slice(2, 4)) {
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.title).toContain("coming soon");
+      button.click();
+    }
+    for (const action of [copy, download, chat]) expect(action).not.toHaveBeenCalled();
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(buttons[0]);
+    buttons[0].click();
+    await flush();
+    expect(copy).toHaveBeenCalledOnce();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image copied.");
+    buttons[1].click();
+    await flush();
+    expect(download).toHaveBeenCalledOnce();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Image saved.");
+    expect(viewer.isConnected).toBe(true);
+    buttons[4].click();
+    expect(chat).toHaveBeenCalledOnce();
+    expect(viewer.isConnected).toBe(false);
+  });
+
+  it("reports image action failures and leaves the status blank when the save picker is dismissed", async () => {
+    const copy = vi.fn(async () => { throw new Error("Clipboard refused the write"); });
+    const download = vi.fn(async () => false);
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat: vi.fn() })!;
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Copy"]')!.click();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the image. Try again.");
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Download"]')!.click();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("");
+  });
+
   it("shows a PDF's first page at once, then its pages from this Mac", async () => {
     const kept = "data:image/png;base64,a2VwdA==";
     openViewer({ name: "deck.pdf", picture: kept, pdf: { path: "/Users/me/deck.pdf" } });

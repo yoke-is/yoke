@@ -213,7 +213,7 @@ impl Rooms {
         let (start, close) = saved(&self.dir, projects, &self.relay);
         for h in start {
             // One `create` resumed meanwhile stays; a halted one starts again.
-            if !self.running(&h.room.project) {
+            if !h.room.item_shares_only && !self.running(&h.room.project) {
                 self.start(h);
             }
         }
@@ -302,7 +302,11 @@ impl Rooms {
             Ok(Some(h)) if !relay::trusted(&h.room.relay, &self.relay) => {
                 return Err(UNTRUSTED.into())
             }
-            Ok(Some(h)) => {
+            Ok(Some(mut h)) => {
+                if h.room.item_shares_only {
+                    let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
+                    h.enable_project_sharing(shown).map_err(|e| e.to_string())?;
+                }
                 self.start(h);
                 return self
                     .view(project)
@@ -323,6 +327,73 @@ impl Rooms {
         self.start(h);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
+    }
+
+    /// Resolve the item's room without starting project sync. A dormant room starts
+    /// sending project frames only if the host later chooses Share this Project.
+    pub(crate) fn item_share_room(
+        &self,
+        project: &str,
+        create: bool,
+        may_start: &dyn Fn() -> bool,
+    ) -> Result<Option<(room::Room, Api)>, String> {
+        self.item_share_room_with(project, create, may_start, signed_in_org)
+    }
+
+    fn item_share_room_with(
+        &self,
+        project: &str,
+        create: bool,
+        may_start: &dyn Fn() -> bool,
+        pick_org: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<Option<(room::Room, Api)>, String> {
+        self.bridge
+            .store()
+            .get_project(project)
+            .map_err(|e| e.to_string())?;
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        let host = if let Some((room, _, _)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            if h.is_closed() || h.is_cut_off() {
+                return Err("This project’s sharing is unavailable.".into());
+            }
+            h.room.clone()
+        } else {
+            match HostRoom::load(&self.dir, project).map_err(|_| UNREADABLE.to_string())? {
+                Some(h) => h.room,
+                None if !create => return Ok(None),
+                None => {
+                    let can_create = || !self.halted.load(Ordering::SeqCst) && may_start();
+                    if !can_create() {
+                        return Err("Everything is stopped. Resume to share this item.".into());
+                    }
+                    let picked = pick_org()?;
+                    if !can_create() {
+                        return Err("Everything is stopped. Resume to share this item.".into());
+                    }
+                    let (id, org) =
+                        relay::share_project(&self.relay, &self.token, picked.as_deref())?;
+                    let mut room = room::new_room(project, &self.relay, &id, &org, 0);
+                    room.item_shares_only = true;
+                    match HostRoom::new(&self.dir, room) {
+                        Ok(h) => h.room,
+                        Err(error) => {
+                            if relay::delete_room(&self.relay, &self.token, &id).is_err() {
+                                eprintln!(
+                                    "yoke: couldn't remove an item-sharing room that wasn't saved"
+                                );
+                            }
+                            return Err(error.to_string());
+                        }
+                    }
+                }
+            }
+        };
+        if !relay::trusted(&host.relay, &self.relay) {
+            return Err(UNTRUSTED.into());
+        }
+        let api = Api::with_token(&host, self.token.clone());
+        Ok(Some((host, api)))
     }
 
     /// The signed-in person's project rooms on the relay (phone links aren't listed: they don't
@@ -832,6 +903,179 @@ mod tests {
         let (live, _, _) = r.live("local-project").unwrap();
         live.lock().unwrap().cut_off();
         assert_eq!(r.project_for_shared_item(ROOM), None);
+    }
+
+    #[test]
+    fn a_saved_item_room_stays_dormant_until_the_host_shares_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        let mut room = room::new_room("p", NOWHERE, ROOM, "org_1", 0);
+        room.item_shares_only = true;
+        HostRoom::new(d.path(), room).unwrap();
+
+        r.connect_saved();
+        let (room, _) = r.item_share_room("p", false, &|| false).unwrap().unwrap();
+        assert_eq!(room.room, ROOM);
+        assert!(room.item_shares_only);
+        assert!(
+            r.view("p").is_none(),
+            "opening an item link does not share the project"
+        );
+
+        r.threads
+            .record(
+                "p",
+                &crate::chat::Event::Bot {
+                    id: "m1".into(),
+                    at: 1,
+                    alias: "fixture".into(),
+                    role: "me".into(),
+                    from: "Host".into(),
+                    text: "A message before project sharing".into(),
+                    author: Default::default(),
+                },
+            )
+            .unwrap();
+        r.halted.store(true, Ordering::SeqCst);
+        r.create("p").unwrap();
+        let promoted = HostRoom::load(d.path(), "p").unwrap().unwrap();
+        assert_eq!(
+            promoted.room.room, ROOM,
+            "the existing item link retains its room"
+        );
+        assert!(!promoted.room.item_shares_only);
+        assert_eq!(promoted.shown(), 1, "pre-share chat stays on the host");
+    }
+
+    /// Local Wrangler uses the fake-Clerk fixture directory and exact loopback origin.
+    /// Run with cargo test -- --ignored a_mac_publisher_through_a_live_relay.
+    #[test]
+    #[ignore]
+    fn a_mac_publisher_through_a_live_relay() {
+        use crate::item_shares::{Kind, Shares, Snapshot, Target, Visibility};
+        use crate::room::Members;
+
+        let base = std::env::var("YOKE_TEST_RELAY").expect("local relay");
+        let local = tauri::Url::parse(&base).unwrap();
+        assert_eq!(local.scheme(), "http");
+        assert_eq!(local.host_str(), Some("127.0.0.1"));
+        let fixtures = PathBuf::from(
+            std::env::var_os("YOKE_ITEM_SHARE_FIXTURES").expect("fake Clerk fixtures"),
+        );
+        let host: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixtures.join("host.json")).unwrap()).unwrap();
+        let host_token = host["token"].as_str().unwrap().to_string();
+        let org = host["org"].as_str().unwrap().to_string();
+        let guest_env = std::fs::read_to_string(fixtures.join("app.env")).unwrap();
+        let guest_token = guest_env
+            .lines()
+            .find_map(|line| line.strip_prefix("export YOKE_TEST_GUEST_TOKEN="))
+            .expect("fake guest token");
+
+        let d = tempfile::tempdir().unwrap();
+        let mut r = rooms(d.path());
+        r.relay = base.clone();
+        r.token = Arc::new(move || Ok(host_token.clone()));
+        r.bridge.store().save_projects(&[project("p")]).unwrap();
+        let (room, api) = r
+            .item_share_room_with("p", true, &|| true, || Ok(Some(org)))
+            .unwrap()
+            .unwrap();
+        assert!(room.item_shares_only);
+        assert!(r.view("p").is_none());
+
+        struct Cleanup<'a>(&'a Rooms, &'a room::Room);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = relay::delete_room(&self.1.relay, &self.0.token, &self.1.room);
+            }
+        }
+        let _cleanup = Cleanup(&r, &room);
+        let (_, invite) = api.invite(RoomRole::Viewer).unwrap();
+        let joined: serde_json::Value =
+            ureq::post(&format!("{base}/api/rooms/{}/redeem", room.room))
+                .set("Authorization", &format!("Bearer {guest_token}"))
+                .send_json(serde_json::json!({"invite": invite}))
+                .unwrap()
+                .into_json()
+                .unwrap();
+        api.admit(joined["member"].as_str().unwrap()).unwrap();
+
+        let shares = Shares::new(d.path().to_path_buf());
+        let task = Target {
+            kind: Kind::Task,
+            id: "task-1".into(),
+        };
+        let reply = Target {
+            kind: Kind::Message,
+            id: "turn#1".into(),
+        };
+        let mut snapshot = Snapshot {
+            kind: task.kind,
+            id: task.id.clone(),
+            title: "One task".into(),
+            text: "First task sample.".into(),
+        };
+        let mut message = Snapshot {
+            kind: reply.kind,
+            id: reply.id.clone(),
+            title: "One reply".into(),
+            text: "Members-only reply sample.".into(),
+        };
+        let public = shares
+            .create(
+                "p",
+                &task,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let private = shares
+            .create(
+                "p",
+                &reply,
+                &message,
+                Visibility::Members,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let browser = |expected_task: Option<&str>| {
+            let manifest = d.path().join("browser-links.json");
+            crate::setup::write_private(&manifest, &serde_json::json!({
+                "origin": base, "publicLink": public.url, "memberLink": private.url, "expectedTask": expected_task,
+            })).unwrap();
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            assert!(
+                std::process::Command::new("node")
+                    .arg(root.join("dev/itemShareNative.check.mjs"))
+                    .arg(manifest)
+                    .arg(&fixtures)
+                    .current_dir(root)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "Chromium read the expected state"
+            );
+        };
+        browser(Some(&snapshot.text));
+        snapshot.text = "Updated task sample.".into();
+        assert!(shares
+            .refresh("p", &task, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        message.text = "A later edit".into();
+        assert!(!shares
+            .refresh("p", &reply, &message, &room, &api, &|| true)
+            .unwrap());
+        browser(Some(&snapshot.text));
+        shares.revoke("p", &task, &room, &api).unwrap();
+        shares.revoke("p", &reply, &room, &api).unwrap();
+        browser(None);
     }
 
     /// A relay stand-in that makes invite `i1`, answering `email` with it, and answers being asked
