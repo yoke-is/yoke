@@ -459,6 +459,7 @@ mod tests {
             user_id: "user_1".into(),
             name: name.into(),
             email: email.into(),
+            photo: None,
             org: None,
             org_name: None,
         }

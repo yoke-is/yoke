@@ -181,12 +181,12 @@ YOKE_AGENT_JSON
   agent's name in its swarm). The text must start with @recipient and a request.
   @AP names a configured project's Concierge; @project-name uses its name
   lowercased with non-alphanumeric runs replaced by hyphens. @agent-name names
-  an agent in this project. Duplicate Concierge names require a unique project
+  an agent in this project, or a session connected to it.
+  Duplicate Concierge names require a unique project
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
-  this project's Agent-to-agent chat log, and the project chat shows a
-  summary row for them. Replies use the
-  normal reply files and appear here on subsequent polls. Stop leaves new
+  this project's Agent-to-agent chat log, not in its chat. Replies use the
+  normal reply files and appear there on subsequent polls. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
   A project can have at most eight unanswered agent requests; self-addressed
@@ -475,7 +475,8 @@ pub fn render_with_risks(
         ""
     };
     let help = if is_help(text) { HELP } else { "" };
-    let improving = if project.improving {
+    // Background reviews never provision the retro worker or its schedule.
+    let improving = if project.improving && author.role != Role::Automatic {
         fill(
             IMPROVING,
             &[("schedule", &improve_schedule(&project.folder))],
@@ -842,6 +843,8 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // boardLogic.ts unblockPlan reads a comment that starts with this.
         assert!(t.contains(r#"comment on it with "Unblock: ""#));
+        // boardLogic.ts splitComments files a comment that starts with this in the audit log.
+        assert!(t.contains(r#"with "Log: " and Yoke files it in the task's"#));
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
     }
 

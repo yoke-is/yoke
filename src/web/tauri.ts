@@ -10,8 +10,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const thread = () => Object.entries(room?.record.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
     .map(([, value]) => {
-      const event = value as { type?: string; to?: string };
-      return event.type === 'sent' ? { ...event, to: room!.record.room } : event;
+      const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
+      const host = event.author?.role === 'host' ? room!.sharedHost() : null;
+      const named = host ? { ...event, author: { ...event.author, name: host.name } } : event;
+      return named.type === 'sent' ? { ...named, to: room!.record.room } : named;
     });
   const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true) {
@@ -29,6 +31,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   async function recoverPending() {
     const person = sub();
     for (const record of await store.rooms(person)) if (record.secret) await openStored(record, person, !room);
+  }
+  async function notifyLeave(leaving: GuestRoom) {
+    const { relay, room, member, admitted } = leaving.record;
+    if (!member || admitted || sub() !== leaving.sub) return;
+    const token = await env.token();
+    if (!await store.valid(leaving.sub) || sub() !== leaving.sub) return;
+    await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
   }
   async function check() { if (!await store.valid(sub())) { drop(); env.stale(); } }
   const lifecycle = () => void check();
@@ -61,8 +70,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'guest_view': result = room?.view() ?? null; break;
       case 'list_projects': result = records.filter(r => r.member && !r.secret).map(r => ({ id: r.room, name: 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
-      case 'guest_leave': if (room) { const id = room.record.room; drop(); await store.write(sub(), id); } break;
-      case 'chat_send': if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' }; if (!room) throw new Error('Open a project first.'); await room.send(args.text, args.context); result = null; break;
+      case 'guest_leave': {
+        if (!room) break;
+        const leaving = room;
+        drop();
+        await store.write(leaving.sub, leaving.record.room);
+        // The browser has already forgotten the project, even if the relay is offline.
+        void notifyLeave(leaving).catch(() => {});
+        break;
+      }
+      case 'chat_send': if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' }; if (!room) throw new Error('Open a project first.'); await room.send(args.text, args.context, args.cook); result = null; break;
       case 'chat_history': result = thread(); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(), errors: [], agent_requests: [], cursor: null, full: true }; break;
       case 'beads_list': result = (room?.record.beads as any)?.beads ?? []; break;

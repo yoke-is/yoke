@@ -7,6 +7,7 @@ import { render, state } from "../app";
 import { chat, sendMessage, threadTurns } from "../chat";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
+import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
 import { chiefLabel, elapsed, OPENING_QUESTION, stripMarkers, type Turn } from "../thread";
@@ -153,7 +154,7 @@ function turnEl(t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`),
       ),
     );

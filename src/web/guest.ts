@@ -1,5 +1,10 @@
 import { parseKey, validId, seal, open } from './seal';
 import { BrowserStore, type RoomRecord, type Pending } from './store';
+
+function encodeSend({ text, context, cook }: Pending) {
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook }));
+}
+
 export function parseLink(link: string, defaultRelay: string, trusted: string[]) {
   const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the host sent.");
   const [head, fragment] = link.trim().split('#');
@@ -22,6 +27,8 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[])
   const room = /^join\/([a-fA-F0-9]{32})\/*$/.exec(path)?.[1].toLowerCase();
   if (!room) throw bad();
   const key = field('k'), secret = field('i');
+  // A single-use invite carries no room key, and only the Mac app can ask the host for it.
+  if (!key && parseKey(field('w'))) throw new Error('This invite opens only in Yoke for Mac. Paste the link there.');
   if (!parseKey(key) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
   return { room, relay, key, secret };
 }
@@ -103,6 +110,8 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host || (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0))) return;
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
+    // The room key wrapped for someone whose link had none. A link that opens here carries it.
+    if (String(f.body).startsWith('keywrap.')) return;
     const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
     const body = JSON.parse(new TextDecoder().decode(opened.plain));
     if (f.type === 'presence') { this.hostSeen = this.env.now(); this.env.changed(); return; }
@@ -118,13 +127,13 @@ export class GuestRoom {
     if (typeof f.seq === 'number') this.record.last_seq = f.seq;
     await this.save(); this.env.changed();
   }
-  async send(text: string, context?: unknown) {
+  async send(text: string, context?: unknown, cook?: string) {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.record.access === 'viewer') throw new Error('Viewers can read this project but cannot send messages.');
     if (this.removed) throw new Error('The host removed you from this project.');
     if (!this.record.admitted && (this.record.outbox?.length ?? 0) >= 20) throw new Error('Wait for the host to let you in before sending more.');
-    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}) };
-    const bytes = new TextEncoder().encode(JSON.stringify({ text, ...(context ? { context } : {}) })).length;
+    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
+    const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     (this.record.outbox ??= []).push(pending);
     try { await this.save(); } catch (e) { this.record.outbox = this.record.outbox.filter(p => p.id !== pending.id); throw e; }
@@ -134,10 +143,12 @@ export class GuestRoom {
     if (!this.connected || this.record.access === 'viewer' || !await this.store.valid(this.sub)) return;
     for (const p of this.record.outbox ?? []) {
       if (p.ack || this.sent.has(p.id)) continue;
-      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, new TextEncoder().encode(JSON.stringify({ text: p.text, ...(p.context ? { context: p.context } : {}) })));
+      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, encodeSend(p));
       this.socket?.send(JSON.stringify({ v: 1, type: 'send', body })); this.sent.add(p.id);
     }
   }
   stop() { this.stopped = true; clearTimeout(this.timer); clearInterval(this.heartbeat); this.socket?.close(); this.socket = null; this.connected = false; }
-  view() { return { ...this.record, connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
+  /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
+  sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
+  view() { return { ...this.record, host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0 }; }
 }

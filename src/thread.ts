@@ -1,4 +1,5 @@
 import { pageSummary } from "./pageMediaLogic";
+import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -85,7 +86,12 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
+  return a.name.trim() || (a.role === "host" ? "Host" : "Invited person");
+}
+
+/** How a message's header names its author's place: the host, or someone invited to the project. */
+export function authorPlace(a: Author): string {
+  return a.role === "host" ? "host" : "invited";
 }
 
 /**
@@ -149,6 +155,11 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  const publications = publishedPages(events);
+  for (const turn of out) {
+    turn.text = withPublishedPages(turn.text, publications);
+    for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
+  }
   return out;
 }
 
@@ -220,18 +231,22 @@ export const NO_BOTS: BotSettings = { aliases: {}, plow_home: null };
 
 const MENTION = /(^|\s)@(\w(?:[\w.-]*\w)?)/g;
 
+export function leadingMention(text: string): RegExpMatchArray | null {
+  return /^\s*@(\w(?:[\w.-]*\w)?)([.,:;!?]*)(?=\s|$)/.exec(text);
+}
+
 /**
  * A leading mention of a chief of staff wins; then a leading @bot; otherwise
  * the first @-mention of a chief of staff anywhere, else the thread's own.
  */
 export function route(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooks: Cook[] = []): Target {
   const known = mentionables(projects, here);
-  const leadMatch = /^\s*@(\w(?:[\w.-]*\w)?)/.exec(text);
+  const leadMatch = leadingMention(text);
   const lead = leadMatch?.[1].toLowerCase();
   if (!lead || !known.some((k) => k.handle.toLowerCase() === lead)) {
     // A message that starts with a cook's name goes to that cook; one that only mentions it, to the Concierge.
     const cook = lead ? cooks.find((c) => c.name.toLowerCase() === lead) : undefined;
-    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length).trim() };
+    if (cook) return { kind: "cook", project: here.id, cook: cook.name, label: cook.label, body: text.slice(leadMatch![0].length - leadMatch![2].length).trim() };
     const bot = routeBot(text, bots);
     if (bot) return bot;
   }
@@ -309,30 +324,26 @@ export function eventKey(e: ChatEvent): string {
   return `sent|${e.id}`;
 }
 
-/** A reply that begins with this is the agent saying the message it answers was room
+/** A reply containing this is the agent saying the message it answers was room
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
-export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
+export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER);
 
-/** An agent's message that begins with this asks the person something it can't go on without.
+/** An agent's message containing this asks the person something it can't go on without.
  *  Until they write in the thread again, it waits on them. It never shows. */
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
-export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
+// Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
+const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+  .split(/\r?\n/).some(line => line.trim() === marker);
 
-/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
-function leadingMarkers(text: string): { markers: string[]; rest: string } {
-  const markers: string[] = [];
-  let rest = text;
-  for (;;) {
-    const s = rest.trimStart();
-    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
-    if (!m) return { markers, rest };
-    markers.push(m);
-    rest = s.slice(m.length).trimStart();
-  }
-}
-
-export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+/** The two notices emitted by reply_review are metadata, including in saved quotes. */
+const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
+const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_(?:\r?\n|$)\s*/;
+export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
+/** Internal markers can follow a review notice or sit between paragraphs. */
+export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
+  .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,

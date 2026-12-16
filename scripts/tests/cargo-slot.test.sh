@@ -35,7 +35,7 @@ fi
 exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
-export YOKE_CARGO="$stub"
+export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
 most() { sort -n "$1/seen" | tail -1; }
 
 fresh

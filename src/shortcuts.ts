@@ -12,6 +12,7 @@ import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
 import { escapeAccountMenu } from "./components/accountMenu";
+import { escapeProfile } from "./profile";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -155,10 +156,10 @@ function closePanel(e: KeyboardEvent): boolean {
     render();
     return true;
   }
-  if (escapeReport() || escapeWhatsNew() || escapeAccountMenu()) return true;
+  if (escapeReport() || escapeWhatsNew() || escapeProfile() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
-  if (!["settings", "add", "inbox"].includes(state.mode.kind)) return false;
+  if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
 }
