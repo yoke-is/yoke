@@ -23,9 +23,9 @@ that response's `--since` cursor on later polls. The swarm runtime returns the c
 agent roster on incremental reads; the cursor filters only tickets and reports. No tickets are sent and no agents
 are started or stopped by capture. A project on another Mac is read the same way, with
 `kitchen status --full` over the existing SSH connection, at most once every 30 seconds
-while Yoke is open and never while everything is stopped; after a failed read (the
+while Yoke is open and never while everything is stopped (Stop also ends a read in flight); after a failed read (the
 Mac is asleep or out of reach, or its swarm runtime is too old for full status) Yoke leaves
-it alone for five minutes, and only a failure other than reaching the Mac shows in chat. External handoffs are excluded
+it alone for five minutes, and a failure other than reaching the Mac shows as one line in the project's chat until a read works. External handoffs are excluded
 from local lead-agent/agent attribution, including later reports for externally originated tickets.
 The runtime's full record IDs and swarm identity form stable audit IDs. Chat records
 are appended before the cursor and roster checkpoint advance; a failed checkpoint
