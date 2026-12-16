@@ -190,3 +190,19 @@ describe("status lights", () => {
     expect(asked).toEqual(["slow", "fast"]);
   });
 });
+
+describe("staffing and idle-retirement integration", () => {
+  beforeEach(() => { vi.resetModules(); call.mockReset(); app.state.role = "host"; app.state.projects = [{ id: "p", kitchen: { host: "local" } }]; });
+  it("loads staffed agents and mirrors Keep to the backend", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "autoscale_state") return { enabled: true, managed: [{ change: { project: "p", name: "Atlas" } }] };
+      if (cmd === "kitchen_status") return { kitchen_id: "k", agents: [] };
+      return null;
+    });
+    const { autoRetire, sweepIdle, keepAgent } = await import("./agents");
+    await sweepIdle(0);
+    expect(autoRetire.staffed?.has("p:Atlas")).toBe(true);
+    keepAgent("p", "Atlas", true);
+    expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: expect.arrayContaining(["p:Atlas"]) });
+  });
+});

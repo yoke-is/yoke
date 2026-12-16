@@ -362,6 +362,37 @@ impl Threads {
         Ok(())
     }
 
+    /// Says once that an agent request is waiting in the outbox rather than holding it silently.
+    /// Stop or an automatic review can hold it, and either can start while the outbox is read, so
+    /// the note names both. It names no sender or recipient, since agent coordination stays off
+    /// what a room's guests see.
+    pub(super) fn held_agent_note(&self, thread: &str, post: &Outgoing) -> Result<()> {
+        let key = held_key(thread, post);
+        if self
+            .held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+        {
+            return Ok(());
+        }
+        let file = format!("agent-held-{}.md", &key[key.len() - 16..]);
+        self.agent_note(thread, &file, "Held: an agent request is waiting in this project's outbox. Yoke sends it once Stop is off and no automatic review is running.")?;
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        Ok(())
+    }
+
+    /// Forgets that `post` was held, once it has gone out.
+    pub(super) fn held_agent_sent(&self, thread: &str, post: &Outgoing) {
+        self.held_notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&held_key(thread, post));
+    }
+
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
@@ -475,6 +506,12 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
     )
 }
 
+/// One held request: its outbox file and words, within `thread`.
+fn held_key(thread: &str, post: &Outgoing) -> String {
+    let hash = Sha256::digest(format!("{}\n{}", post.file, post.text).as_bytes());
+    format!("{thread}/{hash:x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +538,59 @@ mod tests {
         let target = rig.project("box", "ap", "/");
         rig.bridge.store().set_chief(&target.id, "AP").unwrap();
         source
+    }
+
+    #[test]
+    fn a_held_request_says_so_once_and_sends_on_resume() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@AP ping");
+        let held = |t: &Threads| {
+            t.load(&source.id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
+                .count()
+        };
+        for _ in 0..3 {
+            t.outbox_while(&rig.bridge, &source.id, &|| false).unwrap();
+        }
+        assert_eq!(held(&t), 1);
+        assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
+        // A restart forgets what it noted, and finds the note already in the thread.
+        let restarted = Threads::new(rig.bridge.store().dir());
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| false)
+            .unwrap();
+        assert_eq!(held(&restarted), 1);
+        let Some(Event::Posted { text, .. }) = restarted.load(&source.id).unwrap().pop() else {
+            panic!("expected the note")
+        };
+        assert!(!text.contains("AD") && !text.contains("ping"), "{text}");
+        restarted
+            .outbox_while(&rig.bridge, &source.id, &|| true)
+            .unwrap();
+        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        assert_eq!(held(&restarted), 1);
+    }
+
+    #[test]
+    fn the_same_request_text_held_again_from_a_new_file_gets_its_own_note() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "one.md", "AD", "@AP ping");
+        request(&rig, &source, "two.md", "AD", "@AP ping");
+        t.outbox_holding(&rig.bridge, &source.id, true, &|| false, None)
+            .unwrap();
+        let notes = t
+            .load(&source.id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Posted { text, .. } if text.starts_with("Held:")))
+            .count();
+        assert_eq!(notes, 2);
     }
 
     #[test]
@@ -804,12 +894,15 @@ mod tests {
         let paused = t
             .outbox_with_delivery(&rig.bridge, &source.id, false)
             .unwrap();
-        assert!(
-            matches!(&paused.events[..], [Event::Posted { text, .. }] if text == "Ordinary update")
-        );
+        // The held request says so once, beside the ordinary post.
+        assert!(matches!(
+            &paused.events[..],
+            [Event::Posted { text: held, .. }, Event::Posted { text, .. }]
+                if held.starts_with("Held:") && text == "Ordinary update"
+        ));
         assert!(dir.join("claimed/ask.md").exists());
         assert!(!rig.calls().iter().any(|a| a[0] == "ticket"));
-        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 2);
+        assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events.len(), 3);
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
 
@@ -828,7 +921,11 @@ mod tests {
                 !rig.calls().iter().any(|a| a[0] == "ticket")
             })
             .unwrap();
-        assert_eq!(result.events.len(), 1);
+        // The first request, then a note that Stop holds the second.
+        assert!(matches!(
+            &result.events[..],
+            [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.starts_with("Held:")
+        ));
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
         assert!(rig
             .dir
