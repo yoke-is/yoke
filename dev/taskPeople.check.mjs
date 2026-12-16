@@ -46,6 +46,9 @@ try {
 
   await responsible.fill('sam');
   await responsible.press('Enter');
+  await option('Responsible', 'Sam Ortiz').waitFor();
+  await responsible.fill('Sam Ortiz');
+  await responsible.press('Enter');
   await toast('Assigned to Sam Ortiz.');
   await remove('Sam Ortiz', 'Responsible').click();
   await toast('No one is assigned now.');
