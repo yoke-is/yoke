@@ -380,7 +380,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       { class: "bubble" },
       ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       // A guest's message names its files itself: the host's Finder never goes where a guest points it.
-      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest") : null,
+      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
