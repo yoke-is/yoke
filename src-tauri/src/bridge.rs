@@ -1500,6 +1500,13 @@ impl KitchenBridge {
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
         }
+        // Only a sous on this Mac can read the Library's files; another Mac's gets items when named.
+        if project.kitchen.host == LOCAL {
+            scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
+                .ok()
+                .and_then(|l| l.index_file())
+                .map(|p| p.display().to_string());
+        }
         scope
     }
 
@@ -1933,6 +1940,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         share: None,
+        library: None,
     }
 }
 
@@ -4013,6 +4021,49 @@ esac
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_sous_on_this_mac_is_pointed_at_a_library_someone_kept_items_in() {
+        for host in [LOCAL, "box"] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let send = || {
+                    rig.bridge
+                        .send_ticket_with_id(&p, "sous", "hi", None, &author, &store::new_id())
+                        .unwrap();
+                    let calls = rig.calls();
+                    calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+                };
+                assert!(!send().contains("This project's Library"), "empty Library");
+                let library = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+                library
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://example.com".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let index = library.index_file().unwrap().display().to_string();
+                let body = send();
+                let pointed = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains(&format!("\"{index}\" lists")),
+                    pointed,
+                    "{host} {role:?}: {body}"
+                );
+            }
         }
     }
 
