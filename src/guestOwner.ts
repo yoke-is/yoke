@@ -119,7 +119,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
         h(
           "div",
           {},
-          memberAvatar(initials(m.name), m.name, photoAt(m.photo)),
+          memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
           ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
           m.admitted ? null : button(`Admit ${m.name}`, () => void members(at, "admit", m.id), "link"),
           m.admitted ? null : " · ",

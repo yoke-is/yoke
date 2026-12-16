@@ -92,6 +92,9 @@ describe("avatars", () => {
     const el = memberAvatar("SO", "Sam Ortiz", "data:a");
     expect([el.textContent, el.querySelector("img")!.getAttribute("src"), el.title, el.getAttribute("aria-label")]).toEqual(["", "data:a", "Sam Ortiz", "Sam Ortiz"]);
     expect(memberAvatar("SO", "Sam Ortiz", null).innerHTML).toBe("SO");
+    // Beside the name itself it is only a picture, so nobody hears the name twice.
+    const beside = memberAvatar("SO", "Sam Ortiz", "data:a", null);
+    expect([beside.getAttribute("aria-hidden"), beside.hasAttribute("role"), beside.hasAttribute("aria-label")]).toEqual(["true", false, false]);
     expect(avatar("Ana", "data:a").querySelector("img")).not.toBeNull();
     expect(avatar("ana", null).innerHTML).toBe("A");
     expect(avatar("", null).textContent).toBe("?");

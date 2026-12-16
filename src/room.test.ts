@@ -132,9 +132,11 @@ describe("member avatars in the project header", () => {
     });
     app.state.relayUp = true;
     const q = { id: "photos", name: "Site" } as Parameters<typeof memberAvatars>[0];
-    const faces = (el: ParentNode) => [...el.querySelectorAll(".member-avatar")].map((c) => [c.getAttribute("aria-label"), c.querySelector("img")?.getAttribute("src") ?? c.textContent]);
-    await vi.waitFor(() => expect(faces(memberAvatars(q)!)).toEqual([["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Priya Nair", "PN"], ["Bo Chen", "BC"]]));
-    await vi.waitFor(() => expect(faces(roomFacts(q))).toEqual([
+    const face = (el: ParentNode) => el.querySelector(".member-avatar img")?.getAttribute("src") ?? el.querySelector(".member-avatar")!.textContent;
+    const header = () => [...memberAvatars(q)!.querySelectorAll(".member-avatar")].map((c) => [c.getAttribute("aria-label"), c.querySelector("img")?.getAttribute("src") ?? c.textContent]);
+    const people = () => [...roomFacts(q).querySelectorAll(".share-person")].map((r) => [r.querySelector(".share-person-name")!.textContent, face(r)]);
+    await vi.waitFor(() => expect(header()).toEqual([["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Priya Nair", "PN"], ["Bo Chen", "BC"]]));
+    await vi.waitFor(() => expect(people()).toEqual([
       ["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Wren Ito", "data:https://img.clerk.com/wren"], ["Priya Nair", "PN"], ["Bo Chen", "BC"],
     ]));
   });
