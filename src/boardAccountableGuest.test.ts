@@ -10,12 +10,14 @@ vi.mock("./app", () => app);
 
 const room = { id: "room", name: "Project", folder: "", kitchen: { host: "local", name: "project" } };
 const task: Record<string, unknown> = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
-afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); });
+/** Other tasks the host shares, such as the task's epic. */
+let others: Record<string, unknown>[] = [];
+afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); others = []; delete task.parent; delete task.description; task.created_by = "fern"; });
 
 async function setup(access: string, sent: () => unknown) {
   app.state.joined = { access };
   const call = vi.fn(async (cmd: string) => {
-    if (cmd === "beads_list") return [{ ...task }];
+    if (cmd === "beads_list") return [{ ...task }, ...others];
     if (cmd === "room_accountable") return sent();
     if (cmd === "accountable_set") return "";
     if (cmd === "host_name") return "Sam";
@@ -70,11 +72,28 @@ it("before the host has sent it, a guest's board shows no Accountable row rather
 
 it("a default that would come from the chat message a task was filed from is left to the host's Mac", async () => {
   task.description = "Filed from msg-01ABC.";
-  try {
-    const { acc } = await setup("collaborator", () => fromHost({}));
-    await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
-    expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
-  } finally {
-    delete (task as { description?: string }).description;
-  }
+  const { acc } = await setup("collaborator", () => fromHost({}));
+  await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
+  expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
+});
+
+it("so is one that an epic filed from a chat message could decide, over the task's own creator", async () => {
+  others = [{ id: "epic-1", title: "An epic", status: "open", issue_type: "epic", assignee: null, labels: [], dependencies: [], description: "From msg-01ABC." }];
+  task.parent = "epic-1";
+  task.created_by = "Sam";
+  const { acc } = await setup("collaborator", () => fromHost({}));
+  await vi.waitFor(() => expect(acc()?.options.length).toBe(4));
+  expect(acc()!.options[0].textContent).toBe("Default (the host's Mac works it out)");
+});
+
+it("a host's pick shows as it is, and a task citing no message keeps the default's name", async () => {
+  task.description = "Filed from msg-01ABC.";
+  const picked = await setup("collaborator", () => fromHost({ "demo-1": "Ana" }));
+  await vi.waitFor(() => expect(picked.acc()?.value).toBe("Ana"));
+  stopBoard();
+  document.body.replaceChildren();
+  delete task.description;
+  const plain = await setup("collaborator", () => fromHost({}));
+  await vi.waitFor(() => expect(plain.acc()?.options.length).toBe(4));
+  expect(plain.acc()!.options[0].textContent).toBe("DROdio (project host)");
 });
