@@ -28,6 +28,18 @@ describe("changesBetween", () => {
     expect(changesBetween(shut("x1"), open("x2"))[0].key).toBe(first[0].key);
   });
 
+  it("only the open blockers are in the key: its epic or a closed dependency changing doesn't make the same block new", () => {
+    const deps = [{ depends_on_id: "x", type: "blocks" }, { depends_on_id: "y", type: "blocks" }];
+    const read = (epic: string, y: string) => [
+      bead({ id: "e", issue_type: "epic", updated_at: epic }),
+      bead({ id: "x", updated_at: "x1" }),
+      bead({ id: "y", status: "closed", updated_at: y }),
+      bead({ id: "t", parent: "e", dependencies: deps }),
+    ];
+    const was = [bead({ id: "x", status: "closed" }), bead({ id: "t", parent: "e", dependencies: deps })];
+    expect(changesBetween(was, read("e1", "y1"))[0].key).toBe(changesBetween(was, read("e2", "y2"))[0].key);
+  });
+
   it("a task with the blocked label counts as blocked", () => {
     expect(changesBetween([bead({})], [bead({ labels: ["blocked"] })]).map((c) => c.to)).toEqual(["blocked"]);
   });
