@@ -5017,6 +5017,11 @@ mod tests {
             ["00000000000000aa"],
             "Close room withdraws it"
         );
+        // The invite history credits the Owner who asked for it, not the host.
+        assert_eq!(
+            h.room.invited_by.get("00000000000000aa"),
+            Some(&crate::room::Maker::Owner("m1".into()))
+        );
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
             .key
@@ -5687,7 +5692,7 @@ mod tests {
         fn revoke(&self, m: &str) -> Result<(), String> {
             self.people.revoke(m)
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
             crate::room::Members::drop_invite(&self.links, id)
         }
         fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -5761,7 +5766,7 @@ mod tests {
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
         assert!(h.room.links.is_empty());
         assert!(
-            relay.links.invites().unwrap().is_empty(),
+            relay.links.invites().unwrap().invites.is_empty(),
             "gone on the relay"
         );
         // The host's link log has both, naming who asked, never the link.
@@ -5796,7 +5801,7 @@ mod tests {
         g.hello(true, None, Some(Owner));
         h.link(Viewer, &relay.links).unwrap();
         // A single-use invite the host holds is no secret link: its id isn't taken.
-        h.add_invite("00000000000000bb");
+        h.keyless_invite("00000000000000bb", "s");
         let mut seq = 0;
         for other in ["00000000000000bb", "m2", "../members/m2"] {
             let (id, _) = ask_through(
@@ -5812,7 +5817,11 @@ mod tests {
                 "{other}"
             );
         }
-        assert_eq!(relay.links.invites().unwrap().len(), 1, "nothing dropped");
+        assert_eq!(
+            relay.links.invites().unwrap().invites.len(),
+            1,
+            "nothing dropped"
+        );
         assert_eq!(h.room.invites.len(), 2);
         // A Collaborator is told no, and the host's link stays.
         let relay = LinkingRelay {
