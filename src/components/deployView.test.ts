@@ -18,7 +18,26 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("previous inspection");
  expect(view.textContent).toContain("Checks unavailable");
  expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
- expect(view.textContent).toContain("does not prove");
+ expect(view.querySelector(".deploy-candidate")?.getAttribute("title")).toContain("does not prove");
+ expect(view.querySelector("h2")?.textContent).toBe("How the Search project ships");
+ expect(view.querySelector(".deploy-document")).toBeNull();
+});
+it("puts the request to document deployment at the top, under a breadcrumb and a title naming the project", () => {
+ const view = discoveryView(project, { loading: false, sending: false, sent: false, value: { repository: null, methods: [], instructions: null, warnings: [], needs_instructions: true } }, vi.fn());
+ expect(view.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Search › Deploy");
+ expect(view.querySelector("h2")?.textContent).toBe("Document how the Search project ships");
+ const ask = view.querySelector(".deploy-ask .deploy-document");
+ expect(ask?.textContent).toBe("Ask Concierge to document deployment");
+ // Right under the title, before everything else on the page.
+ expect(view.querySelector(".deploy-title")?.nextElementSibling).toBe(view.querySelector(".deploy-ask"));
+ expect(view.querySelectorAll(".deploy-document")).toHaveLength(1);
+ expect(view.textContent).not.toContain("This request does not deploy anything");
+});
+it("once asked, offers a small link to the request in Chat instead of the button", () => {
+ const view = discoveryView(project, { loading: false, sending: false, sent: true, value: { repository: null, methods: [], instructions: null, warnings: [], needs_instructions: true } }, vi.fn());
+ expect(view.querySelector(".deploy-document")).toBeNull();
+ view.querySelector<HTMLButtonElement>(".deploy-view-request")!.click();
+ expect(setView).toHaveBeenCalledWith("chat");
 });
 it("hands the head's checks to the preview, and none while nothing is loaded", () => {
  const head_checks = { sha: "a".repeat(40), state: "failing" as const, failing: ["test"], pending: [] };

@@ -133,14 +133,16 @@ export function deployView(p: Project): HTMLElement {
   return discoveryView(p, state, () => void refresh(p, state!));
 }
 
+/** What a Candidate method is: found in recent GitHub activity, never a claim that anything is live. */
+const CANDIDATE = "Seen in recent GitHub activity. It does not prove that a pull request is live; verify it.";
+
 /** Kept separate from loading so each visible state can be exercised without a backend. */
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
   const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
-  const ask = button(state.sending ? "Sending…" : state.sent ? "View request in Chat" : "Ask Concierge to document deployment", () => {
-    if (state.sent) { setView("chat"); return; }
+  const ask = button(state.sending ? "Sending…" : "Ask Concierge to document deployment", () => {
     if (state.sending || state.loading) return;
     state.sending = true;
     state.sendError = undefined;
@@ -153,20 +155,29 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       .finally(() => { state.sending = false; render(); });
   }, "deploy-document");
   ask.disabled = state.sending || state.loading;
+  const undocumented = !!value?.needs_instructions;
+  // Once asked, the request lives in Chat: a small link there instead of the button.
+  const asking = undocumented
+    ? h("div", { class: "deploy-ask" },
+      state.sent ? h("span", { class: "deploy-asked" }, "Asked the Concierge. ", button("View request in Chat", () => setView("chat"), "link deploy-view-request")) : ask,
+      state.sendError ? h("p", { role: "alert" }, state.sendError) : null)
+    : null;
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
-    h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
+    h("nav", { class: "deploy-breadcrumb", "aria-label": "Breadcrumb" }, h("span", {}, p.name), h("span", { "aria-hidden": "true" }, " › "), h("span", { "aria-current": "page" }, "Deploy")),
+    h("div", { class: "deploy-title" }, h("div", {},
+      h("h2", {}, undocumented ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
+      value?.repository ? h("p", {}, value.repository) : null), retry),
+    asking,
     sitePreview(p, value?.head_checks),
     starterCi(p),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
     state.error ? h("p", { role: "alert" }, state.error) : null,
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
     value ? h("div", {},
-      h("p", { class: "deploy-explanation" }, "Recent GitHub evidence identifies shipping methods. It does not prove that a pull request is live. Candidates need verification."),
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
-      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
+      value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate", title: CANDIDATE }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", { class: "deploy-none" }, "No shipping method was identified in the recent GitHub sample."),
       knightwatchSection(value.knightwatch ?? [], reviews),
       value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,
-      value.needs_instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Document how this project ships"), h("p", {}, "The Concierge can investigate and write .yoke/deploy.md. This request does not deploy anything. Refresh after the agent reports the file is written."), ask, state.sendError ? h("p", { role: "alert" }, state.sendError) : null) : null,
     ) : null,
   );
 }

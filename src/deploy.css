@@ -2,10 +2,16 @@
 .deploy-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .deploy-title h2 { margin: 0 0 6px; font: 650 24px var(--display); }
 .deploy-view p { color: var(--muted); margin: 6px 0 12px; }
-.deploy-refresh, .deploy-document { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-refresh { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-breadcrumb { display: flex; gap: 6px; margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+.deploy-breadcrumb [aria-current="page"] { color: inherit; font-weight: 600; }
+.deploy-ask { margin: 4px 0 20px; }
+.deploy-document { background: var(--amber); border: 1px solid transparent; color: #15140f; padding: 8px 14px; border-radius: 6px; font-weight: 600; }
+.deploy-asked { color: var(--muted); }
+.deploy-view-request { padding: 0; }
+.deploy-view p.deploy-none { margin-top: 20px; }
 .deploy-refresh:disabled, .deploy-document:disabled { opacity: 0.6; }
-.deploy-explanation { max-width: 720px; padding: 20px 0; }
-.deploy-methods { list-style: none; padding: 0; margin: 0; }
+.deploy-methods { list-style: none; padding: 0; margin: 20px 0 0; }
 .deploy-methods li { border-top: 1px solid var(--rule); padding: 16px 0; }
 .deploy-methods li > div { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .deploy-candidate { font-size: 11px; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 5px; }
