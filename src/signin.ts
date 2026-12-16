@@ -2,7 +2,7 @@
 // Join pass through, and the account actions the sidebar's account menu offers.
 // Hosting projects on this Mac never asks for it.
 
-import { call, render } from "./app";
+import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
@@ -231,8 +231,14 @@ export function signInOverlay(): HTMLElement | null {
 }
 
 export async function signOut() {
-  await call("auth_sign_out").catch(() => {});
-  person = null;
+  try {
+    await call("auth_sign_out");
+    person = null;
+  } catch (e) {
+    // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
+    await rereadPerson();
+    if (person) showNotice(`Couldn't sign out: ${(e as UiError).message}`);
+  }
   welcomeName = null;
   render();
 }
