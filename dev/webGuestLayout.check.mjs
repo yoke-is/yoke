@@ -43,7 +43,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         assert.equal(await side.isVisible(), false);
         assert.equal(await agents.isVisible(), false);
         await composer.fill('Draft kept while switching panes');
-        await agentsToggle.click();
+        await agentsToggle.tap();
         assert.equal(await agentsToggle.getAttribute('aria-expanded'), 'true');
         assert.equal(await composer.isVisible(), false);
       } else {
@@ -54,16 +54,22 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await agent.click();
       assert.equal(await agent.getAttribute('aria-expanded'), 'true');
       if (phone) {
+        await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+        assert.equal(await agentsToggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await agent.getAttribute('aria-expanded'), 'true');
         await shot('agents');
         await page.keyboard.press('Escape');
         await composer.waitFor();
         assert.equal(await composer.inputValue(), 'Draft kept while switching panes');
         const logName = 'Agent-to-agent chat log';
+        await projectsToggle.click();
         await page.getByRole('button', { name: logName, exact: true }).click();
         const log = page.getByRole('complementary', { name: logName });
         assert.equal(await width(log), viewport.width);
         await projectsToggle.click();
-        assert.equal(await page.locator('aside[data-panel="agent-chat-log"]').isVisible(), false);
+        const coveredLog = page.locator('aside[data-panel="agent-chat-log"]');
+        assert.equal(await coveredLog.isVisible(), false);
+        assert.equal(await coveredLog.getAttribute('inert'), '');
         await page.keyboard.press('Escape');
         await log.waitFor();
         await log.getByRole('button', { name: `Close ${logName}` }).click();

@@ -3,10 +3,10 @@ import { notePlace } from "./nav";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onNavigate, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, focusKeyed, h, keepingFocus } from "./dom";
+import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -49,7 +49,7 @@ const root = document.getElementById("app")!;
 const compactWidth = window.matchMedia?.("(max-width: 720px)");
 type GuestPane = "projects" | "agents";
 let guestPane: GuestPane | null = null;
-let returnToGuestPane: GuestPane | null = null;
+const guestPaneButtons = new Map<GuestPane, HTMLButtonElement>();
 let inSettings = false;
 let settingsMain: HTMLElement | null = null;
 
@@ -57,13 +57,22 @@ function focusGuestPane(pane: GuestPane) {
   root.querySelector<HTMLElement>(`[aria-controls="guest-${pane}"]`)?.focus({ preventScroll: true });
 }
 
+function dismissGuestProjects() {
+  if (guestPane === "projects") guestPane = null;
+}
+
 function guestPaneButton(pane: GuestPane, target: HTMLElement) {
   target.id = `guest-${pane}`;
-  const toggle = focusKeyed(button(pane === "projects" ? "Projects" : "Agents", () => {
-    guestPane = guestPane === pane ? null : pane;
-    render();
-  }, "guest-pane-toggle"), target.id);
-  toggle.setAttribute("aria-controls", target.id);
+  // Keep the focused button when polling redraws the header.
+  let toggle = guestPaneButtons.get(pane);
+  if (!toggle) {
+    toggle = button(pane === "projects" ? "Projects" : "Agents", () => {
+      guestPane = guestPane === pane ? null : pane;
+      render();
+    }, "guest-pane-toggle");
+    toggle.setAttribute("aria-controls", target.id);
+    guestPaneButtons.set(pane, toggle);
+  }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));
   if (guestPane === pane) closesOnEscape(target, () => {
     guestPane = null;
@@ -165,7 +174,11 @@ function draw(top: HTMLElement[]) {
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
   const compact = state.role === "guest" && compactWidth?.matches === true;
-  const nav = sidebar();
+  const nav = compact ? sidebar((go) => {
+    dismissGuestProjects();
+    go();
+    focusGuestPane("projects");
+  }, dismissGuestProjects) : sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = panel && !taskPanel && !side ? panel : null;
@@ -178,6 +191,9 @@ function draw(top: HTMLElement[]) {
     if (panel) panel.inert = !panelOpen;
     bar.append(guestPaneButton("projects", nav));
     if (agents) bar.append(guestPaneButton("agents", agents));
+    bar.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest(".view-toggle button, .agent-log-toggle")) dismissGuestProjects();
+    }, { capture: true });
   } else {
     main.inert = false;
     if (panel) panel.inert = false;
@@ -190,18 +206,12 @@ function draw(top: HTMLElement[]) {
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
       liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
-  if (returnToGuestPane) focusGuestPane(returnToGuestPane);
-  returnToGuestPane = null;
   notePlace();
 }
 
-installCommandPalette();
+installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
-onNavigate(() => {
-  if (guestPane) returnToGuestPane = guestPane;
-  guestPane = null;
-});
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
