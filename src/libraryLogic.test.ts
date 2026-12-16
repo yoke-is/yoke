@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -81,6 +81,18 @@ describe("library logic", () => {
     expect(sizeLabel(2048)).toBe("2 KB");
     expect(sizeLabel(3 * 1024 * 1024)).toBe("3.0 MB");
     expect(clock(65_400)).toBe("1:05");
+  });
+});
+
+describe("libraryRights", () => {
+  it("lets the host do everything, Owners and Collaborators add, and Viewers only look", () => {
+    expect(libraryRights("host", null)).toEqual({ add: true, remove: true });
+    expect(libraryRights("guest", "owner")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "collaborator")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "viewer")).toEqual({ add: false, remove: false });
+    // A role this app doesn't know is the least: look only.
+    expect(libraryRights("guest", "admin")).toEqual({ add: false, remove: false });
+    expect(libraryRights("guest", undefined)).toEqual({ add: false, remove: false });
   });
 });
 

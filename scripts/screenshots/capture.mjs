@@ -24,7 +24,9 @@ try {
   });
   await page.goto(url.href + '?hooli=1&signedin=1&silent=1&update=none');
   await page.locator('.window').waitFor();
-  await page.waitForFunction(version => document.body.textContent.includes('v'+version), version);
+  // Loaded: the mock answers commands and the sidebar names the signed-in person.
+  await page.locator('html[data-mock-ready]').waitFor({state:'attached'});
+  await page.locator('.account-row .name').waitFor();
   const views = {
     chat: ['main.chat .thread', 'Put fresher ranking behind a flag', 'Chat with your team and agents'],
     board: ['main.board', 'Rank fresher pages first', 'Tasks, owners and progress on the Board'],

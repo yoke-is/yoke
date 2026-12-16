@@ -7,6 +7,7 @@ import { clearWelcome, openAccount, shownName, signedInPerson, signOut, startSig
 import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
+import { menuFocusKey } from "./menuFocus";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */
@@ -32,15 +33,6 @@ function setOpen(on: boolean, byPointer = false) {
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
   if (on && !was) document.querySelector<HTMLElement>(".account-menu .item")?.focus();
   else if (!on && was && inside) document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
-}
-
-/** After a render rebuilds the open menu, put focus back on the item that had it, so the
- *  arrow keys keep working. Called while the old menu is still in the page. */
-function keepFocus() {
-  const old = document.activeElement?.closest(".account-menu");
-  if (!old) return;
-  const at = [...old.querySelectorAll(".item")].indexOf(document.activeElement as Element);
-  queueMicrotask(() => document.querySelectorAll<HTMLElement>(".account-menu .item")[at]?.focus());
 }
 
 /** Up and Down move between the menu's items, wrapping at the ends. */
@@ -78,7 +70,7 @@ function avatar(p: Person): HTMLElement {
 function item(label: string, onClick: () => void): HTMLButtonElement {
   const b = button(label, onClick, "item");
   b.setAttribute("role", "menuitem");
-  return b;
+  return menuFocusKey(b, label);
 }
 
 function menu(p: Person | null): HTMLElement {
@@ -90,7 +82,7 @@ function menu(p: Person | null): HTMLElement {
       }, "item menu-head")
     : null;
   head?.setAttribute("aria-expanded", String(accountShown));
-  keepFocus();
+  if (head) menuFocusKey(head, "account");
   const updates = updateMenuItems(close);
   const el = h(
     "div",
