@@ -23,7 +23,7 @@ function luminance(name: string): number {
 }
 
 describe("sidebar hover", () => {
-  it.each([".side .person-chip:hover", '.side .person-chip[aria-expanded="true"]', ".side .add:hover", ".side .add-proj:hover", ".proj:hover"])(
+  it.each([".side .account-row:hover", '.side .account-row[aria-expanded="true"]', ".side .account-more:hover", ".side .add:hover", ".side .add-proj:hover", ".proj:hover"])(
     "%s uses the sidebar hover shade",
     (selector) => {
       expect(background(selector)).toBe("var(--side-hover)");
