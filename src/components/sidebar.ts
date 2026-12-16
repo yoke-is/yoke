@@ -15,7 +15,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { isGuestIn } from "../role";
+import { canAddProject, isGuestIn } from "../role";
 import { openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 
@@ -70,8 +70,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       "div",
       { class: "side-head" },
       h("h2", {}, "Projects"),
-      // Adding projects and Settings (bots, tool paths) are the host's (D9).
-      state.role === "guest" ? null : withContext(withShortcut(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
+      canAddProject() ? withContext(withShortcut(iconButton(Plus, "Add project", () => navigate(() => setMode({ kind: "add" })), "add-proj"), "new-project"), controlContext("Add a project to Yoke")) : null,
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     // One scroll for both lists, projects first, so agent conversations never take their room.
