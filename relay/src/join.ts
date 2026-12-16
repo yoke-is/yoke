@@ -26,8 +26,10 @@ export function joinPage(w: JoinWindow): void {
   d.getElementById("mac")!.href = "yoke://join/" + room + "#" + frag;
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  var app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : "https://app.yoke.is";
-  d.getElementById("open")!.href = app + "/join/" + room + "#" + frag;
+  var app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : relay === "https://yoke.is" ? "https://app.yoke.is" : "";
+  var open = d.getElementById("open")!;
+  open.hidden = !app;
+  if (app) open.href = app + "/join/" + room + "#" + frag;
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
   // characters the app drops from display names are dropped here too, so a name

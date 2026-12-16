@@ -7,7 +7,7 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 function fakeWindow(url: string) {
   const u = new URL(url);
   const els: Record<string, { hidden: boolean; href: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "mac", "name", "mark", "invitation"]) els[id] = { hidden: true, href: "#", textContent: "" };
+  for (const id of ["invite", "missing", "open", "mac", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "mark"].includes(id), href: "#", textContent: "" };
   const replaced: string[] = [];
   const w = {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
@@ -87,6 +87,16 @@ describe("join page", () => {
     const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
     joinPage(w);
     expect(els.open.href).toBe(`https://app-staging.yoke.is/join/${ROOM}#${fragment}`);
+  });
+
+  it.each(["https://custom.example", "https%3A%2F%2Frelay-staging.yoke.is", "https://relay-staging.yoke.is:443", "https://relay-staging.yoke.is/path"])("keeps an unsupported relay on the existing Mac path: %s", relay => {
+    const fragment = `k=KEY&i=INV&r=viewer&relay=${relay}`;
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#${fragment}`);
+    joinPage(w);
+    expect(els.open.hidden).toBe(true);
+    expect(els.open.href).toBe("#");
+    expect(els.mac.hidden).toBe(false);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
   });
 
   it("names the project from the link, as plain text, with its first letter as the icon", () => {
