@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { clock, kindWord, loadsContent, matching, previewOf, readDensity, sizeLabel, webAddress, type LibraryItem } from "./libraryLogic";
+import { clock, KEEP_REMOVED_MS, kindWord, loadsContent, matching, previewOf, readDensity, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
 describe("library logic", () => {
+  it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
+    const a = { item: item({ id: "a" }), at: 1_000 };
+    const b = { item: item({ id: "b" }), at: 5_000 };
+    expect(undoable([a, b], 6_000)).toEqual([a, b]);
+    // The file of `a` is gone after a day: Undo skips to the ones still kept.
+    expect(undoable([a, b], a.at + KEEP_REMOVED_MS)).toEqual([b]);
+    expect(undoable([a, b], b.at + KEEP_REMOVED_MS)).toEqual([]);
+  });
+
   it("keeps a saved view and falls back to Normal", () => {
     expect(readDensity("expanded")).toBe("expanded");
     expect(readDensity("huge")).toBe("normal");
