@@ -2122,8 +2122,9 @@ async fn chat_outbox(
         stop.is_stopped(),
         id.clone(),
     );
-    // one-shot: one paced read of a remote swarm's activity, apart from the outbox so a slow
-    // Mac never holds up a delivery; what it adds arrives with the next poll.
+    // Apart from the outbox, so a slow Mac never holds up a delivery; what this adds arrives
+    // with the next poll.
+    // one-shot: one paced read of a remote swarm's activity
     tauri::async_runtime::spawn_blocking(move || {
         reader.poll_remote_activity(&bridge, &project, stopped)
     });

@@ -140,12 +140,12 @@ impl Threads {
         stopped: bool,
     ) -> Result<Polled> {
         let capture = self.capture_activity(bridge, thread, stopped, false);
+        let mut result = self.poll_since(bridge, thread, since)?;
         let earlier = self
             .remote_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        let mut result = self.poll_since(bridge, thread, since)?;
         if let Some(error) = capture.err().or(earlier) {
             result.errors.push((thread.into(), error));
         }
@@ -198,6 +198,11 @@ impl Threads {
             return Ok(());
         }
         let Err(error) = self.capture_from(bridge, &project, thread) else {
+            // A failure kept from an earlier read is over.
+            self.remote_errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(thread);
             return Ok(());
         };
         self.remote_activity
@@ -932,6 +937,20 @@ mod polling_tests {
             .poll_with_activity(&rig.bridge, &p.id, None, false)
             .unwrap();
         assert!(again.errors.is_empty(), "shown once");
+    }
+
+    #[test]
+    fn a_read_that_succeeds_clears_a_kept_failure() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project("box", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.remote_errors
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), "an old failure".into());
+        t.poll_remote_activity(&rig.bridge, &p.id, false);
+        assert!(t.remote_errors.lock().unwrap().is_empty());
     }
 
     #[test]
