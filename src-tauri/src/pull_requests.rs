@@ -81,6 +81,7 @@ pub fn read(
     id: Option<&str>,
     repo: Option<&str>,
     number: u64,
+    destination_only: bool,
 ) -> Result<PullRequest, BridgeError> {
     if number == 0 {
         return Err(BridgeError::Invalid("Invalid pull request number".into()));
@@ -108,6 +109,24 @@ pub fn read(
         None
     };
     let repo = resolve_repo(repo, origin.as_deref())?;
+    Ok(lookup(repo, number, destination_only, gh_state))
+}
+
+fn lookup(
+    repo: String,
+    number: u64,
+    destination_only: bool,
+    read_state: impl FnOnce(&str, u64) -> Option<String>,
+) -> PullRequest {
+    let json = if destination_only {
+        None
+    } else {
+        read_state(&repo, number)
+    };
+    with_state(repo, number, json.as_deref())
+}
+
+fn gh_state(repo: &str, number: u64) -> Option<String> {
     let args = vec![
         "pr".into(),
         "view".into(),
@@ -125,16 +144,7 @@ pub fn read(
         stdin: None,
         timeout: Duration::from_secs(15),
     });
-    // A known destination remains useful even when gh is missing or cannot read its state.
-    Ok(with_state(
-        repo,
-        number,
-        output
-            .ok()
-            .filter(|o| o.success())
-            .map(|o| o.stdout)
-            .as_deref(),
-    ))
+    output.ok().filter(|o| o.success()).map(|o| o.stdout)
 }
 
 fn with_state(repo: String, number: u64, json: Option<&str>) -> PullRequest {
@@ -187,6 +197,15 @@ mod tests {
             assert_eq!(pr.url, "https://github.com/team/app/pull/42");
             assert_eq!(pr.state, None);
         }
+    }
+
+    #[test]
+    fn resolving_only_the_destination_does_not_read_github_state() {
+        let pr = lookup("team/app".into(), 42, true, |_, _| {
+            panic!("destination resolution must skip the state lookup");
+        });
+        assert_eq!(pr.url, "https://github.com/team/app/pull/42");
+        assert_eq!(pr.state, None);
     }
 
     #[test]
