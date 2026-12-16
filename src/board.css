@@ -125,6 +125,8 @@
 .board-view .drawer .unblock-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
+.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
 .board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
 .board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .board-view .drawer .mentions-list .mention-expand { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
@@ -166,6 +168,10 @@
 .board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
 .board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }
 .board-view .board-updating { margin: 12px 22px 0; color: var(--b-muted); font-size: 12.5px; }
+/* A refresh that failed over what is still shown: one quiet line, not an error page. */
+.board-view .board-refresh-note { margin: 12px 22px 0; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-refresh-note, .board-view .task-updating { margin: 0 0 10px; color: var(--b-muted); font-size: 12.5px; }
+.board-view .board-refresh-note button, .board-view .task-refresh-note button { margin-left: 4px; font-size: 12px; }
 /* Cards drag between columns: a grab hand says so (drag-to-ask starts elsewhere, or anywhere with ⌥). */
 .board-view .card[data-drag] { cursor: grab; }
 .board-view .card.lifted { opacity: 0.35; }
@@ -310,6 +316,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .task-section > h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
 .board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
 /* The task drawer's assignee picker, styled like the memory editor's. */
-.drawer .assignee-pick { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .assignee-pick, .drawer .accountable-pick { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .drawer .assignee-label { display: inline-flex; align-items: center; gap: 6px; }

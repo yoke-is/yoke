@@ -20,6 +20,17 @@ export interface Person {
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
 export class ClerkUnavailable extends Error {}
 
+/** A browser session is accepted only for preview grants, with its authorized party pinned to
+ * the hosting relay. It is never accepted as the desktop OAuth credential for other APIs. */
+export async function verifyPreviewSession(token: unknown, env: ClerkEnv, origin: string): Promise<{ user: string } | null> {
+  if (typeof token !== "string" || !env.CLERK_ISSUER) return null;
+  try {
+    const { payload } = await jwtVerify(token, await key(env) as CryptoKey, { issuer: env.CLERK_ISSUER, algorithms: ["RS256"], requiredClaims: ["sub", "exp", "sid", "azp"] });
+    if (payload.azp !== origin || typeof payload.sid !== "string" || !payload.sid.startsWith("sess_") || !/^user_\w+$/.test(payload.sub!)) return null;
+    return { user: payload.sub! };
+  } catch { return null; }
+}
+
 const keys = new Map<string, Promise<CryptoKey | JWTVerifyGetKey>>();
 
 function key(env: ClerkEnv): Promise<CryptoKey | JWTVerifyGetKey> {

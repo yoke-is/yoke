@@ -21,7 +21,7 @@ describe("the host's card panel and moves", () => {
     ["in_progress", "backlog", "open", /to Backlog on the board\. Tell whichever agent holds it to stop/],
     ["open", "done", "closed", /to Done on the board\. It's closed\. Tell whichever agent holds it to stop/],
   ])("a card dragged from %s to %s sets the status, comments and tells the Concierge", async (from, to, status, ticket) => {
-    const { el, writes, tell } = setup(from === "backlog" ? "open" : from);
+    const { el, writes, tell } = setup(from === "backlog" ? "open" : from, { assignee: "eng1" });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     drag(el, to);
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -29,14 +29,23 @@ describe("columnOf", () => {
 
   it("puts each status in its column, least done to most done", () => {
     expect(columnOf(bead("a"), byId)).toBe("backlog");
-    expect(columnOf(bead("a", { status: "in_progress" }), byId)).toBe("in_progress");
+    expect(columnOf(bead("a", { status: "in_progress", assignee: "eng1" }), byId)).toBe("in_progress");
     expect(columnOf(bead("a", { status: "closed" }), byId)).toBe("done");
     expect(columnOf(bead("a", { status: "deferred" }), byId)).toBe("backlog");
   });
 
+  it("never shows In progress with nobody Responsible: such a task waits in Backlog", () => {
+    expect(columnOf(bead("a", { status: "in_progress" }), byId)).toBe("backlog");
+    expect(columnOf(bead("a", { status: "in_progress", assignee: "  " }), byId)).toBe("backlog");
+    expect(startRefusal(bead("a"))).toContain("Nobody is Responsible");
+    expect(startRefusal(bead("a", { assignee: "eng1" }))).toBeNull();
+    // An epic's own status comes from its tasks.
+    expect(startRefusal(bead("e", { issue_type: "epic" }))).toBeNull();
+  });
+
   it("is blocked by an open blocker, a blocked/stalled label or blocked status", () => {
     expect(columnOf(bead("a", { dependencies: [blocks("y-1")] }), byId)).toBe("blocked");
-    expect(columnOf(bead("a", { status: "in_progress", dependencies: [blocks("y-1")] }), byId)).toBe("blocked");
+    expect(columnOf(bead("a", { status: "in_progress", assignee: "eng1", dependencies: [blocks("y-1")] }), byId)).toBe("blocked");
     expect(columnOf(bead("a", { labels: ["stalled"] }), byId)).toBe("blocked");
     expect(columnOf(bead("a", { labels: ["blocked"] }), byId)).toBe("blocked");
     expect(columnOf(bead("a", { status: "blocked" }), byId)).toBe("blocked");
@@ -57,7 +66,7 @@ describe("buildBoard", () => {
   const beads = [
     bead("e-1", { issue_type: "epic", title: "Voice" }),
     bead("e-1.1", { parent: "e-1", status: "closed" }),
-    bead("e-1.2", { parent: "e-1", status: "in_progress" }),
+    bead("e-1.2", { parent: "e-1", status: "in_progress", assignee: "eng1" }),
     bead("e-1.3", { parent: "e-1", labels: ["stalled"] }),
     bead("e-1.4", { parent: "e-1" }),
     bead("e-2", { issue_type: "epic", status: "closed" }),
@@ -80,7 +89,7 @@ describe("buildBoard", () => {
     const strip = (kids: Partial<Bead>[]) =>
       buildBoard([bead("e", { issue_type: "epic" }), ...kids.map((k, i) => bead(`e.${i}`, { parent: "e", ...k }))], null).epics[0].strip;
     const ids = (kids: Partial<Bead>[]) => strip(kids).map((g) => [g.column, g.tasks.map((t) => t.id)]);
-    expect(ids([{ status: "closed" }, {}, { status: "in_progress" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
+    expect(ids([{ status: "closed" }, {}, { status: "in_progress", assignee: "eng1" }, { labels: ["blocked"] }, { status: "closed" }])).toEqual([
       ["backlog", ["e.1"]],
       ["blocked", ["e.3"]],
       ["in_progress", ["e.2"]],
@@ -290,10 +299,10 @@ describe("helpers", () => {
 describe("lightCounts", () => {
   it("counts blocked and in-progress tasks as the board shows them, and open beads that need the person", () => {
     const beads = [
-      bead("a", { status: "in_progress" }),
-      bead("b", { status: "in_progress", dependencies: [blocks("c")] }),
+      bead("a", { status: "in_progress", assignee: "eng1" }),
+      bead("b", { status: "in_progress", assignee: "eng1", dependencies: [blocks("c")] }),
       bead("c"),
-      bead("e", { issue_type: "epic", status: "in_progress", labels: ["needs-you"] }),
+      bead("e", { issue_type: "epic", status: "in_progress", assignee: "eng1", labels: ["needs-you"] }),
       bead("f", { labels: ["needs-you"] }),
       bead("g", { status: "closed", labels: ["needs-you"] }),
     ];
@@ -331,17 +340,17 @@ describe("a bead's mark", () => {
   const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
 
   it("is a task's dot in its own status colour", () => {
-    expect(mark(bead("t", { status: "in_progress" }))).toEqual([false, STATUS_COLOR.in_progress, "In progress"]);
+    expect(mark(bead("t", { status: "in_progress", assignee: "eng1" }))).toEqual([false, STATUS_COLOR.in_progress, "In progress"]);
     expect(mark(bead("t", { labels: ["needs-you"] }))).toEqual([false, NEEDS_YOU_COLOR, "Blocked, needs you"]);
   });
 
   it("is an epic's icon coloured by it and its tasks: needs you red > blocked amber > green > gray, done apart", () => {
     expect(mark(epic)).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
     expect(mark(epic, [kid("a")])).toEqual([true, STATUS_COLOR.backlog, "Epic, not started"]);
-    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
-    expect(mark({ ...epic, status: "in_progress" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
-    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
+    expect(mark({ ...epic, status: "in_progress", assignee: "eng1" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
+    expect(mark(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     // A closed task's label waits on no one.
     expect(mark(epic, [kid("a", { status: "closed", labels: ["needs-you"] }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
@@ -351,14 +360,63 @@ describe("a bead's mark", () => {
     // Every task done: done, even if the epic itself still reads blocked.
     expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "closed" })])).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+  });
+});
+
+describe("an epic's status", () => {
+  const epic = bead("e", { issue_type: "epic" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
+  const status = (e: Bead, kids: Bead[] = []) => {
+    const all = [e, ...kids];
+    return epicColumn(e, all, new Map(all.map((x) => [x.id, x])));
+  };
+
+  it("is In progress while any task is, though the epic itself was never started", () => {
+    const working = ["a", "b", "c", "d"].map((id) => kid(id, { status: "in_progress", assignee: "eng1" }));
+    expect(status(epic, working)).toBe("in_progress");
+    expect(status(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b")])).toBe("in_progress");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b")])).toBe("in_progress");
+  });
+
+  it("is Blocked when any task is, whatever the others are doing: Blocked wins", () => {
+    expect(status(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b", { status: "blocked" })])).toBe("blocked");
+    expect(status(epic, [kid("a", { status: "in_progress", assignee: "eng1" }), kid("b", { labels: ["needs-you"] })])).toBe("blocked");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { dependencies: [{ depends_on_id: "x", type: "blocks" }] }), bead("x")])).toBe("blocked");
+    expect(status({ ...epic, status: "blocked" }, [kid("a", { status: "in_progress", assignee: "eng1" })])).toBe("blocked");
+    expect(status({ ...epic, status: "in_progress", assignee: "eng1" }, [kid("a", { labels: ["blocked"] })])).toBe("blocked");
+  });
+
+  it("is Done only when it's closed or every task is done", () => {
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { status: "closed" })])).toBe("done");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { status: "in_progress", assignee: "eng1" })])).toBe("in_progress");
+    expect(status({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toBe("done");
+    expect(status({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toBe("done");
+    // Still open and waiting on its person (say, to approve closing it): that isn't hidden.
+    expect(status({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "closed" })])).toBe("blocked");
+  });
+
+  it("is Backlog when no task has started, and its own status when it has no tasks", () => {
+    expect(status(epic, [kid("a"), kid("b")])).toBe("backlog");
+    expect(status(epic)).toBe("backlog");
+    expect(status({ ...epic, status: "in_progress", assignee: "eng1" })).toBe("in_progress");
+    expect(status({ ...epic, labels: ["needs-you"] })).toBe("blocked");
+  });
+
+  it("is what statusColumn gives an epic; a task keeps its own column", () => {
+    const all = [epic, kid("a", { status: "in_progress", assignee: "eng1" })];
+    const byId = new Map(all.map((x) => [x.id, x]));
+    expect(statusColumn(epic, all, byId)).toBe("in_progress");
+    expect(statusColumn(all[1], all, byId)).toBe("in_progress");
+    expect(statusColumn(bead("t"), all, byId)).toBe("backlog");
   });
 });
 
 describe("unblockPlan", () => {
   const c = (text: string, author = "ops") => ({ author, text, created_at: "2026-12-13T05:00:00Z" });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
-    const t = bead("t", { status: "in_progress" });
+    const t = bead("t", { status: "in_progress", assignee: "eng1" });
     expect(unblockPlan(t, new Map([["t", t]]), [])).toBeNull();
     const closed = bead("c", { status: "closed", labels: ["needs-you"] });
     expect(unblockPlan(closed, new Map([["c", closed]]), [])).toBeNull();

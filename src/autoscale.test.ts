@@ -21,6 +21,18 @@ describe("automatic staffing settings", () => {
     expect(call).toHaveBeenCalledWith("autoscale_undo", undefined);
     expect(box.checked).toBe(false);
   });
+  it("hides Undo until there is a staffing change to undo, and shows the backend's pause", async () => {
+    let last: unknown = null;
+    const call = vi.fn(async () => ({ enabled: true, note: "Automatic staffing is on, paused while everything is stopped.", last, pending: null }));
+    const el = autoscaleSection(call as never); await flush();
+    const undo = [...el.querySelectorAll("button")].find((b) => b.textContent === "Undo last staffing change")!;
+    expect(undo.hidden).toBe(true);
+    expect(el.querySelector("[role=status]")!.textContent).toBe("Automatic staffing is on, paused while everything is stopped.");
+    last = {};
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Refresh staffing status")!.click(); await flush();
+    expect(undo.hidden).toBe(false);
+    expect(undo.disabled).toBe(false);
+  });
   it("restores a failed save and refuses Undo of an uncertain outcome", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "autoscale_set") throw Error("offline");
