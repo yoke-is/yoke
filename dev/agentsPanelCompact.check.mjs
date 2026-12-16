@@ -18,7 +18,10 @@ try {
   const n = await rows.count();
   assert.ok(n > 1, `${n} agents`);
   assert.equal(await panel.locator('.caret[aria-expanded="true"]').count(), 0, 'all closed by default');
-  assert.equal(await rows.locator('.task-pill, .peek').count(), 0, 'nothing under a closed name');
+  // A held agent keeps saying why when closed: a person must act on it, so it is never hidden.
+  const unheld = rows.filter({ hasNot: page.locator('.now') });
+  assert.ok(await unheld.count() < n, 'the mock has a held agent');
+  assert.equal(await unheld.locator('.task-pill, .peek').count(), 0, 'nothing under a closed name');
   // No lines between any agents in the panel, other Macs' included.
   const borders = await panel.locator('.agent').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderBottomWidth));
   assert.ok(borders.every((b) => b === '0px'), `no separators: ${borders}`);

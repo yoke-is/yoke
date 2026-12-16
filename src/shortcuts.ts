@@ -15,6 +15,7 @@ import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
 import { escapeAccountMenu } from "./components/accountMenu";
 import { escapeProfile } from "./profile";
+import { focusSettingsSearch } from "./settings";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -75,6 +76,7 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
+  "settings-search": () => state.mode.kind === "settings" && focusSettingsSearch(),
   back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),

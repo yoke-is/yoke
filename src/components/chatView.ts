@@ -55,7 +55,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openDialog } from "./dialogs";
+import { openDialog, openJobs } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -80,8 +80,11 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean }
+/** Where the reader was reading when a message they sent took the view to the end: its place
+ *  (`anchor`, or `top` when that message is gone) and when it was left. */
+interface Back { anchor: Anchor; top: number; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
  *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
  *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
@@ -90,6 +93,10 @@ const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
 const AT_END_PX = 1;
+
+/** How long the rail marks the place a reader left by sending, and how long that mark then takes to fade. */
+export const BACK_MS = 30_000;
+export const BACK_FADE_MS = 4_000;
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
 export const CHAT_PAGE = 100;
@@ -186,6 +193,10 @@ export function chatView(p: Project): HTMLElement {
   const mine = groups.filter(([first]) => isMine(first, viewer)).length;
   const sentNew = mine > s.mine;
   s.mine = mine;
+  if (sentNew && !s.win.atBottom) {
+    const place = anchor ?? topVisible(s.el);
+    if (place) leftAt(p.id, s, { anchor: place, top: s.top, at: Date.now() });
+  }
   if (sentNew) s.win.atBottom = true;
   if (jump && Date.now() >= jump.until) jump = null;
   // A message asked for from elsewhere is drawn even when it is older than the window.
@@ -193,6 +204,9 @@ export function chatView(p: Project): HTMLElement {
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
   for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
+  // The place a send left stays drawn while its mark can take the reader back there.
+  const backId = s.back?.anchor.key.split("#")[0];
+  if (backId) wanted.push(firstId.get(backId) ?? backId);
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -223,6 +237,8 @@ export function chatView(p: Project): HTMLElement {
   });
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
+  const left = s.back && anchorIn(s.el, s.back.anchor);
+  rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
   const target = jump?.project === p.id
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
@@ -526,6 +542,31 @@ function rehold(s: Scroller) {
   s.top = s.el.scrollTop;
 }
 
+/** Mark `back` as the place the reader left, replacing any earlier mark, until it has faded. */
+function leftAt(project: string, s: Scroller, back: Back) {
+  s.back = back;
+  setTimeout(() => {
+    if (s.back !== back) return;
+    s.back = null;
+    if (scrollers.get(project) === s) s.rail.back(null);
+  }, BACK_MS + BACK_FADE_MS);
+}
+
+/** Put the reader back where they were when they sent, as they had it. */
+function goBack(s: Scroller) {
+  const back = s.back;
+  if (!back) return;
+  s.back = null;
+  s.rail.back(null);
+  s.pinned = null;
+  s.win.atBottom = false;
+  if (anchorIn(s.el, back.anchor)) {
+    holdAnchor(s.el, back.anchor);
+    s.anchor = back.anchor;
+  } else s.el.scrollTop = back.top;
+  s.top = s.el.scrollTop;
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
@@ -552,7 +593,7 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null };
     el.addEventListener("scroll", () => {
       if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
@@ -991,6 +1032,8 @@ function facts(p: Project): HTMLElement {
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
       ),
+      h("dt", {}, "Jobs"),
+      h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
     ),
     factsContext(p, label),
   );

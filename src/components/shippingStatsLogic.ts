@@ -11,20 +11,25 @@ export interface ClosedTask {
 /** Words a closing uses when the work went out: a merge, a release or a live deploy. */
 const SHIPPED = /\b(merged|landed|shipped|released|published|deployed|went live|is live|live on)\b/i;
 /** Closings that name a merge without shipping this task: a duplicate, a replaced, dropped or
- *  obsolete task, work that didn't go out ("not yet merged", "wasn't deployed"), or a lesson
- *  merged into memory. */
+ *  obsolete task, work that didn't go out ("not yet merged", "wasn't deployed"), or work that
+ *  went out before ("already landed"), or a lesson merged into a memory whose name may itself
+ *  say "merged". */
 const NOT_SHIPPED = new RegExp([
   String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`,
   String.raw`\b(not|never|isn'?t|wasn'?t|hasn'?t|haven'?t|aren'?t|weren'?t|didn'?t)(\s+yet)?(\s+been)?(\s+get)?\s+(merged|shipped|shipping|deployed|released|published|live)\b`,
   String.raw`\bunmerged\b`,
-  String.raw`\bmerged into\b[^.;]*\bmemor(y|ies)\b`,
+  String.raw`\b(merged|folded) into\b[^.;]*\bmemor(y|ies)\b`,
+  String.raw`\balready\s+(merged|landed|shipped|released|published|deployed|live)\b`,
 ].join("|"), "i");
+/** "Merged into" or "folded into" anything but the main branch: a task, a memory or a card,
+ *  which on its own ships nothing. */
+const MERGED_ELSEWHERE = /\b(merged|folded)\s+into\b(?!\s+(main|master)(?![a-z]))/gi;
 
 /** A closed task, not an epic, whose closing says it went out. */
 export function shippedWork(b: ClosedTask): boolean {
   if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
   const why = b.close_reason ?? "";
-  return SHIPPED.test(why) && !NOT_SHIPPED.test(why);
+  return SHIPPED.test(why.replace(MERGED_ELSEWHERE, " ")) && !NOT_SHIPPED.test(why);
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");

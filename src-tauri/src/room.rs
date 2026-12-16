@@ -79,6 +79,20 @@ pub struct Frame {
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
 
+/// What a guest is told when the host's Library files can't be parsed: the parser's message
+/// names the file's path on the host's Mac.
+const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
+
+/// A Library error as a guest may see it. The Library's own messages pass; a file that can't
+/// be parsed is logged on the host and answered without its path.
+fn guest_library_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        eprintln!("yoke: answering a guest's Library ask: {e}");
+        return LIBRARY_UNREADABLE.into();
+    }
+    e.to_string()
+}
+
 /// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -238,6 +252,10 @@ pub struct Room {
     pub last_seq: u64,
     #[serde(default)]
     pub members: Vec<Member>,
+    /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
+    /// records such as older tasks that carry only the name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
     /// Members the host removed: anything still arriving from them is dropped.
@@ -502,6 +520,22 @@ pub trait Sous {
     fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
+    /// The project's jobs, sent with the agents so everyone in the room sees them; None when
+    /// they can't be read.
+    fn jobs(&self) -> Option<crate::jobs::View> {
+        None
+    }
+    /// Save `after` as `job` (None: undo its last change) as `by`, if it has had `expect`
+    /// changes. Whether `by` may is the room's check, made before this.
+    fn set_job(
+        &self,
+        _job: &str,
+        _after: Option<crate::jobs::Job>,
+        _by: &str,
+        _expect: usize,
+    ) -> Result<crate::jobs::View, String> {
+        Err("The host's Yoke can't change jobs".into())
+    }
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -597,6 +631,14 @@ pub enum OwnerAsk {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<usize>,
     },
+    /// Save `after` as the project's `job`, or with none, undo the job's last change, if the
+    /// job has had `expect` changes. An Owner's, like every ask but Accountable.
+    Jobs {
+        job: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Box<crate::jobs::Job>>,
+        expect: usize,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -630,6 +672,8 @@ pub enum Answer {
         #[serde(default)]
         version: usize,
     },
+    /// The project's jobs after an Owner's change.
+    Jobs(Box<crate::jobs::View>),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -652,6 +696,8 @@ pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
+/// Why the host turns down a change of the project's jobs from anyone but an admitted Owner.
+pub const OWNERS_JOBS: &str = "Only an Owner who has been let in can change the project's jobs";
 /// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
 pub const ACCOUNTABLE_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can change who is Accountable";
@@ -1230,6 +1276,7 @@ impl HostRoom {
             Ok(())
         };
         let steer = matches!(a.ask, OwnerAsk::Steer { .. });
+        let jobs = matches!(a.ask, OwnerAsk::Jobs { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !allowed(self) {
@@ -1237,6 +1284,8 @@ impl HostRoom {
                 ACCOUNTABLE_ROLE
             } else if steer {
                 OWNERS_STEER
+            } else if jobs {
+                OWNERS_JOBS
             } else {
                 OWNERS_ONLY
             };
@@ -1361,6 +1410,16 @@ impl HostRoom {
                         }
                     });
                     (Vec::new(), done)
+                }
+                // Made and logged under the asker's name as the host knows it, never one they sent.
+                OwnerAsk::Jobs { job, after, expect } => {
+                    let by = self.member(member).map_or("", |m| m.name.as_str());
+                    let done = sous.set_job(job, after.clone().map(|a| *a), by, *expect);
+                    // Everyone in the room sees the change at the next round.
+                    if done.is_ok() {
+                        self.room.snapshots.remove("agents");
+                    }
+                    (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -1553,13 +1612,13 @@ impl HostRoom {
     ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
-        let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
+        let lib = Library::of(&self.store_dir, &self.room.project).map_err(guest_library_error)?;
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
             Ask::List {} => crate::library_room::LIST_COST,
             Ask::Get { item } => lib
                 .list()
-                .map_err(|e| e.to_string())?
+                .map_err(guest_library_error)?
                 .iter()
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
@@ -1589,12 +1648,12 @@ impl HostRoom {
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
-                    items: lib.list().map_err(|e| e.to_string())?,
+                    items: lib.list().map_err(guest_library_error)?,
                 },
                 Vec::new(),
             )),
             Ask::Get { item } => {
-                let (mime, bytes) = lib.bytes(&item).map_err(|e| e.to_string())?;
+                let (mime, bytes) = lib.bytes(&item).map_err(guest_library_error)?;
                 Ok((Reply::Content { mime }, bytes))
             }
             Ask::Add {
@@ -1609,7 +1668,9 @@ impl HostRoom {
                     |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
                     VIEWER_ONLY,
                 )?;
-                let (held, kept) = lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                let (held, kept) = lib
+                    .held(crate::chat::now_ms())
+                    .map_err(guest_library_error)?;
                 crate::library_room::room_for_guest_add(&held, kept, payload.len())?;
                 let mut new = NewItem {
                     kind: Some(kind),
@@ -1638,7 +1699,7 @@ impl HostRoom {
                     &by,
                     crate::chat::now_ms(),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(guest_library_error)?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
             Ask::Edit {
@@ -1658,8 +1719,9 @@ impl HostRoom {
                 if let Some(t) = &text {
                     // New words count against the cap guests' adds keep under, all of them: the
                     // old words stay on disk a day for Undo.
-                    let (held, kept) =
-                        lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                    let (held, kept) = lib
+                        .held(crate::chat::now_ms())
+                        .map_err(guest_library_error)?;
                     crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
                 }
                 let change = crate::library::Edit {
@@ -1669,13 +1731,13 @@ impl HostRoom {
                 };
                 let item = lib
                     .edit_from_room(&item, change, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Remove { item } => {
                 let item = lib
                     .remove(&item, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Restore { item, edit } => {
@@ -1684,7 +1746,7 @@ impl HostRoom {
                     Some(edit) => lib.undo_edit(&item, edit, &by, now, true),
                     None => lib.restore(&item, &by, now),
                 }
-                .map_err(|e| e.to_string())?;
+                .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
         }
@@ -2196,7 +2258,7 @@ impl HostRoom {
         let mut old = None;
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => {
-                old = Some(std::mem::replace(&mut x.name, name.clone()));
+                old = Some((std::mem::replace(&mut x.name, name.clone()), x.admitted));
                 x.photo = photo;
                 // More power than the host admitted them with: a link meant for someone
                 // else, perhaps. They wait for Admit again.
@@ -2214,7 +2276,13 @@ impl HostRoom {
                 returning: false,
             }),
         }
-        if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
+        if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
+            if admitted && !old.is_empty() {
+                let names = self.room.member_names.entry(id.into()).or_default();
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&old)) {
+                    names.push(old.clone());
+                }
+            }
             self.keep_accountable(id, &old, &name);
         }
     }
@@ -2614,6 +2682,7 @@ impl HostRoom {
                         picks,
                         events,
                         members: &self.room.members,
+                        member_names: &self.room.member_names,
                     };
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
@@ -2940,7 +3009,31 @@ impl Sous for AppSous<'_> {
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
         let host = shared_host(signed_in, &self.bridge.host_author().name);
-        Ok(shared_agents(st, &p.chief, &tasks, &host))
+        let mut v = shared_agents(st, &p.chief, &tasks, &host);
+        if let (Some(jobs), Some(o)) = (self.jobs(), v.as_object_mut()) {
+            o.insert("jobs".into(), serde_json::json!(jobs));
+        }
+        Ok(v)
+    }
+    fn jobs(&self) -> Option<crate::jobs::View> {
+        crate::jobs::shared(self.bridge.store().dir(), &self.project)
+            .map_err(|e| eprintln!("yoke: room jobs: {e}"))
+            .ok()
+            .flatten()
+    }
+    fn set_job(
+        &self,
+        job: &str,
+        after: Option<crate::jobs::Job>,
+        by: &str,
+        expect: usize,
+    ) -> Result<crate::jobs::View, String> {
+        let dir = self.bridge.store().dir();
+        match after {
+            Some(a) => crate::jobs::set(dir, &self.project, job, a, by, expect),
+            None => crate::jobs::undo(dir, &self.project, job, by, expect),
+        }
+        .map_err(|e| e.to_string())
     }
     fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
         let p = self.project()?;
@@ -3089,6 +3182,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         hold: false,
         last_seq: 0,
         members: Vec::new(),
+        member_names: BTreeMap::new(),
         held: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
@@ -3264,6 +3358,8 @@ pub(crate) mod tests {
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
         pub accountable: RefCell<Option<std::path::PathBuf>>,
+        /// Set: the folder the project's jobs are kept in.
+        pub jobs: RefCell<Option<std::path::PathBuf>>,
     }
 
     impl Sous for FakeSous {
@@ -3292,6 +3388,20 @@ pub(crate) mod tests {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
             crate::accountable::set(&dir, "P", bead, name, by, people, expect)
                 .map_err(|e| e.to_string())
+        }
+        fn set_job(
+            &self,
+            job: &str,
+            after: Option<crate::jobs::Job>,
+            by: &str,
+            expect: usize,
+        ) -> Result<crate::jobs::View, String> {
+            let dir = self.jobs.borrow().clone().ok_or("no folder")?;
+            match after {
+                Some(a) => crate::jobs::set(&dir, "P", job, a, by, expect),
+                None => crate::jobs::undo(&dir, "P", job, by, expect),
+            }
+            .map_err(|e| e.to_string())
         }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered
@@ -4106,6 +4216,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_guest_never_sees_the_hosts_library_path_or_parser_message() {
+        use crate::library_room::Ask;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let index = dir
+            .path()
+            .join("library")
+            .join(&h.room.project)
+            .join("items.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, b"{ not json").unwrap();
+        let error = h
+            .library_answer("m1", Ask::List {}, Vec::new(), &sam())
+            .unwrap_err();
+        assert!(!error.contains("items.json"), "{error}");
+        assert!(
+            !error.contains(&dir.path().display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains("line 1"), "{error}");
+        assert_eq!(error, LIBRARY_UNREADABLE);
+    }
+
+    #[test]
     fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
@@ -4789,6 +4923,18 @@ pub(crate) mod tests {
     }
 
     const COLLABORATOR: RoomRole = RoomRole::Collaborator;
+
+    #[test]
+    fn an_admitted_members_earlier_names_are_kept_once_each_for_records_that_name_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        called(&mut h, "m1", "SAMANTHA", COLLABORATOR);
+        called(&mut h, "m1", "Sam", COLLABORATOR);
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        let earlier = |h: &HostRoom| h.room.member_names.get("m1").cloned().unwrap_or_default();
+        assert_eq!(earlier(&h), ["Sam", "SAMANTHA"]);
+    }
 
     #[test]
     fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {

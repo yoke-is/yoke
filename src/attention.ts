@@ -121,14 +121,29 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   showBadge();
 }
 
+/** Task news told only by banner while Yoke was in the background, said again once it's in front. */
+const unsaid: string[] = [];
+
 /** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
- *  the background, a notice in the window while it's in front. */
+ *  the background, a notice in the window while it's in front. A banner may be off or missed, and a
+ *  guest has no Inbox to find the news in later, so it is said in the window too when they're back. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
-  showNotice(`${title}: ${body}`);
+  if (inFront()) return say(`${title}: ${body}`);
+  unsaid.push(`${title}: ${body}`);
+  void call("notify", { thread, title, body }).catch(() => {});
+}
+
+function say(line: string) {
+  showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line);
+}
+
+/** Yoke is in front again: say what only a banner told meanwhile, each once, all on one line. */
+function sayUnsaid() {
+  if (!unsaid.length || !inFront()) return;
+  say([...new Set(unsaid.splice(0))].join(" "));
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
@@ -146,8 +161,12 @@ export function watchBanners(threads: () => Iterable<string>) {
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);
     noteSeen(threads());
+    sayUnsaid();
   });
-  const back = () => noteSeen(threads());
+  const back = () => {
+    noteSeen(threads());
+    sayUnsaid();
+  };
   window.addEventListener("focus", back);
   document.addEventListener("visibilitychange", back);
 }

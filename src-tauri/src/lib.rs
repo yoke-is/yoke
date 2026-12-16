@@ -37,6 +37,7 @@ pub mod instruction_updates;
 pub mod instructions;
 mod item_share_snapshots;
 mod item_shares;
+pub mod jobs;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -226,6 +227,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
+    "jobs_start_over",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -360,6 +362,8 @@ const GUEST_SAFE: &[&str] = &[
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
+    "jobs_list",
+    "jobs_set",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
@@ -947,6 +951,14 @@ fn app_mode(g: GuestState<'_>) -> AppMode {
         mode: g.mode(),
         room: g.view(),
     }
+}
+
+/// Whether this launch looks up tools: only a folder that hosts, joined room or not. Any other
+/// folder (a guest's, or a first launch that hasn't chosen) refuses every tool until it hosts.
+pub(crate) fn tools_at_launch(g: &guest::Guest, b: &KitchenBridge) -> bool {
+    let host = g.mode() == guest::Mode::Host;
+    b.set_guest(!host);
+    host
 }
 
 /// First launch: this Mac hosts. Its tools are looked up from now on.
@@ -2803,6 +2815,56 @@ fn accountable_answer(c: accountable::Changed) -> serde_json::Value {
     })
 }
 
+/// The project's jobs and each one's change count (`jobs::View`). A guest reads them from what
+/// the host sent with the agents: null until it has, or when the host has none.
+#[tauri::command]
+async fn jobs_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<serde_json::Value>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.jobs()));
+    }
+    blocking(&b, move |b| {
+        Ok(Some(serde_json::json!(jobs::view(b.store().dir(), &id)?)))
+    })
+    .await
+}
+
+/// Save `after` as the project's `job` (none: undo the job's last change) if the job has had
+/// `expect` changes. The host's own; an admitted Owner asks the host's app, which checks them and
+/// records the change under their name. The jobs after it.
+#[tauri::command]
+async fn jobs_set(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    job: String,
+    after: Option<jobs::Job>,
+    expect: usize,
+) -> R<jobs::View> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.set_job(&id, &job, after, expect))).await;
+    }
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let dir = b.store().dir();
+        Ok(match after {
+            Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
+            None => jobs::undo(dir, &id, &job, &host, expect)?,
+        })
+    })
+    .await
+}
+
+/// Move an unreadable jobs file aside so jobs can be set again; the old file is kept.
+#[tauri::command]
+async fn jobs_start_over(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| Ok(jobs::start_over(b.store().dir())?)).await
+}
+
 /// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
 #[tauri::command]
 async fn arci_lists(
@@ -2820,7 +2882,7 @@ async fn arci_list_set(
     id: String,
     bead: String,
     list: String,
-    names: Vec<String>,
+    names: Vec<arci_lists::Entry>,
 ) -> R<String> {
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
@@ -4439,7 +4501,7 @@ async fn bot_poll(
     .await
 }
 
-/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+/// The read-aloud default voice and speed (`voices.json`).
 #[tauri::command]
 async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
     blocking(&b, |b| Ok(voices::load(b.store())?)).await
@@ -5630,15 +5692,12 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
-    let host = guest.mode() == guest::Mode::Host;
+    let host = tools_at_launch(&guest, &bridge);
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
         // one-shot: looks up the tools once
         std::thread::spawn(move || b.resolve_tools());
-    } else {
-        // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
-        bridge.set_guest(true);
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
@@ -6031,6 +6090,9 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            jobs_list,
+            jobs_set,
+            jobs_start_over,
             room_task_changes,
             room_accountable,
             arci_lists,
@@ -7089,6 +7151,7 @@ mod tests {
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
+        "lib.rs tools_at_launch == Host",
         "lib.rs presence_state reads",
         "lib.rs presence_state reads",
         "lib.rs presence_set reads",
@@ -7100,7 +7163,6 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
-        "lib.rs run == Host",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",

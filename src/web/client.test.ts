@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createWebClient, takeSignInInvite } from './client';
@@ -41,6 +41,19 @@ it('forgets keys even after the tab has already signed out', async () => {
   await s.store.write('B', { room: 'r', relay: cfg.relay, key: 'key', member: 'm', name: 'Room' });
   await s.client.invoke('auth_sign_out'); expect(s.session.get('yoke.sub')).toBeUndefined();
   await s.client.invoke('web_forget'); expect((await s.store.snapshot()).rooms).toEqual([]); expect((await s.store.snapshot()).record).toBeUndefined(); s.client.dispose();
+});
+
+it('forgets which task news this browser was told, and only on Forget', async () => {
+  const kept = new Map<string, string>([['yoke.told.r.m', '5'], ['yoke.told.other.n', '7'], ['yoke.theme', 'dark']]);
+  const local = { get length() { return kept.size; }, key: (i: number) => [...kept.keys()][i] ?? null, getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); }, clear: () => kept.clear() };
+  vi.stubGlobal('localStorage', local);
+  try {
+    const s = await setup('B'); await s.signIn();
+    await s.store.write('B', { room: 'r', relay: cfg.relay, key: 'key', member: 'm', name: 'Room' });
+    await s.client.invoke('auth_sign_out'); expect([...kept.keys()]).toContain('yoke.told.r.m');
+    await s.client.invoke('web_forget');
+    expect([...kept.keys()]).toEqual(['yoke.theme']); s.client.dispose();
+  } finally { vi.unstubAllGlobals(); }
 });
 
 it.each(['auth_sign_out', 'web_forget'])('%s asks again if another tab queues a message during confirmation', async command => {

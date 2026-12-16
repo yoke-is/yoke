@@ -146,3 +146,30 @@ it("a task an agent filed from someone's chat message defaults to that person", 
   await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Ana"]));
   expect(selectedPerson(acc())).toBe("Ana (asked in chat)");
 });
+
+it.each([
+  [{ created_by: "Ana" }, "created it"],
+  [{ description: "From msg-01ANA." }, "asked in chat"],
+])("keeps the default Accountable person after a member rename", async (source, why) => {
+  const bead = { ...task, ...source };
+  const renamed = [{ ...members[0], name: "Anika" }, members[1]];
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return [bead];
+    if (cmd === "bead_show") return { bead, comments: [] };
+    if (cmd === "host_name") return "DROdio";
+    if (cmd === "room_view") return { members: renamed, member_names: { a: ["Ana"] } };
+    if (cmd === "accountable_list") return {};
+    return null;
+  });
+  const links = {
+    mentions: () => [], show: () => {},
+    messageAuthor: () => ({ id: "a", name: "Ana", host: false }),
+  };
+  const el = boardView(project as never, call as never, false, vi.fn(async () => true), undefined, links);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("demo-1");
+  const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+  await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Anika"]));
+  expect(selectedPerson(acc())).toBe(`Anika (${why})`);
+});
