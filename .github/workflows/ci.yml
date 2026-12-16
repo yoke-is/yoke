@@ -43,20 +43,35 @@ jobs:
       macos: ${{ steps.classify.outputs.macos }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
       capture: ${{ steps.classify.outputs.capture }}
+      rust_linux: ${{ steps.classify.outputs.rust_linux }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/needs-rust-linux.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
       - id: classify
         env:
-          # The base-branch commit a merge group is compared with; the shallow clone lacks it.
-          BASE: ${{ github.event.merge_group.base_sha }}
+          # The commit a PR or merge group is compared with: the PR's base, or the queue entry ahead.
+          # The shallow clone lacks it.
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request | merge_group)
+              git fetch --no-tags --depth=1 origin "$BASE"
+              files=$(git diff --name-only --no-renames "$BASE" HEAD)
+              printf '%s\n' "$files"
+              ;;
+            *) files= ;;
+          esac
+          # Linux clippy runs when the change touches Rust, Cargo or CI files, on a PR as in the queue.
+          rust_linux=true
+          [ -n "$BASE" ] && rust_linux=$(printf '%s\n' "$files" | scripts/ci/needs-rust-linux.sh)
+          echo "rust_linux=$rust_linux" | tee -a "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "macOS jobs wait for the merge queue"
             echo "macos=false" | tee -a "$GITHUB_OUTPUT"
@@ -91,16 +106,7 @@ jobs:
               exit 0
             fi
           fi
-          case "$GITHUB_EVENT_NAME" in
-            merge_group)
-              git fetch --no-tags --depth=1 origin "$BASE"
-              base=$BASE
-              ;;
-            *) base= ;;
-          esac
-          if [ -n "$base" ]; then
-            files=$(git diff --name-only --no-renames "$base" HEAD)
-            printf '%s\n' "$files"
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             app_bar_fit=false
             # Frontend sources include indirect toolbar dependencies and shared styles.
             if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/check-(app-bar-fit\.mjs|ui\.py)$|\.github/workflows/ci\.yml$)' > /dev/null; then
@@ -238,11 +244,14 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
 
-  # Clippy on Linux, on every PR: the macOS legs run only in the merge queue, so this is where a
-  # build or lint error in the shared Rust shows before queueing. It can't see code behind
+  # Clippy on Linux, on a PR that touches Rust, Cargo or CI files (scripts/ci/needs-rust-linux.sh):
+  # the macOS legs run only in the merge queue, so this is where a build or lint error in the
+  # shared Rust shows before queueing. UI- and docs-only PRs skip it. It can't see code behind
   # cfg(target_os = "macos") or the voice feature; the queue's macOS legs still lint those.
   # Its cache (shared-key, no job id in the key) is saved on main by cache-warm.yml.
   rust-clippy-linux:
+    needs: changes
+    if: needs.changes.outputs.rust_linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -403,6 +412,7 @@ jobs:
           RELAY: ${{ needs.relay.result }}
           RUST_FMT: ${{ needs.rust-fmt.result }}
           RUST_CLIPPY_LINUX: ${{ needs.rust-clippy-linux.result }}
+          WANT_RUST_CLIPPY_LINUX: ${{ needs.changes.outputs.rust_linux }}
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
@@ -410,12 +420,16 @@ jobs:
           WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT rust-clippy-linux=$RUST_CLIPPY_LINUX macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT rust-clippy-linux=$RUST_CLIPPY_LINUX (wanted: $WANT_RUST_CLIPPY_LINUX) macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
           [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
           [ "$RUST_FMT" = success ] || { echo "the Rust format check did not pass"; exit 1; }
-          [ "$RUST_CLIPPY_LINUX" = success ] || { echo "Linux clippy did not pass"; exit 1; }
+          if [ "$WANT_RUST_CLIPPY_LINUX" = true ]; then
+            [ "$RUST_CLIPPY_LINUX" = success ] || { echo "Linux clippy did not pass"; exit 1; }
+          else
+            [ "$RUST_CLIPPY_LINUX" = skipped ] || { echo "Linux clippy should have been skipped"; exit 1; }
+          fi
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
