@@ -86,7 +86,7 @@ pub struct NewItem {
     pub data: Option<String>,
     pub text: Option<String>,
     pub url: Option<String>,
-    /// A person typed `title` (or chose it, as a file's name), rather than the window making it.
+    /// The title is the person's own: one they typed, or a file's name, whatever made the file.
     #[serde(default)]
     pub titled: bool,
 }
@@ -1286,19 +1286,31 @@ mod tests {
         assert!(pasted.title.contains("PASTEDMARK") && signed_in.title.contains("PASSWORDMARK"));
         let notes = add_text(&l, "", "NOTESMARK and more");
         // Keeping an agent's reply titles it from its opening words, which no one typed.
-        let reply = l
+        l.add(
+            NewItem {
+                kind: Some(Kind::Text),
+                title: "REPLYMARK opening words".into(),
+                text: Some("REPLYMARK opening words, then the rest".into()),
+                ..Default::default()
+            },
+            "AD",
+            6,
+        )
+        .unwrap();
+        // The paste form says its title is typed even when the box was left empty.
+        let blank = l
             .add(
                 NewItem {
                     kind: Some(Kind::Text),
-                    title: "REPLYMARK opening words".into(),
-                    text: Some("REPLYMARK opening words, then the rest".into()),
+                    titled: true,
+                    text: Some("BLANKMARK words".into()),
                     ..Default::default()
                 },
                 "AD",
-                6,
+                7,
             )
             .unwrap();
-        assert!(!reply.titled);
+        assert!(!blank.titled);
         let line = |id: &str| -> String {
             let brief = l.agents_brief().unwrap();
             let start = brief.find(&format!("lib-{id}: ")).unwrap();
@@ -1325,6 +1337,8 @@ mod tests {
             "TOKENMARK",
             "PASTEDMARK",
             "NOTESMARK",
+            "REPLYMARK",
+            "BLANKMARK",
         ] {
             assert!(!brief.contains(mark), "{mark}: {brief}");
         }
