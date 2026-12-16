@@ -693,7 +693,8 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_budget: std::collections::HashMap::new(),
-            invites_changed: 0,
+            // From the clock, so a room opened again never repeats a count the window last saw.
+            invites_changed: crate::chat::now_ms(),
         })
     }
 
@@ -1763,8 +1764,22 @@ impl HostRoom {
 
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
+        let before: Vec<(String, RoomRole)> = self
+            .room
+            .members
+            .iter()
+            .map(|m| (m.id.clone(), m.role))
+            .collect();
         for m in list {
             self.joined(&m.id, &m.name, m.photo, m.role);
+        }
+        // Someone the host missed joining, or rejoining with another role, came through an invite.
+        if self.room.members.iter().any(|m| {
+            !before
+                .iter()
+                .any(|(id, role)| *id == m.id && *role == m.role)
+        }) {
+            self.invites_changed += 1;
         }
         self.persist();
     }
@@ -2195,6 +2210,8 @@ impl HostRoom {
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
+        // The relay forgets them, and with them which invite they came through.
+        self.invites_changed += 1;
         self.room.key_asks.remove(id);
     }
 
@@ -5283,6 +5300,26 @@ pub(crate) mod tests {
         assert_eq!(at(&h), start + 4, "someone joined through an invite");
         h.sharing(&relay, 0).unwrap();
         assert_eq!(at(&h), start + 4, "reading them changes nothing");
+        let left =
+            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true}"#;
+        h.on_frame(serde_json::from_str(left).unwrap(), &sous, &relay);
+        assert_eq!(at(&h), start + 5, "someone waiting left");
+        h.merge(vec![Member {
+            id: "m9".into(),
+            name: "Bo".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(
+            at(&h),
+            start + 6,
+            "a join the host missed, from the member list"
+        );
+        h.merge(vec![Member {
+            id: "m9".into(),
+            name: "Bo".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(at(&h), start + 6, "the same list again");
     }
 
     #[test]

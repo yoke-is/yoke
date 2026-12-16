@@ -4370,6 +4370,7 @@ mod tests {
         h.admit("m1", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
+        let count = h.invites_changed();
         let (id, back) = ask_through(
             &mut h,
             &mut g,
@@ -4377,6 +4378,7 @@ mod tests {
             OwnerAsk::Invite { role: Viewer },
             &mut seq,
         );
+        assert!(h.invites_changed() > count, "an open Share dialog reads it");
         let Some(Ok(Answer::Link(link))) = g.answer(&id) else {
             panic!("no link");
         };
