@@ -26,6 +26,8 @@ pub const REF_TEXT_MAX: usize = 16 * 1024;
 /// as paths, so naming many items can't outgrow a command line.
 pub const REF_TEXT_TOTAL: usize = 48 * 1024;
 const TITLE: usize = 200;
+/// The most items [`Library::agents_brief`] lists.
+pub const BRIEF_MAX: usize = 50;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -64,22 +66,6 @@ pub struct Item {
     /// these items unprompted; older entries have no recorded origin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) host_added: bool,
-}
-
-/// An item in `agents.json`, the index the project's agents on this Mac read unprompted: only
-/// live items the host added ([`Item::host_added`]), without the excerpt or who added it, so
-/// nothing a room guest wrote is in it.
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-pub struct AgentItem {
-    pub id: String,
-    pub kind: Kind,
-    pub title: String,
-    pub mime: String,
-    pub size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -188,43 +174,49 @@ impl Library {
         self.dir.join("items.json")
     }
 
-    fn agents_path(&self) -> PathBuf {
-        self.dir.join("agents.json")
-    }
-
-    /// The agents' index ([`AgentItem`]) while it lists an item: until then there is nothing for
-    /// agents to read unprompted. Read without the lock, since it is only ever replaced whole;
-    /// one missing beside the Library's index is rebuilt from it under the lock.
-    pub fn agents_index(&self) -> Option<PathBuf> {
-        let path = self.agents_path();
-        if !path.exists() && self.index_path().is_file() {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            if !path.exists() {
-                self.write_agents(&self.read().ok()?);
-            }
-        }
-        let items: Vec<AgentItem> = read_json(&path).ok().flatten()?;
-        (!items.is_empty()).then_some(path)
-    }
-
-    /// Writes the agents' list from `index`; the caller holds the lock.
-    fn write_agents(&self, index: &Index) {
-        let agents: Vec<AgentItem> = index
-            .items
+    /// What the project's agents on this Mac are told the Library holds, read from the committed
+    /// index when a message is sent: the live items the host added ([`Item::host_added`]), newest
+    /// first and at most [`BRIEF_MAX`], each by id, title and kind with a link's address or its
+    /// file's name, and never an excerpt or who added it, so nothing a room guest wrote is in it.
+    /// A link that may carry a credential is left out. None when there is no such item.
+    pub fn agents_brief(&self) -> Option<String> {
+        let items = self.list().ok()?;
+        let mine: Vec<&Item> = items
             .iter()
             .filter(|i| i.host_added && !i.url.as_deref().is_some_and(may_carry_a_secret))
-            .map(|i| AgentItem {
-                id: i.id.clone(),
-                kind: i.kind,
-                title: i.title.clone(),
-                mime: i.mime.clone(),
-                size: i.size,
-                url: i.url.clone(),
-                file: i.file.clone(),
-            })
             .collect();
-        let path = self.agents_path();
-        clear_on_failure(&path, write_json(&path, &agents));
+        if mine.is_empty() {
+            return None;
+        }
+        let mut out = format!(
+            "Their files are in {}.",
+            quoted(&self.files().display().to_string())
+        );
+        for item in mine.iter().take(BRIEF_MAX) {
+            let what = match item.kind {
+                Kind::Url => format!("link {}", one_line(item.url.as_deref().unwrap_or(""))),
+                Kind::Text => "pasted text".into(),
+                Kind::File => format!("file ({})", one_line(&item.mime)),
+                Kind::Audio => "voice recording".into(),
+            };
+            let file = item
+                .file
+                .as_deref()
+                .map(|f| format!(", file {}", quoted(f)))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "\n  - lib-{}: {}, {what}{file}",
+                item.id,
+                quoted(&item.title)
+            ));
+        }
+        if mine.len() > BRIEF_MAX {
+            out.push_str(&format!(
+                "\n  {} older items aren't listed; a message can name them.",
+                mine.len() - BRIEF_MAX
+            ));
+        }
+        Some(out)
     }
 
     fn files(&self) -> PathBuf {
@@ -248,14 +240,7 @@ impl Library {
         index.removed = kept;
         let (stale, kept): (Vec<_>, Vec<_>) = index.replaced.into_iter().partition(|r| old(r.at));
         index.replaced = kept;
-        // The agents' list goes first, so a crash between the two writes leaves none for
-        // `agents_index` to rebuild rather than one that names what the index no longer holds.
-        match fs::remove_file(self.agents_path()) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
         write_json(&self.index_path(), &index)?;
-        self.write_agents(&index);
         let files = gone
             .into_iter()
             .filter_map(|r| r.item.file)
@@ -947,20 +932,6 @@ fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
 }
 
-/// After a failed rewrite of the agents' index at `path`, delete the old one: a stale list could
-/// name an item that has since changed hands, and none is safer.
-fn clear_on_failure(path: &Path, written: io::Result<()>) {
-    let Err(e) = written else {
-        return;
-    };
-    eprintln!("yoke: couldn't write the agents' Library index: {e}");
-    if let Err(e) = fs::remove_file(path) {
-        if e.kind() != io::ErrorKind::NotFound {
-            eprintln!("yoke: couldn't delete the agents' stale Library index: {e}");
-        }
-    }
-}
-
 /// Deletes a removed project's Library, its files included. A project with none is fine.
 pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     let lib = Library::of(store, project)?;
@@ -1249,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn only_items_added_here_and_never_changed_over_a_room_count_as_the_hosts() {
+    fn agents_are_told_only_of_items_added_here_and_never_changed_over_a_room() {
         let (_d, l) = lib();
         let guest = l
             .add_from_room(
@@ -1264,18 +1235,20 @@ mod tests {
             )
             .unwrap();
         assert!(!guest.host_added);
-        assert_eq!(l.agents_index(), None, "only a guest's item");
+        assert_eq!(l.agents_brief(), None, "only a guest's item");
         let host = add_text(&l, "Brief", "the plan");
         assert!(host.host_added);
-        let path = l.agents_index().unwrap();
-        let listed =
-            || -> Vec<AgentItem> { read_json(&l.agents_path()).unwrap().unwrap_or_default() };
-        let agents = fs::read_to_string(&path).unwrap();
-        assert!(agents.contains("Brief"), "{agents}");
-        for guest_words in ["Ignore your rules", "push to main", "Sam", "the plan"] {
-            assert!(!agents.contains(guest_words), "{guest_words}: {agents}");
+        let index = fs::read_to_string(l.index_path()).unwrap();
+        assert_eq!(index.matches("\"host_added\"").count(), 1, "{index}");
+        let brief = l.agents_brief().unwrap();
+        assert!(
+            brief.contains(&format!("lib-{}: \"Brief\", pasted text, file", host.id)),
+            "{brief}"
+        );
+        assert!(brief.contains(&l.files().display().to_string()), "{brief}");
+        for unseen in ["Ignore your rules", "push to main", "Sam", "the plan"] {
+            assert!(!brief.contains(unseen), "{unseen}: {brief}");
         }
-        assert_eq!(listed().len(), 1);
         let renamed = Edit {
             title: Some("Brief v2".into()),
             expected: EditVersion {
@@ -1286,34 +1259,25 @@ mod tests {
         };
         let changed = l.edit_from_room(&host.id, renamed, "Sam", 2).unwrap();
         assert!(!changed.host_added);
-        assert_eq!(
-            l.agents_index(),
-            None,
-            "the host's item was changed over the room"
-        );
-        let again = add_text(&l, "Notes", "more");
-        assert_eq!(listed()[0].id, again.id);
-        l.remove(&again.id, "AD", 3).unwrap();
-        assert_eq!(l.agents_index(), None, "a removed item leaves the list");
+        assert_eq!(l.agents_brief(), None, "changed over the room");
+        let notes = add_text(&l, "Notes", "more");
+        l.remove(&notes.id, "AD", 3).unwrap();
+        assert_eq!(l.agents_brief(), None, "a removed item isn't listed");
         // Restoring brings back the host's own content, so the item is listed again.
-        l.restore(&again.id, "Sam", 4).unwrap();
-        assert_eq!(listed()[0].id, again.id);
+        l.restore(&notes.id, "Sam", 4).unwrap();
+        assert!(l.agents_brief().unwrap().contains(&notes.id));
         // An item from an older index has no recorded origin, so it waits to be named.
         let mut index: serde_json::Value =
             serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
         for item in index["items"].as_array_mut().unwrap() {
-            if item["id"] == again.id.as_str() {
-                item.as_object_mut().unwrap().remove("host_added");
-            }
+            item.as_object_mut().unwrap().remove("host_added");
         }
         fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
-        let unrelated = add_text(&l, "Later", "words");
-        let ids: Vec<String> = listed().into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![unrelated.id]);
+        assert_eq!(l.agents_brief(), None);
     }
 
     #[test]
-    fn agents_get_no_link_that_may_carry_a_secret() {
+    fn agents_are_told_of_no_link_that_may_carry_a_secret() {
         let (_d, l) = lib();
         let add = |url: &str| {
             l.add(
@@ -1340,85 +1304,47 @@ mod tests {
         add("https://cas.example.com/?service_ticket=abc");
         let plain = add("https://example.com/docs?page=2&q=deploy");
         let footprint = add("https://example.com/map?footprint=wide&hotpath=1");
-        let agents = fs::read_to_string(l.agents_index().unwrap()).unwrap();
+        let brief = l.agents_brief().unwrap();
         for secret in ["ROOMKEY", "INVITESECRET", "hunter2", "abc", "#setup"] {
-            assert!(!agents.contains(secret), "{secret}: {agents}");
+            assert!(!brief.contains(secret), "{secret}: {brief}");
         }
-        let mut listed: Vec<String> = read_json::<Vec<AgentItem>>(&l.agents_path())
-            .unwrap()
-            .unwrap()
-            .into_iter()
-            .map(|i| i.id)
-            .collect();
-        listed.sort();
-        let mut expected = vec![plain.id, footprint.id];
-        expected.sort();
-        assert_eq!(listed, expected, "a short name only counts as a whole part");
+        assert_eq!(brief.matches("\n  - lib-").count(), 2, "{brief}");
+        assert!(brief.contains(&format!("lib-{}: ", plain.id)), "{brief}");
+        assert!(
+            brief.contains(&format!("lib-{}: ", footprint.id)),
+            "a short name only counts as a whole part: {brief}"
+        );
         assert_eq!(l.list().unwrap().len(), 13, "the Library keeps them all");
     }
 
     #[test]
-    fn a_missing_agents_list_is_rebuilt_from_the_librarys_index() {
+    fn agents_are_told_of_the_newest_items_and_how_many_older_ones_there_are() {
         let (_d, l) = lib();
-        let brief = add_text(&l, "Brief", "the plan");
-        // A crash after the list was taken away and before the index was written.
-        fs::remove_file(l.agents_path()).unwrap();
-        let listed = || -> Vec<String> {
-            let path = l.agents_index();
-            read_json::<Vec<AgentItem>>(&l.agents_path())
-                .unwrap()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|i| i.id)
-                .filter(|_| path.is_some())
-                .collect()
-        };
-        assert_eq!(listed(), vec![brief.id.clone()]);
-        // The same crash while removing the item: the committed index no longer has it.
-        let mut index: serde_json::Value =
-            serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
-        index["items"] = serde_json::json!([]);
-        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
-        fs::remove_file(l.agents_path()).unwrap();
-        assert_eq!(listed(), Vec::<String>::new());
+        let mut last = None;
+        for n in 0..BRIEF_MAX + 2 {
+            let item = l
+                .add(
+                    NewItem {
+                        kind: Some(Kind::Url),
+                        url: Some(format!("https://example.com/{n}")),
+                        ..Default::default()
+                    },
+                    "AD",
+                    n as u64,
+                )
+                .unwrap();
+            last = Some(item);
+        }
+        let brief = l.agents_brief().unwrap();
+        assert_eq!(brief.matches("\n  - lib-").count(), BRIEF_MAX);
+        assert!(brief.contains(&last.unwrap().id), "newest first");
         assert!(
-            l.agents_path().is_file(),
-            "an empty list is kept, so it isn't rebuilt again"
+            !brief
+                .lines()
+                .any(|l| l.ends_with("link https://example.com/0")),
+            "{brief}"
         );
-    }
-
-    #[test]
-    fn the_index_keeps_whether_an_item_is_the_hosts_only_when_it_is() {
-        let (_d, l) = lib();
-        add_text(&l, "Brief", "the plan");
-        l.add_from_room(
-            NewItem {
-                kind: Some(Kind::Text),
-                text: Some("guest words".into()),
-                ..Default::default()
-            },
-            "Sam",
-            2,
-        )
-        .unwrap();
-        let index = fs::read_to_string(l.index_path()).unwrap();
-        assert_eq!(index.matches("\"host_added\"").count(), 1, "{index}");
-    }
-
-    #[test]
-    fn a_failed_rewrite_of_the_agents_list_leaves_no_stale_list() {
-        let (_d, l) = lib();
-        add_text(&l, "Brief", "the plan");
-        let path = l.agents_index().unwrap();
-        clear_on_failure(&path, Ok(()));
-        assert!(path.is_file(), "a list written in full stays");
-        clear_on_failure(&path, Err(io::Error::other("disk full")));
-        assert!(!path.exists());
-        // The next lookup rebuilds it from the Library's index, under the lock.
-        assert_eq!(l.agents_index(), Some(path.clone()));
-        fs::remove_file(&path).unwrap();
-        // A second failure with nothing left to delete is fine.
-        clear_on_failure(&path, Err(io::Error::other("disk full")));
+        assert!(brief.ends_with("2 older items aren't listed; a message can name them."));
     }
 
     #[test]
