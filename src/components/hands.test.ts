@@ -126,11 +126,19 @@ it("tries saving the daily reminder again after a wait, not on every redraw", as
     const seen = () => app.call.mock.calls.filter((c) => c[0] === "hands_seen").length;
     const draw = async () => {
       document.body.replaceChildren(hands.handsOverlay()!);
-      for (const cb of frames.splice(0)) cb(0);
+      // Two frames asked for before the first save answers, as redraws in one frame do.
+      hands.handsOverlay();
+      const queued = frames.splice(0);
+      queued[0]?.(0);
+      await new Promise((r) => setTimeout(r));
+      for (const cb of queued.slice(1)) cb(0);
       await new Promise((r) => setTimeout(r));
     };
     await draw();
     expect(seen()).toBe(1);
+    await hands.refreshHands(true);
+    await draw();
+    expect(document.body.textContent, "a list read keeps the save's failure on screen").toContain("The daily reminder couldn't be saved.");
     for (let i = 0; i < 5; i++) await draw();
     expect(seen()).toBe(1);
     hands.closeHands();

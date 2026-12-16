@@ -342,10 +342,11 @@ fn sync_tasks_at(
     let threads = crate::chat::Threads::new(bridge.store().dir());
     let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
+    // Reviewed as needing a person, but the item couldn't be kept on the list (too long, or
+    // not saved): its steps are on the task instead.
+    let mut unkept = false;
     let mut warnings = Vec::new();
-    let projects = bridge.store().load_projects()?.unwrap_or_default();
-    let present: BTreeSet<String> = projects.iter().map(|p| p.id.clone()).collect();
-    for project in projects {
+    for project in bridge.store().load_projects()?.unwrap_or_default() {
         if stopped() {
             return read(bridge);
         }
@@ -393,12 +394,14 @@ fn sync_tasks_at(
                 return read(bridge);
             }
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
-            // Reviewed as needing a person, but the item couldn't be kept: the list is short.
             let not_kept = reviewed.as_ref().is_ok_and(|text| {
                 text.as_deref()
                     .is_some_and(|t| t.ends_with(crate::reply_review::CHECKLIST_NOT_UPDATED))
             });
-            if reviewed.is_err() || not_kept || !crate::reply_review::settled(bridge, &hash)? {
+            if not_kept {
+                unkept = true;
+                unknown.insert(source);
+            } else if reviewed.is_err() || !crate::reply_review::settled(bridge, &hash)? {
                 incomplete = true;
                 unknown.insert(source);
             } else {
@@ -435,7 +438,12 @@ fn sync_tasks_at(
         return read(bridge);
     }
     let mut saved = load(bridge)?;
-    // A project removed from Yoke leaves nothing here to act on.
+    // A project removed from Yoke leaves nothing here to act on. Read now, under the lock: the
+    // sweep can take long enough for a project to come or go.
+    let present: BTreeSet<String> = (bridge.store().load_projects()?.unwrap_or_default())
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
     for item in saved.items.values_mut() {
         if !present.contains(&item.project) {
             item.active = false;
@@ -445,8 +453,20 @@ fn sync_tasks_at(
         .into_iter()
         .filter_map(|(id, warning)| saved.warned.insert(id).then_some(warning))
         .collect();
-    saved.problem =
-        incomplete.then(|| "Some tasks are still being reviewed or couldn't be checked.".into());
+    let said: Vec<&str> = [
+        (
+            incomplete,
+            "Some tasks are still being reviewed or couldn't be checked.",
+        ),
+        (
+            unkept,
+            "Some tasks' steps couldn't be added here; they're on the task.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(yes, line)| yes.then_some(line))
+    .collect();
+    saved.problem = (!said.is_empty()).then(|| said.join(" "));
     store::write_json(&path(bridge), &saved)?;
     Ok(Snapshot {
         warnings,
@@ -612,7 +632,7 @@ mod task_intake_tests {
     }
 
     #[test]
-    fn a_task_whose_item_couldnt_be_kept_counts_as_unchecked() {
+    fn a_task_whose_item_couldnt_be_kept_says_where_its_steps_are() {
         let _sweep = lock_task_sweeps();
         let (rig, _) = sign_in_task();
         let now = Instant::now();
@@ -624,9 +644,10 @@ mod task_intake_tests {
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         let snapshot = read(&rig.bridge).unwrap();
         assert!(snapshot.items.is_empty());
-        assert!(
-            snapshot.problem.is_some(),
-            "a request with no item on the list must say the list is incomplete"
+        assert_eq!(
+            snapshot.problem.as_deref(),
+            Some("Some tasks' steps couldn't be added here; they're on the task."),
+            "a reviewed request with no item on the list says where its steps are"
         );
     }
 
