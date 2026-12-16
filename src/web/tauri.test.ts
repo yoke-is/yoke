@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
@@ -80,4 +80,21 @@ it('connects a stored pending invite before redeeming when the link is reopened'
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=spent-invite`, name: 'new display name' });
     expect(sockets).toBe(1); expect(redeems).toBe(0); expect(await store.rooms(sub)).toEqual([pending]);
   } finally { bridge.dispose(); }
+});
+
+it('gives the changes the host sent only while the person is at the tab, which has no banners', async () => {
+  const store = await BrowserStore.open(new IDBFactory()); const sub = 'A';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  const changes = [{ at: 5, id: 't', title: 'Ship it', to: 'done', tell: { m: 'accountable' } }];
+  await store.write(sub, { room: 'r', relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', beads: { beads: [], changes } });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  let here = false;
+  vi.stubGlobal('document', { hasFocus: () => here });
+  try {
+    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toBeNull();
+    await bridge.invoke('guest_open', { room: 'r' });
+    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toBeNull();
+    here = true;
+    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toEqual(changes);
+  } finally { vi.unstubAllGlobals(); bridge.dispose(); }
 });

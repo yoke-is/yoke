@@ -11,6 +11,7 @@
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
+use crate::task_changes::{Changes, Look, Picks};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -225,6 +226,9 @@ pub struct Room {
     shown: usize,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
+    /// What became blocked or done, sent with the beads to tell the members it concerns.
+    #[serde(default)]
+    changes: Changes,
     /// Guests' Sends to agents released to the host's window, until it answers each.
     #[serde(default)]
     asking: Vec<Held>,
@@ -297,6 +301,10 @@ pub trait Sous {
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    /// Whom the beads concern; None when that can't be read.
+    fn picks(&self) -> Option<Picks> {
+        None
+    }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
     fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
@@ -1759,7 +1767,14 @@ impl HostRoom {
     pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
-            fitted = fit_beads(value);
+            // What changed shares the frame with the beads, so its room is kept first.
+            let latest = &self.room.changes.latest;
+            let changes = serde_json::json!(latest);
+            let mut v = fit_beads_within(value, changes.to_string().len() + 20);
+            if !latest.is_empty() {
+                v["changes"] = changes;
+            }
+            fitted = v;
             &fitted
         } else {
             value
@@ -1784,10 +1799,23 @@ impl HostRoom {
         if self.closed {
             return Vec::new();
         }
-        let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
+        let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
         for (kind, v) in g.snapshots {
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
+                // While whom they concern can't be read, nothing is noted: the next look compares
+                // with the last one that could.
+                if let (Some(picks), Some(events), Ok(beads)) =
+                    (&g.picks, &g.events, Vec::deserialize(&v))
+                {
+                    let look = Look {
+                        beads: &beads,
+                        picks,
+                        events,
+                        members: &self.room.members,
+                    };
+                    self.room.changes.note(&look, crate::chat::now_ms());
+                }
             }
             out.extend(self.snapshot(kind, &v));
         }
@@ -1805,6 +1833,7 @@ impl HostRoom {
 pub struct Gathered {
     events: Option<Vec<Event>>,
     snapshots: Vec<(&'static str, serde_json::Value)>,
+    picks: Option<Picks>,
 }
 
 impl Gathered {
@@ -1834,7 +1863,9 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
         .ok();
     let mut snaps = Vec::new();
+    let mut picks = None;
     if snapshots {
+        picks = sous.picks();
         let beads = sous.beads();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
@@ -1848,6 +1879,7 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     Gathered {
         events,
         snapshots: snaps,
+        picks,
     }
 }
 
@@ -1858,12 +1890,17 @@ pub const MAX_PLAIN: usize = 190_000;
 /// The `beads` snapshot as `{beads, omitted}`: open beads first, then closed
 /// ones, as many as fit in a frame; `omitted` counts the rest.
 pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
+    fit_beads_within(list, 0)
+}
+
+/// `fit_beads`, leaving `reserve` bytes of the frame for what goes with the beads.
+fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Value {
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
     for b in open.into_iter().chain(closed) {
         let n = b.to_string().len() + 1;
-        if size + n > MAX_PLAIN {
+        if size + n + reserve > MAX_PLAIN {
             omitted += 1;
             continue;
         }
@@ -1986,6 +2023,12 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn picks(&self) -> Option<Picks> {
+        let host = self.bridge.host_author().name;
+        Picks::read(self.bridge.store().dir(), &self.project, host)
+            .map_err(|e| eprintln!("yoke: whom the room's beads concern: {e}"))
+            .ok()
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
@@ -2146,6 +2189,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         done: Vec::new(),
         shown,
         snapshots: BTreeMap::new(),
+        changes: Changes::default(),
         asking: Vec::new(),
     }
 }
@@ -2228,9 +2272,15 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
+        pub picks: RefCell<Option<std::path::PathBuf>>,
     }
 
     impl Sous for FakeSous {
+        fn picks(&self) -> Option<Picks> {
+            let dir = self.picks.borrow().clone()?;
+            Some(Picks::read(&dir, "P", "Dan".into()).unwrap())
+        }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered
                 .borrow_mut()
@@ -3415,6 +3465,7 @@ pub(crate) mod tests {
         let mut g = Gathered {
             events: Some(events),
             snapshots: Vec::new(),
+            picks: None,
         };
         g.shrink(0, give_up);
         g.events.unwrap()

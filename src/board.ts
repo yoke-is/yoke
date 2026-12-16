@@ -1666,14 +1666,15 @@ class Board {
   }
 
   /** Consulted and Informed, each a list of people and agents the host edits. Under Informed, who
-   *  is really told when it's blocked or done: for now only this Mac's own person. A guest's board
-   *  doesn't hold the lists, so it shows neither row. */
+   *  of those who should be isn't told yet when it's blocked or done. A guest's board doesn't hold
+   *  the lists, so it shows neither row. */
   private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
     const p = this.people;
     if (this.room || !p) return [];
     const people = accountablePeople(p.host, p.members);
+    const guests = p.members.filter((m) => m.admitted).map((m) => m.name);
     const everyone = [...people];
-    for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
+    for (const n of [...guests, ...this.roster()])
       if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
     const row = (which: "consulted" | "informed", title: string) => {
@@ -1695,7 +1696,7 @@ class Board {
           if (add.value) void this.setList(b, which, [...names, add.value]);
         });
       }
-      const said = which === "informed" ? informedNote(p.host, accountable, names) : null;
+      const said = which === "informed" ? informedNote(p.host, guests, accountable, names) : null;
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
