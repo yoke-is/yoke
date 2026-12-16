@@ -60,3 +60,12 @@ it("a guest's Mac tells no one and reads nothing", async () => {
   expect(call).not.toHaveBeenCalled();
   expect(tellAboutTask).not.toHaveBeenCalled();
 });
+
+it("doesn't tell the host they're Accountable for a task filed from someone else's chat message", async () => {
+  const { tellArci } = await import("./arciTell");
+  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : {}));
+  const filed = (over: Partial<Bead>) => bead({ id: "f", title: "Asked for", description: "From msg-01ANA.", ...over });
+  const ana = (id: string) => (id === "01ANA" ? { name: "Ana", host: false } : null);
+  await tellArci("p", [filed({})], [filed({ status: "closed", closed_at: "c9" })], ana);
+  expect(tellAboutTask).not.toHaveBeenCalled();
+});

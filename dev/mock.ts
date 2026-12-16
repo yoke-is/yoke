@@ -777,6 +777,14 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
       stopAll();
       if (localStorage.getItem("yoke-mock-ai") === "off") throw { kind: "ai_off", message: "AI Enabled is off on this Mac." };
       return null;
+    case "tts_natural_preference": {
+      const key = "yoke-mock-natural-voice";
+      if (typeof a.on === "boolean") localStorage.setItem(key, a.on ? "on" : "off");
+      return localStorage.getItem(key) === "on";
+    }
+    case "tts_natural":
+      return (window as Window & { __naturalSpeech?: (text: string) => unknown })
+        .__naturalSpeech?.(String(a.text)) ?? { status: "fallback" };
     case "tts_voices":
       return [
         { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
@@ -1142,7 +1150,9 @@ mockIPC(async (cmd, args) => {
         record(a.id, s);
         return s;
       }
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
+      // As a guest (?mode=guest), the host's app records it as Sam's.
+      const author = params.get("mode") === "guest" ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
       record(a.id, e);
