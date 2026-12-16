@@ -2207,11 +2207,14 @@ impl HostRoom {
         if self.member(id).is_some_and(|m| m.admitted) {
             return;
         }
+        let before = self.room.members.len();
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         // The relay forgets them, and with them which invite they came through.
-        self.invites_changed += 1;
+        if self.room.members.len() != before {
+            self.invites_changed += 1;
+        }
         self.room.key_asks.remove(id);
     }
 
@@ -5287,6 +5290,8 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         let at = |h: &HostRoom| h.invites_changed();
         let start = at(&h);
+        // From the clock: a room opened again never starts where an old one's count was.
+        assert!(start > 1_000_000_000_000, "{start}");
         let (l, _) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert_eq!(at(&h), start + 1, "a link made");
         h.link(RoomRole::Viewer, &relay).unwrap();
@@ -5304,6 +5309,8 @@ pub(crate) mod tests {
             r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true}"#;
         h.on_frame(serde_json::from_str(left).unwrap(), &sous, &relay);
         assert_eq!(at(&h), start + 5, "someone waiting left");
+        h.on_frame(serde_json::from_str(left).unwrap(), &sous, &relay);
+        assert_eq!(at(&h), start + 5, "a left frame for someone no longer here");
         h.merge(vec![Member {
             id: "m9".into(),
             name: "Bo".into(),
