@@ -1928,7 +1928,8 @@ impl HostRoom {
         let already = members.drop_invite(id)?;
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
-        // Already gone: whoever revoked it, and when, isn't this ask.
+        // Already gone (revoked elsewhere, an earlier try whose answer was lost, or the whole room
+        // gone): whoever revoked it, and when, isn't this ask.
         let (at, by) = if already {
             (None, None)
         } else {
@@ -5448,6 +5449,10 @@ pub(crate) mod tests {
         // One read: the card loses the link in the same answer that lists it as revoked.
         let seen = h.sharing(&relay, 0).unwrap();
         assert!(seen.links.is_empty());
+        // Nor is it withdrawn again when the room closes.
+        assert!(h.room.invites.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.invites.is_empty());
         let got = seen.history;
         assert_eq!(
             got.iter()
