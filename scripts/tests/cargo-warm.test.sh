@@ -79,6 +79,9 @@ build() { (cd "$tmp/$1" && bash "$script" "${2:-build}" > "$tmp/$1.log" 2>&1); }
 compiled() { grep -oE '^ +(Compiling|Checking) [^ ]+ v[0-9.]+' "$tmp/$1.log" | awk '{print $2, $3}' | sort | paste -sd, -; }
 says() { "$tmp/$1/target/debug/app" | sed -n "$2p"; }
 stand_in() { printf '#!/bin/bash\n%s\n' "$2" > "$tmp/$1"; chmod +x "$tmp/$1"; } # name script, for YOKE_CARGO
+# Gives up after a minute, so whatever never happened fails the check that needed it.
+wait_for() { for _ in $(seq 600); do [ ! -e "$1" ] || break; sleep 0.1; done; }
+export -f wait_for
 everything="app v0.1.0,app v9.9.9,leaf v1.0.0"
 
 # `two` is made first, so its files are older than everything copied into it. Cargo takes a copied
@@ -154,7 +157,7 @@ unset YOKE_CARGO_WARM_DIR
 checkout busy; mkdir -p "$tmp/busy/target/debug"
 python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w"); time.sleep(3)' \
   "$tmp/busy/target/debug/.cargo-build-lock" "$tmp/locked" &
-until [ -e "$tmp/locked" ]; do sleep 0.1; done
+wait_for "$tmp/locked"
 build busy; st=$?
 expect "a folder another cargo is building in is left alone" "0 $everything" "$st $(compiled busy)"
 
@@ -162,11 +165,12 @@ expect "a folder another cargo is building in is left alone" "0 $everything" "$s
 # cargo holds that lock while it builds.
 export YOKE_CARGO_WARM_DIR="$tmp/warm-editor"
 stand_in editor-cargo "cargo \"\$@\"; st=\$?
-[ \"\$1\" != build ] || { LEAF='waits in $tmp' cargo build > '$tmp/editors-own.log' 2>&1 & until [ -e '$tmp/building' ]; do sleep 0.1; done; }
+[ \"\$1\" != build ] || { { LEAF='waits in $tmp' cargo build; touch '$tmp/built'; } > '$tmp/editors-own.log' 2>&1 & wait_for '$tmp/building'; }
 exit \$st"
 checkout editor; YOKE_CARGO="$tmp/editor-cargo" build editor; st=$?
-touch "$tmp/go"
 expect "nothing is kept from a folder another cargo is building in" "0 0" "$st $(grep -c '^cargo-warm: ' "$tmp/editor.log")"
+touch "$tmp/go"; wait_for "$tmp/built"; build editor
+expect "and the first build after that keeps its crates" 1 "$(grep -c '^cargo-warm: kept ' "$tmp/editor.log")"
 
 export YOKE_CARGO_WARM_DIR="$tmp/warm-broken"
 checkout broken; echo 'compile_error!("no");' >> "$tmp/broken/src/main.rs"

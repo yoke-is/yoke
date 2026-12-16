@@ -95,7 +95,8 @@ def reusable(build, among):
     """The units that any checkout could start from."""
     runs = {u for u in among if (build.joinpath(*u) / "run").is_dir()}
     compiled = {u for u in among - runs if any(build.joinpath(*u).glob("out/*.d"))}
-    # rustc may have been stopped while writing an unfinished unit's files, so those aren't read.
+    # rustc may have been stopped while writing an unfinished unit's files, so those aren't read, and
+    # the unit counts as this checkout's own.
     theirs = {u for u in compiled if finished(build.joinpath(*u)) and third_party(build.joinpath(*u))}
     # A build script's results don't say whose they are, but the script was compiled beside them.
     maybe_ours = {name for name, _ in compiled - theirs}
