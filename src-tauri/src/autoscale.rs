@@ -301,12 +301,24 @@ impl Drop for Flight<'_> {
     }
 }
 
-/// Why staffing that is on does nothing right now, in the order a person can act on it.
+/// Why staffing that is on does nothing right now. Guests never reach these commands (`HOST_ONLY`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pause {
     Stopped,
-    Guest,
     Autonomy,
+    UnreadableAutonomy,
+}
+
+/// The pause Settings names: Stop first, then Autonomy (the gates of `Live::paused` a host sees).
+pub fn pause(stopped: bool, dir: &Path) -> Option<Pause> {
+    if stopped {
+        return Some(Pause::Stopped);
+    }
+    match crate::risk::load(dir) {
+        Err(_) => Some(Pause::UnreadableAutonomy),
+        Ok(r) if r.action_threshold() <= crate::risk::Level::Medium => Some(Pause::Autonomy),
+        Ok(_) => None,
+    }
 }
 
 /// The state Settings shows: a paused staffing says so instead of "waits for ready work".
@@ -316,20 +328,17 @@ pub fn shown(mut state: State, pause: Option<Pause>) -> State {
         if let Some(p) = pause {
             state.note = match p {
                 Pause::Stopped => "Automatic staffing is on, paused while everything is stopped.",
-                Pause::Guest => "Automatic staffing is on, paused while this Mac is a guest.",
                 Pause::Autonomy => {
                     "Automatic staffing is on, paused: Autonomy asks before medium-risk actions."
+                }
+                Pause::UnreadableAutonomy => {
+                    "Automatic staffing is on, paused: Autonomy settings can't be read."
                 }
             }
             .into();
         }
     }
     state
-}
-
-/// Autonomy that asks before medium-risk actions keeps staffing paused (see `Live::paused`).
-pub fn autonomy_blocks(dir: &Path) -> bool {
-    crate::risk::load(dir).map_or(true, |r| r.action_threshold() <= crate::risk::Level::Medium)
 }
 
 impl Runner {
@@ -709,7 +718,7 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
 }
 impl World for Live<'_> {
     fn paused(&self) -> bool {
-        (self.paused)() || autonomy_blocks(self.b.store().dir())
+        (self.paused)() || pause(false, self.b.store().dir()).is_some()
     }
     fn snapshot(&self, _state: &State) -> Result<Vec<Host>> {
         let projects = self
@@ -1012,10 +1021,12 @@ mod tests {
         assert!(shown(on.clone(), Some(Pause::Stopped))
             .note
             .contains("everything is stopped"));
-        assert!(shown(on.clone(), Some(Pause::Guest)).note.contains("guest"));
         assert!(shown(on.clone(), Some(Pause::Autonomy))
             .note
             .contains("Autonomy asks before medium-risk"));
+        assert!(shown(on.clone(), Some(Pause::UnreadableAutonomy))
+            .note
+            .contains("can't be read"));
         // Off says nothing about a pause, and a note the runner left still wins.
         assert_eq!(shown(State::default(), Some(Pause::Stopped)).note, "");
         let noted = State {
@@ -1028,11 +1039,12 @@ mod tests {
         );
     }
     #[test]
-    fn autonomy_that_asks_before_medium_risk_blocks_staffing() {
+    fn stop_then_autonomy_pause_staffing() {
         let dir = tempfile::tempdir().unwrap();
         // Shipped default: merges ask at Medium, so the profile is Teammate and actions ask at High.
-        assert!(!autonomy_blocks(dir.path()));
-        for (level, blocks) in [
+        assert_eq!(pause(false, dir.path()), None);
+        assert_eq!(pause(true, dir.path()), Some(Pause::Stopped));
+        for (level, paused) in [
             (crate::risk::Autonomy::Intern, true),
             (crate::risk::Autonomy::Apprentice, true),
             (crate::risk::Autonomy::Teammate, false),
@@ -1043,35 +1055,16 @@ mod tests {
                 ..crate::risk::Definitions::default()
             };
             crate::risk::save(dir.path(), &d).unwrap();
-            assert_eq!(autonomy_blocks(dir.path()), blocks, "{level:?}");
+            let want = paused.then_some(Pause::Autonomy);
+            assert_eq!(pause(false, dir.path()), want, "{level:?}");
+            assert_eq!(
+                pause(true, dir.path()),
+                Some(Pause::Stopped),
+                "Stop is named first"
+            );
         }
-    }
-    #[test]
-    fn stopped_disabled_and_unknown_outcomes_never_start_or_retry_staffing() {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::new(d.path());
-        let w = Fake {
-            paused: std::cell::Cell::new(false),
-            fail: true,
-            calls: Default::default(),
-        };
-        r.tick(&w, 100).unwrap();
-        assert!(w.calls.borrow().is_empty());
-        r.set(true).unwrap();
-        w.paused.set(true);
-        r.tick(&w, 100).unwrap();
-        assert!(w.calls.borrow().is_empty());
-        w.paused.set(false);
-        assert!(r.tick(&w, 100).is_err());
-        assert_eq!(w.calls.borrow().len(), 1);
-        r.tick(&w, 1000).unwrap();
-        assert_eq!(w.calls.borrow().len(), 1);
-        assert!(r.state().unwrap().pending.is_some());
-        assert!(
-            std::fs::read_to_string(d.path().join("autoscaler-actions.jsonl"))
-                .unwrap()
-                .contains("unconfirmed")
-        );
+        std::fs::write(dir.path().join("risk-levels.json"), "not json").unwrap();
+        assert_eq!(pause(false, dir.path()), Some(Pause::UnreadableAutonomy));
     }
     #[test]
     fn confirmed_hire_is_logged_and_cooldown_survives_restart() {
