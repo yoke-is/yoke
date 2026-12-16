@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
+import { optionTexts, selectPerson, selectedPeople } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => ({ state: { relayUp: true } }));
@@ -33,17 +34,19 @@ async function setup(guest = false, fail = false, informed: string[] = [], issue
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
   if (!guest) await vi.waitFor(() => expect(el.querySelector(".drawer .arci-consulted .arci-chip")).not.toBeNull());
   const list = (which: string) => el.querySelector<HTMLElement>(`.drawer .arci-${which}`);
-  const chips = (which: string) => [...(list(which)?.querySelectorAll(".arci-chip") ?? [])].map((c) => c.firstChild?.textContent);
-  const add = (which: string) => list(which)!.querySelector<HTMLSelectElement>("select.arci-add")!;
-  return { el, call, list, chips, add };
+  const consulted = () => list("consulted")!.querySelector<HTMLInputElement>('input[aria-label="Consulted"]');
+  const consultedNames = () => selectedPeople(list("consulted"));
+  const informedAdd = () => list("informed")!.querySelector<HTMLSelectElement>("select.arci-add")!;
+  const informedNames = () => [...list("informed")!.querySelectorAll(".arci-chip")].map((chip) => chip.firstChild?.textContent);
+  return { el, call, list, consulted, consultedNames, informedAdd, informedNames };
 }
 
 it("shows Consulted and Informed, offering people and agents not already listed", async () => {
-  const { chips, add, list } = await setup();
-  expect(chips("consulted")).toEqual(["fern"]);
-  expect(chips("informed")).toEqual([]);
-  expect([...add("consulted").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "cl-106"]);
-  expect([...add("informed").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "fern", "cl-106"]);
+  const { consulted, consultedNames, informedAdd, informedNames, list } = await setup();
+  expect(consultedNames()).toEqual(["fern"]);
+  expect(informedNames()).toEqual([]);
+  expect(optionTexts(consulted())).toEqual(["DROdio", "Ana", "Cy", "cl-106"]);
+  expect([...informedAdd().options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "fern", "cl-106"]);
   // Ana, a guest who is Accountable, is told in their own Yoke.
   expect(list("informed")!.querySelector(".arci-note")).toBeNull();
 });
@@ -59,14 +62,14 @@ it("doesn't say anyone is told of an epic, as no one is", async () => {
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {
-  const { call, add, chips, el, list } = await setup();
-  add("informed").value = "cl-106";
-  add("informed").dispatchEvent(new Event("change"));
+  const { call, informedAdd, informedNames, el, list } = await setup();
+  informedAdd().value = "cl-106";
+  informedAdd().dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"] }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
-  expect(chips("informed")).toEqual(["cl-106"]);
+  expect(informedNames()).toEqual(["cl-106"]);
   expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("cl-106 isn't told yet: Yoke tells only the project's people for now.");
-  list("consulted")!.querySelector<HTMLButtonElement>("button.arci-remove")!.click();
+  list("consulted")!.querySelector<HTMLButtonElement>('button[aria-label="Remove fern from Consulted"]')!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: [] }));
   await vi.waitFor(() => expect(el.textContent).toContain("Removed from Consulted."));
   [...el.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === "Undo").at(-1)!.click();
@@ -75,11 +78,10 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
 });
 
 it("a refused change puts the list back and says why", async () => {
-  const { add, chips, el } = await setup(false, true);
-  add("consulted").value = "Ana";
-  add("consulted").dispatchEvent(new Event("change"));
+  const { consulted, consultedNames, el } = await setup(false, true);
+  selectPerson(consulted(), "Ana");
   await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Consulted on task-1: nope"));
-  expect(chips("consulted")).toEqual(["fern"]);
+  expect(consultedNames()).toEqual(["fern"]);
 });
 
 it("a guest's board, which doesn't hold the lists, shows neither row", async () => {

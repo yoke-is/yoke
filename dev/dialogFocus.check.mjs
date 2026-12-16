@@ -28,11 +28,15 @@ const scenes = [
   ['board-responsible', async (p) => {
     await p.evaluate(async () => (await import('/src/app.ts')).setView('board'));
     await p.locator('.board-view [data-bead="yoke-7k2.6"]').click();
-    const pick = p.locator('.drawer select.assignee-pick');
-    await pick.waitFor();
-    await pick.focus();
-    await pick.selectOption({ label: '+ Invite people' });
-  }, /^Share the .+ project$/, 'Escape', '.drawer select.assignee-pick'],
+    const pick = p.locator('.drawer .assignee-pick');
+    if (tag === 'before' && await pick.evaluate((el) => el instanceof HTMLSelectElement)) {
+      await pick.focus();
+      await pick.selectOption({ label: '+ Invite people' });
+    } else {
+      await pick.click();
+      await p.locator('.drawer').getByRole('option', { name: '+ Invite people', exact: true }).click();
+    }
+  }, /^Share the .+ project$/, 'Escape', '.drawer .assignee-pick'],
   ['palette-invite', async (p) => {
     await p.locator('.composer-wrap textarea').first().focus();
     await p.keyboard.press(`${mod}+k`);
