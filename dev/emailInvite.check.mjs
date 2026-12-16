@@ -1,4 +1,5 @@
-// Headless check of Email invite in the Share dialog: emailed, sent again, and withdrawn.
+// Headless check of Email invite in the Share dialog: emailed, sent again, withdrawn, and withdrawn
+// after someone had already used it.
 //   python3 scripts/check-ui.py -- node dev/emailInvite.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -36,6 +37,17 @@ try {
   assert.deepEqual((await rows()).map((r) => r.includes('Owner')), [false, false], 'the Owner invite went, not the Viewer one');
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${out}/3-withdrawn.png` });
+  // The mock's invites are never used: answer that this one was.
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const { invoke } = tauri;
+    tauri.invoke = async (cmd, ...rest) => (cmd === 'room_link_revoke' ? true : invoke(cmd, ...rest));
+  });
+  await dialog.getByRole('button', { name: 'Withdraw the Viewer invite to bo@example.com' }).click();
+  await dialog.locator('.room-note', { hasText: 'The Viewer invite to bo@example.com was already used. Whoever used it stays until you remove them.' }).waitFor();
+  assert.equal((await rows()).length, 1);
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: `${out}/4-withdrawn-used.png` });
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

@@ -3948,9 +3948,10 @@ async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Ve
     .await
 }
 
-/// Revoke one of the project room's secret links: nobody else joins through it.
+/// Revoke one of the project room's secret links, or withdraw an invite to it: nobody else joins
+/// through it. True for an invite someone had already used, who stays until the host removes them.
 #[tauri::command]
-async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool> {
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
@@ -3989,37 +3990,30 @@ async fn room_invite_email(
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
-    let (shown, to, stop) = (name.clone(), email.clone(), Arc::clone(&s));
+    let stop = Arc::clone(&s);
     let made = on_rooms(r, move |r| {
         let stopped = || stop.is_stopped();
-        r.invite_by_email(&id, &to, bead.as_deref(), role, &shown, stopped)
+        let made = r.invite_by_email(&id, &email, bead.as_deref(), role, &name, stopped)?;
+        if !made.sent {
+            r.mail_or_withdraw(&id, &made.id, || {
+                // Stopped while the invite was being made: the mail app doesn't open either.
+                if stopped() {
+                    return Err("Everything is stopped.".into());
+                }
+                let (subject, body) = room::invite_mail(&name, role, &made.link);
+                links::open_mail(&email, &subject, &body).map_err(|_| {
+                    "Couldn't open your mail app. Use Copy invite link instead.".into()
+                })
+            })?;
+        }
+        Ok(made)
     })
-    .await?;
-    let out = |how| InviteOut {
-        how,
-        invite: made.id.clone(),
-    };
-    if made.sent {
-        return Ok(out("emailed"));
-    }
-    // Stopped while the invite was being made: the mail app doesn't open either.
-    if let Some(e) = stopped_refusal(s.is_stopped(), "room_invite_email") {
-        return Err(e);
-    }
-    let (subject, body) = room::invite_mail(&name, role, &made.link);
-    // one-shot: hands one message to the mail app
-    tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
-        .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })?
-        // The invite stays recorded, so Close room withdraws it; its link was never shown.
-        .map_err(|_| UiError {
-            kind: "failed".into(),
-            message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
-        })?;
-    Ok(out("mail_app"))
+    .await
+    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))?;
+    Ok(InviteOut {
+        how: if made.sent { "emailed" } else { "mail_app" },
+        invite: made.id,
+    })
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the

@@ -1410,7 +1410,7 @@ mockIPC(async (cmd, args) => {
       return mockLinks.get(a.id) ?? [];
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
-      return null;
+      return false;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

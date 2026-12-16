@@ -331,14 +331,16 @@ const emailed = new Map<string, Emailed[]>();
 /** The invite whose Emailed or Mail opened line shows, per project, until the next one or until it is withdrawn. */
 const lastEmailed = new Map<string, Emailed>();
 
-/** Stop an emailed invite's link from working, and take its row away. */
+/** Stop an emailed invite's link from working, and take its row away. It doesn't remove whoever
+ *  already used it, so say that. */
 function withdrawEmailed(p: Project, x: Emailed) {
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
-      await call("room_link_revoke", { id: p.id, link: x.invite });
+      const used = await call<boolean>("room_link_revoke", { id: p.id, link: x.invite });
       emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
       if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
-      notes.set(p.id, `The ${roleLabel(x.role)} invite to ${x.email} no longer works.`);
+      const invite = `The ${roleLabel(x.role)} invite to ${x.email}`;
+      notes.set(p.id, used ? `${invite} was already used. Whoever used it stays until you remove them.` : `${invite} no longer works.`);
     }),
   );
 }

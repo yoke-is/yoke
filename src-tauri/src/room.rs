@@ -1632,17 +1632,18 @@ impl HostRoom {
         Ok(Some(l))
     }
 
-    /// Withdraw a single-use invite, so its link lets nobody in. False when this room has none
-    /// by that id, as after it was withdrawn.
-    pub fn withdraw(&mut self, id: &str, members: &dyn Members) -> Result<bool, String> {
+    /// Withdraw a single-use invite, so its link lets nobody in. Whether someone had already used
+    /// it (their ask for the room key uses up its token), or None when this room has no invite by
+    /// that id, as after it was withdrawn.
+    pub fn withdraw(&mut self, id: &str, members: &dyn Members) -> Result<Option<bool>, String> {
         if !self.room.invites.iter().any(|x| x == id) {
-            return Ok(false);
+            return Ok(None);
         }
         members.drop_invite(id)?;
         self.room.invites.retain(|x| x != id);
-        self.room.key_tokens.remove(id);
+        let used = self.room.key_tokens.remove(id).is_none();
         self.persist();
-        Ok(true)
+        Ok(Some(used))
     }
 
     fn link_view(&self, l: &SecretLink, joined: Option<u32>) -> LinkView {
@@ -4678,6 +4679,20 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
         assert!(!hands_key(&h, &frames, &one, &first));
+    }
+
+    #[test]
+    fn withdrawing_an_invite_tells_whether_someone_had_used_it() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = linked_room(d.path());
+        link_token(&mut h);
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(Some(false)));
+        let token = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        h.on_frame(ask, &FakeSous::default(), &sam());
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(Some(true)));
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(None), "already withdrawn");
     }
 
     #[test]

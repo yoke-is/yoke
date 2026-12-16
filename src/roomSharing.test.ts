@@ -17,13 +17,15 @@ const { controlContext } = await import("./context");
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
 const openRoom = { online: true, hold: false, members: [], held: [] };
-/** The dialog with an open room where each Email invite goes out by `how`, as invite i1, then i2 and so on. */
-function emails(how: "emailed" | "mail_app", fail?: unknown) {
+/** The dialog with an open room where each Email invite goes out by `how`, as invite i1, then i2 and so on.
+ *  Withdrawing one fails with `fail`, or finds it `used` already. */
+function emails(how: "emailed" | "mail_app", fail?: unknown, used = false) {
   let n = 0;
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_invite_email") return { how, invite: `i${++n}` };
     if (cmd === "room_link_revoke" && fail) throw fail;
+    if (cmd === "room_link_revoke") return used;
     return null;
   });
 }
@@ -385,6 +387,19 @@ it("keeps an invite's row when it couldn't be withdrawn, and says so", async () 
   withdrawButton("ada@example.com")!.click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain(message));
   expect(withdrawButton("ada@example.com")).toBeDefined();
+  expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com");
+});
+
+it("says when someone had already used the invite it withdraws, since they stay", async () => {
+  emails("emailed", undefined, true);
+  mount(project("sharing-email-withdraw-used"));
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(withdrawButton("ada@example.com")).toBeDefined());
+  withdrawButton("ada@example.com")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("The Collaborator invite to ada@example.com was already used. Whoever used it stays until you remove them."));
+  expect(withdrawButton("ada@example.com")).toBeUndefined();
 });
 
 it("says the invite was emailed when Yoke sent it itself", async () => {
