@@ -19,7 +19,8 @@
 .agent.mark-red .kind, .live-name.mark-red .kind, .app-bar .concierge-mark.mark-red .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.agent .who .role { margin-left: 0; }
+/* The name keeps its width; the role and model take what's left, on one line. */
+.agent .who .role { margin-left: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent button.name { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
 .agent button.name .label { overflow: hidden; text-overflow: ellipsis; }

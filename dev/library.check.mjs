@@ -62,6 +62,23 @@ try {
   await page.getByRole('button', { name: 'Undo' }).click();
   await page.locator('.lib-item', { hasText: 'Meeting notes' }).waitFor();
 
+  // Remove by keyboard: focus goes to the next item's Remove, or the one before for the last
+  // item, never back to the page.
+  const removeByKey = async (title) => {
+    await page.getByRole('button', { name: `Remove ${title}`, exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByText(`Removed ${title}.`).waitFor();
+    return page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? document.activeElement?.tagName);
+  };
+  const titles = await page.locator('main.library .lib-item .lib-name').allTextContents();
+  assert.equal(await removeByKey(titles[0]), `Remove ${titles[1]}`);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.lib-item', { hasText: titles[0] }).waitFor();
+  const last = titles[titles.length - 1];
+  assert.equal(await removeByKey(last), `Remove ${titles[titles.length - 2]}`);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.lib-item', { hasText: last }).waitFor();
+
   // A recording stops when another project is picked, and an unsaved one isn't kept for later.
   const recordPanel = async () => {
     if ((await page.getByRole('button', { name: 'Record audio' }).getAttribute('aria-expanded')) !== 'true') await page.getByRole('button', { name: 'Record audio' }).click();
@@ -91,6 +108,10 @@ try {
   await page.getByLabel('Search the Library').fill('checklist');
   await page.waitForFunction(() => document.querySelectorAll('.lib-item').length === 1);
   await page.screenshot({ path: `${out}/7-search.png` });
+  // The only item shown removed: focus goes to Undo.
+  assert.equal(await removeByKey('Launch checklist'), 'Undo');
+  await page.keyboard.press('Enter');
+  await page.locator('.lib-item', { hasText: 'Launch checklist' }).waitFor();
   // Without a microphone API the error shows, and Record works again once there is one.
   await page.getByLabel('Search the Library').fill('');
   const devices = await page.evaluateHandle(() => navigator.mediaDevices);
