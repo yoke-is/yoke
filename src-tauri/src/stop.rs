@@ -1018,6 +1018,7 @@ impl Stop {
 pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
+    ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
@@ -1117,6 +1118,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
+    "autoscale_state",
+    "autoscale_set",
+    "autoscale_kept",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "presence_state",
     "presence_set",
