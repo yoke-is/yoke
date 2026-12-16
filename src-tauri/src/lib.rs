@@ -5749,7 +5749,8 @@ pub fn run() {
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
-            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            let review = Arc::clone(&knightwatch_runner);
+            stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
             knightwatch_loop.start();
             #[cfg(feature = "voice")]
