@@ -131,6 +131,31 @@ pub(crate) fn collect(
     store::write_json(&path(bridge), &saved)?;
     Ok(())
 }
+pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str) -> Result<()> {
+    if !load(bridge)?
+        .items
+        .values()
+        .any(|item| item.active && item.project == project && item.source == source)
+    {
+        return Ok(());
+    }
+    let _lock = bridge.store().lock();
+    let mut saved = load(bridge)?;
+    let mut changed = false;
+    for item in saved
+        .items
+        .values_mut()
+        .filter(|item| item.active && item.project == project && item.source == source)
+    {
+        item.active = false;
+        changed = true;
+    }
+    if changed {
+        store::write_json(&path(bridge), &saved)?;
+    }
+    Ok(())
+}
+
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
@@ -245,6 +270,27 @@ mod tests {
     }
 
     #[test]
+    fn archiving_a_source_clears_its_latest_item_without_affecting_other_items() {
+        let rig = crate::bridge::tests::Rig::new();
+        let need = Need {
+            title: "Restore review".into(),
+            steps: vec!["Check the Concierge.".into()],
+        };
+        collect(&rig.bridge, "old", "p", "reply", need.clone()).unwrap();
+        collect(&rig.bridge, "new", "p", "reply", need.clone()).unwrap();
+        collect(&rig.bridge, "other", "p", "other-reply", need).unwrap();
+        archive_source(&rig.bridge, "p", "reply").unwrap();
+        let active: Vec<_> = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|item| item.active)
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(active, ["other"]);
+    }
+
+    #[test]
     fn incomplete_items_and_unknown_completions_do_not_invent_work() {
         let rig = crate::bridge::tests::Rig::new();
         assert!(collect(
@@ -294,6 +340,85 @@ mod tests {
     }
 }
 
+fn archive_missing_held_replies(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<()> {
+    let saved = load(bridge)?;
+    let mut by_project = BTreeMap::<&str, Vec<(&str, &str)>>::new();
+    for item in saved.items.values().filter(|item| item.active) {
+        if let Some(file) = crate::reply_review::held_reply_file(&item.source) {
+            by_project
+                .entry(&item.project)
+                .or_default()
+                .push((&item.id, file));
+        }
+    }
+
+    let mut missing = BTreeSet::new();
+    for (project, items) in by_project {
+        if !allowed() || crate::remote_recovery::running(bridge).is_err() {
+            return Ok(());
+        }
+        let Ok(project) = bridge.store().get_project(project) else {
+            continue;
+        };
+        let files: Vec<_> = items.iter().map(|(_, file)| *file).collect();
+        // Only a completed check can establish absence. An inaccessible directory
+        // or a failed connection leaves its items active.
+        let script = format!(
+            r#"set -- {}
+[ -d "$HOME" ] && [ -x "$HOME" ] || exit 1
+for directory in "$HOME/.yoke" "$HOME/.yoke/replies"; do
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        printf '%s\n' "$@"
+        exit 0
+    fi
+    [ -d "$directory" ] && [ -x "$directory" ] || exit 1
+done
+for name; do
+    reply="$directory/$name"
+    if [ ! -e "$reply" ] && [ ! -L "$reply" ]; then
+        printf '%s\n' "$name"
+    fi
+done"#,
+            crate::quote::sh_join(&files)
+        );
+        let Ok(out) = bridge.run_script(&project.kitchen.host, &script) else {
+            continue;
+        };
+        if out.success() {
+            let absent: BTreeSet<_> = out.stdout.lines().collect();
+            missing.extend(
+                items
+                    .into_iter()
+                    .filter_map(|(id, file)| absent.contains(file).then_some(id)),
+            );
+        }
+    }
+
+    if !missing.is_empty() {
+        let _lock = bridge.store().lock();
+        let mut current = load(bridge)?;
+        let mut changed = false;
+        for id in missing {
+            let (Some(item), Some(checked)) = (current.items.get_mut(id), saved.items.get(id))
+            else {
+                continue;
+            };
+            if item.active
+                && item.project == checked.project
+                && item.source == checked.source
+                && item.done == checked.done
+            {
+                item.active = false;
+                changed = true;
+            }
+        }
+        if changed {
+            store::write_json(&path(bridge), &current)?;
+        }
+    }
+    Ok(())
+}
+
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
 pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
@@ -312,13 +437,14 @@ fn sync_tasks_at(
     if stopped() {
         return read(bridge);
     }
-    if bridge.config().no_reply_review || bridge.config().no_ai_enabled {
+    let config = bridge.config();
+    let task_review_enabled = !config.no_reply_review && !config.no_ai_enabled;
+    if !task_review_enabled {
         let _lock = bridge.store().lock();
         let mut saved = load(bridge)?;
         if saved.problem.take().is_some() {
             store::write_json(&path(bridge), &saved)?;
         }
-        return Ok(snapshot(saved));
     }
     static CHECKED: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Instant>>> = OnceLock::new();
     let mut checked = CHECKED
@@ -339,6 +465,13 @@ fn sync_tasks_at(
     }
     checked.insert(path(bridge), now);
     drop(checked);
+    // A failed cleanup leaves held-reply items active; it never blocks task intake.
+    if let Err(error) = archive_missing_held_replies(bridge, allowed) {
+        crate::report::record(&format!("Could not check held replies: {error}"));
+    }
+    if !task_review_enabled {
+        return read(bridge);
+    }
     let threads = crate::chat::Threads::new(bridge.store().dir());
     let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
@@ -538,6 +671,53 @@ mod task_intake_tests {
             "Stop must prevent the next remote read"
         );
         assert_eq!(read(&rig.bridge).unwrap().problem, saved.problem);
+    }
+
+    #[test]
+    fn held_reply_items_clear_when_their_files_disappear() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let offline = rig.project("down", "chef", "/work/other");
+        let need = Need {
+            title: "Restore review".into(),
+            steps: vec!["Check the Concierge.".into()],
+        };
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join("msg-held_reply.1.md"), "Held progress").unwrap();
+        fs::write(replies.join("msg-held_reply.md"), "Held final reply").unwrap();
+        for (id, project, file) in [
+            ("progress", &project, "msg-held_reply.1.md"),
+            ("final", &project, "msg-held_reply.md"),
+            ("offline", &offline, "offline.md"),
+        ] {
+            collect(
+                &rig.bridge,
+                id,
+                &project.id,
+                &format!("restore-reply-review/~/.yoke/replies/{file}"),
+                need.clone(),
+            )
+            .unwrap();
+        }
+        collect(&rig.bridge, "other", &project.id, "manual", need).unwrap();
+
+        let active = || {
+            read(&rig.bridge)
+                .unwrap()
+                .items
+                .into_iter()
+                .filter(|item| item.active)
+                .map(|item| item.id)
+                .collect::<Vec<_>>()
+        };
+        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
+        assert_eq!(active(), ["final", "offline", "other", "progress"]);
+
+        fs::remove_file(replies.join("msg-held_reply.1.md")).unwrap();
+        archive_missing_held_replies(&rig.bridge, &|| true).unwrap();
+        assert_eq!(active(), ["final", "offline", "other"]);
     }
 
     #[test]
