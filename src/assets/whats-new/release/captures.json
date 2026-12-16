@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "8d332da1adbd096c6751a78822ec2eaf2b8aea02",
+  "source": "ebb93850d44574f1ea8a3360381e9b3ce5b4d833",
   "images": [
     {
       "id": "inbox",
@@ -10,10 +10,10 @@
         {
           "text": "Inbox counts what waits for you in every project. Click it to see the list.",
           "x": 21,
-          "y": 67.7
+          "y": 62
         },
         {
-          "text": "Click an item to open that message in its chat. Questions stay until you answer them.",
+          "text": "Click an item to open that message in its chat.",
           "x": 67.7,
           "y": 37.6
         }
@@ -43,12 +43,12 @@
       "steps": [
         {
           "text": "Reply is its own button now, right after Copy.",
-          "x": 26.5,
+          "x": 26.3,
           "y": 46.4
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 34.9,
+          "x": 34.8,
           "y": 63.8
         }
       ]
@@ -67,6 +67,40 @@
           "text": "A copy stays in the project’s Library. Agents’ replies have the same icon.",
           "x": 63.7,
           "y": 55
+        }
+      ]
+    },
+    {
+      "id": "library-edit",
+      "file": "library-edit.png",
+      "alt": "A Library item open for editing",
+      "steps": [
+        {
+          "text": "Press an item’s pencil to rename it, or to change a text item’s words.",
+          "x": 49.9,
+          "y": 31
+        },
+        {
+          "text": "Save it. Undo puts back what was there before.",
+          "x": 44.9,
+          "y": 62.4
+        }
+      ]
+    },
+    {
+      "id": "people",
+      "file": "people.png",
+      "alt": "The People page: everyone in your projects, what they can do, and their agents",
+      "steps": [
+        {
+          "text": "Each person is listed with what they can do in each project.",
+          "x": 40,
+          "y": 19.2
+        },
+        {
+          "text": "Their agents are under them. Click one to open it in its project.",
+          "x": 32.9,
+          "y": 26.7
         }
       ]
     },
@@ -115,7 +149,7 @@
           "y": 43.3
         },
         {
-          "text": "Or press Start now, and the Concierge assigns an agent.",
+          "text": "Or press Start now to ask the Concierge to assign an agent.",
           "x": 85.2,
           "y": 43.2
         }
@@ -129,12 +163,12 @@
         {
           "text": "Each letter says why that person is named: here, A for Accountable.",
           "x": 9.7,
-          "y": 55.4
+          "y": 55.1
         },
         {
           "text": "Point at a letter to read what it stands for.",
           "x": 37.5,
-          "y": 60.8
+          "y": 60.5
         }
       ]
     },
@@ -144,7 +178,7 @@
       "alt": "A note in the chat that an agent hasn’t picked up a message",
       "steps": [
         {
-          "text": "After 5 minutes, the chat says the agent hasn’t picked up your message, and why.",
+          "text": "After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.",
           "x": 47.7,
           "y": 55.3
         },
@@ -186,23 +220,6 @@
           "text": "Press Return to send it at once.",
           "x": 81,
           "y": 65.5
-        }
-      ]
-    },
-    {
-      "id": "google-voice",
-      "file": "google-voice.png",
-      "alt": "Settings → Read aloud, with the Google natural voice turned on",
-      "steps": [
-        {
-          "text": "Turn it on, and a natural Google voice reads replies to you. It uses credits.",
-          "x": 4.6,
-          "y": 19.4
-        },
-        {
-          "text": "This says what Yoke sends to Google to make the audio.",
-          "x": 49.4,
-          "y": 26
         }
       ]
     },
