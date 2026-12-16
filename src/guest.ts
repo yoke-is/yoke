@@ -16,6 +16,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
+import { closeX } from "./components/closeX";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
@@ -69,12 +70,43 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  if (state.role === "host") return toast("This Yoke hosts projects; join a project from another Mac or user.");
+  if (state.role === "host") {
+    hostInvite = await call<HostInvite>("host_invite", { link }).catch(() => ({ project: null, browser: null }));
+    return render();
+  }
   if (state.role === "guest") return toast("Leave this project before joining another.");
   linkField().value = link;
   invited = true;
   joinError = null;
   render();
+}
+
+/** An invite this hosting Yoke can't take: the project's name from the link, and its browser
+ *  join when the link's relay offers one. */
+interface HostInvite {
+  project: string | null;
+  browser: string | null;
+}
+let hostInvite: HostInvite | null = null;
+
+/** What a hosting Yoke says about an invite it was opened with, until the person closes it. */
+export function hostInviteNotice(): HTMLElement | null {
+  const invite = hostInvite;
+  if (!invite) return null;
+  const close = () => {
+    hostInvite = null;
+    render();
+  };
+  const browser = invite.browser;
+  return h(
+    "div",
+    { class: "update-prompt", role: "dialog", "aria-label": "Invite" },
+    closeX(close),
+    h("p", {}, h("strong", {}, `You're invited to ${invite.project ?? "a Yoke project"}.`), " This Mac's Yoke hosts your projects, so it can't join someone else's here."),
+    browser
+      ? h("div", { class: "actions" }, button("Open in browser", () => void call("open_url", { url: browser }).then(close, () => toast("Yoke couldn't open your browser. Try again.")), "btn primary"))
+      : h("p", {}, "Join from another Mac, or from another user account on this one."),
+  );
 }
 
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */

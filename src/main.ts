@@ -4,7 +4,7 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
-import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { becomeGuest, hostInviteNotice, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -225,7 +225,7 @@ function draw(top: HTMLElement[]) {
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
       compact ? bar : nav, compact ? nav : bar, main, panel,
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), hostInviteNotice(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }
