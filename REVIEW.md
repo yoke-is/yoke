@@ -59,8 +59,12 @@ command per block; flag such a step where an in-app button would do.
 ## Checks
 
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
-`cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
-with them green.
+`cargo test` and `cargo clippy -D warnings` for both feature sets. On a pull request only
+the Linux jobs and Rust formatting run: the macOS build, test and clippy jobs first run in
+the merge queue (see the comment at the top of `jobs:`). So a green PR says nothing about
+Rust. When the diff touches `src-tauri/`, and above all when it adds
+`#[cfg(target_os = "macos")]` tests, run `cargo test --lib` and `cargo clippy -D warnings`
+on the PR head locally and cite the result in the review.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
