@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
+import type { ArciLists } from "./arciNotice";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => ({ state: { relayUp: true } }));
@@ -11,7 +12,7 @@ const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: 
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
 async function setup(guest = false, fail = false, informed: string[] = [], issue_type = "task") {
-  let lists: Record<string, { consulted?: string[]; informed?: string[] }> = { "demo-1": { consulted: ["fern"], informed } };
+  let lists: Record<string, ArciLists> = { "demo-1": { consulted: ["fern"], informed } };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task, issue_type }];
     if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
@@ -21,8 +22,15 @@ async function setup(guest = false, fail = false, informed: string[] = [], issue
     if (cmd === "arci_lists") return structuredClone(lists);
     if (cmd === "arci_list_set") {
       if (fail) throw { kind: "invalid", message: "nope" };
-      lists = { ...lists, [args!.bead as string]: { ...lists[args!.bead as string], [args!.list as string]: args!.names as string[] } };
-      return "DROdio";
+      const { bead, list, names, agents = [] } = args as { bead: string; list: "consulted" | "informed"; names: string[]; agents?: string[] };
+      const before = lists[bead];
+      const saved = {
+        ...before,
+        [list]: names,
+        ...(list === "informed" ? { informed_agents: names.filter((n) => agents.includes(n) || before.informed_agents?.includes(n)) } : {}),
+      };
+      lists = { ...lists, [bead]: saved };
+      return saved;
     }
     return null;
   });
@@ -50,7 +58,7 @@ it("shows Consulted and Informed, offering people and agents not already listed"
 
 it("names someone on the Informed list whom the host hasn't let in, as they aren't told", async () => {
   const { list } = await setup(false, false, ["Cy", "Wren"]);
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told yet: Yoke tells only the project's people for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told.");
 });
 
 it("doesn't say anyone is told of an epic, as no one is", async () => {
@@ -62,15 +70,20 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
   const { call, add, chips, el, list } = await setup();
   add("informed").value = "cl-106";
   add("informed").dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"] }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"], agents: ["cl-106"] }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
   expect(chips("informed")).toEqual(["cl-106"]);
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("cl-106 isn't told yet: Yoke tells only the project's people for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells cl-106 in chat.");
   list("consulted")!.querySelector<HTMLButtonElement>("button.arci-remove")!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: [] }));
   await vi.waitFor(() => expect(el.textContent).toContain("Removed from Consulted."));
   [...el.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === "Undo").at(-1)!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern"] }));
+  list("informed")!.querySelector<HTMLButtonElement>("button.arci-remove")!.click();
+  await vi.waitFor(() => expect(chips("informed")).toEqual([]));
+  await vi.waitFor(() => expect(el.textContent).toContain("Removed from Informed."));
+  [...el.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent === "Undo").at(-1)!.click();
+  await vi.waitFor(() => expect(list("informed")!.querySelector(".arci-note")?.textContent).toBe("Yoke tells cl-106 in chat."));
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
 });
 

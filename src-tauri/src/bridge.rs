@@ -1386,6 +1386,24 @@ impl KitchenBridge {
         .map(|_| ())
     }
 
+    /// Send one informational line without a reply preamble or remote prompt recovery.
+    pub(crate) fn send_informed_notice(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        running: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        crate::agents::check_cook(agent)?;
+        let k = self.kitchen_of(project)?;
+        let body = format!("Yoke notice: {text} No action or reply needed.");
+        if !running() {
+            return Ok(false);
+        }
+        self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        Ok(true)
+    }
+
     /// Withdraw a scheduled review without attributing the request to a person.
     pub fn cancel_background_review(&self, project: &Project, id: &str) -> Result<()> {
         check_id(id)?;

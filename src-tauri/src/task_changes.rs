@@ -77,11 +77,7 @@ impl Changes {
     /// Adds what became blocked or done since the last look, and brings the rest up to date.
     pub fn note(&mut self, look: &Look, now: u64) {
         let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
-        let states: HashMap<&str, Option<State>> = (look.beads)
-            .iter()
-            .filter(|b| b.issue_type != "epic")
-            .map(|b| (b.id.as_str(), state(b, &by_id)))
-            .collect();
+        let states = task_states(&by_id);
         // A guest back after a while is told only what is still so: a task may have been unblocked,
         // renamed or given to someone else.
         self.latest.retain_mut(|c| {
@@ -121,6 +117,16 @@ impl Changes {
     }
 }
 
+pub(crate) fn task_states<'a>(
+    beads: &HashMap<&'a str, &'a Bead>,
+) -> HashMap<&'a str, Option<State>> {
+    beads
+        .iter()
+        .filter(|(_, b)| b.issue_type != "epic")
+        .map(|(&id, b)| (id, state(b, beads)))
+        .collect()
+}
+
 /// As the Board's columns have it (`columnOf` in src/boardLogic.ts).
 fn state(b: &Bead, by_id: &HashMap<&str, &Bead>) -> Option<State> {
     let open = |id: &str| by_id.get(id).is_some_and(|b| b.status != "closed");
@@ -151,7 +157,9 @@ impl Look<'_> {
     /// Who wrote chat message `id`, when a person did (`messageAuthor` in src/chat.ts).
     fn author(&self, id: &str) -> Option<String> {
         self.events.iter().find_map(|e| match e {
-            Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
+            Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. }
+                if i == id && author.role != Role::Notice =>
+            {
                 Some(match author.role {
                     Role::Host => self.picks.host.clone(),
                     _ => author.name.clone(),
@@ -278,6 +286,7 @@ mod tests {
             Lists {
                 consulted,
                 informed,
+                ..Default::default()
             },
         );
         host.look(&json!([{"id": "t", "title": "Ship it"}]));

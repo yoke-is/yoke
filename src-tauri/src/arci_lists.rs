@@ -30,6 +30,12 @@ pub struct Lists {
     pub consulted: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub informed: Vec<String>,
+    /// Names explicitly picked as agents by the host. Older lists only stored display names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub informed_agents: Vec<String>,
+    /// State when the first agent was picked, before the background watcher has seen the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) informed_baseline: Option<crate::task_informed::Baseline>,
 }
 
 /// Project id → bead id → its lists.
@@ -50,6 +56,10 @@ struct Line<'a> {
     list: &'a str,
     before: &'a [String],
     after: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    agents_before: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    agents_after: &'a Vec<String>,
 }
 
 /// Names as a list keeps them: trimmed, one line each, once each (case aside), in order.
@@ -74,6 +84,7 @@ fn clean(names: &[String]) -> Result<Vec<String>> {
 
 /// Replace `bead`'s `which` list ("consulted" or "informed") with `names`, as
 /// `by`, who must be among `people`.
+#[cfg(test)]
 pub fn set(
     dir: &Path,
     project: &str,
@@ -83,6 +94,21 @@ pub fn set(
     by: &str,
     people: &[String],
 ) -> Result<()> {
+    set_with_agents(dir, project, bead, which, names, by, people, &[], None).map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn set_with_agents(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    which: &str,
+    names: &[String],
+    by: &str,
+    people: &[String],
+    agents: &[String],
+    baseline: Option<crate::task_informed::Baseline>,
+) -> Result<Lists> {
     crate::beads::check_bead_id(bead)?;
     let by = people
         .iter()
@@ -103,11 +129,31 @@ pub fn set(
         "informed" => &mut lists.informed,
         _ => return Err(BridgeError::Invalid(format!("no such list: {which:?}"))),
     };
-    if *slot == after {
-        return Ok(());
+    let agents_before = lists.informed_agents.clone();
+    let agents_after = if which == "informed" {
+        after
+            .iter()
+            .filter(|n| {
+                agents_before.iter().any(|a| a.eq_ignore_ascii_case(n))
+                    || agents.iter().any(|a| a.eq_ignore_ascii_case(n))
+            })
+            .cloned()
+            .collect()
+    } else {
+        agents_before.clone()
+    };
+    if *slot == after && agents_before == agents_after {
+        return Ok(lists.clone());
     }
     let before = std::mem::replace(slot, after.clone());
-    if *lists == Lists::default() {
+    if agents_after.is_empty() {
+        lists.informed_baseline = None;
+    } else if agents_before.is_empty() {
+        lists.informed_baseline = baseline;
+    }
+    lists.informed_agents.clone_from(&agents_after);
+    let updated = lists.clone();
+    if updated == Lists::default() {
         beads.remove(bead);
     }
     if beads.is_empty() {
@@ -122,6 +168,8 @@ pub fn set(
         list: which,
         before: &before,
         after: &after,
+        agents_before: &agents_before,
+        agents_after: &agents_after,
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
     std::fs::OpenOptions::new()
@@ -129,7 +177,7 @@ pub fn set(
         .append(true)
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -184,6 +232,44 @@ mod tests {
         assert_eq!(lines[2]["list"], "consulted");
         assert_eq!(lines[2]["before"], serde_json::json!(["Ana", "fern"]));
         assert_eq!(lines[2]["after"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn only_explicit_agent_picks_survive_reloads_and_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = people();
+        let names = names(&["Ana", "fern"]);
+        set(dir.path(), "p", "demo-1", "informed", &names, "DROdio", &p).unwrap();
+        assert!(list(dir.path(), "p").unwrap()["demo-1"]
+            .informed_agents
+            .is_empty());
+        let updated = set_with_agents(
+            dir.path(),
+            "p",
+            "demo-1",
+            "informed",
+            &names,
+            "DROdio",
+            &p,
+            &["fern".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(updated.informed_agents, ["fern"]);
+        assert_eq!(list(dir.path(), "p").unwrap()["demo-1"], updated);
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "informed",
+            &names[..1],
+            "DROdio",
+            &p,
+        )
+        .unwrap();
+        assert!(list(dir.path(), "p").unwrap()["demo-1"]
+            .informed_agents
+            .is_empty());
     }
 
     #[test]

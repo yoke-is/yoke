@@ -2371,9 +2371,10 @@ impl HostRoom {
         let from = self.room.shown.min(events.len());
         let mut out = Vec::new();
         for (i, e) in events[from..].iter().enumerate() {
-            // Agent coordination is private to the sending Mac. Older guests
-            // also cannot decode this additive event variant.
-            if matches!(e, Event::AgentChat { .. }) {
+            // Agent coordination and Informed-agent notices are private to the host's Mac.
+            if matches!(e, Event::AgentChat { .. })
+                || matches!(e, Event::Sent { author, .. } if author.role == crate::chat::Role::Notice)
+            {
                 continue;
             }
             match fit_event(e.clone()) {
@@ -5005,7 +5006,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn private_agent_chat_is_not_shared_with_room_guests() {
+    fn agent_chat_and_informed_notices_are_not_shared_with_room_guests() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let agent: Event = serde_json::from_value(serde_json::json!({
@@ -5020,7 +5021,22 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
         };
-        let events = vec![agent, human];
+        let notice = Event::Sent {
+            id: "notice".into(),
+            at: 3,
+            text: "@fern task-12 is done.".into(),
+            to: "P".into(),
+            label: "fern".into(),
+            cook: Some("fern".into()),
+            context: None,
+            author: Author {
+                role: crate::chat::Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket: None,
+        };
+        let events = vec![agent, notice, human];
         let frames = h.broadcast(&events);
         assert_eq!(frames.len(), 1);
         let (_, bytes) = h
@@ -5036,7 +5052,7 @@ pub(crate) mod tests {
             matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
         );
         assert!(h.broadcast(&events).is_empty());
-        assert_eq!(h.room.shown, 2);
+        assert_eq!(h.room.shown, events.len());
     }
 
     #[test]

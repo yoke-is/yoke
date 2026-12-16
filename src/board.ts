@@ -1806,7 +1806,8 @@ class Board {
     const people = accountablePeople(p.host, p.members);
     const guests = p.members.filter((m) => m.admitted).map((m) => m.name);
     const everyone = [...people];
-    for (const n of [...guests, ...this.roster()])
+    const roster = this.roster();
+    for (const n of [...guests, ...roster])
       if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
     const row = (which: "consulted" | "informed", title: string) => {
@@ -1825,12 +1826,17 @@ class Board {
       if (add) {
         add.disabled = busy;
         add.addEventListener("change", () => {
-          if (add.value) void this.setList(b, which, [...names, add.value]);
+          if (!add.value) return;
+          const name = add.value;
+          const same = (n: string) => n.toLowerCase() === name.toLowerCase();
+          const asAgent = which === "informed" && roster.some(same) && ![...people, ...guests].some(same);
+          const agents = this.lists[b.id]?.informed_agents ?? [];
+          void this.setList(b, which, [...names, name], asAgent ? [...agents, name] : agents);
         });
       }
       const said = which !== "informed" ? null
         : isEpic(b) ? "Yoke tells people about tasks, not epics, for now."
-        : informedNote(p.host, guests, accountable, names);
+        : informedNote(p.host, guests, accountable, names, roster, this.lists[b.id]?.informed_agents);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -1838,20 +1844,24 @@ class Board {
   }
 
   /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
-  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+  private async setList(b: Bead, which: "consulted" | "informed", names: string[], picked?: string[]) {
     if (this.listing.has(b.id)) return;
-    const before = this.lists[b.id]?.[which] ?? [];
-    const put = (list: string[]) => {
-      const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
-      this.lists = next;
+    const before = this.lists[b.id] ?? {};
+    const previous = before[which] ?? [];
+    const previousAgents = before.informed_agents ?? [];
+    const agents = (picked ?? previousAgents).filter((n) => names.includes(n));
+    const put = (list: ArciLists) => {
+      this.lists = { ...this.lists, [b.id]: list };
     };
     this.listing.add(b.id);
     this.listGen++;
-    put(names);
+    put({ ...before, [which]: names, ...(which === "informed" ? { informed_agents: agents } : {}) });
     this.render();
     let ok = true;
     try {
-      await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
+      const selected = which === "informed" ? agents.filter((n) => !previousAgents.includes(n)) : [];
+      const saved = await this.call<ArciLists>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names, ...(selected.length ? { agents: selected } : {}) });
+      put(saved);
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${asUiError(e).message}`);
@@ -1860,9 +1870,9 @@ class Board {
     this.listGen++;
     if (!ok) put(before);
     this.render();
-    const added = names.find((n) => !before.includes(n));
+    const added = names.find((n) => !previous.includes(n));
     const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
-    if (ok) this.toast(said, () => void this.setList(b, which, before));
+    if (ok) this.toast(said, () => void this.setList(b, which, previous, previousAgents));
   }
 
   /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */

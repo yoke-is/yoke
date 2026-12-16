@@ -46,6 +46,8 @@ pub enum Role {
     Host,
     Guest,
     Agent,
+    /// A Yoke-authored notice in the thread. It never expects a reply.
+    Notice,
     /// Internal only: serialization and deserialization intentionally fail for this role.
     #[serde(skip)]
     Automatic,
@@ -862,6 +864,37 @@ impl Threads {
             to.chief.clone()
         };
         self.send_ticket(bridge, thread, to, None, label, text, context, author)
+    }
+
+    pub(crate) fn send_informed_notice(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        cook: &str,
+        text: &str,
+        running: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        if !bridge.send_informed_notice(project, cook, text, running)? {
+            return Ok(false);
+        }
+        let event = Event::Sent {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            text: format!("@{cook} {text}"),
+            to: project.id.clone(),
+            label: cook.into(),
+            cook: Some(cook.into()),
+            context: None,
+            author: Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket: None,
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(&project.id, &[event])?;
+        Ok(true)
     }
 
     /// Ticket `cook` in `to`'s kitchen as the host, and record the message in
@@ -1776,8 +1809,13 @@ impl OpenIndex {
                 self.answered.insert(id.clone());
             }
             Event::Sent {
-                id, at, to, ticket, ..
-            } => self.asked.push(Asked {
+                id,
+                at,
+                to,
+                ticket,
+                author,
+                ..
+            } if author.role != Role::Notice => self.asked.push(Asked {
                 id: id.clone(),
                 at: *at,
                 to: to.clone(),
@@ -2162,6 +2200,48 @@ mod tests {
         assert!(kept.iter().any(
             |e| matches!(e, Event::Sent { id: i, ticket: Some(k), .. } if *i == id && k == "t1")
         ));
+    }
+
+    #[test]
+    fn an_informed_notice_waits_for_resume_and_is_logged_as_yoke_without_a_reply() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let line = "task-12 is done.";
+        assert!(!t
+            .send_informed_notice(&rig.bridge, &p, "fern", line, &|| false)
+            .unwrap());
+        assert!(t.load(&p.id).unwrap().is_empty());
+        assert!(t
+            .send_informed_notice(&rig.bridge, &p, "fern", line, &|| true)
+            .unwrap());
+        let kept = t.load(&p.id).unwrap();
+        assert!(matches!(
+            kept.as_slice(),
+            [Event::Sent { author, cook: Some(cook), text, .. }]
+                if author.role == Role::Notice && author.name == "Yoke"
+                    && cook == "fern" && text == "@fern task-12 is done."
+        ));
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls
+            .iter()
+            .filter_map(|args| {
+                let i = args.iter().position(|arg| arg == "ticket")?;
+                Some(&args[i..])
+            })
+            .collect();
+        assert_eq!(
+            tickets,
+            [vec![
+                "ticket",
+                "--kitchen",
+                "chef",
+                "--",
+                "fern",
+                "Yoke notice: task-12 is done. No action or reply needed."
+            ]]
+        );
+        assert!(open_messages(&kept, now_ms()).is_empty());
     }
 
     #[test]

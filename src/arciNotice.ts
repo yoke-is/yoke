@@ -15,6 +15,7 @@ export interface TaskChange {
 export interface ArciLists {
   consulted?: string[];
   informed?: string[];
+  informed_agents?: string[];
 }
 
 /** Tasks (not epics) that are blocked or done in `after` and weren't in `before`. */
@@ -67,18 +68,29 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
   return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("; ") };
 }
 
-/** Under Informed, who is really told when the task is blocked or done: the host here, and `guests`,
- *  those let into the project, in their own Yoke. Anyone else who should be (an agent, or someone
- *  who has left) is named as not told yet. */
-export function informedNote(host: string, guests: readonly string[], accountable: string, informed: readonly string[]): string | null {
+/** Under Informed, who is told when a task is blocked or done and who needs attention. */
+export function informedNote(
+  host: string,
+  guests: readonly string[],
+  accountable: string,
+  informed: readonly string[],
+  roster: readonly string[] = [],
+  pickedAgents: readonly string[] = [],
+): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const hostTold = !!host.trim() && (same(accountable, host) || informed.some((n) => same(n, host)));
+  const agents = pickedAgents.filter((n) => roster.some((r) => same(r, n)) && ![host, ...guests].some((p) => same(p, n)));
+  const addAgain = informed.filter((n) => roster.some((r) => same(r, n)) && ![host, ...guests, ...agents].some((p) => same(p, n)));
   const others: string[] = [];
-  for (const n of [accountable, ...informed]) if (n.trim() && ![host, ...guests, ...others].some((o) => same(o, n))) others.push(n.trim());
-  const named = others.length > 2 ? `${others.slice(0, -1).join(", ")} and ${others.at(-1)}` : others.join(" and ");
+  for (const n of [accountable, ...informed]) {
+    if (n.trim() && ![host, ...guests, ...agents, ...addAgain, ...others].some((o) => same(o, n))) others.push(n.trim());
+  }
+  const names = (ns: readonly string[]) => ns.length > 2 ? `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}` : ns.join(" and ");
   const parts = [
     hostTold ? "You're told here when it's blocked or done." : null,
-    others.length ? `${named} ${others.length === 1 ? "isn't" : "aren't"} told yet: Yoke tells only the project's people for now.` : null,
+    agents.length ? `Yoke tells ${names(agents)} in chat.` : null,
+    addAgain.length ? `Remove and add ${names(addAgain)} again to turn on chat notices.` : null,
+    others.length ? `${names(others)} ${others.length === 1 ? "isn't" : "aren't"} told.` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

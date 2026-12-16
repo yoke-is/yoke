@@ -92,6 +92,7 @@ pub mod starter_ci;
 pub mod stop;
 pub mod store;
 pub mod task_changes;
+mod task_informed;
 pub mod team;
 pub mod terminal;
 pub mod unblocker;
@@ -2519,14 +2520,37 @@ async fn arci_list_set(
     bead: String,
     list: String,
     names: Vec<String>,
-) -> R<String> {
+    agents: Option<Vec<String>>,
+) -> R<arci_lists::Lists> {
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
-        arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
-        Ok(host)
+        let agents: Vec<_> = agents
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| {
+                agents::check_cook(name).is_ok() && !task_informed::person(name, &host, &members)
+            })
+            .collect();
+        let baseline = if list == "informed" && !agents.is_empty() {
+            let project = b.store().get_project(&id)?;
+            task_informed::baseline(&beads::list(b, &project)?, &bead)
+        } else {
+            None
+        };
+        Ok(arci_lists::set_with_agents(
+            b.store().dir(),
+            &id,
+            &bead,
+            &list,
+            &names,
+            &host,
+            &people,
+            &agents,
+            baseline,
+        )?)
     })
     .await
 }
@@ -5223,6 +5247,25 @@ pub fn run() {
             });
         })
     };
+    let informed_watch = {
+        let (b, s, g, t, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            Arc::clone(&guest),
+            Arc::clone(&threads),
+            Arc::clone(&rooms),
+        );
+        let tick = std::sync::Mutex::new(());
+        presence::PresenceLoop::new(task_informed::EVERY, move || {
+            let Ok(_tick) = tick.try_lock() else { return };
+            let running = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            if running() {
+                if let Err(error) = task_informed::tick(&b, &t, &r, &running) {
+                    applog::write(&format!("Informed agents: {error}"));
+                }
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -5377,6 +5420,8 @@ pub fn run() {
             presence_loop.start();
             stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
             presence_for_agents.start();
+            stop.govern(Arc::clone(&informed_watch) as Arc<dyn stop::Halt>);
+            informed_watch.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(

@@ -86,7 +86,7 @@ export function messageAuthor(projectId: string, id: string): { name: string; ho
   const e = chat.threads.get(projectId)?.find((x) => x.id === id);
   if (!e || (e.type !== "sent" && e.type !== "steered")) return null;
   const author = e.author ?? HOST;
-  return { name: author.name, host: author.role === "host" };
+  return author.role === "notice" ? null : { name: author.name, host: author.role === "host" };
 }
 
 /** Each project's latest backend copy of its thread, before lines only shown are merged in. */

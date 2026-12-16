@@ -99,13 +99,23 @@ it("the notice names the change and why the host hears it, and several changes s
 });
 
 describe("informedNote", () => {
+  it("asks the host to re-add a legacy name to turn on agent notices", () => {
+    expect(informedNote("DROdio", [], "", ["fern"], ["fern"])).toBe(
+      "Remove and add fern again to turn on chat notices.",
+    );
+  });
+  it("shows which agents are told in chat and preserves the note for unavailable people", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["fern", "Ben"], ["fern"], ["fern"])).toBe(
+      "Yoke tells fern in chat. Ben isn't told.",
+    );
+  });
   it("says the host is told only when they are Accountable or Informed", () => {
     expect(informedNote("DROdio", [], "DROdio", [])).toBe("You're told here when it's blocked or done.");
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"])).toBe("You're told here when it's blocked or done. fern isn't told yet: Yoke tells only the project's people for now.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"])).toBe("You're told here when it's blocked or done. fern isn't told.");
   });
 
   it("names once each the agents, and people no longer in the project, who should be told and aren't", () => {
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"])).toBe("cl-106 and Ben aren't told yet: Yoke tells only the project's people for now.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"])).toBe("cl-106 and Ben aren't told.");
   });
 
   it("says nothing when the guests it concerns are told, or there is no one", () => {
