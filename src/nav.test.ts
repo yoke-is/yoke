@@ -79,6 +79,19 @@ it("going back to Chat with no task beside it closes the one open now", () => {
   expect(chatPanel.task).toBeNull();
 });
 
+it("restores a task over Library and then returns to the same Library without the task", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "library"; board.task = null; chatPanel.task = null; });
+  go(() => { chatPanel.task = "t5"; });
+  go(() => { app.state.view = "memory"; chatPanel.task = null; });
+  expect(goBack()).toBe(true);
+  expect(app.state.view).toBe("library");
+  expect(openChatTask).toHaveBeenLastCalledWith("a", "t5", null);
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect(app.state.view).toBe("library");
+  expect(chatPanel.task).toBeNull();
+});
+
 it("goes back to Settings in the project it was opened from", () => {
   go(() => { app.state.selected = "a"; app.state.view = "chat"; app.state.mode = { kind: "settings" }; board.task = null; chatPanel.task = null; });
   // ⌘2 from Settings: project b's view.

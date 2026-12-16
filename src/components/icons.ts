@@ -3,6 +3,7 @@ import { createElement, type IconNode } from "lucide";
 import canvasSvg from "../assets/canvas.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
 import { button } from "../dom";
+import { trustedSvg } from "../trustedMarkup";
 
 // Remix Icon brain-4-line; see NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
 export const MemoryIcon = memorySvg;
@@ -20,7 +21,7 @@ export function maskUrl(node: IconNode): string {
 
 export function icon(node: Icon, size = 16): SVGElement {
   const svg = typeof node === "string"
-    ? new DOMParser().parseFromString(node, "image/svg+xml").documentElement as unknown as SVGElement
+    ? trustedSvg(node)
     : createElement(node, { "stroke-width": 1.75 });
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));

@@ -364,14 +364,15 @@ export class Room extends DurableObject<RoomEnv> {
   private async readItemShare(request: Request, id: string): Promise<Response> {
     const share = this.itemShare(id);
     if (!share?.sealed) return error("not_found", 404);
-    if (share.visibility === "anyone") return json({ sealed: share.sealed });
+    if (share.visibility === "anyone" && !request.headers.has("authorization")) return json({ sealed: share.sealed });
     const actor = await this.shareActor(request, true);
-    if (actor instanceof Response) return actor;
     // A host may revoke the item or remove this member while Clerk answers.
     if (this.meta("kind") !== "project") return error("not_found", 404);
     const current = this.itemShare(id);
     if (!current?.sealed) return error("not_found", 404);
-    return this.shareMember(actor) ? json({ sealed: current.sealed }) : error("not_member", 403);
+    if (!(actor instanceof Response) && this.shareMember(actor)) return json({ sealed: current.sealed, member: true });
+    if (current.visibility === "anyone") return json({ sealed: current.sealed });
+    return actor instanceof Response ? actor : error("not_member", 403);
   }
 
   private async sharedItem(request: Request, id: string): Promise<Response> {

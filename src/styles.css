@@ -61,12 +61,11 @@ input, select { font: inherit; color: inherit; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
-.window.compact-guest:is(.side-open, .with-task-panel) { grid-template-columns: minmax(0, 1fr); }
+.window.compact-guest.side-open { grid-template-columns: minmax(0, 1fr); }
 .compact-guest > :is(main, .side, .panel, .side-panel, .task-panel) { grid-area: 2 / 1; min-width: 0; }
 .compact-guest > [inert] { visibility: hidden; }
 .compact-guest > :is(.side, .panel, .side-panel) { border-inline: 0; }
 .window.compact-guest > .side-panel { width: 100%; max-width: none; }
-.window.compact-guest > .task-panel { position: static; width: 100%; box-shadow: none; }
 .compact-guest .side-panel-resize { display: none; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
 .compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }
@@ -276,6 +275,11 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
+.session-setup-slot:empty { display: none; }
+.dialog .session-setup { min-width: 0; }
+.dialog .session-setup label { display: flex; align-items: center; gap: 8px; }
+.dialog .session-setup select { width: auto; }
+.dialog .session-setup .code-block pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -338,7 +342,7 @@ input, select { font: inherit; color: inherit; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
-.bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
+.bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
@@ -376,9 +380,10 @@ input, select { font: inherit; color: inherit; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
-.msg .copy, .msg .message-reply, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .copy:hover, .msg .message-reply:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
+.msg .copy, .msg .message-reply, .msg .message-secret-link, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover, .msg .message-reply:hover, .msg .message-secret-link:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
+.secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
@@ -394,6 +399,7 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
 .msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg:hover > .who .reply-keep, .msg .reply-keep:focus-visible, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover .message-secret-link, .msg .message-secret-link:focus-visible { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
 .msg .msg-menu { position: relative; align-self: center; }
 .msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
@@ -405,9 +411,13 @@ input, select { font: inherit; color: inherit; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
-.msg.me .bubble .msg-menu { position: absolute; top: -9px; right: 45px; }
-.msg.me .bubble > .message-reply { position: absolute; top: -9px; right: 18px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
-.msg.me .bubble .msg-menu > summary { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link, .msg-menu) { position: absolute; top: -9px; }
+.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link), .msg.me .bubble .msg-menu > summary { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble > .msg-menu { right: -9px; }
+.msg.me .bubble > .message-secret-link { right: 18px; }
+.msg.me .bubble > .message-reply { right: calc(18px + var(--share-gap, 0px)); }
+.msg.me .bubble > .copy { right: calc(45px + var(--share-gap, 0px)); }
+.msg.me .bubble:has(> .message-secret-link) { --share-gap: 27px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
 .toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
@@ -417,7 +427,6 @@ input, select { font: inherit; color: inherit; }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
-.msg.me .bubble > .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
 /* One box, so the icon never wraps away from its code; long code still wraps inside it. */

@@ -43,7 +43,7 @@ const noCdnPrebundle: EsbuildPlugin = {
   },
 };
 
-function canvasFonts(): Plugin {
+export function canvasFonts(): Plugin {
   return {
     name: "yoke-canvas-fonts",
     configureServer(server) {

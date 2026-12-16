@@ -6,19 +6,22 @@ import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
+import { forgetList } from "./beadLists";
 import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
-import { showInChat } from "./components/chatView";
+import { dropScrollers, showInChat } from "./components/chatView";
+import { dropComposers } from "./components/composer";
 import { isGuestIn, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
+import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { browserGuest } from "./platform";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -99,11 +102,37 @@ const joinedName = () => state.projects.find((p) => p.id === state.joined?.room)
 /** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
 export async function watchJoinLinks() {
   // Listening first, so a link that lands between the two isn't missed.
+  if (browserGuest) await listen<{ room: string }>("guest-forgotten", ({ payload }) => forgetBrowserRoom(payload.room));
   await listen("join-link", () => void takeJoinLink());
   await takeJoinLink();
 }
 
-/** Join someone's room with their link; `joined` runs once this Mac is in it. */
+export function browserMacBanner() {
+  return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
+    "Join a project here. To run agents or host a project, use Yoke for Mac.",
+    h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac"));
+}
+
+let browserOpen = 0;
+let openingRoom: string | null = null;
+export async function openBrowserRoom(id: string, start?: () => void) {
+  const opening = ++browserOpen;
+  openingRoom = id;
+  try {
+    const room = await call<GuestView>("guest_open", { room: id });
+    if (opening !== browserOpen) return;
+    leaving = false;
+    becomeGuest(room);
+    select(id);
+    start?.();
+  } catch (error) {
+    if (opening === browserOpen) toast((error as UiError).message);
+  } finally {
+    if (opening === browserOpen) openingRoom = null;
+  }
+}
+
+/** Join someone's room with their link; `joined` runs once the window is in it. */
 function joinForm(joined: () => void): HTMLElement {
   const link = linkField();
   const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
@@ -128,7 +157,9 @@ function joinForm(joined: () => void): HTMLElement {
     joinError = null;
     render();
     try {
-      becomeGuest(await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
+      const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+      becomeGuest(room);
+      if (browserGuest) state.selected = room.room;
       const card = cardOf(invite);
       if (card) {
         (await import("./board")).landOn(card, true, canvasOf(invite));
@@ -142,10 +173,14 @@ function joinForm(joined: () => void): HTMLElement {
       render();
     }
   };
-  form.addEventListener("submit", (ev) => {
+  form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
+    if (browserGuest) {
+      try { await call("web_prepare_invite", { link: invite }); }
+      catch (error) { joinError = (error as UiError).message; render(); return; }
+    }
     signedIn("join this project", () => void joinRoom(invite));
   });
   return form;
@@ -153,6 +188,20 @@ function joinForm(joined: () => void): HTMLElement {
 
 /** First launch: host projects on this Mac, or join someone's room. */
 export function welcome(start: () => void): HTMLElement {
+  if (browserGuest) {
+    const person = signedInPerson();
+    const enter = () => watching ? void loadProjects() : start();
+    return h("main", { class: "form-view welcome web-welcome" }, img(logoUrl, "lockup", "Yoke"),
+      person && state.projects.length ? h("section", { class: "add-form" },
+        h("h2", {}, "Your projects"),
+        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+      joinForm(enter),
+      person
+        ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
+        : button("Sign in", startSignIn, "link"),
+      button("Forget this browser's projects", () => void call("web_forget"), "link"),
+    );
+  }
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -215,13 +264,18 @@ async function showJoined() {
 let watching = false;
 
 /** Keep the room's view, thread and snapshots current as frames arrive. */
-export function watchGuest() {
+export function watchGuest(onRefresh?: (room: GuestView) => void) {
   // A hosting Mac can leave one room and join another without a new window.
   if (watching) return;
   watching = true;
-  void listen("guest-changed", () => void refreshGuest());
+  const refresh = async () => {
+    const room = await refreshGuest();
+    if (room) onRefresh?.(room);
+  };
+  const listening = listen("guest-changed", () => void refresh());
+  if (onRefresh) void listening.then(refresh);
   // A browser tells nothing while the guest is at another tab, so look again when they're back.
-  window.addEventListener("focus", () => void refreshGuest());
+  window.addEventListener("focus", () => void refresh());
   // Canvas parts come on their own event: the canvas code takes them in, not the whole view.
   // A take that fails leaves the parts in Rust for the next one.
   void listen("guest-canvas", () => {
@@ -244,7 +298,7 @@ async function refreshGuest() {
   const room = state.joined?.room;
   if (!room || leavePending) return;
   const v = await call<GuestView | null>("guest_view").catch(() => null);
-  if (!v || v.room !== room || state.joined?.room !== room || leavePending) return;
+  if (!v || v.room !== room || state.joined?.room !== room || leavePending || (browserGuest && state.selected !== room)) return;
   state.joined = v;
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
@@ -256,7 +310,7 @@ async function refreshGuest() {
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
   }
   const [thread, status] = await Promise.allSettled([call<ChatEvent[]>("chat_history", { id: v.room }), call<KitchenStatus>("kitchen_status", { id: v.room })]);
-  if (state.joined?.room !== v.room) return;
+  if (state.joined?.room !== room || (browserGuest && state.selected !== room)) return;
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);
   render();
@@ -264,12 +318,16 @@ async function refreshGuest() {
   // busy room is never quiet, though, so this waits 10 s at most.
   clearTimeout(telling);
   // Their copy still has what changed before the host removed them.
-  if (v.removed) return void (tellBy = 0);
+  if (v.removed) {
+    tellBy = 0;
+    return v;
+  }
   tellBy ||= Date.now() + 10_000;
   telling = setTimeout(() => {
     tellBy = 0;
-    void tellGuest(v.room, v.member);
+    if (state.joined?.room === v.room) void tellGuest(v.room, v.member);
   }, Math.min(2_000, tellBy - Date.now()));
+  return v;
 }
 
 /** The line above a joined project's thread when something stands between this guest and the host. */
@@ -301,7 +359,7 @@ let leavePending = false;
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
   const v = state.joined!;
-  const confirmLeave = button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(), "link");
+  const confirmLeave = button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "link");
   const stay = button("Stay", () => ((leaving = false), render()), "link");
   confirmLeave.disabled = stay.disabled = leavePending;
   const leave = leaving
@@ -317,7 +375,7 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = v.access === "owner" && v.admitted && !v.removed;
+  const owner = !browserGuest && v.access === "owner" && v.admitted && !v.removed;
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
@@ -333,27 +391,19 @@ export function guestFacts(p?: Project): HTMLElement {
   );
 }
 
-async function leaveRoom() {
-  const room = state.joined?.room;
-  if (!room || leavePending) return;
+async function leaveRoom(room: string) {
+  if (state.joined?.room !== room || leavePending) return;
   leavePending = true;
   render();
   try {
-    await call("guest_leave");
-    if (state.role === "guest") return location.reload();
+    await call("guest_leave", browserGuest ? { id: room } : {});
+    if (browserGuest || state.role === "guest") return location.reload();
     // The host's own drafts and terminals stay on screen.
     await Promise.allSettled([
       import("./canvas/live").then((m) => m.guestLeft()),
       import("./components/libraryView").then((m) => m.forgetLibrary(room)),
     ]);
-    clearTimeout(telling);
-    tellBy = 0;
-    hostWasOnline = true;
-    leaving = false;
-    state.joined = null;
-    forgetThread(room);
-    state.status.delete(room);
-    state.projects = state.projects.filter((p) => p.id !== room);
+    forgetGuestRoom(room);
     if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
     await loadProjects();
   } catch (e) {
@@ -362,6 +412,44 @@ async function leaveRoom() {
     leavePending = false;
     render();
   }
+}
+
+function forgetGuestRoom(room: string) {
+  if (state.joined?.room === room) {
+    clearTimeout(telling);
+    tellBy = 0;
+    hostWasOnline = true;
+    leaving = false;
+    state.joined = null;
+  }
+  const project = state.projects.find(p => p.id === room);
+  if (project) forgetList(project);
+  forgetThread(room);
+  state.status.delete(room);
+  state.beads.delete(room);
+  state.projects = state.projects.filter(p => p.id !== room);
+}
+
+/** Another tab already removed the saved room. Forget this tab's view of that room. */
+function forgetBrowserRoom(room: string) {
+  if (openingRoom === room) {
+    ++browserOpen;
+    openingRoom = null;
+  }
+  const active = state.joined?.room === room;
+  forgetGuestRoom(room);
+  if (state.selected === room) state.selected = null;
+  if (active) {
+    state.role = "fresh";
+    state.mode = { kind: "view" };
+    state.notice = null;
+    void import("./board").then(m => { if (!state.joined) m.stopBoard(); });
+    void import("./canvas/live").then(m => { if (!state.joined) m.guestLeft(); });
+  }
+  const keep = new Set(state.projects.map(p => p.id));
+  dropComposers(keep);
+  dropScrollers(keep);
+  render();
 }
 
 function ackLine(p: Pending, v: GuestView): string {
@@ -404,7 +492,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
         ackLine(m, v),
         ahead ? ` · Queued behind ${authorName(ahead.author)}'s message` : null,
         done ? " · " : null,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest), "link") : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),
     );
   });

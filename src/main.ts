@@ -5,8 +5,9 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
-import { addOrJoin, becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
+import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -24,7 +25,7 @@ import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
-import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
+import { chatTaskPanel, chatTaskRequest, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
 import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -44,11 +45,12 @@ import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel } from "./components/panes";
 import { profileOverlay } from "./profile";
-import { loadPerson, signInOverlay } from "./signin";
+import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
-import { watchSharedItemLinks } from "./sharedItemNavigation";
+import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
+import type { BrowserSharedItem } from "./web/sharedItemLink";
 
 const root = document.getElementById("app")!;
 // The Mac window's minimum is 760px. The shared guest UI can go narrower in a browser.
@@ -104,7 +106,7 @@ function render() {
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
     if (side) side.dataset.scrollScope = "projects";
-    const panel = root.querySelector<HTMLElement>(".panel");
+    const panel = root.querySelector<HTMLElement>(".panel:not(.task-panel)");
     if (panel) panel.dataset.scrollScope = `agents:${p}`;
     for (const dialog of root.querySelectorAll<HTMLElement>('[role="dialog"]')) {
       const project = dialog.matches(".dialog, .live-view") ? p : "global";
@@ -121,7 +123,7 @@ function renderWindow() {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
-  const top = [bar, limits].filter((x): x is HTMLElement => x !== null);
+  const top = [browserGuest ? browserMacBanner() : null, bar, limits].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
@@ -154,9 +156,9 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
   const guest = guestHere();
-  if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
+  const taskRequest = p && state.mode.kind === "view" && state.view !== "board" ? chatTaskRequest(p.id) : null;
+  if (!taskRequest) clearChatTask();
   let main: HTMLElement;
-  let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
@@ -169,7 +171,7 @@ function draw(top: HTMLElement[]) {
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
       state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
@@ -180,16 +182,15 @@ function draw(top: HTMLElement[]) {
   withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
-  // The open agent-to-agent chat log takes the right-hand column in any project view. Of the log
-  // and a task open beside Chat, the one opened last shows; the other comes back when it closes.
+  // The log and the task take turns when both are requested. The task is laid over the normal view.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
-  if (side) panel = side;
-  else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
+  const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
+  const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
     main.dataset.askProject = p.id;
     if (panel) panel.dataset.askProject = p.id;
+    if (taskPanel) taskPanel.dataset.askProject = p.id;
   }
-  const taskPanel = panel?.classList.contains("task-panel");
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
@@ -212,45 +213,60 @@ function draw(top: HTMLElement[]) {
   }, dismissGuestProjects) : sidebar();
   const bar = toolbar();
   if (compact) {
-    const agents = panel && !taskPanel && !side ? panel : null;
+    const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
     if (!agents && !side && guestPane === "agents") guestPane = null;
     const projectsOpen = guestPane === "projects";
-    const panelOpen = !projectsOpen && !!(side || taskPanel || guestPane === "agents");
+    const panelOpen = !projectsOpen && !taskPanel && !!(side || (agents && guestPane === "agents"));
+    const taskOpen = !projectsOpen && !!taskPanel;
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
-    main.inert = projectsOpen || panelOpen;
+    main.inert = projectsOpen || panelOpen || taskOpen;
     nav.inert = !projectsOpen;
     if (panel) panel.inert = !panelOpen;
+    if (taskPanel) taskPanel.inert = !taskOpen;
     bar.append(guestPaneButton("projects", nav));
-    if (agents) bar.append(guestPaneButton("agents", agents));
+    if (agents && !taskPanel) bar.append(guestPaneButton("agents", agents));
     bar.addEventListener("click", (event) => {
       if (event.target instanceof Element && event.target.closest(".view-toggle button")) dismissGuestProjects();
     }, { capture: true });
   } else {
     main.inert = false;
     if (panel) panel.inert = false;
+    if (taskPanel) taskPanel.inert = false;
   }
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
-      compact ? bar : nav, compact ? nav : bar, main, panel,
-      compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
+      compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+      compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null,
       liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }
 
-installCommandPalette(dismissGuestProjects);
+if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
 });
-installShortcuts();
+if (!browserGuest) installShortcuts();
 onBoardTask(notePlace);
 loadPanes();
+
+let browserSharedItem: BrowserSharedItem | null = null;
+
+function openReadySharedItem(room: GuestView) {
+  if (!browserSharedItem) return;
+  if (room.room !== browserSharedItem.project || room.removed || room.deleted || room.left_org) {
+    browserSharedItem = null;
+    return;
+  }
+  if (!room.connected || !room.admitted) return;
+  if (openSharedItem(browserSharedItem)) browserSharedItem = null;
+}
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
 function start() {
@@ -258,7 +274,7 @@ function start() {
   startLights();
   startPolling();
   startHandsPolling();
-  if (state.joined) watchGuest();
+  if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") {
     startAvailability();
     watchLimits();
@@ -267,7 +283,7 @@ function start() {
     void loaded.then(startAutoRetire);
     watchRooms();
   }
-  installDragToChat();
+  if (!browserGuest) installDragToChat();
   watchBanners(() => chat.threads.keys());
   return loaded;
 }
@@ -278,6 +294,30 @@ async function boot() {
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
   if (m.room) becomeGuest(m.room);
+  if (browserGuest) {
+    if (state.role === "fresh") {
+      state.projects = await call("list_projects");
+      render();
+    } else start();
+    await Promise.all([watchJoinLinks(), loadPerson()]);
+    const target = await call<BrowserSharedItem | null>("web_shared_item", { signedIn: !!signedInPerson() });
+    if (target) {
+      signedIn("open the shared item", () => {
+        const needsStart = state.role === "fresh";
+        void openBrowserRoom(target.project, () => {
+          browserSharedItem = target;
+          const loaded = needsStart ? start() : loadProjects();
+          if (state.joined) openReadySharedItem(state.joined);
+          void loaded.then(() => {
+            if (state.joined) openReadySharedItem(state.joined);
+          });
+        });
+      });
+    } else if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    watchRelay();
+    setInterval(tickClocks, 1000);
+    return;
+  }
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();

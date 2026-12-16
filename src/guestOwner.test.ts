@@ -79,7 +79,7 @@ describe("an Owner guest's people", () => {
     people();
     await settle();
     const [host, kim] = people();
-    expect(host.textContent).toContain("DROdio · Host");
+    expect(host.textContent).toContain("DROdio · Owner · runs this project");
     expect(host.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,ZGFu");
     expect(app.call).toHaveBeenCalledWith("person_photo", { photo: at });
     // The host can't be removed or let in: only guests have buttons.
@@ -242,7 +242,7 @@ describe("an Owner guest's people", () => {
     let answer!: (v: unknown) => void;
     app.call.mockReturnValueOnce(new Promise((r) => (answer = r)));
     click(ownerLinks(ours), "Check again");
-    expect(ownerLinks(theirs).textContent).not.toContain("Asking the host's Yoke");
+    expect(ownerLinks(theirs).textContent).not.toContain("Asking the project owner's Yoke");
     answer([{ ...alphaOwner, joined: 3 }]);
     await settle();
     expect(ownerLinks(theirs).textContent).not.toContain("Copy Owner link");

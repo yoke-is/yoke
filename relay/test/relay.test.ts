@@ -943,8 +943,8 @@ describe("room item shares", () => {
     expect((await read()).status).toBe(401);
     expect((await read(waiting.token)).status).toBe(403);
     expect((await read(outsider)).status).toBe(403);
-    expect(await (await read(admitted.token)).json()).toEqual({ sealed });
-    expect(await (await read(r.hostToken)).json()).toEqual({ sealed });
+    expect(await (await read(admitted.token)).json()).toEqual({ sealed, member: true });
+    expect(await (await read(r.hostToken)).json()).toEqual({ sealed, member: true });
     expect((await call(path(r), { method: "DELETE", token: admitted.token })).status).toBe(403);
 
     const origin = "https://relay-staging.yoke.is";
@@ -955,13 +955,28 @@ describe("room item shares", () => {
     const browser = async (user: string, azp = origin) =>
       SELF.fetch(origin + path(r), { headers: { authorization: `Bearer ${await session(user, azp)}` } });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await (await browser(admitted.member)).json()).toEqual({ sealed });
+    expect(await (await browser(admitted.member)).json()).toEqual({ sealed, member: true });
     expect((await browser(admitted.member, BASE)).status).toBe(401);
     expect((await read(await session(admitted.member))).status).toBe(401);
     expect((await SELF.fetch(origin + path(r), {
       method: "DELETE", headers: { authorization: `Bearer ${await session(r.host)}` },
     })).status).toBe(401);
     warn.mockRestore();
+  });
+
+  it("offers a project handoff from a public share only to a verified member", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    const waiting = await guest(r, { admit: false });
+    const outsider = await token(seat(r.org, "Ann", "org:admin"));
+    expect((await publish(r, "anyone")).status).toBe(201);
+    const read = (bearer?: string) => call(path(r), { method: "GET", token: bearer });
+    for (const bearer of [undefined, waiting.token, outsider]) {
+      const shared = await read(bearer);
+      expect(shared.status).toBe(200);
+      expect(await shared.json()).toEqual({ sealed });
+    }
+    expect(await (await read(admitted.token)).json()).toEqual({ sealed, member: true });
   });
 
   it("refreshes ciphertext and visibility independently, without opening a private item", async () => {
@@ -971,21 +986,26 @@ describe("room item shares", () => {
     expect((await mutation("PUT", { sealed: refreshed, visibility: "anyone" })).status).toBe(400);
     expect((await mutation("PUT", { sealed: refreshed })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
-    expect(await (await call(path(r), { method: "GET", token: r.hostToken })).json()).toEqual({ sealed: refreshed });
+    expect(await (await call(path(r), { method: "GET", token: r.hostToken })).json()).toEqual({ sealed: refreshed, member: true });
     expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(204);
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed: refreshed });
     expect((await mutation("PATCH", { visibility: "members" })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
   });
 
-  it.each(["item", "member"] as const)("rereads the %s after an in-flight membership check", async (revoked) => {
+  it.each([
+    ["members", "item"], ["members", "member"], ["anyone", "item"], ["anyone", "member"],
+  ] as const)("rereads a %s share and its reader after in-flight %s revocation", async (visibility, revoked) => {
     const r = await createRoom();
     const g = await guest(r);
-    expect((await publish(r, "members")).status).toBe(201);
+    expect((await publish(r, visibility)).status).toBe(201);
     await ageCache(r.room, g.member);
     const release = holdClerk(g.member);
     const checking = lookupOf(g.member);
-    const reading = call(path(r), { method: "GET", token: g.token });
+    const reading = call(path(r), { method: "GET", token: g.token }).then(async (response) => ({
+      status: response.status,
+      body: response.ok ? await response.json() : null,
+    }));
     try {
       await checking;
       const target = revoked === "item" ? path(r) : `/api/rooms/${r.room}/members/${g.member}`;
@@ -993,7 +1013,9 @@ describe("room item shares", () => {
     } finally {
       release();
     }
-    expect((await reading).status).toBe(revoked === "item" ? 404 : 403);
+    const response = await reading;
+    expect(response.status).toBe(revoked === "item" ? 404 : visibility === "members" ? 403 : 200);
+    if (response.status === 200) expect(response.body).toEqual({ sealed });
   });
 
   it("refuses malformed publications, oversized bodies and control rooms", async () => {

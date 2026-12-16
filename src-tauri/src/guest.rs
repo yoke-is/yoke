@@ -2829,7 +2829,8 @@ pub(crate) mod tests {
         assert_eq!(h.on_frame(f, &sous, &sam()).len(), 1);
         assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
 
-        // The host's own cursor reaches the guest, named; a guest's straight from the relay never does.
+        // The host's own cursor reaches the guest, named as the project's Owner; a guest's straight
+        // from the relay never does.
         let mine = h.cursor_frame(&at(Some("yoke-1/c1"), 5.0)).unwrap();
         g.on_frame(
             relayed(vec![mine.clone()], "m2", &mut seq).remove(0),
@@ -2843,7 +2844,7 @@ pub(crate) mod tests {
         let got = g.take_canvas().cursors;
         assert_eq!(
             (got[0].from.as_str(), got[0].name.as_str(), got[0].cursor.x),
-            (HOST, "Host", 5.0)
+            (HOST, "Owner", 5.0)
         );
 
         // Malformed: refused before sealing.
@@ -3624,6 +3625,7 @@ pub(crate) mod tests {
         };
         let sent = Event::Sent {
             ticket: None,
+            group_id: None,
             id: "T0".into(),
             at: 0,
             text: "make the button blue".into(),
@@ -3661,6 +3663,7 @@ pub(crate) mod tests {
             0,
             Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: "T0".into(),
                 at: 0,
                 text: "hi".into(),
@@ -3693,6 +3696,7 @@ pub(crate) mod tests {
         let (mut h, mut g) = pair(d.path());
         let sent = |author: Author| Event::Sent {
             ticket: None,
+            group_id: None,
             id: "T0".into(),
             at: 0,
             text: "hi".into(),
@@ -4132,6 +4136,7 @@ pub(crate) mod tests {
             let id = format!("T{}", t.len());
             let e = Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: text.into(),
@@ -5556,12 +5561,16 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             h.room.invited_by.get("00000000000000aa"),
             Some(&crate::room::Maker::Owner("m1".into()))
         );
+        // Its key token is kept, and the link carries it, so the guest's ask for the room key works.
+        let token = crate::room::tests::key_token(&h, "00000000000000aa").expect("a key token");
+        assert!(link.contains(&format!("&w={token}")), "{link}");
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
             .key
             .open(Sender::Host, "ack", ROOM, back[0].body.as_deref().unwrap())
             .unwrap();
         assert!(!String::from_utf8_lossy(&plain).contains("secret"));
+        assert!(!String::from_utf8_lossy(&plain).contains(&token));
         let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         let reply = v["ack"]["reply"].as_str().unwrap();
         assert!(g
@@ -5574,7 +5583,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             log.contains(r#""do":"invite""#) && log.contains(r#""by":"m1""#),
             "{log}"
         );
-        assert!(!log.contains("secret"), "{log}");
+        assert!(!log.contains("secret") && !log.contains(&token), "{log}");
     }
 
     #[test]
@@ -6189,6 +6198,25 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Members(l))) if l[1].admitted));
         assert!(h.room.members[1].admitted, "the host's own Admit");
+        // Someone the host removed and who is back waiting: only the host may let them in.
+        h.room.members[1].admitted = false;
+        h.room.returned.push("m2".into());
+        let (id, _) = ask_through(
+            &mut h,
+            &mut g,
+            &relay,
+            OwnerAsk::Admit {
+                member: "m2".into(),
+            },
+            &mut seq,
+        );
+        let answer = g.answer(&id);
+        assert!(
+            matches!(&answer, Some(Err(e)) if e.starts_with(crate::room::HOST_READMITS)),
+            "{answer:?}"
+        );
+        assert!(!h.room.members[1].admitted);
+        h.admit("m2", &FakeSous::default(), &relay).1.unwrap();
         let (id, _) = ask_through(
             &mut h,
             &mut g,

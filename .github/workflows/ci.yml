@@ -182,6 +182,8 @@ jobs:
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
         run: npm run build
+      - name: Browser guest build and security guards
+        run: npm run build:web
       - name: UI tests
         run: npm test
 
@@ -205,7 +207,7 @@ jobs:
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
+      - run: bash scripts/screenshots/install-chromium.sh
       - name: Standard scenes capture
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Every release scene captures

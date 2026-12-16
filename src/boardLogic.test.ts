@@ -427,7 +427,7 @@ describe("unblockPlan", () => {
       blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true,
     });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });
@@ -464,7 +464,7 @@ describe("unblockPlan", () => {
   });
   it("tells a guest, who sees no comments, to ask the host", () => {
     const t = bead("t", { status: "blocked" });
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the project owner's Mac. Ask the project owner.");
     const a = bead("a");
     const waiting = bead("w", { dependencies: [blocks("a")] });
     expect(unblockPlan(waiting, new Map([["a", a], ["w", waiting]]), [], false)!.how).toBe("Finish a, or remove an obsolete dependency.");

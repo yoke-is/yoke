@@ -143,7 +143,7 @@ it("keeps sketch attachment host-only without describing a guest as stopped",asy
  try{
   await at.draw(p as never);await flush();
   expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the host");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the project owner can attach sketches.");
  }finally{app.state.role="host";at.resetAttachments();}
 });
 
