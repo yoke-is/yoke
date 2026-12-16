@@ -775,7 +775,9 @@ describe("invites", () => {
     expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
     expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
-    expect((await redeem(r.room, link.secret, tok)).status).toBe(403);
+    const refused = await redeem(r.room, link.secret, tok);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "removed" });
     // A new invite still lets them wait, marked as returning.
     expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
