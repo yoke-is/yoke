@@ -18,6 +18,10 @@ const review = {
   user: { login: "srosro" }, author_association: "COLLABORATOR", created_at: "2026-01-01T10:00:00Z",
   body: `${marker}\n> 📋 First review of this PR — reviewed \`abc1234\`.\n\n1. [medium] [from: a] x\n2. [open] [from: b] y\n3. [low] [from: c] z\n`,
 };
+/** The same review, of an earlier head than the PR's `abc1234def`. */
+const olderReview = { ...review, body: review.body.replace("`abc1234`", "`1111111`") };
+/** A round from a collaborator, who counts whoever opened the PR. */
+const round = { user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-01-01T10:30:00Z", body: "KnightWatch round:\n1. Declined: no\n2. Fixed in abc1234: y" };
 const reply = (body: string, login = "author") =>
   ({ user: { login }, author_association: "NONE", created_at: "2026-01-01T10:30:00Z", body });
 const kwStatus = (state: string, login = "srosro") =>
@@ -54,6 +58,11 @@ it.each([
     "failure: Answer KnightWatch finding(s) 1: see .agents/skills/knightwatch-round"],
   ["complete round", "2026-01-01T11:00:00Z", [review, reply("KnightWatch round:\n1. Declined: can't happen\n2. Fixed in abc1234: y")], [],
     "success: Every KnightWatch finding above low has an answer"],
+  ["head failed, answered for this head", "2026-01-01T11:00:00Z", [review, round], [kwStatus("failure")],
+    "success: Every KnightWatch finding above low has an answer"],
+  // A new head's failure isn't answered by a round on an older head's review, until its own review lands.
+  ["head failed, answered only for an older head", "2026-01-01T11:00:00Z", [olderReview, round], [kwStatus("failure")],
+    "pending: Waiting for KnightWatch's review of this head"],
   ["complete round from a stranger", "2026-01-01T11:00:00Z", [review, reply("KnightWatch round:\n1. Declined: no\n2. Fixed in abc1234: y", "stranger")], [], unanswered],
 ])("knightwatch-gate: %s", (_name, at, comments, statuses, want) => {
   expect(gate(at, comments, statuses)).toBe(want);
