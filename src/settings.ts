@@ -170,9 +170,12 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     revealSection?.();
   };
   /** The section list, or while the box holds a query, what matches it across every section. */
+  /** What the result buttons on screen stand for, so a redraw that finds the same leaves them be. */
+  let shownResults: string | null = null;
   const drawList = () => {
     const query = search.value;
     if (!query.trim()) {
+      shownResults = null;
       list.replaceChildren(...sections.map((section) => {
         const label = section.querySelector("h2")!.textContent!;
         const button = btn(label, () => {
@@ -186,6 +189,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       return;
     }
     const found = matchSettings(settingEntries(sections), query);
+    const keys = found.map((e) => `${e.section}\n${e.label}\n${e.nth}`).join("\n\n");
+    if (keys === shownResults) return;
+    shownResults = keys;
+    const focused = [...list.children].indexOf(document.activeElement as Element);
     list.replaceChildren(...(found.length
       ? found.map((entry) => {
           const button = h("button", { type: "button", class: entry.isSection ? "settings-result section" : "settings-result" },
@@ -201,6 +208,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
           return button;
         })
       : [h("p", { class: "settings-no-match", role: "status" }, "No setting matches.")]));
+    // A result the keyboard was on keeps it, at the same place in the new list.
+    if (focused >= 0) (list.children[Math.min(focused, list.children.length - 1)] as HTMLElement | undefined)?.focus?.();
   };
   /** Bring a found setting into view in its section, opening what folds it away, and mark it a moment. */
   const reveal = (entry: Found) => {
