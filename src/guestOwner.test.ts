@@ -39,8 +39,8 @@ function strictClipboard() {
       write: (items: ClipboardItem[]) => (inClick ? Promise.resolve(items[0].items["text/plain"]).then((b) => b.text()).then((t) => void copied.push(t)) : refuse()),
     },
   });
-  const click = (el: HTMLElement, text: string) => {
-    inClick = true;
+  const click = (el: HTMLElement, text: string, allowed = true) => {
+    inClick = allowed;
     try {
       [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
     } finally {
@@ -252,5 +252,16 @@ describe("copying in the app's webview, which allows a write only within the cli
     await settle();
     expect(copied).toEqual([]);
     expect(ownerLinks(yoke).textContent).toContain("didn't make the link");
+  });
+
+  it("says plainly when the clipboard refused, rather than the browser's error", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link", false);
+    await settle();
+    expect(copied).toEqual([]);
+    const text = ownerPeople(yoke, "m1").textContent;
+    expect(text).toContain("Couldn't copy the link. Try again.");
+    expect(text).not.toContain("not allowed");
   });
 });

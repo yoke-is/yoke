@@ -71,7 +71,9 @@ async function copyFromHost(text: Promise<string>) {
   const written = writeClipboard(text);
   written.catch(() => {});
   await text;
-  await written;
+  await written.catch(() => {
+    throw new Error("Couldn't copy the link. Try again.");
+  });
 }
 
 const invite = (at: At) =>
