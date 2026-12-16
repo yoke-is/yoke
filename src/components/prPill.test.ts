@@ -70,16 +70,25 @@ it("keeps PR context across emphasis without taking it from code", () => {
   expect(h.querySelector("strong .pr-pill")).not.toBeNull();
 });
 
-it("bounds distinct automatic reads to four concurrent commands", async () => {
+it("resolves shorthand destinations even while all four state slots are busy", async () => {
   const gates: (() => void)[] = [];
   let released = false;
   const info = { repo: "team/app", url: "https://github.com/team/app/pull/1", state: "merged" };
-  const invoke = vi.fn(() => released ? Promise.resolve(info) : new Promise(resolve => gates.push(() => resolve(info))));
+  const invoke = vi.fn((_: string, args?: Record<string, unknown>) => args?.destinationOnly
+    ? Promise.resolve({ ...info, state: null })
+    : released ? Promise.resolve(info) : new Promise(resolve => gates.push(() => resolve(info))));
   try {
-    const pills = Array.from({length: 8}, (_, i) => prPill({ ...ref, repo: "team/app", number: i + 100 }, "p", invoke as never));
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+    Array.from({ length: 4 }, (_, i) => prPill({ ...ref, repo: "team/other", number: i + 100 }, "p", invoke as never));
+    await vi.waitFor(() => expect(gates).toHaveLength(4));
+    const pills = Array.from({ length: 8 }, (_, i) => prPill({ ...ref, number: i + 100 }, "p", invoke as never) as HTMLButtonElement);
+    await vi.waitFor(() => expect(pills.every(p => !p.disabled)).toBe(true));
+    expect(pills.at(-1)?.dataset.href).toBe("https://github.com/team/app/pull/107");
+    expect(gates).toHaveLength(4);
+    expect(invoke.mock.calls.filter(([, args]) => args?.destinationOnly)).toHaveLength(1);
     gates.splice(0).forEach(done => done());
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(8));
+    await vi.waitFor(() => expect(gates).toHaveLength(4));
+    gates.splice(0).forEach(done => done());
+    await vi.waitFor(() => expect(gates).toHaveLength(4));
     gates.splice(0).forEach(done => done());
     await vi.waitFor(() => expect(pills.every(p => p.dataset.state === "merged")).toBe(true));
   } finally {
@@ -141,7 +150,7 @@ it("retries the state of a mounted pill after a failure", async () => {
   try {
     await vi.advanceTimersByTimeAsync(0);
     expect(pill.textContent).toContain("state unavailable");
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(60_250);
     expect(pill.dataset.state).toBe("open");
     expect(invoke).toHaveBeenCalledTimes(2);
   } finally {
