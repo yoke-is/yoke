@@ -502,3 +502,30 @@ it("Return on a mode control does not send a paused countdown", async () => {
     expect(key.defaultPrevented).toBe(false); expect(sent).toEqual([]);
   } finally { vc.destroy(); }
 });
+
+it("page Return sends only the most recently active visible composer", async () => {
+  document.body.replaceChildren();
+  const first = await mount(), second = await mount();
+  try {
+    for (const fixture of [first, second]) {
+      fixture.emit({ type: "partial", text: "Ship the memo." }); fixture.emit({ type: "speech-end" });
+    }
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(first.sent).toEqual([]); expect(second.sent).toEqual(["Ship the memo."]);
+  } finally { first.vc.destroy(); second.vc.destroy(); }
+});
+it("the countdown shortcut preserves Enter on links and custom controls", async () => {
+  document.body.replaceChildren();
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    for (const element of [Object.assign(document.createElement("a"), { href: "#help" }), document.createElement("summary"), Object.assign(document.createElement("div"), { tabIndex: 0 })]) {
+      document.body.append(element);
+      const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      element.dispatchEvent(key); await flush();
+      expect(key.defaultPrevented).toBe(false); expect(sent).toEqual([]);
+      element.remove();
+    }
+  } finally { vc.destroy(); }
+});
