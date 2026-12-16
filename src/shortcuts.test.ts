@@ -175,9 +175,9 @@ it.each([
   check();
 });
 
-it("⌘⇧R presses the Read aloud switch, and leaves the key to others where there's no switch (a guest)", () => {
+it("⌘⇧R presses the visible Speak mute control and leaves the key alone when it is absent", () => {
   dispose = installShortcuts();
-  const toggle = Object.assign(document.createElement("button"), { className: "bar-icon read-aloud-toggle" });
+  const toggle = Object.assign(document.createElement("button"), { className: "vc-mute" });
   const pressed = vi.fn();
   toggle.addEventListener("click", pressed);
   document.body.append(toggle);

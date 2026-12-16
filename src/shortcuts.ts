@@ -82,9 +82,9 @@ const ACTIONS: Record<string, () => boolean> = {
   "new-project": () => host({ kind: "add" }),
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
-  // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
+  // The visible Speak mute control owns this shortcut.
   "read-aloud": () => {
-    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden]), .read-aloud-toggle");
+    const toggle = document.querySelector<HTMLButtonElement>(".vc-mute:not([hidden])");
     toggle?.click();
     return !!toggle;
   },
