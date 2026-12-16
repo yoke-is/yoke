@@ -295,6 +295,18 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+.dialog .jobs-form { max-height: min(70vh, 640px); overflow-y: auto; }
+.dialog .jobs-form .job { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.dialog .jobs-form .job h3, .dialog .jobs-form .job h4 { margin: 0; }
+.dialog .jobs-form .field { display: flex; flex-direction: column; gap: 4px; }
+.dialog .jobs-form .field .check { padding-left: 2px; }
+.dialog .jobs-form .check { display: flex; align-items: center; gap: 6px; }
+.dialog .jobs-form input[type="text"], .dialog .jobs-form textarea, .dialog .jobs-form select { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; }
+.dialog .jobs-form textarea { resize: vertical; }
+.dialog .jobs-form .job-rule { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.dialog .jobs-form .row { display: flex; align-items: center; gap: 12px; }
+.dialog .jobs-form .hire-status:empty { display: none; }
+.dialog .jobs-form .job-rules { margin: 0; padding-left: 20px; }
 .modes button[aria-pressed="true"] { background: var(--white); color: var(--ink); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .actions { display: flex; align-items: center; gap: 6px; }
 
