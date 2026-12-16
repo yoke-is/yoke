@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -352,6 +352,52 @@ describe("a bead's mark", () => {
     expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+  });
+});
+
+describe("an epic's status", () => {
+  const epic = bead("e", { issue_type: "epic" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
+  const status = (e: Bead, kids: Bead[] = []) => {
+    const all = [e, ...kids];
+    return epicColumn(e, all, new Map(all.map((x) => [x.id, x])));
+  };
+
+  it("is In progress while any task is, though the epic itself was never started", () => {
+    const working = ["a", "b", "c", "d"].map((id) => kid(id, { status: "in_progress" }));
+    expect(status(epic, working)).toBe("in_progress");
+    expect(status(epic, [kid("a", { status: "in_progress" }), kid("b")])).toBe("in_progress");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b")])).toBe("in_progress");
+  });
+
+  it("is Blocked when any task is, whatever the others are doing: Blocked wins", () => {
+    expect(status(epic, [kid("a", { status: "in_progress" }), kid("b", { status: "blocked" })])).toBe("blocked");
+    expect(status(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toBe("blocked");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { dependencies: [{ depends_on_id: "x", type: "blocks" }] }), bead("x")])).toBe("blocked");
+    expect(status({ ...epic, status: "blocked" }, [kid("a", { status: "in_progress" })])).toBe("blocked");
+    expect(status({ ...epic, status: "in_progress" }, [kid("a", { labels: ["blocked"] })])).toBe("blocked");
+  });
+
+  it("is Done only when it's closed or every task is done", () => {
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { status: "closed" })])).toBe("done");
+    expect(status(epic, [kid("a", { status: "closed" }), kid("b", { status: "in_progress" })])).toBe("in_progress");
+    expect(status({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toBe("done");
+    expect(status({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toBe("done");
+  });
+
+  it("is Backlog when no task has started, and its own status when it has no tasks", () => {
+    expect(status(epic, [kid("a"), kid("b")])).toBe("backlog");
+    expect(status(epic)).toBe("backlog");
+    expect(status({ ...epic, status: "in_progress" })).toBe("in_progress");
+    expect(status({ ...epic, labels: ["needs-you"] })).toBe("blocked");
+  });
+
+  it("is what statusColumn gives an epic; a task keeps its own column", () => {
+    const all = [epic, kid("a", { status: "in_progress" })];
+    const byId = new Map(all.map((x) => [x.id, x]));
+    expect(statusColumn(epic, all, byId)).toBe("in_progress");
+    expect(statusColumn(all[1], all, byId)).toBe("in_progress");
+    expect(statusColumn(bead("t"), all, byId)).toBe("backlog");
   });
 });
 

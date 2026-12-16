@@ -135,6 +135,13 @@ describe("noteBeads", () => {
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
+
+  it("gives an epic the column its tasks put it in", async () => {
+    const { chat, noteBeads } = await import("./chat");
+    const b = (id: string, over: object) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    noteBeads("ec", [b("e", { issue_type: "epic" }), b("e.1", { parent: "e", status: "in_progress" })]);
+    expect(chat.beadColumns.get("ec")?.get("e")).toBe("in_progress");
+  });
 });
 
 describe("sendMessage", () => {
