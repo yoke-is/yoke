@@ -149,11 +149,12 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
+  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
   expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
   expect(view.querySelector('details.agent-needs-you')).toBeNull();
   expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
+  expect(view.querySelector(".agent-needs-you .review-badge")?.textContent).toBe("Unreviewed");
 });
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
