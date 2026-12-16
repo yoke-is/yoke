@@ -25,7 +25,8 @@ async function page(role: "host" | "guest", access?: string) {
 }
 
 describe("the Library page at each role", () => {
-  beforeEach(() => call.mockClear());
+  // A test that swaps in its own answers can't leak them into the next, even when it fails.
+  beforeEach(() => call.mockReset().mockImplementation(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown));
 
   it("gives a Viewer the items to open, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
