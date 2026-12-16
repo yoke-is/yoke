@@ -280,6 +280,35 @@ describe("the attachment viewer", () => {
     expect(viewer.querySelector(".blog-result")!.textContent).toBe("Draft on Team blog deleted.");
   });
 
+  it("saves a post once on each blog: ticking another blog saves it only there", async () => {
+    blogCall.mockImplementation(async (cmd: string, a: { id: string }) => {
+      if (cmd === "blog_list") return [{ id: "b1", name: "One", url: "https://a.example/mcp", can_undo: true }, { id: "b2", name: "Two", url: "https://b.example/mcp", can_undo: true }];
+      if (cmd === "blog_draft") return { content: `c-${a.id}`, undo: "delete the draft" };
+      return null;
+    });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    await flush();
+    const [one, two] = viewer.querySelectorAll<HTMLInputElement>(".blog-picks input");
+    one.checked = true;
+    one.dispatchEvent(new Event("change"));
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    const save = shareChoice(viewer, "Save draft");
+    save.click();
+    await flush();
+    expect(save.disabled).toBe(true);
+    two.checked = true;
+    two.dispatchEvent(new Event("change"));
+    expect(save.disabled).toBe(false);
+    save.click();
+    await flush();
+    const drafts = blogCall.mock.calls.filter(([cmd]) => cmd === "blog_draft").map(([, a]) => (a as { id: string }).id);
+    expect(drafts).toEqual(["b1", "b2"]);
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Draft saved on Two. It isn't published.");
+  });
+
   it("points to Settings when no blog is connected and says why a draft failed", async () => {
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     shareButton(viewer).click();

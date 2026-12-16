@@ -24,7 +24,8 @@ function inline(node: Node): string {
     if (c.nodeType === Node.TEXT_NODE) out += escapeText(c.textContent ?? "");
     if (!(c instanceof Element) || DROP.has(c.tagName)) continue;
     // A block inside a block (a quote's paragraphs, a list in a list item) starts a new line.
-    if (BLOCK[c.tagName] && out && !out.endsWith("<br>")) out += "<br>";
+    const block = !!BLOCK[c.tagName];
+    if (block && out && !out.endsWith("<br>")) out += "<br>";
     const tag = INLINE[c.tagName];
     if (tag === "br") out += "<br>";
     else if (tag) {
@@ -35,6 +36,7 @@ function inline(node: Node): string {
       const inner = inline(c);
       out += href && inner ? `<a href="${href}">${inner}</a>` : inner;
     } else out += inline(c);
+    if (block && c.nextSibling) out += "<br>";
   }
   return out;
 }

@@ -42,8 +42,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   const compose = h("div", { class: "blog-compose", hidden: "" }, h("label", { class: "blog-title" }, "Title", title), tools, editor);
   const result = h("div", { class: "blog-result", "aria-live": "polite" });
   let boxes: { blog: Blog; box: HTMLInputElement }[] = [];
-  /** Set once a draft is saved, until the post changes, so a second press doesn't save it twice. */
-  let savedAs = "";
+  /** The post each blog already has a draft of, so a second press doesn't save it there twice. */
+  const savedAs = new Map<string, string>();
   const picked = () => boxes.filter((b) => b.box.checked).map((b) => b.blog);
 
   editor.addEventListener("input", () => {
@@ -55,20 +55,24 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
 
   const save = button("Save draft", () => void run(async (picture) => {
     const html = richTextHtml(editor);
+    const now = post();
     const saved: string[] = [];
-    result.replaceChildren();
-    for (const blog of picked()) {
-      const drafted = await (await call())<Drafted>("blog_draft", { id: blog.id, title: title.value, html, picture });
-      saved.push(blog.name);
-      result.append(draftRow(blog, drafted));
+    try {
+      for (const blog of unsaved()) {
+        const drafted = await (await call())<Drafted>("blog_draft", { id: blog.id, title: title.value, html, picture });
+        savedAs.set(blog.id, now);
+        saved.push(blog.name);
+        result.append(draftRow(blog, drafted));
+      }
+    } finally {
+      sync();
     }
-    savedAs = post();
-    sync();
     return `Draft saved on ${saved.join(" and ")}. It isn't published.`;
   }, "Couldn't save the draft. Try again.", true));
   save.disabled = true;
 
-  const post = () => JSON.stringify([title.value, editor.innerHTML, picked().map((b) => b.id)]);
+  const post = () => JSON.stringify([title.value, editor.innerHTML]);
+  const unsaved = () => picked().filter((b) => savedAs.get(b.id) !== post());
 
   function sync() {
     const any = picked().length > 0;
@@ -77,7 +81,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     compose.hidden = !any;
     captionField.hidden = any;
     save.hidden = !any;
-    save.disabled = !any || !title.value.trim() || post() === savedAs;
+    save.disabled = !any || !title.value.trim() || unsaved().length === 0;
   }
 
   function draftRow(blog: Blog, drafted: Drafted): HTMLElement {
@@ -88,7 +92,13 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     }, "Couldn't open the draft. Try again.", true)));
     if (drafted.undo && drafted.content) {
       const undo: HTMLButtonElement = button("Undo", () => void run(async () => {
-        await (await call())("blog_undo", { id: blog.id, content: drafted.content });
+        undo.disabled = true;
+        try {
+          await (await call())("blog_undo", { id: blog.id, content: drafted.content });
+        } finally {
+          undo.disabled = false;
+        }
+        savedAs.delete(blog.id);
         row.replaceChildren(`Draft on ${blog.name} deleted.`);
         return "";
       }, `Couldn't delete the draft on ${blog.name}. Try again.`, true));
@@ -102,8 +112,10 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
     try {
       blogs = await (await call())<Blog[]>("blog_list");
     } catch {
+      boxes = [];
       section.replaceChildren(h("p", { class: "help" }, "Couldn't read your connected blogs."));
       controls.splice(0, controls.length);
+      sync();
       return;
     }
     const before = new Set(picked().map((b) => b.id));

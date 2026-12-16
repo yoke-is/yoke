@@ -473,6 +473,7 @@ pub fn draft(
                 "dataBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
             }),
         )?;
+        uploaded = true;
         c.timeout = TIMEOUT;
         let src = str_field(&up, &["url"])
             .filter(|u| u.starts_with("https://") || check_url(u).is_ok())
@@ -484,7 +485,6 @@ pub fn draft(
             escape_attr(&src),
             escape_attr(title)
         );
-        uploaded = true;
         let made = c.call("create_content", json!({"title": title, "bodyHtml": body}))?;
         let content = str_field(&made, &["id", "contentId"]).ok_or_else(|| {
             BridgeError::Parse("The blog didn’t say which draft it saved.".into())
@@ -514,7 +514,10 @@ pub fn draft(
                 Entry {
                     ok: false,
                     reason: Some(if uploaded {
-                        format!("{why} The picture was already uploaded to the blog.")
+                        format!(
+                            "{}. The picture was already uploaded to the blog.",
+                            why.trim_end_matches(['.', ' '])
+                        )
                     } else {
                         why
                     }),
@@ -871,6 +874,10 @@ mod tests {
         );
         let last = logged(&store).pop().unwrap();
         assert_eq!((last.action.as_str(), last.ok), ("draft", false));
+        assert_eq!(
+            last.reason.as_deref(),
+            Some("The blog’s server couldn’t save the draft. The picture was already uploaded to the blog.")
+        );
         assert!(!std::fs::read_to_string(d.path().join(LOG))
             .unwrap()
             .contains("secret"));
