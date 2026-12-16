@@ -85,6 +85,10 @@ export async function sendInviteEmail(
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
+      // A redirect counts as a failure below: the address, the link and the key go nowhere else.
+      redirect: "manual",
+      // Before the app gives up on the relay (15 s), so it hears that this failed.
+      signal: AbortSignal.timeout(10_000),
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({
         from: env.INVITE_FROM || INVITE_FROM,
