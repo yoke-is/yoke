@@ -153,21 +153,21 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
 }
 
-/** For each message that beads cite, the tasks whose state is its work's: a cited task; a cited
- *  epic's tasks, and the epic too when it has none or is held itself (blocked, or waiting on its
- *  person). */
+/** For each message that beads cite, the tasks whose state is its work's: a cited task; a closed
+ *  epic itself (it's done); an open epic's tasks, through any epics under it, and the epic too when
+ *  it has none or is held itself (blocked, or waiting on its person). */
 export function workOf(beads: readonly Bead[], filed: ReadonlyMap<string, string[]>, columns: ReadonlyMap<string, Column>): Map<string, string[]> {
   const kids = new Map<string, string[]>();
   for (const b of beads) if (b.parent) kids.set(b.parent, [...(kids.get(b.parent) ?? []), b.id]);
   const epics = new Set(beads.filter((b) => b.issue_type === "epic").map((b) => b.id));
+  const expand = (id: string, seen: Set<string>): string[] => {
+    if (!epics.has(id) || columns.get(id) === "done" || seen.has(id)) return [id];
+    seen.add(id);
+    const under = (kids.get(id) ?? []).flatMap((k) => expand(k, seen));
+    return under.length ? [...under, ...(columns.get(id) === "blocked" ? [id] : [])] : [id];
+  };
   const out = new Map<string, string[]>();
-  for (const [msg, ids] of filed) {
-    const work = ids.flatMap((id) => {
-      const under = epics.has(id) ? (kids.get(id) ?? []) : [];
-      return under.length ? [...under, ...(columns.get(id) === "blocked" ? [id] : [])] : [id];
-    });
-    out.set(msg, [...new Set(work)]);
-  }
+  for (const [msg, ids] of filed) out.set(msg, [...new Set(ids.flatMap((id) => expand(id, new Set())))]);
   return out;
 }
 

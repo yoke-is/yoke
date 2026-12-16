@@ -14,11 +14,11 @@ export interface WorkLine {
 }
 
 /**
- * The state of an ask whose work is the tasks `filed` (a filed epic stands for its tasks:
- * `chat.workOf`), read from those tasks' own columns and Responsible owners. Done only when every one is done;
- * Blocked when any is blocked; Working when any is in progress; Claimed when an open one has a
- * Responsible owner; else Received (filed, nobody on it yet). Null when no task is filed for it,
- * or none of them has loaded: then nothing is claimed.
+ * The state of an ask whose work is the tasks `filed` (a filed epic stands for its tasks: see
+ * `workOf` in `./chat`), read from those tasks' own columns and Responsible owners. Done only
+ * when every one is done; Blocked when any is blocked; Working when any is in progress; Claimed
+ * when an open one has a Responsible owner; else Received (filed, nobody on it yet). Null when no
+ * task is filed for it, or none of them has loaded: then nothing is claimed.
  */
 export function workLine(filed: readonly string[], columns: ReadonlyMap<string, Column>, owners: ReadonlyMap<string, string>, needsYou: ReadonlySet<string> = new Set()): WorkLine | null {
   const known = filed.filter((id) => columns.has(id));

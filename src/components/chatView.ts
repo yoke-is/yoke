@@ -481,8 +481,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   // How far the ask has got, from the tasks filed for it; a reply alone never says done.
   const marks = chat.beadMarks.get(t.to);
   // Waiting on its person, as each task's (or epic's) own mark says.
-  const waits = new Set((chat.workFor.get(t.to)?.get(t.id) ?? []).filter((id) => marks?.get(id)?.color === NEEDS_YOU_COLOR));
-  const tasks = chat.workFor.get(t.to)?.get(t.id) ?? [];
+  const tasks = help ? [] : (chat.workFor.get(t.to)?.get(t.id) ?? []);
+  const waits = new Set(tasks.filter((id) => marks?.get(id)?.color === NEEDS_YOU_COLOR));
   const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), waits) : null;
   if (work) {
     const column = WORK_COLUMN[work.state];
