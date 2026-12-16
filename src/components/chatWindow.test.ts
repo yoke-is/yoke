@@ -220,6 +220,14 @@ describe("following the end", () => {
     expect(box.scrollTop).toBe(880);
   });
 
+  it("does not pin on growth before the reader's scroll event arrives", async () => {
+    const { box, size } = await setup();
+    box.scrollTop = 880;
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(880);
+  });
+
   it("keeps a reader a little way up where they are when a new turn, a kept turn's update or a picture's size arrives", async () => {
     const { chat } = await import("../chat");
     const { box, size, redraw } = await setup();
