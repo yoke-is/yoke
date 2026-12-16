@@ -75,13 +75,26 @@ impl RoomKey {
     }
 
     pub fn seal(&self, sender: Sender, kind: &str, room: &str, id: &str, plain: &[u8]) -> String {
-        assert!(valid_id(id), "message ids are [A-Za-z0-9_-]+");
         let mut nonce = [0u8; 24];
         getrandom::getrandom(&mut nonce).expect("the system random source failed");
+        self.seal_with_nonce(sender, kind, room, id, plain, &nonce)
+    }
+
+    /// `seal` under a given nonce, so test vectors shared with the web app are fixed.
+    fn seal_with_nonce(
+        &self,
+        sender: Sender,
+        kind: &str,
+        room: &str,
+        id: &str,
+        plain: &[u8],
+        nonce: &[u8; 24],
+    ) -> String {
+        assert!(valid_id(id), "message ids are [A-Za-z0-9_-]+");
         let aad = aad(sender, kind, room, id);
         let ct = XChaCha20Poly1305::new(&self.0.into())
             .encrypt(
-                XNonce::from_slice(&nonce),
+                XNonce::from_slice(nonce),
                 Payload {
                     msg: plain,
                     aad: &aad,
@@ -158,6 +171,49 @@ fn aad(sender: Sender, kind: &str, room: &str, id: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vectors src/web/seal.test.ts also runs, so the web app and the Mac agree byte for byte.
+    #[test]
+    fn shared_vectors() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/seal-vectors.json")).unwrap();
+        let s = |c: &serde_json::Value, f: &str| c[f].as_str().unwrap().to_string();
+        let sender = |c: &serde_json::Value| match c["sender"].as_str().unwrap() {
+            "host" => Sender::Host,
+            "guest" => Sender::Guest,
+            "remote" => Sender::Remote,
+            other => panic!("unknown sender {other}"),
+        };
+        let key = RoomKey::decode(&s(&v, "key")).unwrap();
+        for c in v["seal"].as_array().unwrap() {
+            let nonce: [u8; 24] = B64.decode(s(c, "nonce")).unwrap().try_into().unwrap();
+            let (kind, room, id) = (s(c, "kind"), s(c, "room"), s(c, "id"));
+            let body = key.seal_with_nonce(
+                sender(c),
+                &kind,
+                &room,
+                &id,
+                s(c, "plain").as_bytes(),
+                &nonce,
+            );
+            assert_eq!(body, s(c, "body"), "{id}");
+            let opened = key.open(sender(c), &kind, &room, &body).unwrap();
+            assert_eq!(opened, (id, s(c, "plain").into_bytes()));
+        }
+        for c in v["refuse"].as_array().unwrap() {
+            let k = c["key"]
+                .as_str()
+                .map_or(key.clone(), |k| RoomKey::decode(k).unwrap());
+            let want = match c["error"].as_str().unwrap() {
+                "open" => SealError::Open,
+                "version" => SealError::Version,
+                "malformed" => SealError::Malformed,
+                other => panic!("unknown error kind {other}"),
+            };
+            let got = k.open(sender(c), &s(c, "kind"), &s(c, "room"), &s(c, "body"));
+            assert_eq!(got, Err(want), "{}", s(c, "name"));
+        }
+    }
 
     #[test]
     fn seal_version_is_explicit_on_the_wire() {
