@@ -124,7 +124,11 @@ describe("sign-in", () => {
       await settle();
     };
     await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6");
-    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6");
+    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6", true, null);
+    await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6&c=mfx2-0a1b");
+    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6", true, "mfx2-0a1b");
+    await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6&c=../x");
+    expect(board.landOn).toHaveBeenLastCalledWith("yoke-7k2.6", true, null);
     expect((app.state as { view?: string }).view).toBe("board");
     board.landOn.mockClear();
     (app.state as { view?: string }).view = "chat";
@@ -321,7 +325,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");

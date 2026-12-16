@@ -18,10 +18,14 @@ pub struct Product {
     pub project: String,
     pub name: String,
     pub url: String,
-    /// `public`: every preview today is a public address.
-    pub visibility: &'static str,
+    /// Who can open it, as the relay answers: `public` (anyone with the address) or `private`
+    /// (signed-in project members); None when it can't say.
+    pub visibility: Option<&'static str>,
+    /// Whether that can be changed now: the preview is live and has a sign-in gate.
+    pub can_switch: bool,
     /// The relay's word on the preview: `live`, `paused` or `down`; `unknown` when it can't say
-    /// (signed out, offline, everything stopped), so nothing reads as live unless the relay says so.
+    /// (signed out, offline, everything stopped, or deployed by another account), so nothing reads
+    /// as live unless the relay says so.
     pub state: String,
     pub description: Option<String>,
     /// Who pressed Deploy for the upload that is live.
@@ -51,6 +55,16 @@ pub fn thumbnail_path(store: &Store, entry: &Entry) -> Option<PathBuf> {
 
 /// Takes a screenshot of `url` into the file at the given path; true when it wrote one.
 pub type Shoot<'a> = &'a dyn Fn(&str, &Path) -> bool;
+
+/// `shoot`, given the page as the host opens it: for a Permissioned preview that is the one-use
+/// link from `open`, because its bare address shows a fresh browser the sign-in page. Takes no
+/// screenshot when `open` has no address to give.
+pub fn shoot_as_host<'a>(
+    open: &'a dyn Fn(&str) -> Option<String>,
+    shoot: Shoot<'a>,
+) -> impl Fn(&str, &Path) -> bool + 'a {
+    move |url, out| open(url).is_some_and(|page| shoot(&page, out))
+}
 
 /// One screenshot at a time: a deploy and a quick rollback never race over a project's folder,
 /// and the Mac runs at most one headless browser for them.
@@ -139,7 +153,8 @@ pub fn forget(store: &Store, project: &str) {
     }
 }
 
-/// Asks the relay for a project's preview state (`site_deploy::pack_at`); None when it can't say.
+/// Asks the relay for a project's preview state (`site_deploy::pack_at`) or who can open it
+/// (`site_deploy::access_at`); None when it can't say.
 pub type Relay<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Every preview not taken down from Yoke, newest first, or only `project`'s: in v1 a project
@@ -149,7 +164,8 @@ pub fn list(
     store: &Store,
     projects: &[Project],
     project: Option<&str>,
-    relay: Relay,
+    state: Relay,
+    access: Relay,
 ) -> Vec<Product> {
     let mut out: Vec<Product> = site_deploy::logged_projects(store)
         .into_iter()
@@ -161,17 +177,25 @@ pub fn list(
             let thumbnail = thumbnail_path(store, &live)
                 .filter(|p| p.is_file())
                 .map(|p| p.display().to_string());
+            let state = match state(&id).as_deref() {
+                Some(s @ ("live" | "paused" | "down")) => s.to_string(),
+                _ => "unknown".to_string(),
+            };
+            let up = matches!(state.as_str(), "live" | "paused");
+            let access = up.then(|| access(&id)).flatten();
             Some(Product {
                 name: projects
                     .iter()
                     .find(|p| p.id == id)
                     .map_or_else(|| id.clone(), |p| p.name.clone()),
-                visibility: "public",
-                state: match relay(&id).as_deref() {
-                    Some(s @ ("live" | "paused")) => s.to_string(),
-                    Some("none" | "down") => "down".to_string(),
-                    _ => "unknown".to_string(),
+                visibility: match access.as_deref() {
+                    Some("public" | "ungated") => Some("public"),
+                    Some("permissioned") => Some("private"),
+                    _ => None,
                 },
+                can_switch: state == "live"
+                    && matches!(access.as_deref(), Some("public" | "permissioned")),
+                state,
                 project: id,
                 url,
                 description: None,
@@ -293,7 +317,8 @@ mod tests {
     }
 
     fn listed(store: &Store) -> Vec<Product> {
-        list(store, &[], None, &|_| Some("live".into()))
+        let access = |_: &str| Some("permissioned".to_string());
+        list(store, &[], None, &|_| Some("live".into()), &access)
     }
 
     fn writes(bytes: &'static [u8]) -> impl Fn(&str, &Path) -> bool {
@@ -329,16 +354,21 @@ mod tests {
             },
             101,
         );
-        let list = list(&store, &[project("P1", "Metrics")], None, &|_| {
-            Some("live".into())
-        });
+        let products = list(
+            &store,
+            &[project("P1", "Metrics")],
+            None,
+            &|_| Some("live".into()),
+            &|_| Some("permissioned".into()),
+        );
         assert_eq!(
-            list,
+            products,
             [Product {
                 project: "P1".into(),
                 name: "Metrics".into(),
                 url: url.into(),
-                visibility: "public",
+                visibility: Some("private"),
+                can_switch: true,
                 state: "live".into(),
                 description: None,
                 built_by: Some("Ada Lovelace".into()),
@@ -520,30 +550,88 @@ mod tests {
     fn state_is_the_relays_word_and_never_live_when_it_cant_say() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
-        for (id, at) in [("L", 1), ("P", 2), ("D", 3), ("U", 4)] {
+        for (id, at) in [("L", 1), ("P", 2), ("D", 3), ("U", 4), ("N", 5)] {
             log(&store, id, "deploy", &deployed("https://x.workers.dev"), at);
         }
         let relay = |id: &str| match id {
             "L" => Some("live".to_string()),
             "P" => Some("paused".to_string()),
-            "D" => Some("none".to_string()),
+            "D" => Some("down".to_string()),
+            "N" => Some("none".to_string()),
             "U" => Some("deploying".to_string()),
             _ => None,
         };
-        let states: Vec<_> = list(&store, &[], None, &relay)
+        let states: Vec<_> = list(&store, &[], None, &relay, &|_| None)
             .into_iter()
             .map(|p| (p.project, p.state))
             .collect();
         let want = [
+            // This account never deployed it; the one that did may still have it up.
+            ("N", "unknown"),
             ("U", "unknown"),
             ("D", "down"),
             ("P", "paused"),
             ("L", "live"),
         ];
         assert_eq!(states, want.map(|(a, b)| (a.to_string(), b.to_string())));
-        let one = list(&store, &[], Some("P"), &relay);
+        let one = list(&store, &[], Some("P"), &relay, &|_| None);
         assert_eq!(one.len(), 1, "one project's products");
         assert_eq!(one[0].state, "paused");
+    }
+
+    #[test]
+    fn visibility_is_the_relays_word_and_is_asked_only_of_a_preview_that_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        // Project id, the relay's state, its access, then what the product says.
+        let cases = [
+            ("A", "live", Some("permissioned"), Some("private"), true),
+            ("B", "live", Some("public"), Some("public"), true),
+            ("C", "live", Some("ungated"), Some("public"), false),
+            ("D", "paused", Some("permissioned"), Some("private"), false),
+            ("E", "live", None, None, false),
+            // The relay also calls a preview this account doesn't have ungated: no word on this one.
+            ("F", "none", Some("ungated"), None, false),
+            ("H", "down", Some("public"), None, false),
+            ("G", "odd", Some("public"), None, false),
+        ];
+        for (at, case) in cases.iter().enumerate() {
+            let up = deployed("https://x.workers.dev");
+            log(&store, case.0, "deploy", &up, at as i64);
+        }
+        let case = |id: &str| *cases.iter().find(|c| c.0 == id).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let access = |id: &str| {
+            asked.borrow_mut().push(id.to_string());
+            case(id).2.map(String::from)
+        };
+        let state = |id: &str| Some(case(id).1.to_string());
+        for p in list(&store, &[], None, &state, &access) {
+            let want = case(&p.project);
+            assert_eq!((p.visibility, p.can_switch), (want.3, want.4), "{want:?}");
+        }
+        asked.borrow_mut().sort();
+        assert_eq!(*asked.borrow(), ["A", "B", "C", "D", "E"]);
+    }
+
+    #[test]
+    fn a_permissioned_page_is_shot_through_the_hosts_one_use_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let url = "https://p1.workers.dev";
+        let link = "https://p1.workers.dev/__yoke/access?grant=once";
+        let up = log(&store, "P1", "deploy", &deployed(url), 100);
+        let shot = std::cell::RefCell::new(Vec::new());
+        let shoot = |page: &str, out: &Path| {
+            shot.borrow_mut().push(page.to_string());
+            std::fs::write(out, PNG).is_ok()
+        };
+        let unopened = |_: &str| None;
+        let none = refresh(&store, &up, &|| false, &shoot_as_host(&unopened, &shoot));
+        assert_eq!(none, None, "no picture of the sign-in page instead");
+        let opens = |page: &str| (page == url).then(|| link.to_string());
+        refresh(&store, &up, &|| false, &shoot_as_host(&opens, &shoot)).expect("a screenshot");
+        assert_eq!(*shot.borrow(), [link]);
     }
 
     #[test]

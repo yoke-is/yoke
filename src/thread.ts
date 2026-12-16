@@ -1,4 +1,5 @@
 import { pageSummary } from "./pageMediaLogic";
+import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -85,7 +86,12 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
+  return a.name.trim() || (a.role === "host" ? "Host" : "Invited person");
+}
+
+/** How a message's header names its author's place: the host, or someone invited to the project. */
+export function authorPlace(a: Author): string {
+  return a.role === "host" ? "host" : "invited";
 }
 
 /**
@@ -149,6 +155,11 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  const publications = publishedPages(events);
+  for (const turn of out) {
+    turn.text = withPublishedPages(turn.text, publications);
+    for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
+  }
   return out;
 }
 

@@ -18,7 +18,8 @@ describe("a guest's board", () => {
 
   it("opens a card asked for before the snapshot arrived, once it does", async () => {
     let give: (b: unknown) => void = () => {};
-    const call = vi.fn(() => new Promise((r) => (give = r)));
+    // Only the task list waits on the host; other reads (who is Accountable) answer nothing yet.
+    const call = vi.fn((cmd: string) => (cmd === "beads_list" ? new Promise((r) => (give = r)) : Promise.resolve(null)));
     const el = boardView(room, call as never, true);
     await openBead("demo-1");
     expect(el.textContent).not.toContain("isn't in what the host has shared");

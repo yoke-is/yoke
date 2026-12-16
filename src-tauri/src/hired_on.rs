@@ -1,10 +1,12 @@
-//! Which saved account each cook was hired on, kept in Yoke's `hired-on.json`.
-//! Kitchen doesn't report a cook's account, so Yoke records it when Add agent
-//! hires a cook on one. A cook not listed runs on its kitchen's usual login.
+//! Which saved account each cook runs on: the one kitchen says it was hired on, else the one in
+//! Yoke's `hired-on.json`, where Add agent records it for a kitchen too old to say. A cook with
+//! neither runs on its kitchen's usual login.
 
+use crate::account_launch::{kitchen_accounts, kitchen_root};
 use crate::bridge::{KitchenStatus, Result};
-use crate::store::{read_json, write_json, Store};
+use crate::store::{read_json, write_json, Project, Store};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const FILE: &str = "hired-on.json";
 
@@ -56,12 +58,31 @@ pub fn forget_project(store: &Store, project: &str) -> Result<()> {
     })
 }
 
-/// Give every agent in `st` the saved account it was hired on, if any.
-pub fn stamp(store: &Store, project: &str, st: &mut KitchenStatus) -> Result<()> {
+/// Give every agent in `st` the saved account it runs on, if any. An account Yoke hasn't saved
+/// keeps kitchen's name for it, so it isn't taken for the usual login.
+pub fn stamp(store: &Store, project: &Project, st: &mut KitchenStatus) -> Result<()> {
+    stamp_in(store, project, st, &kitchen_root())
+}
+
+/// [`stamp`] with kitchen's root folder passed in.
+pub(crate) fn stamp_in(
+    store: &Store,
+    project: &Project,
+    st: &mut KitchenStatus,
+    root: &Path,
+) -> Result<()> {
     let all = load(store)?;
-    let cooks = all.get(project);
+    let cooks = all.get(&project.id);
+    let saved = kitchen_accounts(store, root);
     for a in &mut st.agents {
-        a.account = cooks.and_then(|c| c.get(&a.name)).cloned();
+        // What another Mac's kitchen calls an account is in that Mac's kitchen.json, not this one's.
+        // Null leaves Yoke's record standing: a kitchen updated since the hire can say it for an
+        // agent the older one's shim runs on an account.
+        let said = a.kitchen_account.as_ref().filter(|_| project.is_local());
+        a.account = said
+            .map(|name| saved.get(name).unwrap_or(name))
+            .or_else(|| cooks?.get(&a.name))
+            .cloned();
     }
     Ok(())
 }
@@ -77,6 +98,13 @@ mod tests {
         (d, s)
     }
 
+    fn project(id: &str, host: &str) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "folder": "/p", "kitchen": { "host": host, "name": "k" },
+        }))
+        .unwrap()
+    }
+
     fn status(names: &[&str]) -> KitchenStatus {
         KitchenStatus {
             kitchen_id: "k".into(),
@@ -90,10 +118,41 @@ mod tests {
         }
     }
 
-    fn accounts(store: &Store, project: &str, names: &[&str]) -> Vec<Option<String>> {
+    fn accounts(store: &Store, id: &str, names: &[&str]) -> Vec<Option<String>> {
         let mut st = status(names);
-        stamp(store, project, &mut st).unwrap();
+        stamp_in(store, &project(id, "local"), &mut st, store.dir()).unwrap();
         st.agents.into_iter().map(|a| a.account).collect()
+    }
+
+    #[test]
+    fn the_account_kitchen_names_wins_over_yokes_record_on_this_mac_only() {
+        let (_d, s) = store();
+        let saved = serde_json::json!({ "accounts": [
+            { "id": "01work", "provider": "claude", "label": "Work", "dir": "/acc/01work" },
+        ]});
+        write_json(&s.dir().join("accounts.json"), &saved).unwrap();
+        let file = r#"{"accounts":{"work":{"launcher":["env","CLAUDE_CONFIG_DIR=/acc/01work"]}}}"#;
+        std::fs::write(s.dir().join("kitchen.json"), file).unwrap();
+        hired(&s, "p", "again", Some("01old")).unwrap();
+        hired(&s, "p", "silent", Some("01old")).unwrap();
+        let on = |host: &str| {
+            let mut st = crate::bridge::parse_status(
+                r#"{"agents":[
+                    {"name":"by-hand","account":"work"},
+                    {"name":"again","account":"work"},
+                    {"name":"silent","account":null},
+                    {"name":"unsaved","account":"elsewhere"},
+                    {"name":"usual"}]}"#,
+            )
+            .unwrap();
+            stamp_in(&s, &project("p", host), &mut st, s.dir()).unwrap();
+            st.agents
+                .into_iter()
+                .map(|a| a.account.unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on("local"), ["01work", "01work", "01old", "elsewhere", ""]);
+        assert_eq!(on("mini"), ["", "01old", "01old", "", ""]);
     }
 
     #[test]
