@@ -8,8 +8,8 @@ use base64::Engine;
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -631,7 +631,7 @@ fn await_callback(
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
     loop {
-        let mut stream = match l.accept() {
+        let stream = match l.accept() {
             Ok((s, _)) => s,
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock && cancel.load(Ordering::SeqCst) =>
@@ -651,13 +651,28 @@ fn await_callback(
         };
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut stream = Answered(stream);
         let mut line = String::new();
-        let _ = BufReader::new(&stream).read_line(&mut line);
+        {
+            let mut request = BufReader::new(&stream.0);
+            let _ = request.read_line(&mut line);
+            // Read the headers too, up to the blank line: closing with any of the request
+            // still unread makes the kernel reset the connection, and the browser can lose
+            // the reply.
+            let mut header = String::new();
+            for _ in 0..200 {
+                header.clear();
+                match request.read_line(&mut header) {
+                    Ok(n) if n > 0 && !header.trim_end().is_empty() => {}
+                    _ => break,
+                }
+            }
+        }
         let target = line.split_whitespace().nth(1).unwrap_or("");
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let mut reply = |status: &str, text: &str| {
             let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
-            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+            let _ = write!(stream.0, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
         };
         if path != "/callback" {
             reply("404 Not Found", "Not found.");
@@ -681,7 +696,7 @@ fn await_callback(
             // A relay address with a control character in it can't go in a header.
             match done.filter(|u| !u.chars().any(char::is_control)) {
                 Some(url) => {
-                    let _ = write!(stream, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = write!(stream.0, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 }
                 None => reply("200 OK", "Signed in. Back to Yoke."),
             }
@@ -698,6 +713,26 @@ fn await_callback(
                 .take(60)
                 .collect(),
         ));
+    }
+}
+
+/// A loopback connection that has been answered. Dropping it ends the reply with a FIN and
+/// reads what the browser still sends until it closes too (for a second at most), so the
+/// close is never a reset that could cost the browser the reply.
+struct Answered(TcpStream);
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+        let _ = self.0.set_read_timeout(Some(Duration::from_millis(250)));
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut sink = [0u8; 4096];
+        while Instant::now() < until {
+            match self.0.read(&mut sink) {
+                Ok(n) if n > 0 => {}
+                _ => break,
+            }
+        }
     }
 }
 
@@ -1188,6 +1223,36 @@ mod tests {
             signed_in_page("https://relay-staging.yoke.is/"),
             "https://relay-staging.yoke.is/signed-in"
         );
+    }
+
+    #[test]
+    fn a_browser_whose_headers_arrive_late_still_reads_the_whole_reply() {
+        // The request line first and its headers a moment later, as a slow or busy client
+        // sends them: replying and closing with those still unread would reset the connection.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(s, "GET /callback?code=c-9&state=s9 HTTP/1.1\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = write!(
+                s,
+                "Host: 127.0.0.1:{port}\r\nUser-Agent: test\r\nAccept: text/html\r\n\r\n"
+            );
+            // Time for a reset, if one comes, to land before the reply is read.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut out = String::new();
+            s.read_to_string(&mut out).map(|_| out)
+        });
+        let wait = Instant::now() + Duration::from_secs(5);
+        let code = await_callback(&l, "s9", wait, &AtomicBool::new(false), None).unwrap();
+        assert_eq!(code, "c-9");
+        let out = browser
+            .join()
+            .unwrap()
+            .expect("the reply reads without a reset");
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains("Signed in. Back to Yoke."), "{out}");
     }
 
     #[test]
