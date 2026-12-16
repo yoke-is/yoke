@@ -147,6 +147,7 @@ const HOST_ONLY: &[&str] = &[
     // Attaching reads the host's files and screen.
     "chat_attach",
     "pdf_pages",
+    "reveal_file",
     "screenshot_access",
     "screenshot_request_access",
     "screenshot_take",
@@ -3941,6 +3942,18 @@ async fn pdf_pages(
     .await
 }
 
+/// Show an attachment's file at `path` selected in Finder.
+#[tauri::command]
+async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
+    blocking(&b, move |_| {
+        Ok(desktop::reveal(
+            std::path::Path::new(&path),
+            desktop::system_open,
+        )?)
+    })
+    .await
+}
+
 /// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
 #[tauri::command]
 fn screenshot_access() -> &'static str {
@@ -4617,6 +4630,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            reveal_file,
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
