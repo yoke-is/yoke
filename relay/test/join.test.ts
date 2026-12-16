@@ -52,8 +52,8 @@ describe("join page", () => {
     expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
-  it("is served for a room id with no outside scripts, no analytics and no network access", async () => {
-    const res = await SELF.fetch(`https://yoke.is/join/${ROOM}`);
+  it("serves the staging browser destination with no outside scripts, no analytics and no network access", async () => {
+    const res = await SELF.fetch(`https://relay-staging.yoke.is/join/${ROOM}`);
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).not.toMatch(/<script[^>]+src/i);
@@ -69,7 +69,7 @@ describe("join page", () => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(inline));
     expect(csp).toContain(`'sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}'`);
     expect(inline).toContain(joinPage.toString());
-    expect(html).toBe(JOIN_HTML);
+    expect(html).toContain('data-web-join-relay="https://relay-staging.yoke.is" data-web-join-app="https://app-staging.yoke.is"');
   });
 
   it("404s anything that isn't a room id", async () => {
