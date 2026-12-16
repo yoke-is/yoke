@@ -554,7 +554,7 @@ impl Threads {
                 recipient.name
             )
         } else {
-            "Review the remote agent".into()
+            format!("Check {}'s live screen", recipient.name)
         };
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
@@ -1503,7 +1503,7 @@ mod tests {
             first.events.first(),
             Some(Event::AgentChat { .. })
         ));
-        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered. Check AP's live screen") && text.contains("not resent automatically"))));
         assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
