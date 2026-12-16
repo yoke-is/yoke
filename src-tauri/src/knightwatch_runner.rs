@@ -214,7 +214,7 @@ impl Runner {
                                 || e.requested.is_some() && asked.contains(&e.job.repo))
                     })
                     // The oldest the person asked for, else the oldest; one that failed to start
-                    // waits behind the rest rather than holding them up while it's tried again.
+                    // waits behind the others of its kind while it's tried again.
                     .min_by_key(|e| (e.requested.is_none(), e.failed_starts))
                     .map(|e| e.job.clone())
             })
@@ -844,6 +844,35 @@ mod tests {
             .map(|e| (e.job.head.as_str(), e.failed_starts))
             .collect();
         assert_eq!(tries, [("a2", 0), ("b", 1)]);
+    }
+
+    #[test]
+    fn a_request_carried_onto_a_head_that_used_up_its_tries_gets_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        // The newer head already failed to start every time, from an earlier request.
+        let mut saved = load(dir.path());
+        saved.push(Entry {
+            job: job("o/r", &pr(1, "a2")),
+            state: State::Failed,
+            requested: None,
+            failed_starts: MAX_STARTS,
+        });
+        write_json(&dir.path().join(FILE), &saved).unwrap();
+        let r = Runner::new(dir.path());
+        *m.open.lock().unwrap() = vec![pr(1, "a2")];
+        m.start_fails.store(1, Ordering::SeqCst);
+        r.tick(&m);
+        assert_eq!(
+            states(dir.path()),
+            [(1, State::Pending)],
+            "one failure isn't its last"
+        );
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a2"]);
     }
 
     #[test]
