@@ -12,6 +12,8 @@ export type SpeakHandlers = {
   /** Authorization and any asynchronous setup have completed. */
   started?(): void;
   word(start: number, len: number): void;
+  /** Measured PCM RMS in [0, 1], before playback mute gain. */
+  level?(value: number): void;
   done(): void;
   error(message: string): void;
   refused?(refusal: MeterRefusal): void;

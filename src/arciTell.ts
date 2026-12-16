@@ -3,6 +3,7 @@ import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MessageAuthor } from "./accountableLogic";
 import { changesBetween, hostHears, noticeFor, type ArciLists, type TaskChange } from "./arciNotice";
+import { isGuestIn } from "./role";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
@@ -11,7 +12,7 @@ const told = new Map<string, Map<string, Set<string>>>();
  *  they're Accountable for one or on its Informed list. A guest's list is cut to fit, so it tells
  *  no one: `tellGuest` does. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[], messageAuthor?: MessageAuthor) {
-  if (state.role === "guest") return;
+  if (isGuestIn(projectId)) return;
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
   // Only tasks still listed can change again; the rest are forgotten so the map stays small.
   const listed = new Set(after.map((b) => b.id));

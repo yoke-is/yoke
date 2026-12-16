@@ -5,7 +5,8 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
-import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { guestHere } from "./role";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -98,7 +99,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -111,6 +112,9 @@ function render() {
     }
   });
 }
+
+/** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
+const inSetup = () => state.setup && state.mode.kind !== "settings" && state.mode.kind !== "add";
 
 function renderWindow() {
   // On every screen: whatever the window shows, a stop and its Resume are on it.
@@ -132,7 +136,7 @@ function renderWindow() {
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
   }
-  if (state.setup && state.mode.kind !== "settings") {
+  if (inSetup()) {
     root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
@@ -149,12 +153,13 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind !== "people") leaveDirectory();
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
+  const guest = guestHere();
   if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
-  } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
+  } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
   else if (!p)
@@ -166,11 +171,11 @@ function draw(top: HTMLElement[]) {
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
-  else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
-  else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
+  else if (state.view === "deploy" && !guest) main = deployView(p);
+  else if (state.view === "shipped" && !guest) main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
-  else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
+  else if (state.view === "memory" && !guest) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
@@ -180,6 +185,10 @@ function draw(top: HTMLElement[]) {
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
   else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
+  if (p && guest && state.mode.kind === "view") {
+    main.dataset.askProject = p.id;
+    if (panel) panel.dataset.askProject = p.id;
+  }
   const taskPanel = panel?.classList.contains("task-panel");
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !taskPanel) stopBoard();
@@ -249,8 +258,8 @@ function start() {
   startLights();
   startPolling();
   startHandsPolling();
-  if (state.role === "guest") watchGuest();
-  else {
+  if (state.joined) watchGuest();
+  if (state.role !== "guest") {
     startAvailability();
     watchLimits();
     void loadAliases();
@@ -265,9 +274,10 @@ function start() {
 
 async function boot() {
   const m = await call<{ mode: "host" | "guest" | "fresh"; room: GuestView | null }>("app_mode");
+  // A guest whose room couldn't be opened chooses again.
+  state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
-  if (m.mode === "guest" && m.room) becomeGuest(m.room);
-  else state.role = m.mode === "guest" ? "fresh" : m.mode;
+  if (m.room) becomeGuest(m.room);
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();

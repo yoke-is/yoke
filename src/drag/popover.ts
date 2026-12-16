@@ -14,6 +14,7 @@ import { chiefLabel, elapsed, OPENING_QUESTION, stripMarkers, type Turn } from "
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
+import { voicePrefs } from "../voicePrefs";
 import type { Rect } from "./selection";
 import { selectionTagLine } from "./tag";
 
@@ -67,7 +68,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
     if (key !== shown) {
       shown = key;
-      thread.replaceChildren(...turns.map(turnEl));
+      thread.replaceChildren(...turns.map((t) => turnEl(p, t)));
       thread.hidden = turns.length === 0;
       thread.scrollTop = thread.scrollHeight;
     }
@@ -110,6 +111,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     if (closed) return;
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
+      prefs: voicePrefs(() => p.id),
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
@@ -146,8 +148,8 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
-function turnEl(t: Turn): HTMLElement {
-  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text, undefined, undefined, `popover:${t.id}`)))];
+function turnEl(p: Project, t: Turn): HTMLElement {
+  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id)))];
   for (const r of t.replies) {
     if (r.note) continue;
     parts.push(
@@ -155,7 +157,7 @@ function turnEl(t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text)),
-        ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`),
+        ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id),
       ),
     );
   }

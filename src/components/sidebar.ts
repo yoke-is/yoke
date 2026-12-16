@@ -15,6 +15,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
+import { isGuestIn } from "../role";
 
 type Navigate = (go: () => void) => void;
 
@@ -44,13 +45,14 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const badge = allocationBadge(p.id);
       if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
-      if (state.role !== "guest") {
+      if (!isGuestIn(p.id)) {
         row.setAttribute("title", "Double-click (or F2) to rename");
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
-        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays; its Library is deleted.`, "Forget", () => removeProject(p)));
+        const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays and its Library is deleted.${preview}`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);
@@ -95,7 +97,7 @@ function libraryRow(navigate: Navigate): HTMLElement | null {
 /** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
 function memoryRow(): HTMLElement | null {
   const p = selectedProject();
-  if (!p || state.role === "guest") return null;
+  if (!p || isGuestIn(p.id)) return null;
   const row = button([icon(MemoryIcon), "Memory"], () => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("memory");
@@ -155,7 +157,8 @@ function initial(name: string): string {
 }
 
 function subtitle(p: Project): string {
-  return p.subtitle?.trim() || kitchenLabel(p);
+  const host = isGuestIn(p.id) && state.joined?.host?.name;
+  return p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,

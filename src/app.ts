@@ -8,6 +8,7 @@ import { ensureBeadIds, loadThreads } from "./chat";
 import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
+import { isGuestIn } from "./role";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
@@ -56,9 +57,10 @@ export interface GuestView {
 }
 
 export const state = {
-  /** What this copy of Yoke is: it hosts projects, is a guest in a room, or hasn't chosen yet. */
+  /** What this copy of Yoke is: it hosts projects, only joined one, or hasn't chosen yet. A host
+   *  may have joined one too; what it is in a project is `roleIn` in role.ts. */
   role: "host" as "host" | "guest" | "fresh",
-  /** The joined room, for a guest. */
+  /** The room this Mac joined, if any. */
   joined: null as GuestView | null,
   /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
@@ -132,7 +134,7 @@ const swarmReady = (id: string) => { const p = state.projects.find(p => p.id ===
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
   const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action"].includes(cmd) || (cmd === "room_act" && args.act === "close");
-  if (projectId && state.role !== "guest" && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
+  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
@@ -179,9 +181,13 @@ export async function loadProjects() {
     state.projects = projects;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
-    if (state.role !== "guest" && projects.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
+    // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
+    // reports below list only this Mac's own.
+    const joined = projects.filter((p) => isGuestIn(p.id));
+    const own = projects.filter((p) => !isGuestIn(p.id));
+    if (own.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
       state.preparingSwarms = true;
-      for (const p of projects) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
+      for (const p of own) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
       render();
       // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
       const messages = new Map<string, string>();
@@ -190,10 +196,10 @@ export async function loadProjects() {
         if (generation !== projectLoad) return;
         const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
         if (Array.isArray(result)) {
-          projects = result;
+          projects = [...result, ...joined];
           for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
         } else if (result) {
-          projects = result.projects;
+          projects = [...result.projects, ...joined];
           for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
           for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
           for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
@@ -206,7 +212,7 @@ export async function loadProjects() {
         render();
         if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
       };
-      const hosts = [...new Set(projects.map((p) => p.kitchen.host))];
+      const hosts = [...new Set(own.map((p) => p.kitchen.host))];
       const checks = await Promise.allSettled(hosts.map(check));
       const failure = checks.find((c): c is PromiseRejectedResult => c.status === "rejected");
       if (failure) {
@@ -245,7 +251,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
-  if (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id))) return;
+  if (!isGuestIn(id) && (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id)))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");

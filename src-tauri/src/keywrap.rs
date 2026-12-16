@@ -359,6 +359,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wrap_the_browser_guest_reads_opens_here_too() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            secret: String,
+            token: String,
+            room: String,
+            member: String,
+            key: String,
+            body: String,
+        }
+        // src/web/keywrap.test.ts unwraps the same body.
+        let f: Fixture =
+            serde_json::from_str(include_str!("../../test-fixtures/key-wrap.json")).unwrap();
+        let secret = GuestSecret::decode(&f.secret).unwrap();
+        let key = unwrap(&secret, &f.token, &f.body, &f.room, &f.member).unwrap();
+        assert_eq!(key.encode(), f.key);
+    }
+
+    #[test]
     fn the_guest_secret_survives_a_save() {
         let (g, token) = (GuestSecret::random(), new_token());
         let again = GuestSecret::decode(&g.encode()).unwrap();

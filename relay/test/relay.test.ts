@@ -900,6 +900,119 @@ describe("host-only routes", () => {
   });
 });
 
+describe("room item shares", () => {
+  const id = "a".repeat(32);
+  const sealed = "A".repeat(40);
+  const refreshed = "B".repeat(40);
+  const path = (r: Room_, share = id) => `/api/rooms/${r.room}/shares/${share}`;
+  const publish = (r: Room_, visibility: "anyone" | "members") =>
+    call(path(r), { token: r.hostToken, body: { visibility, sealed } });
+
+  it("publishes only the selected sealed item and removes it immediately without reusing its id", async () => {
+    const r = await createRoom();
+    expect((await publish(r, "anyone")).status).toBe(201);
+    const other = "b".repeat(32);
+    expect((await call(path(r, other), { token: r.hostToken, body: { visibility: "anyone", sealed: refreshed } })).status).toBe(201);
+    const shared = await call(path(r), { method: "GET" });
+    expect(shared.status).toBe(200);
+    expect(shared.headers.get("cache-control")).toBe("no-store");
+    expect(await shared.json()).toEqual({ sealed });
+    expect(await (await call(path(r, other), { method: "GET" })).json()).toEqual({ sealed: refreshed });
+    expect((await call(path(r), { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const revoked = await call(path(r), { method: "GET" });
+    expect(revoked.status).toBe(404);
+    expect(revoked.headers.get("cache-control")).toBe("no-store");
+    expect((await publish(r, "anyone")).status).toBe(409);
+    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: refreshed } })).status).toBe(404);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      expect(state.storage.sql.exec("SELECT sealed FROM item_shares WHERE id = ?", id).one()).toEqual({ sealed: null });
+    });
+    // A revoke may arrive before the first create.
+    const unseen = path(r, "c".repeat(32));
+    expect((await call(unseen, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await call(unseen, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(409);
+  });
+
+  it("requires current project membership, with a same-origin browser session only on reads", async () => {
+    const r = await createRoom();
+    const admitted = await guest(r);
+    const waiting = await guest(r, { admit: false });
+    const outsider = await token(seat(r.org, "Ann", "org:admin"));
+    expect((await publish(r, "members")).status).toBe(201);
+    const read = (bearer?: string) => call(path(r), { method: "GET", token: bearer });
+    expect((await read()).status).toBe(401);
+    expect((await read(waiting.token)).status).toBe(403);
+    expect((await read(outsider)).status).toBe(403);
+    expect(await (await read(admitted.token)).json()).toEqual({ sealed });
+    expect(await (await read(r.hostToken)).json()).toEqual({ sealed });
+    expect((await call(path(r), { method: "DELETE", token: admitted.token })).status).toBe(403);
+
+    const origin = "https://relay-staging.yoke.is";
+    const session = async (user: string, azp = origin) =>
+      new SignJWT({ sid: "sess_sharetest", azp })
+        .setProtectedHeader({ alg: "RS256", typ: "JWT" }).setSubject(user)
+        .setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await signingKey);
+    const browser = async (user: string, azp = origin) =>
+      SELF.fetch(origin + path(r), { headers: { authorization: `Bearer ${await session(user, azp)}` } });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await (await browser(admitted.member)).json()).toEqual({ sealed });
+    expect((await browser(admitted.member, BASE)).status).toBe(401);
+    expect((await read(await session(admitted.member))).status).toBe(401);
+    expect((await SELF.fetch(origin + path(r), {
+      method: "DELETE", headers: { authorization: `Bearer ${await session(r.host)}` },
+    })).status).toBe(401);
+    warn.mockRestore();
+  });
+
+  it("refreshes ciphertext and visibility independently, without opening a private item", async () => {
+    const r = await createRoom();
+    expect((await publish(r, "members")).status).toBe(201);
+    const mutation = (method: string, body: unknown) => call(path(r), { method, token: r.hostToken, body });
+    expect((await mutation("PUT", { sealed: refreshed, visibility: "anyone" })).status).toBe(400);
+    expect((await mutation("PUT", { sealed: refreshed })).status).toBe(204);
+    expect((await call(path(r), { method: "GET" })).status).toBe(401);
+    expect(await (await call(path(r), { method: "GET", token: r.hostToken })).json()).toEqual({ sealed: refreshed });
+    expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(204);
+    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed: refreshed });
+    expect((await mutation("PATCH", { visibility: "members" })).status).toBe(204);
+    expect((await call(path(r), { method: "GET" })).status).toBe(401);
+  });
+
+  it.each(["item", "member"] as const)("rereads the %s after an in-flight membership check", async (revoked) => {
+    const r = await createRoom();
+    const g = await guest(r);
+    expect((await publish(r, "members")).status).toBe(201);
+    await ageCache(r.room, g.member);
+    const release = holdClerk(g.member);
+    const checking = lookupOf(g.member);
+    const reading = call(path(r), { method: "GET", token: g.token });
+    try {
+      await checking;
+      const target = revoked === "item" ? path(r) : `/api/rooms/${r.room}/members/${g.member}`;
+      expect((await call(target, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    } finally {
+      release();
+    }
+    expect((await reading).status).toBe(revoked === "item" ? 404 : 403);
+  });
+
+  it("refuses malformed publications, oversized bodies and control rooms", async () => {
+    const r = await createRoom();
+    for (const body of [
+      { visibility: "public", sealed },
+      { visibility: "anyone", sealed: "A".repeat(37) },
+      { visibility: "anyone", sealed: sealed.slice(1) + "\n" },
+      { visibility: "anyone", sealed, plaintext: "example" },
+    ]) {
+      expect((await call(path(r), { token: r.hostToken, body })).status).toBe(400);
+    }
+    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(256 * 1024) } })).status).toBe(413);
+    expect((await call(path(r, id.toUpperCase()), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(404);
+    const control = await createControlRoom();
+    expect((await publish(control, "anyone")).status).toBe(404);
+  });
+});
+
 describe("membership", () => {
   it("a member who left the org is refused at auth", async () => {
     const r = await createRoom();
@@ -1040,6 +1153,47 @@ describe("membership", () => {
 });
 
 describe("sockets", () => {
+  it("classifies a targeted Library reply for its admitted requester alone", () => {
+    const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
+    const guest = { deadline: 0, member: "reader", role: "guest", admitted: true } as const;
+    const reply = { v: 1, from: "host", device: "host", type: "presence", body: "lib-request-0.sealed", to: guest.member } as const;
+    expect(deliverable(reply, guest)).toBe(true);
+    expect(deliverable(reply, { ...guest, member: "other" })).toBe(false);
+    expect(deliverable(reply, { ...guest, admitted: false })).toBe(false);
+    expect(deliverable(reply, { ...host, role: "remote" })).toBe(false);
+  });
+
+  it("delivers a host Library reply as ephemeral presence to the requesting guest", async () => {
+    const r = await createRoom();
+    const reader = await guest(r, { name: "Reader" });
+    const peer = await guest(r, { name: "Peer" });
+    const waiting = await guest(r, { name: "Waiting", admit: false });
+    const host = await authed(r.room, r.hostToken, 3);
+    const rc = await authed(r.room, reader.token);
+    const pc = await authed(r.room, peer.token);
+    const wc = await authed(r.room, waiting.token);
+    const phone = await remote(r.room, r.hostToken, 3);
+    expect(host.hello.libraryUnicast).toBe(true);
+    const body = "lib-request-0.sealed";
+    host.send({ type: "library-reply", to: reader.member, body });
+    expect(await rc.next()).toEqual({ v: 1, from: r.host, device: "host", type: "presence", body });
+    await Promise.all([pc.quiet(), wc.quiet(), phone.quiet()]);
+    const after = await authed(r.room, reader.token);
+    await after.quiet();
+    for (const client of [pc, phone]) {
+      client.send({ type: "library-reply", to: reader.member, body });
+      expect(await client.next()).toMatchObject({ type: "error", error: "host_only" });
+    }
+    for (const invalid of [
+      { body },
+      { to: "", body },
+      { to: reader.member, body: "cursor.sealed" },
+    ]) {
+      host.send({ type: "library-reply", ...invalid });
+      expect(await host.next()).toMatchObject({ type: "error", error: "bad_library_reply" });
+    }
+  });
+
   it("routes a guest's Library presence only to the host", () => {
     const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
     const remote = { ...host, role: "remote" } as const;
