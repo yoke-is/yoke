@@ -108,10 +108,13 @@ function menu(p: Person | null): HTMLElement {
 /** The account row and, while open, its menu. */
 export function accountMenu(): HTMLElement {
   const p = signedInPerson();
+  // Asked for while signed out too, which drops the last person's, so the next sign-in reads it
+  // afresh. Reading it is also how the app learns the address it shares with people invited.
+  const photo = ownPhoto();
   const caret = icon(ChevronDown, 16);
   let row: HTMLElement;
   if (p) {
-    const b = button([avatar(shownName(p), ownPhoto()), h("span", { class: "name" }, shownName(p)), caret], () => {
+    const b = button([avatar(shownName(p), photo), h("span", { class: "name" }, shownName(p)), caret], () => {
       clearWelcome();
       setOpen(!open);
     }, "account-row");
