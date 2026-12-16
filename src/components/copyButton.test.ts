@@ -33,9 +33,9 @@ describe("copy on hover", () => {
   afterEach(() => vi.useRealTimers());
 
   it.each([
-    { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable." },
-    { label: "Shown before review", notice: "Shown before review." },
-  ])("keeps attention and hides $label metadata from the message body", async ({ label, notice }) => {
+    { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable.", tooltip: "Unreviewed: its reviewer is unavailable." },
+    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer has a correction, it will appear below." },
+  ])("keeps attention and hides $label metadata from the message body", async ({ label, notice, tooltip }) => {
     const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
     const { quoteText } = await import("../replyLogic");
     const { replyQuote } = await import("./replyQuote");
@@ -50,7 +50,7 @@ describe("copy on hover", () => {
     const body = el.querySelector(".reply-body")!;
     const badge = el.querySelector(".who .review-badge");
     expect(badge?.textContent).toBe(label);
-    expect(badge?.getAttribute("title")).toBe(notice);
+    expect(badge?.getAttribute("title")).toBe(tooltip);
     const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text }, null);
     const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
     const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied, prepareSpeech(body).map(p => p.text).join(" ")];
