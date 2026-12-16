@@ -351,6 +351,7 @@ describe("a bead's mark", () => {
     // Every task done: done, even if the epic itself still reads blocked.
     expect(mark({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
     expect(mark(epic, [kid("a", { status: "closed" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
+    expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "closed" })])).toEqual([true, NEEDS_YOU_COLOR, "Epic, needs you"]);
     expect(mark({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.done, "Epic, done"]);
   });
 });
@@ -383,6 +384,8 @@ describe("an epic's status", () => {
     expect(status(epic, [kid("a", { status: "closed" }), kid("b", { status: "in_progress" })])).toBe("in_progress");
     expect(status({ ...epic, status: "blocked" }, [kid("a", { status: "closed" })])).toBe("done");
     expect(status({ ...epic, status: "closed" }, [kid("a", { status: "blocked" })])).toBe("done");
+    // Still open and waiting on its person (say, to approve closing it): that isn't hidden.
+    expect(status({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "closed" })])).toBe("blocked");
   });
 
   it("is Backlog when no task has started, and its own status when it has no tasks", () => {
