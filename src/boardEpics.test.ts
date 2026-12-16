@@ -43,7 +43,7 @@ describe("the board's layout", () => {
   const kids = [
     { ...beads[0], id: "e-1.1", parent: "e-1", status: "closed" },
     { ...beads[0], id: "e-1.2", parent: "e-1", status: "closed" },
-    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress" },
+    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress", assignee: "eng1" },
   ];
 
   it("stacks the epics in a column left of the status lanes, and an epic filters them", async () => {

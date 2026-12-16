@@ -1168,6 +1168,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "accountable_list",
+    "accountable_set",
     "canvas_load",
     "canvas_save",
     "canvas_picture",

@@ -446,6 +446,43 @@ impl Library {
         out
     }
 
+    /// `text` with, after it on the same line, each item it names (`lib-<id>`) in brief, in
+    /// order of first mention: its title and kind, then a link's address or the path of its
+    /// file on this Mac. For a steer, typed as one line into an agent's session, so a text
+    /// item goes as its path rather than its text. `text` comes back alone when it names no
+    /// item or the Library can't be read.
+    pub fn with_refs_line(&self, text: &str) -> String {
+        let ids = refs_in(text);
+        if ids.is_empty() {
+            return text.to_string();
+        }
+        let Ok(items) = self.list() else {
+            return text.to_string();
+        };
+        let briefs: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let Some(item) = items.iter().find(|i| i.id == *id) else {
+                    return format!("lib-{id} is not in this project's Library");
+                };
+                let at = match item.file.as_deref().and_then(|f| self.file_path(f)) {
+                    Some(path) => format!("at {}", path.display()),
+                    None => "whose file is missing".to_string(),
+                };
+                let what = match item.kind {
+                    Kind::Url => format!("link {}", item.url.as_deref().unwrap_or(&item.excerpt)),
+                    Kind::Text => format!("pasted text {at}"),
+                    Kind::File => format!("file ({}) {at}", item.mime),
+                    Kind::Audio => format!("voice recording ({}) {at}", item.mime),
+                };
+                format!("lib-{id} is {}, {what}", quoted(&item.title))
+            })
+            .collect();
+        let brief = format!(" (Library items on this Mac: {})", briefs.join("; "));
+        // Typed into a live session: no newline, escape or other control key may ride along.
+        format!("{text}{}", one_line(&brief))
+    }
+
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
     pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -950,6 +987,58 @@ mod tests {
         assert!(
             at(&note.id) < at(&pdf.id) && at(&pdf.id) < at(&link.id) && at(&link.id) < at(gone)
         );
+    }
+
+    #[test]
+    fn a_steer_names_each_item_on_the_same_line_by_title_kind_and_where_to_read_it() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Brief\nv2", "the secret plan");
+        let odd = add_text(&l, "Esc\u{1b}[2J\tTab\u{3}", "x");
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com/a".into()),
+                    ..Default::default()
+                },
+                "AD",
+                3,
+            )
+            .unwrap();
+        let gone = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let msg = format!(
+            "use lib-{} and lib-{} not lib-{gone}, lib-{}",
+            note.id, link.id, odd.id
+        );
+        let out = l.with_refs_line(&msg);
+        assert!(out.starts_with(&msg), "{out}");
+        assert!(
+            !out.chars().any(char::is_control),
+            "one line, no control keys: {out:?}"
+        );
+        assert!(out.contains("\"Esc [2J Tab \""), "{out:?}");
+        let path = l.files().join(note.file.as_ref().unwrap());
+        assert!(
+            out.contains(&format!(
+                "lib-{} is \"Brief v2\", pasted text at {}",
+                note.id,
+                path.display()
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("the secret plan"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "lib-{} is \"example.com\", link https://example.com/a",
+                link.id
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("lib-{gone} is not in this project's Library")),
+            "{out}"
+        );
+        assert_eq!(l.with_refs_line("no refs here"), "no refs here");
     }
 
     #[test]

@@ -270,6 +270,8 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
+const accountable = new Map<string, string>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -1230,11 +1232,22 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "accountable_list":
+      return Object.fromEntries(accountable);
+    case "accountable_set": {
+      const name = String((args as { name?: string }).name ?? "").trim();
+      if (name) accountable.set(a.bead, name);
+      else accountable.delete(a.bead);
+      return "Me";
+    }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
+      // As the backend does: a task nobody is Responsible for can't go In progress.
+      if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
+        throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
@@ -1651,10 +1664,13 @@ mockIPC(async (cmd, args) => {
     case "autoscale_kept":
       return null;
     case "autoscale_state":
-      return { enabled: localStorage.getItem("yoke-mock-autoscale") === "true", note: "", last: null, pending: null, managed: [] };
-    case "autoscale_set":
-      localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
-      return { enabled: !!a.enabled, note: "", last: null, pending: null, managed: [] };
+    case "autoscale_set": {
+      if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
+      const enabled = localStorage.getItem("yoke-mock-autoscale") === "true";
+      // As the backend: staffing that is on but paused by Stop says so.
+      const note = enabled && mockStop.stopped ? "Automatic staffing is on, paused while everything is stopped." : "";
+      return { enabled, note, last: null, pending: null, managed: [] };
+    }
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
