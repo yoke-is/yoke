@@ -263,6 +263,7 @@ pub struct KitchenBridge {
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -328,6 +329,7 @@ impl KitchenBridge {
             split_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
+            preview_writes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -418,6 +420,18 @@ impl KitchenBridge {
                 .or_default(),
         )
     }
+
+    /// Keep each project's preview changes and their log entries in order.
+    pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.preview_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(project.to_string())
+                .or_default(),
+        )
+    }
+
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
             .lock()
@@ -2605,6 +2619,16 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn preview_writes_only_wait_for_their_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let lock = bridge.preview_write("P1");
+        let _held = lock.lock().unwrap();
+        assert!(bridge.preview_write("P1").try_lock().is_err());
+        assert!(bridge.preview_write("P2").try_lock().is_ok());
+    }
 
     #[test]
     fn a_ticket_id_is_read_from_what_kitchen_printed() {

@@ -177,7 +177,7 @@ fn inside(root: &Path, picked: &str) -> Result<(String, PathBuf), String> {
             allowed(part)?;
         }
     }
-    if !source.is_dir() {
+    if source == real_root || !source.is_dir() {
         return Err(outside());
     }
     let source = source.strip_prefix(&real_root).map_err(|_| outside())?;
@@ -1245,6 +1245,28 @@ mod tests {
             id,
             "free again, at the same address"
         );
+    }
+
+    #[test]
+    fn a_named_product_cannot_publish_the_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let site = site(&[("index.html", "the project")]);
+        let p = project(site.path());
+        let refusal = "Pick a folder inside this project.";
+        let add = |folder| new_product(&store, &p, &pick("Docs", folder));
+        for root in ["", ".", &p.folder] {
+            assert_eq!(add(root).unwrap_err(), refusal, "{root:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(site.path(), site.path().join("root")).unwrap();
+            assert_eq!(add("root").unwrap_err(), refusal);
+            assert_eq!(
+                source(&p, "01JP.k", Some(&pick("Docs", "root"))),
+                Err(refusal.into())
+            );
+        }
     }
 
     #[test]
