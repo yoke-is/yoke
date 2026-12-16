@@ -47,9 +47,18 @@ describe("join page", () => {
     const { w, els, replaced } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV`);
     joinPage(w);
     expect(replaced).toEqual([`/join/${ROOM}`]);
-    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV`);
+    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
+  });
+
+  it("tells the app which relay the room is on: the link's own, else this page's", () => {
+    const named = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&r=https://relay-staging.yoke.is&n=S`);
+    joinPage(named.w);
+    expect(named.els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=https://relay-staging.yoke.is&n=S`);
+    const old = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV`);
+    joinPage(old.w);
+    expect(old.els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=https://relay-staging.yoke.is`);
   });
 
   it("names the project from the link, as plain text, with its first letter as the icon", () => {
@@ -57,7 +66,7 @@ describe("join page", () => {
     joinPage(w);
     expect(els.name.textContent).toBe("Site <b>host</b>");
     expect(els.mark.textContent).toBe("S");
-    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1`);
+    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1&r=https://yoke.is`);
   });
 
   it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
