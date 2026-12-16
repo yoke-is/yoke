@@ -208,7 +208,7 @@ describe("messageAuthor", () => {
       { type: "sent", id: "m-ana", at: 2, text: "hi", to: "ma", label: "Concierge", author: { id: "a", name: "Ana", role: "guest" } },
       { type: "posted", id: "m-post", at: 3, file: "x.md", text: "from the Concierge" },
       { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
-      { type: "bot", id: "m-bot", at: 5, alias: "help", role: "bot", from: "help", text: "an answer" },
+      { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
     ]);
     expect(messageAuthor("ma", "m-steer")).toEqual({ name: "Ben", host: false });
     expect(messageAuthor("ma", "m-bot")).toBeNull();

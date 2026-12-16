@@ -70,11 +70,12 @@ const polling = new Set<string>();
 /** Each thread's backend copy as of the cursor its last poll returned. */
 const held = new Map<string, Held>();
 
-/** Who sent message `id` in the project's thread, when a person did: a message, a steer or a line
- *  to a Plow agent (agents' own messages are other kinds). Null when it isn't there. */
+/** Who sent message `id` in the project's thread, when a person did: a message or a steer. Lines
+ *  to Plow agents don't count: the Concierge's own handoffs are recorded the same way. Null when
+ *  it isn't there. */
 export function messageAuthor(projectId: string, id: string): { name: string; host: boolean } | null {
-  const e = chat.threads.get(projectId)?.find((x) => x.id === id && (x.type === "sent" || x.type === "steered" || (x.type === "bot" && x.role === "me")));
-  if (!e || !(e.type === "sent" || e.type === "steered" || e.type === "bot")) return null;
+  const e = chat.threads.get(projectId)?.find((x) => x.id === id);
+  if (!e || (e.type !== "sent" && e.type !== "steered")) return null;
   const author = e.author ?? HOST;
   return { name: author.name, host: author.role === "host" };
 }
