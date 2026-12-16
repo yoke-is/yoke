@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { askedOf, ClerkUnavailable, membership, profile, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -118,6 +118,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
   AUTH_TIMEOUT_MS?: string;
+  DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
 
@@ -138,6 +139,16 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+
+type ShareVisibility = "anyone" | "members";
+type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT)";
+const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
+
+/** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
+function sealedItem(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
+}
 
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
@@ -172,6 +183,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
+    this.sql.exec(ITEM_SHARES_TABLE);
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (table && !/\byjs\b/.test(table.sql)) {
       this.ctx.storage.transactionSync(() => {
@@ -230,6 +242,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+      ${ITEM_SHARES_TABLE};
     `);
     this.initBacklog();
     this.setMeta("kind", kind);
@@ -309,8 +322,99 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  private shareMember({ user, issuer }: Verified): boolean {
+    const person = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", user).toArray()[0];
+    if (!person || (person.issuer || askedOf(this.env, undefined)) !== issuer) return false;
+    return this.meta("owner") === user ||
+      this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", user).toArray().length > 0;
+  }
+
+  private async shareActor(request: Request, read: boolean): Promise<Verified | Response> {
+    const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+    const origin = this.env.DEPLOY_LOGIN_ORIGIN;
+    const session = read && origin && new URL(request.url).origin === origin
+      ? await verifyPreviewSession(bearer, this.env, origin)
+      : null;
+    const actor = session ?? await verifyToken(bearer, this.env);
+    if (!actor) return error("unauthorized", 401);
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (!read && actor.user !== this.meta("owner")) return error("host_only", 403);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    try {
+      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+    } catch (e) {
+      if (this.meta("kind") !== "project") return error("not_found", 404);
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+    return actor;
+  }
+
+  private itemShare(id: string): ItemShare | undefined {
+    return this.sql.exec<ItemShare>(
+      "SELECT visibility, sealed FROM item_shares WHERE id = ?", id,
+    ).toArray()[0];
+  }
+
+  private async readItemShare(request: Request, id: string): Promise<Response> {
+    const share = this.itemShare(id);
+    if (!share?.sealed) return error("not_found", 404);
+    if (share.visibility === "anyone") return json({ sealed: share.sealed });
+    const actor = await this.shareActor(request, true);
+    if (actor instanceof Response) return actor;
+    // A host may revoke the item or remove this member while Clerk answers.
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const current = this.itemShare(id);
+    if (!current?.sealed) return error("not_found", 404);
+    return this.shareMember(actor) ? json({ sealed: current.sealed }) : error("not_member", 403);
+  }
+
+  private async sharedItem(request: Request, id: string): Promise<Response> {
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const method = request.method;
+    if (method === "GET") return this.readItemShare(request, id);
+    if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
+    if (read instanceof Response) return read;
+    // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    if (method === "DELETE") {
+      this.sql.exec(
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL", id,
+      );
+      return new Response(null, { status: 204 });
+    }
+    const body = read?.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_share", 400);
+    const fields = Object.keys(body).length;
+    const { visibility, sealed } = body;
+    if (method === "PATCH") {
+      if (fields !== 1 || !shareVisibility(visibility)) return error("bad_share", 400);
+      const changed = this.sql.exec("UPDATE item_shares SET visibility = ? WHERE id = ? AND sealed IS NOT NULL", visibility, id).rowsWritten;
+      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (!sealedItem(sealed)) return error("bad_share", 400);
+    if (method === "PUT") {
+      if (fields !== 1) return error("bad_share", 400);
+      const changed = this.sql.exec("UPDATE item_shares SET sealed = ? WHERE id = ? AND sealed IS NOT NULL", sealed, id).rowsWritten;
+      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
+    const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
+    return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === "/shares" || pathname.startsWith("/shares/")) {
+      const id = /^\/shares\/([0-9a-f]{32})$/.exec(pathname)?.[1];
+      const response = id ? await this.sharedItem(request, id) : error("not_found", 404);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (!this.meta("owner")) {
       // A client that was away when the room was deleted reconnects here: close its socket the
       // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
