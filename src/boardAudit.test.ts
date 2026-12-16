@@ -37,6 +37,15 @@ describe("a task's comments and audit log", () => {
       "DROdio: Made Ana Accountable",
     ]);
   });
+
+  it("says when the Accountable person only changed their name, not that another took over", () => {
+    const at = Date.parse("2026-12-16T04:00:00Z");
+    const log = auditLog([], [
+      { at, by: "DROdio", before: null, after: "Sam" },
+      { at: at + 1, by: "Samantha", before: "Sam", after: "Samantha", renamed: true },
+    ]);
+    expect(log.map((e) => `${e.who}: ${e.text}`)).toEqual(["Samantha: Changed their name from Sam", "DROdio: Made Sam Accountable"]);
+  });
 });
 
 describe("the task page's audit log", () => {

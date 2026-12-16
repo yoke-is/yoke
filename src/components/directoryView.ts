@@ -7,6 +7,9 @@ import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
 import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { initials } from "../memberAvatarsLogic";
+import { memberAvatar, photoAt } from "../photos";
+import { ownPhoto } from "../profile";
 import { openAgent } from "./directoryOpen";
 
 /** Each project's room members, read when the directory opens; a project without a room has none. */
@@ -72,7 +75,7 @@ function personCard(p: Person): HTMLElement {
   return h(
     "section",
     { class: "dir-person", "aria-label": p.name },
-    h("h2", {}, p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
+    h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), p.name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, r.role === "host" ? "Host" : r.role[0].toUpperCase() + r.role.slice(1)), ` in ${r.projectName}: `, r.can)))
       : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not in any of your projects' rooms; their agents are in your projects."),
