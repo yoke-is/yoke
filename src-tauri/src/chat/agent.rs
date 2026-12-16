@@ -3,6 +3,7 @@
 
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
 const MAX_IN_FLIGHT: usize = 8;
@@ -28,6 +29,24 @@ fn slug(name: &str) -> String {
         .collect::<Vec<_>>()
         .join("-")
         .to_ascii_lowercase()
+}
+
+fn handle_and_body(rest: &str) -> (&str, &str) {
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
+        .unwrap_or(rest.len());
+    let (handle, body) = rest.split_at(end);
+    (handle.trim_end_matches(['.', '-']), body)
+}
+
+fn project_matches<'a>(
+    projects: &'a [Project],
+    handle: &'a str,
+) -> impl Iterator<Item = &'a Project> {
+    let lower = handle.to_ascii_lowercase();
+    projects
+        .iter()
+        .filter(move |p| chief(p).eq_ignore_ascii_case(handle) || slug(&p.name) == lower)
 }
 
 fn invalid(message: &str) -> BridgeError {
@@ -83,33 +102,26 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
     let rest = text
         .strip_prefix('@')
         .ok_or_else(|| invalid("agent message must start with @agent"))?;
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || "_.-".contains(c)))
-        .unwrap_or(rest.len());
-    let handle = rest[..end].trim_end_matches(['.', '-']);
+    let (handle, body) = handle_and_body(rest);
     if handle.is_empty()
-        || rest[end..]
+        || body
             .trim_matches(|c: char| c.is_whitespace() || ",:".contains(c))
             .is_empty()
     {
         return Err(invalid("say something after @agent"));
     }
     let projects = bridge.store().load_projects()?.unwrap_or_default();
-    let matches: Vec<_> = projects
-        .into_iter()
-        .filter(|p| {
-            chief(p).eq_ignore_ascii_case(handle) || slug(&p.name) == handle.to_ascii_lowercase()
-        })
-        .collect();
+    let mut matches = project_matches(&projects, handle);
+    let target = matches.next();
     // A repeated Concierge name is ambiguous: use the unique project slug.
-    if matches.len() > 1 {
+    if matches.next().is_some() {
         return Err(invalid("ambiguous @agent; use its unique project name"));
     }
-    if let Some(target) = matches.into_iter().next() {
+    if let Some(target) = target {
         return Ok(Route {
             from,
-            to: peer(chief(&target), &target.id, false),
-            project: target,
+            to: peer(chief(target), &target.id, false),
+            project: target.clone(),
             cook: "sous".into(),
         });
     }
@@ -131,6 +143,47 @@ fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<
         project: source.clone(),
         cook: handle.into(),
     })
+}
+
+/// Publish one usable handle per recipient. Its mtime tells sessions how recently Yoke
+/// could read both the outbox and the roster and was allowing delivery.
+pub(super) fn publish_directory(
+    bridge: &KitchenBridge,
+    source: &Project,
+    deliver: &dyn Fn() -> bool,
+) -> Result<()> {
+    let sessions = crate::session_members::list(bridge.store(), &source.id)?;
+    if sessions.is_empty() || !deliver() {
+        return Ok(());
+    }
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let mut handles = BTreeSet::new();
+    for p in &projects {
+        let slug = slug(&p.name);
+        let handle = [chief(p), slug.as_str()].into_iter().find(|handle| {
+            !handle.is_empty()
+                && handle_and_body(handle).0 == *handle
+                && project_matches(&projects, handle).take(2).count() == 1
+        });
+        if let Some(handle) = handle {
+            handles.insert(handle.to_string());
+        }
+    }
+    let roster = bridge.status(source)?.agents;
+    let local = roster
+        .into_iter()
+        .filter(|agent| agent.role != "sous")
+        .map(|agent| agent.name)
+        .chain(sessions.into_iter().map(|session| session.name));
+    handles.extend(local.filter(|handle| {
+        crate::agents::check_cook(handle).is_ok()
+            && handle_and_body(handle).0 == handle
+            && project_matches(&projects, handle).next().is_none()
+    }));
+    if deliver() {
+        crate::session_inbox::publish_agents(bridge, source, &handles)?;
+    }
+    Ok(())
 }
 
 impl Threads {
@@ -501,7 +554,7 @@ impl Threads {
                 recipient.name
             )
         } else {
-            "Review the remote agent".into()
+            format!("Check {}'s live screen", recipient.name)
         };
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
@@ -933,6 +986,69 @@ mod tests {
         assert_ne!(second.id, first.id);
     }
 
+    #[test]
+    fn the_outbox_poll_publishes_addressable_agents_for_connected_sessions() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Cedar","role":"eng"},{"name":"Shared","role":"eng"},{"name":"Trail-","role":"eng"}]}"#,
+        );
+        let source = pair(&rig);
+        let target = rig.project("box", "third", "/");
+        let store = rig.bridge.store();
+        store
+            .rename_project(&source.id, "Night Work", None)
+            .unwrap();
+        let source = store.set_chief(&source.id, "Shared").unwrap();
+        store.rename_project(&target.id, "Day Work", None).unwrap();
+        store.set_chief(&target.id, "Shared").unwrap();
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        crate::session_members::connect(&rig.bridge, &target, "Hawk", "Ana").unwrap();
+        let threads = Threads::new(store.dir());
+        let directory = rig
+            .dir
+            .path()
+            .join(".yoke/sessions")
+            .join(&source.id)
+            .join("agents.json");
+
+        threads
+            .outbox_with_delivery(&rig.bridge, &source.id, false)
+            .unwrap();
+        assert!(!directory.exists());
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        let snapshot = fs::read(&directory).unwrap();
+        let agents = serde_json::from_slice::<serde_json::Value>(&snapshot).unwrap();
+        assert_eq!(
+            agents,
+            serde_json::json!({"agents": ["AP", "Cedar", "Dragon", "day-work", "night-work"]})
+        );
+        for name in agents["agents"].as_array().unwrap() {
+            let text = format!("@{} hello", name.as_str().unwrap());
+            assert!(
+                route(
+                    &rig.bridge,
+                    &source,
+                    &Request {
+                        from: "Dragon".into(),
+                        text: text.clone()
+                    }
+                )
+                .is_ok(),
+                "{text}"
+            );
+        }
+        fs::write(&directory, "previous snapshot").unwrap();
+        threads
+            .outbox_with_delivery(&rig.bridge, &source.id, false)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&directory).unwrap(), "previous snapshot");
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(fs::read(&directory).unwrap(), snapshot);
+        crate::session_members::disconnect(store, &source.id, "Dragon", "Ana").unwrap();
+        fs::write(&directory, "previous snapshot").unwrap();
+        threads.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(fs::read_to_string(&directory).unwrap(), "previous snapshot");
+    }
+
     fn tickets(rig: &crate::bridge::tests::Rig) -> Vec<Vec<String>> {
         let mut calls = rig.calls();
         calls.retain(|a| a[0] == "ticket");
@@ -1134,7 +1250,12 @@ mod tests {
         answer(&rig, &format!("{asked}.md"), "Green.");
         t.poll(&rig.bridge, &source.id).unwrap();
         // No folder can be made where this file is.
-        let blocked = rig.dir.path().join(".yoke/sessions");
+        let blocked = rig
+            .dir
+            .path()
+            .join(".yoke/sessions")
+            .join(&source.id)
+            .join("Dragon");
         fs::write(&blocked, "").unwrap();
         let failed = t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(
@@ -1165,7 +1286,15 @@ mod tests {
         answer(&rig, &format!("{asked}.md"), "Green.");
         t.poll(&rig.bridge, &source.id).unwrap();
         // Neither folder can be made where these files are.
-        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        fs::write(
+            rig.dir
+                .path()
+                .join(".yoke/sessions")
+                .join(&source.id)
+                .join("Dragon"),
+            "",
+        )
+        .unwrap();
         let sent = rig.dir.path().join(".yoke/outbox").join(&source.id);
         fs::remove_dir_all(sent.join("sent")).unwrap();
         fs::write(sent.join("sent"), "").unwrap();
@@ -1374,7 +1503,7 @@ mod tests {
             first.events.first(),
             Some(Event::AgentChat { .. })
         ));
-        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered. Check AP's live screen") && text.contains("not resent automatically"))));
         assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
