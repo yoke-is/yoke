@@ -1,23 +1,28 @@
 import { call, render } from "../app";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
+import { askPublic } from "./askPublic";
 import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
 export type { DeployEntry };
-/** `history`: the project's deploys, rollbacks and takedowns, newest first. */
-export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null }
+/** `access`: who can open the live preview; `ungated` is one deployed before previews had a sign-in
+ * gate, which anyone with the address can open, and null is unread. `history`: the project's deploys,
+ * rollbacks and takedowns, newest first. */
+export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
-/** `skipped`: the files the latest deploy left out because they look private. */
-export type Preview = { value?: SiteState; loading: boolean; busy: Busy; accessBusy?: boolean; error?: string; skipped?: string[] };
+/** `skipped`: the files the latest deploy left out because they look private. `asking`: the person
+ * chose Public and hasn't confirmed it. */
+export type Preview = { value?: SiteState; loading: boolean; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
 
 async function load(p: Project, s: Preview) {
   s.loading = true;
+  s.asking = false;
   render();
   try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.skipped = s.value.skipped; s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; }
@@ -60,6 +65,13 @@ export function reloadPreview(p: Project) {
   if (s && !s.busy && !s.accessBusy && !s.loading) void load(p, s);
 }
 
+/** Shipped just changed who can open `project`'s preview: this tab's copy says the same, or, when
+ * the change couldn't be confirmed (null), that it has to be read again. */
+export function noteAccess(project: string, access: "public" | "permissioned" | null) {
+  const value = previews.get(project)?.value;
+  if (value) value.access = access;
+}
+
 export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement | null {
   let s = previews.get(p.id);
   if (!s) {
@@ -97,10 +109,21 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v.local) return null;
   const live = v.live;
   const paused = v.pack?.state === "paused";
-  const select = h("select", { "aria-label": "Preview access" }, h("option", { value: "permissioned" }, "Permissioned"), h("option", { value: "public" }, "Public"));
-  select.value = v.access ?? "permissioned";
-  select.disabled = !live || !v.access || s.loading || !!s.busy || !!s.accessBusy;
-  select.addEventListener("change", () => { const value = select.value; select.value = v.access ?? "permissioned"; if (value === "public" || value === "permissioned") changeAccess(value); });
+  // A preview that isn't up yet starts Permissioned; a live one whose access is unread claims neither.
+  const current = v.access === "ungated" ? "public" : v.access ?? (live ? "" : "permissioned");
+  const select = h("select", { "aria-label": "Preview access" }, current ? null : h("option", { value: "" }, "Unknown"), h("option", { value: "permissioned" }, "Permissioned"), h("option", { value: "public" }, "Public"));
+  select.value = current;
+  select.disabled = !live || paused || !v.access || v.access === "ungated" || s.loading || !!s.busy || !!s.accessBusy;
+  select.addEventListener("change", () => {
+    const value = select.value;
+    select.value = current;
+    if (value === "permissioned") changeAccess(value);
+    else if (value === "public") { s.asking = true; render(); }
+  });
+  focusKeyed(select, "deploy-access", "deploy-access:cancel");
+  const ask = s.asking && v.access === "permissioned" && !select.disabled
+    ? askPublic("deploy-access", "deploy-access", "deploy-live", yes => { s.asking = false; if (yes) changeAccess("public"); else render(); })
+    : null;
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
   deployBtn.disabled = !!s.busy || !!s.accessBusy || s.loading || v.site === null;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
@@ -117,13 +140,14 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     : null;
   const notice = v.site !== null && checks ? checksNotice(checks) : null;
   const link = live ? h("a", { href: live, class: "deploy-live" }, live.replace(/^https:\/\//, "")) : null;
+  if (link) focusKeyed(link, "deploy-live");
   link?.addEventListener("click", e => { e.preventDefault(); if (openPreview) openPreview(); else void call("open_url", { url: live }).catch(() => {}); });
   return h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" },
     h("h3", {}, "Preview"),
     v.site === null
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members can open it." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
-    h("label", {}, "Access ", select),
+      : h("p", {}, paused ? "Preview paused." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+    ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,

@@ -1,26 +1,61 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview } from "./sitePreview";
 
-it("shows real access state, emits a switch without claiming it succeeded, and opens through the backend", () => {
-  const changed = vi.fn(), open = vi.fn();
-  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://ydp-one.example.workers.dev", access: "permissioned" } }, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
-  expect(view.textContent).toContain("only signed-in project members");
+/** Pick `value` in the section's Access menu, as a person does. */
+function pick(view: HTMLElement, value: string): HTMLSelectElement {
   const select = view.querySelector<HTMLSelectElement>('select[aria-label="Preview access"]')!;
-  select.value = "public"; select.dispatchEvent(new Event("change"));
-  expect(changed).toHaveBeenCalledWith("public");
-  expect(select.value).toBe("permissioned");
+  select.value = value; select.dispatchEvent(new Event("change"));
+  return select;
+}
+
+it("asks before a preview goes public, and claims nothing until it has", () => {
+  const changed = vi.fn(), open = vi.fn();
+  const s: Preview = { loading: false, busy: null, value: { local: true, site: "dist", live: "https://ydp-one.example.workers.dev", access: "permissioned" } };
+  const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
+  const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
+  const view = draw();
+  expect(view.textContent).toContain("only signed-in project members");
+  expect(pick(view, "public").value).toBe("permissioned");
+  expect(changed).not.toHaveBeenCalled();
+  expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
+  answer("Cancel");
+  expect(draw().querySelector(".ask-public")).toBeNull();
+  expect(changed).not.toHaveBeenCalled();
+  pick(draw(), "public");
+  answer("Make public");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("public");
   view.querySelector<HTMLAnchorElement>(".deploy-live")!.click();
   expect(open).toHaveBeenCalledOnce();
   const publicView = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn())!;
   expect(publicView.textContent).toContain("anyone with the address");
 });
 
+it("goes back to Permissioned without asking", () => {
+  const changed = vi.fn();
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn(), null, vi.fn(), changed)!;
+  pick(view, "permissioned");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("permissioned");
+});
+
+it("calls a preview from before the sign-in gate public, and says how to change that", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "ungated" } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Public: anyone with the address can open it. Deploy again to make it Permissioned.");
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.value, select.disabled]).toEqual(["public", true]);
+});
+
+it("doesn't offer Access while the preview is paused: the relay refuses the change", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "permissioned", pack: { state: "paused", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(view.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+});
+
 it("never claims a preview is permissioned when its access could not be read", () => {
   const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null } }, vi.fn(), vi.fn())!;
   expect(view.textContent).toContain("couldn't be read");
-  expect(view.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.selectedOptions[0].textContent, select.disabled]).toEqual(["Unknown", true]);
 });
 import { call, render } from "../app";
 import type { Project } from "../logic";

@@ -880,7 +880,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .shipped-facts dt { color: var(--muted); }
 .shipped-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
-.shipped-soon { color: var(--muted); font-size: 12px; }
+.shipped-hint { color: var(--muted); font-size: 12px; }
+/* The sentence has a line of its own, so a double-click on Public can't land on Make public. */
+.ask-public { flex: 1; display: grid; gap: 8px; color: var(--ink); }
+.ask-public p { margin: 0; }
+.ask-public .row { display: flex; gap: 6px; }
+.shipped-foot:has(.ask-public) .shipped-by { display: none; }
 .shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
 /* ARCI letters in chat ([A] [R] [C] [I]): a small square per role, before an @mention. The
