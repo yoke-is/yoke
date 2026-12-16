@@ -286,6 +286,7 @@ it("a blocked task drawn from the list keeps its blockers, and holds back what c
   expect(buttons).toHaveLength(1);
   expect(buttons[0].textContent).toMatch(/^Open /);
   expect(section()!.querySelector(".approve")).toBeNull();
+  expect(section()!.querySelector(".how")?.textContent).toContain("Any other instructions are in comments Yoke hasn't read yet.");
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
   await opening;
   await vi.waitFor(() => expect(section()?.querySelector(".approve")).not.toBeNull());
@@ -301,7 +302,7 @@ it("a needs-you task with no blockers says its instructions aren't read yet, not
   const opening = openBead("demo-1");
   await vi.advanceTimersByTimeAsync(1_000);
   const how = el.querySelector(".drawer .unblock .how")?.textContent;
-  expect(how).toContain("Its instructions are in comments Yoke hasn't read yet.");
+  expect(how).toContain("Any instructions are in comments Yoke hasn't read yet.");
   expect(how).not.toContain("No unblock instructions yet");
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
   await opening;
