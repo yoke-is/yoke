@@ -2252,11 +2252,11 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let mut picks = None;
     let mut accountable = None;
     if snapshots {
-        accountable = sous.accountable();
         let beads = sous.beads();
         // After the tasks, which can take seconds to read: someone picked before a task changed
         // is then always among those told.
         picks = sous.picks();
+        accountable = sous.accountable();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
         for (kind, v) in [("beads", beads), ("agents", agents)] {
