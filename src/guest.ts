@@ -106,7 +106,7 @@ export function hostInviteNotice(): HTMLElement | null {
       render();
     }),
     h("p", {}, h("strong", {}, `You're invited to ${project ? `the ${project} project` : "a Yoke project"}.`), " This Mac's Yoke hosts your projects, so it can't join someone else's here."),
-    h("p", {}, "Join from another Mac, or from another user account on this one."),
+    h("p", {}, "Join from another Mac, or from another macOS account on this one."),
   );
 }
 
