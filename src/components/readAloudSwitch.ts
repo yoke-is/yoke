@@ -2,7 +2,7 @@
 // aloud in turn, never over another reading, and each one is charged like a Listen press.
 // Offered only while AI Enabled is on with credits to spend.
 import { Volume2 } from "lucide";
-import { onSpeakMode, onRepliesMuted, repliesMuted, setRepliesMuted } from "../speech/playback";
+import { onSpeakMode, repliesMuted, setRepliesMuted } from "../speech/playback";
 import { render, setMode, state } from "../app";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { button, h } from "../dom";
@@ -15,7 +15,9 @@ import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesRea
 const KEY = "yoke.readAloud";
 export const READ_ALOUD_TIP = "Read new replies aloud (uses credits)";
 
-let on = globalThis.localStorage?.getItem(KEY) === "1";
+// Automatic reply audio now follows Speak mode; retire the hidden app-bar preference.
+let on = false;
+try { globalThis.localStorage?.setItem(KEY, "0"); } catch { /* Storage can be unavailable. */ }
 /** Replies that finished before this time are not new. */
 let since = Date.now();
 /** Replies already queued or read, by thread, reply and finish time (a reply's index can shift). */
@@ -49,7 +51,6 @@ onSpeakMode(active => {
   queue.length = 0;
   if (active && state.role !== "guest") { speakBlocked = false; since = Date.now(); watch(); }
 });
-onRepliesMuted(muted => shared().setMuted(muted));
 
 function set(next: boolean) {
   on = next;
@@ -126,6 +127,7 @@ function watch() {
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped) {
+      speakBlocked = true;
       // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
       set(false);
       render();

@@ -231,8 +231,14 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const unmute = onRepliesMuted(() => render(controller.view()));
   const unstop = onStop(() => controller.setMode("send"));
 
-  function render(v: VoiceView) {
+  function publishSpeakMode(v: VoiceView) {
     setSpeakMode(v.mode === "speak" && v.available === true && !v.background && root.isConnected && onScreen(), controller);
+  }
+  const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
+  attachment.observe(document.body, { childList: true, subtree: true });
+
+  function render(v: VoiceView) {
+    publishSpeakMode(v);
     const bar = barState(v, output.muted);
     const muted = output.active ? output.muted : repliesMuted();
     const muteLabel = muted ? "Unmute reply audio" : "Mute reply audio";
@@ -401,6 +407,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       unstop();
       unplayback();
       unmute();
+      attachment.disconnect();
       setSpeakMode(false, controller);
       activeControllers.delete(controller);
       shortcutRoots.delete(root);
