@@ -46,11 +46,11 @@ mark timepoint selection are fixed by the adapter. Unknown catalogue IDs fail
 before any provider request. No caller-supplied URL, SSML, model or key is used.
 
 Word timepoints must cover every requested mark exactly once, be finite and
-nonnegative, and be monotonic in text order. Missing or invalid alignment fails
+nonnegative, and increase strictly in text order (zero-length words are refused). Missing or invalid alignment fails
 rather than guessing. The next word's mark ends the previous word. The final
-word ends at the MP3's measured frame duration, including encoder padding.
+word ends at the MP3's measured frame duration, excluding metadata-only frames and applying LAME-compatible gapless delay/end padding when present.
 A small Layer III parser supports MPEG-1/2/2.5, VBR frame lengths and ID3 metadata;
-truncated or unrecognized audio is refused. Timepoints never extend past the clip.
+terminal zero padding is allowed; truncated or unrecognized audio is refused. Timepoints never extend past the clip.
 
 Provider responses are capped at 4 MiB and each call has a 20-second deadline.
 Redirects are refused. Provider bodies, exceptions, text, keys and audio are never
@@ -106,8 +106,15 @@ cap and shift text offsets; all three must fail tests before source is restored.
 
 When the restricted **development** key exists, inject it as
 `GOOGLE_TTS_API_KEY` using the approved secret runner and run
-`node scripts/google-tts-smoke.mjs` without `--mock`. This sends only the fixed
+`node scripts/google-tts-smoke.mjs` without `--mock`. **Live mode makes a billable Google call.** This sends only the fixed
 synthetic sentence embedded in the runner. It is a live adapter check, not an
 end-to-end staged playback or billing check. Never put the key in source,
 `wrangler.toml`, command arguments, screenshots or logs. This work does not
 provision a Cloud project, enable billing, install a secret or deploy to production.
+
+A second valid fixture includes an Info header and LAME-compatible gapless fields;
+ffprobe reports 480 ms, compared with 528 ms for the untagged fixture. Tests cover
+Xing/Info/VBRI metadata frames and terminal zero padding separately. The configured
+Cloudflare Vitest plugin runs inside workerd, not Node; a runtime test verifies
+signal composition and another cancels a stalled response body on a real short
+deadline. See [Cloudflare testing](https://developers.cloudflare.com/workers/testing/vitest-integration/).

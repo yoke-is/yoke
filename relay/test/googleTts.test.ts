@@ -127,7 +127,7 @@ it("streams multiple clips in order, using global text offsets and clip-local ti
   vi.mocked(fetch).mockImplementation(async (_url, init) => {
     const ssml = JSON.parse(String(init?.body)).input.ssml as string;
     const names = [...ssml.matchAll(/name="(w\d+)"/g)].map(m => m[1]);
-    return Response.json({ audioContent: audio, timepoints: names.map((markName, i) => ({ markName, timeSeconds: i / names.length * 0.2 })) });
+    return Response.json({ audioContent: btoa(String.fromCharCode(...mp3(30))), timepoints: names.map((markName, i) => ({ markName, timeSeconds: i * 0.002 })) });
   });
   const events = await collect(text);
   expect(events.map(e => e.type)).toEqual(chunks.flatMap(() => ["audio", "words"]).concat("done"));
@@ -180,4 +180,44 @@ it("measures a valid locally encoded MP3 fixture against ffprobe's duration", as
   const events = await collect();
   const words = events.find(e => e.type === "words");
   expect(words?.words.at(-1)?.end_ms).toBe(fixture.duration_ms);
+});
+it("excludes the Info metadata frame from a real encoder fixture", async () => {
+  const fixture = JSON.parse((await import("./fixtures/google-silence-info.json?raw")).default);
+  expect(mp3DurationMs(Uint8Array.from(atob(fixture.audioContent), c => c.charCodeAt(0)))).toBe(fixture.duration_ms);
+});
+it.each(["Xing", "Info", "VBRI"])("excludes the first %s metadata frame and tolerates terminal zero padding", name => {
+  const bytes = new Uint8Array(mp3().length + 7);
+  bytes.set(mp3());
+  const offset = 36; // MPEG-1 stereo side information is 32 bytes; VBRI also uses offset 36.
+  bytes.set(new TextEncoder().encode(name), offset);
+  expect(mp3DurationMs(bytes)).toBe(235);
+});
+it("refuses equal starts and a final word with no remaining audio", () => {
+  for (const times of [[0, 0], [0, 0.261]]) {
+    expect(() => mapGoogleWords(googleChunks("hello world")[0], times.map((timeSeconds, i) => ({ markName: `w${i}`, timeSeconds })), 261)).toThrow("speech_alignment_failed");
+  }
+});
+it("trims the configured key before constructing the provider request", async () => {
+  vi.mocked(fetch).mockImplementationOnce(async (_url, init) => {
+    expect((init?.headers as Record<string, string>)["x-goog-api-key"]).toBe(key);
+    return Response.json(success);
+  });
+  await collect("Hello world", voice, { GOOGLE_TTS_API_KEY: `${key}\n` });
+});
+it("supports signal composition inside the configured workerd runtime", () => {
+  expect(typeof WebSocketPair).toBe("function");
+  const a = new AbortController(), b = new AbortController();
+  const signal = AbortSignal.any([a.signal, b.signal]);
+  b.abort(); expect(signal.aborted).toBe(true);
+});
+it("cancels a stalled provider response body at the actual deadline", async () => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(5));
+  let cancelled = false;
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"audioContent":"')); },
+    cancel() { cancelled = true; },
+  })));
+  await expect(collect()).rejects.toThrow("speech_provider_failed");
+  expect(cancelled).toBe(true);
 });
