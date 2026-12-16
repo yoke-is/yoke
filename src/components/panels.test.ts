@@ -99,6 +99,8 @@ describe("agents panel", () => {
       const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
       expect(css).toMatch(/^\.agent \{[^}]*border-bottom: none/m);
       expect(css).toMatch(/\.agent \.agent-pill \{[^}]*background: /);
+      // The closed pill is a .caret too: the pill's rule comes after .caret's so its padding wins.
+      expect(css.indexOf(".agent .agent-pill {")).toBeGreaterThan(css.indexOf(".agent .caret {"));
     } finally {
       rows.allOpen = true;
       vi.unstubAllGlobals();

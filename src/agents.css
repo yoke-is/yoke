@@ -4,9 +4,10 @@
 /* Agent rows: kind mark (status colour) · caret · name (click to rename) · ⋯ (Keep, Retire, instructions). Open, the task pill and the line or its live working line follow (click for the live view). No lines between rows. */
 .agent { grid-template-columns: 16px 1fr auto; position: relative; padding: 4px 0; border-bottom: none; }
 .agent:has(.caret[aria-expanded="true"]) { padding-block: 4px 10px; }
-.agent .agent-pill { display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding: 2px 8px 2px 5px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); color: inherit; }
 .agent button.agent-pill .name:hover { background: none; }
 .agent .caret { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 5px; color: var(--muted); }
+/* After .caret: the closed pill is a .caret too, and takes the pill's padding and corners. */
+.agent .agent-pill { display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding: 2px 8px 2px 5px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); color: inherit; }
 .agent .caret.agent-pill { flex: 0 1 auto; color: inherit; }
 .agent .caret > svg { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform 0.12s; }
 .agent .caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
