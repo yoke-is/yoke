@@ -520,7 +520,19 @@ it("Escape blocks later automatic replies until Speak is selected again", async 
   mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
   expect(spoken()).toHaveLength(1);
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  statusChanged(); await flush();
   mod.readNewReply("p:second", Date.now() + 2, "p:second#0", () => body("Second reply.")); await flush();
   expect(spoken()).toHaveLength(1);
+  playback.setSpeakMode(false);
+});
+
+it("stopping a manual Listen leaves future Speak replies enabled", async () => {
+  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
+  const mod = await load(), playback = await import("../speech/playback"), { shared } = await import("./listenButton");
+  playback.setSpeakMode(true);
+  await shared().play("manual", body("Manual reading.")); await flush();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  mod.readNewReply("p:after-manual", Date.now() + 1, "p:after-manual#0", () => body("Next automatic reply.")); await flush();
+  expect(spoken()).toHaveLength(2);
   playback.setSpeakMode(false);
 });

@@ -126,7 +126,7 @@ function watch() {
     const was = reading;
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
-    if (automatic() && s.stopped) {
+    if (automatic() && s.stopped && (was || !speakMode)) {
       speakBlocked = true;
       // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
       set(false);
@@ -151,7 +151,6 @@ function watch() {
     render();
   });
   onAiStatus((s) => {
-    if (s && !refusal(s)) speakBlocked = false;
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
     // An unreadable status is no answer: only AI Enabled off or no credits turn the switch off.
     if (automatic() && s && refusal(s)) {
