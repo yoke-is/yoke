@@ -8,7 +8,7 @@ import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -28,6 +28,8 @@ interface Shelf {
   /** The title of the item whose reference was copied last. */
   copied?: string;
   reads: Reads;
+  /** Changes confirmed since the list read last started, made again on a list that predates them. */
+  local: LocalChange[];
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
   /** The item edited last, as it was, for Undo. */
@@ -85,13 +87,21 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false } };
+    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
   }
   return s;
 }
 
 const REFRESH_FAILED = "Couldn't refresh the Library:";
+
+/** Makes a change the host confirmed to the list shown, and keeps it so a list read that
+ *  started before it can't undo it on screen. */
+function confirmed(s: Shelf, c: Omit<LocalChange, "turn">) {
+  if (!Array.isArray(s.items)) return;
+  s.items = applyChange(s.items, c);
+  s.local.push({ turn: s.reads.started, ...c });
+}
 
 async function load(p: Project) {
   const s = shelf(p.id);
@@ -103,7 +113,7 @@ async function load(p: Project) {
     if (turn > r.applied) {
       r.applied = turn;
       r.failed = false;
-      s.items = items;
+      ({ items: s.items, pending: s.local } = withLocalChanges(items, s.local, turn));
       if (s.error?.startsWith(REFRESH_FAILED)) s.error = undefined;
     }
   } catch (e) {
@@ -126,11 +136,8 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
   render();
   try {
     const added = await call<LibraryItem>("library_add", { id: p.id, item });
-    if (Array.isArray(s.items)) {
-      s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
-      // A list read already under way may predate this add: it mustn't drop the item.
-      s.reads.applied = s.reads.started;
-    } else void load(p);
+    if (Array.isArray(s.items)) confirmed(s, { put: added });
+    else void load(p);
     return added;
   } catch (e) {
     s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
@@ -201,7 +208,7 @@ async function remove(p: Project, item: LibraryItem) {
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
-    if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
+    confirmed(s, { gone: item.id });
     contents.delete(item.id);
     previews.delete(item.id);
     s.removed = [...undoable(s.removed, at), { item, at }];
@@ -301,7 +308,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
   render();
   try {
     const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { ...change, expected: before } });
-    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === i.id ? after : x));
+    confirmed(s, { put: after });
     if ("text" in change) {
       contents.delete(i.id);
       previews.delete(i.id);
@@ -324,7 +331,7 @@ async function undoEdit(p: Project) {
   render();
   try {
     const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
-    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === back.id ? back : x));
+    confirmed(s, { put: back });
     contents.delete(back.id);
     previews.delete(back.id);
     s.error = undefined;
@@ -900,7 +907,7 @@ export function libraryView(p: Project): HTMLElement {
 /** An item kept from the chat: shown at the top of the project's Library if it's loaded. */
 export function keptInLibrary(project: string, item: LibraryItem) {
   const s = shelves.get(project);
-  if (s && Array.isArray(s.items)) s.items = [item, ...s.items.filter((i) => i.id !== item.id)];
+  if (s) confirmed(s, { put: item });
 }
 
 const requested = new Set<string>();

@@ -176,7 +176,7 @@ describe("a list read that predates an add", () => {
     const added = { id: "n2", kind: "url", title: "new.example", mime: "", size: 0, excerpt: "https://new.example", url: "https://new.example", added_by: "AD", added_at: 9 };
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "library_list") {
-        const old = [...items];
+        const old = [{ ...items[0], id: "t8", title: "From a teammate" }, ...items];
         await new Promise<void>((r) => (answerList = r));
         return old;
       }
@@ -194,7 +194,44 @@ describe("a list read that predates an add", () => {
       answerList();
       await flush();
       expect(show().textContent).toContain("new.example");
+      expect(show().textContent).toContain("From a teammate");
     } finally {
+      call.mockImplementation(base);
+    }
+  });
+});
+
+describe("a pill's recheck while an add finishes", () => {
+  it("keeps an unknown item loading until the recheck answers, then shows what it found", async () => {
+    const { libraryItem } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    const fresh = { id: "t7", kind: "text", title: "Pill item", mime: "text/plain", size: 1, excerpt: "", file: "t7.txt", added_by: "Sam", added_at: 5 };
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const list = [fresh, ...items];
+        await new Promise<void>((r) => (answerList = r));
+        return list;
+      }
+      if (cmd === "library_add") return { id: "n3", kind: "url", title: "x.example", mime: "", size: 0, excerpt: "", url: "https://x.example", added_by: "AD", added_at: 9 };
+      return base(cmd);
+    });
+    const state = app.state as { projects?: unknown[] };
+    state.projects = [project];
+    try {
+      expect(libraryItem("p1", "t7")).toBe("loading");
+      const tab = [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!;
+      if (tab.getAttribute("aria-expanded") !== "true") tab.click();
+      show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://x.example";
+      [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === "Add link")!.click();
+      await flush();
+      expect(libraryItem("p1", "t7")).toBe("loading");
+      answerList();
+      await flush();
+      expect(libraryItem("p1", "t7")).toMatchObject({ id: "t7" });
+    } finally {
+      delete state.projects;
       call.mockImplementation(base);
     }
   });
