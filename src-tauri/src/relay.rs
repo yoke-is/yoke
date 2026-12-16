@@ -785,8 +785,11 @@ fn session(
                             changed();
                         }
                         Ok(f) => {
+                            // An ask for the room key has no answer before Admit, but whoever sent
+                            // it now waits for one.
+                            let sent = f.kind == "send";
                             let replies = lock().on_frame(f, sous, members);
-                            if !replies.is_empty() {
+                            if sent || !replies.is_empty() {
                                 changed();
                             }
                             out.queue.extend(replies);
@@ -1585,6 +1588,53 @@ mod tests {
         );
         assert!(matches!(said[1], Ack::Answered { .. }));
         assert_eq!(h.room.revoked, ["m2"]);
+    }
+
+    #[test]
+    fn someone_whose_new_ask_waits_for_admit_again_shows_at_once() {
+        use crate::room::tests::{key_ask, link_token, linked_room};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let token = link_token(&mut h);
+        // The ask has no answer before Admit; the message after it does, which ends the stand-in.
+        let frames = [
+            key_ask(&h, 1, "m1", &token).1,
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+        ];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let seen = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                serve(&l, "host-1", 0, &frames, 1);
+                stop.store(true, Ordering::Relaxed);
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    let h = room.lock().unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push((h.room.last_seq, h.room.members[0].admitted));
+                },
+            );
+        });
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.contains(&(1, false)), "{seen:?}");
     }
 
     #[test]
