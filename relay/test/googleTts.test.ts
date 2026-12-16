@@ -83,7 +83,7 @@ it("requests v1beta1, API-key header, MP3 and SSML marks; emits the neutral even
   vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
     expect(url).toBe("https://texttospeech.googleapis.com/v1beta1/text:synthesize");
     expect(init?.method).toBe("POST");
-    expect(init?.redirect).toBe("error");
+    expect(new Request(url, init).redirect).toBe("manual");
     expect(new Headers(init?.headers).get("x-goog-api-key")).toBe(key);
     payload = JSON.parse(String(init?.body));
     return Response.json(success);
@@ -103,6 +103,13 @@ it("refuses a missing secret and a non-catalogue voice without contacting Google
 it.each([401, 403, 429, 500, 302])("sanitizes provider HTTP %i without leaking its body", async status => {
   respond({ error: `${key} secret reply` }, status);
   await expect(collect()).rejects.toEqual(new SpeechFailure("speech_provider_failed"));
+});
+it("refuses Google's 307 without making another provider request", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, {
+    status: 307, headers: { location: "https://redirect.test/tts" },
+  }));
+  await expect(collect()).rejects.toEqual(new SpeechFailure("speech_provider_failed"));
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 it.each([null, {}, { audioContent: "bad" }, { ...success, audioContent: "eA==" }, { ...success, timepoints: [] }])("rejects malformed audio/alignment before emitting %#", async data => {
   respond(data);

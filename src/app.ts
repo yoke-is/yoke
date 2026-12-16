@@ -20,7 +20,8 @@ export type Mode =
   | { kind: "view" }
   | { kind: "add" }
   | { kind: "rename"; id: string }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "inbox" };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {

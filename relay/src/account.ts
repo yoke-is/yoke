@@ -51,11 +51,14 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
-      method: "DELETE", redirect: "error", signal: AbortSignal.timeout(15_000),
+      method: "DELETE", redirect: "manual", signal: AbortSignal.timeout(15_000),
       headers: { authorization: `Bearer ${key}` },
     });
     // Already gone counts as done: a retry after a lost response must not fail forever.
-    if (!removed.ok && removed.status !== 404) return answer("account_deletion_failed", 502);
+    if (!removed.ok && removed.status !== 404) {
+      void removed.body?.cancel().catch(() => {});
+      return answer("account_deletion_failed", 502);
+    }
   } catch {
     // Neither an upstream body nor an exception may reach the app: either could carry a secret.
     return answer("account_deletion_failed", 502);

@@ -185,7 +185,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .lane.drop { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }
 
 .board-view .drawer .title-edit {
-  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 10px; padding: 4px 6px; margin-left: -6px;
+  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 2px; padding: 4px 6px; margin-left: -6px;
   border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink);
   resize: none; field-sizing: content; overflow: hidden;
 }
@@ -312,10 +312,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
 
-.board-view .task-more { margin: 10px 0; }
-.board-view .task-more > summary { cursor: pointer; color: var(--b-muted); font-size: 12.5px; }
-.board-view .task-more[open] > summary { margin-bottom: 8px; }
-.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.board-view .drawer .task-section { margin: 16px 0 0; }
+.board-view .drawer .task-section > h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
 /* The task drawer's assignee picker, styled like the memory editor's. */
 .drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }

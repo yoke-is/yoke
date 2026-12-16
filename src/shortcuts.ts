@@ -158,7 +158,7 @@ function closePanel(e: KeyboardEvent): boolean {
   if (escapeReport() || escapeWhatsNew() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
-  if (!["settings", "add"].includes(state.mode.kind)) return false;
+  if (!["settings", "add", "inbox"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
 }
