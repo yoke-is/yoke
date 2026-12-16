@@ -41,7 +41,7 @@ try {
   const share = (scope) => scope.getByRole('button', { name: 'Secret link', exact: true });
   const own = page.locator(`.msg.me[data-msg="${turn}"]`);
   await own.waitFor();
-  assert.equal(await share(own).count(), 0, 'Controls wait for a publisher');
+  assert.equal(await share(own).count(), 1, 'The host toolbar has a registered publisher');
   await page.evaluate(async (project) => {
     const { registerSecretItemPublisher } = await import('/src/components/secretLinkButton.ts');
     const { openSecretShare } = await import('/src/components/secretShare.ts');
