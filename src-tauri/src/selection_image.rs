@@ -153,6 +153,7 @@ mod mac {
                 }
             })
             .map_err(|_| failed())?;
+        // one-shot: wait for one snapshot with a deadline, then encode it off the main thread.
         tauri::async_runtime::spawn_blocking(move || {
             let cg = result
                 .recv_timeout(SNAPSHOT_TIMEOUT)
