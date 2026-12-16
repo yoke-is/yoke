@@ -245,7 +245,7 @@ function clipboardSlot() {
 }
 
 /** Make (or show again) the role's secret link, open its card, and copy it. */
-function createLink(p: Project, role: RoomRole, bead?: string) {
+function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) {
   const slot = clipboardSlot();
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
@@ -260,15 +260,15 @@ function createLink(p: Project, role: RoomRole, bead?: string) {
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
       openCards.set(p.id, role);
       render();
-      if (await slot.give(linkOn(l.url, bead))) showCopied(p, role);
+      if (await slot.give(linkOn(l.url, bead, canvas))) showCopied(p, role);
       else copyFailed(p);
     }),
   );
 }
 
 /** Straight from the click, not after an await or a microtask: WebKit may refuse it then. */
-function copyLink(p: Project, l: LinkView, bead?: string) {
-  writeNow(linkOn(l.url, bead)).then(
+function copyLink(p: Project, l: LinkView, bead?: string, canvas?: string) {
+  writeNow(linkOn(l.url, bead, canvas)).then(
     () => showCopied(p, l.role),
     () => copyFailed(p),
   );
@@ -287,13 +287,13 @@ function revokeLink(p: Project, l: LinkView) {
 
 /** One role's card: its name opens it over the others, with the link, copy and Revoke. Closed,
  *  a card without a link offers Create secret link, which makes, copies and opens it. */
-function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string): HTMLElement {
+function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bead?: string, canvas?: string): HTMLElement {
   const l = linkFor(links.get(p.id), card.role);
   const label = `${card.label} secret link`;
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
+  const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead, canvas), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
   const name = button(card.label, () => toggleCard(p, card.role), "share-role-name");
   name.setAttribute("aria-expanded", String(open));
@@ -304,10 +304,10 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
           h(
             "div",
             { class: "share-link" },
-            h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead), "aria-label": label }),
+            h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead, canvas), "aria-label": label }),
             copied.get(p.id) === card.role
               ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
-              : iconButton(Copy, `Copy ${label}`, () => copyLink(p, l, bead), "share-copy"),
+              : iconButton(Copy, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
           h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
         ]
@@ -335,7 +335,7 @@ function forgetEmailed(p: Project, x: Emailed) {
 }
 
 /** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
-function emailInvite(p: Project, bead?: string): HTMLElement {
+function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
   to.dataset.draft = key;
@@ -354,7 +354,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
-        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         emailDrafts.delete(key);
         const same = email.toLowerCase();
         const sent = { email, role };
@@ -435,9 +435,9 @@ export async function prepareInvite(p: Project) {
   signedIn(sharing(p), () => create(true), true);
 }
 
-/** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
- *  the invite link opens on that card. */
-export function roomFacts(p: Project, bead?: string): HTMLElement {
+/** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,
+ *  the invite link opens on that canvas of that card. */
+export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLElement {
   const r = rooms.get(p.id);
   if (r === undefined && !failedReads.has(p.id)) void load(p.id);
   const note = notes.get(p.id);
@@ -493,10 +493,10 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     section(
       Link,
       "Share a secret link",
-      h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead))),
+      h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
-    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead), emailSent(p))),
+    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
     r.members.length || emailed.get(p.id)?.length
       ? section(
           Users,
