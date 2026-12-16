@@ -132,6 +132,15 @@ describe("routes", () => {
     ]);
   });
 
+  it("keeps raw handle spelling and word boundaries around code and quotes", () => {
+    const text = "touch`readme`@dragon and then @my_agent_x @ph-3";
+    const named = (p: Project) => p.id === "Y"
+      ? [...cooks(p), { name: "my_agent_x", label: "My agent" }, { name: "ph-3", label: "PH" }]
+      : cooks(p);
+    expect(routes(text, yoke, all, undefined, named).map((t) => t.label)).toEqual(["My agent", "PH"]);
+    expect(routes(">5 tasks: @AP check the count.", yoke, all, undefined, cooks).map((t) => t.label)).toEqual(["AP"]);
+  });
+
   it("keeps a leading Plow alias exclusive and ignores nonleading Plow aliases", () => {
     const bots = { aliases: { grok: "cht_x" }, plow_home: null };
     expect(routes("@grok ask @dragon", yoke, all, bots, cooks)).toEqual([
@@ -154,6 +163,12 @@ describe("mention autocomplete", () => {
     expect(mentionAt("@", 1)).toEqual({ start: 0, query: "" });
     expect(mentionAt("hi there", 8)).toBeNull();
     expect(mentionAt("a@b", 3)).toBeNull();
+  });
+  it("leaves code and quoted names unmarked and out of legacy routing", () => {
+    const text = "Echo ` @AP` and ask @AD.\n> @AP was here.";
+    expect(splitMentions(text, mentionables(all)).filter((r) => r.mention).map((r) => r.text)).toEqual(["@AD"]);
+    expect(route("> @AP answered.\nSummarise it.", yoke, all)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    expect(mentionAt("` @A`", 4)).toBeNull();
   });
   it("completes known handles by prefix", () => {
     expect(completions("a", mentionables(all)).map((m) => m.handle)).toEqual(["AD", "AP"]);

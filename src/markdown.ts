@@ -133,6 +133,11 @@ const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 
+/** The marker at the start of a fenced code line. */
+export function codeFenceMarker(line: string): string | undefined {
+  return FENCE.exec(line)?.[1];
+}
+
 type Item = { kind: "ul" | "ol"; start: number; text: string };
 
 function listItem(line: string): Item | null {
