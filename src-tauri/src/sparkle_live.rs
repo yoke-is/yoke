@@ -557,6 +557,21 @@ mod tests {
     }
 
     #[test]
+    fn library_receives_a_conversation_end_without_a_reason() {
+        let (live, _) = fake(|_| {
+            (
+                200,
+                SSE,
+                "id: evt_end\ndata: {\"id\":\"evt_end\",\"type\":\"conversation.ended\",\"data\":{}}\n\n"
+                    .into(),
+            )
+        });
+        let (events, stopped) = follow_all(&live, None, &mut HashSet::new());
+        assert_eq!(stopped, Stopped::Ended);
+        assert!(matches!(events.as_slice(), [Event::Ended { reason: None }]));
+    }
+
+    #[test]
     fn the_stream_hands_over_moments_once_and_stops_when_the_conversation_ends() {
         let stream = format!(
             ": connected\n\nid: evt_1\nevent: moment.detected\ndata: {}\n\n: keep-alive\n\nid: evt_1\ndata: {}\n\nid: evt_2\nevent: conversation.ended\ndata: {}\n\n",
