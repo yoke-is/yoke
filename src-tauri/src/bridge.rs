@@ -470,6 +470,11 @@ impl KitchenBridge {
         self.guest.store(on, Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn guest_on(&self) -> bool {
+        self.guest.load(Ordering::SeqCst)
+    }
+
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
