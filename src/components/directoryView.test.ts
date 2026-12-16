@@ -1,0 +1,39 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({
+  state: {
+    role: "host",
+    projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }],
+    status: new Map([["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }] }]]),
+  },
+  call: vi.fn(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : null)),
+  render: vi.fn(),
+}));
+vi.mock("../app", () => app);
+vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
+vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
+vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
+vi.mock("../signin", () => ({ signedInPerson: () => null }));
+const openAgent = vi.hoisted(() => vi.fn());
+vi.mock("./directoryOpen", () => ({ openAgent }));
+
+it("reads the rooms once, then lists each person with their roles and agents; an agent row opens it", async () => {
+  const { directoryView } = await import("./directoryView");
+  directoryView();
+  await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+  const el = directoryView();
+  const people = [...el.querySelectorAll("section.dir-person")];
+  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana"]);
+  expect(people[0].textContent).toContain("Away");
+  expect(people[1].textContent).toContain("Owner in Yoke: invites people, steers agents and edits the Library");
+  const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
+  expect(fern.textContent).toContain("Working");
+  expect(fern.textContent).toContain("Yoke: Tidy the map");
+  // The Concierge goes by its project's name for it, under the host.
+  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("AD");
+  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("Concierge");
+  fern.click();
+  expect(openAgent).toHaveBeenCalledWith("p", "fern");
+  expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
+});

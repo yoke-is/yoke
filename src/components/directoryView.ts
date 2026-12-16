@@ -1,0 +1,95 @@
+import { call, render, state } from "../app";
+import { agentName, taskBead } from "../agentLogic";
+import { agents as agentsState } from "../agents";
+import { beadTitle, chat } from "../chat";
+import { isRemoteAgent } from "../logic";
+import { signedInPerson } from "../signin";
+import { availability } from "../availability";
+import { button, h } from "../dom";
+import { directory, type DirMember, type Person, type PersonAgent } from "../directoryLogic";
+import { openAgent } from "./directoryOpen";
+
+/** Each project's room members, read when the directory opens; a project without a room has none. */
+const members = new Map<string, DirMember[]>();
+let hostName: string | null = null;
+let reading = false;
+
+async function readPeople() {
+  if (reading) return;
+  reading = true;
+  try {
+    const [host, ...rooms] = await Promise.all([
+      call<string>("host_name").catch(() => ""),
+      ...state.projects.map((p) => call<{ members?: DirMember[] } | null>("room_view", { id: p.id }).catch(() => null)),
+    ]);
+    hostName = typeof host === "string" ? host : "";
+    state.projects.forEach((p, i) => members.set(p.id, Array.isArray(rooms[i]?.members) ? rooms[i]!.members! : []));
+  } finally {
+    reading = false;
+  }
+  render();
+}
+
+/** Who the directory lists now, from the projects' status and the rooms last read. */
+export function currentDirectory(): Person[] {
+  return directory(
+    hostName ?? "",
+    signedInPerson()?.user_id ?? null,
+    state.projects.map((p) => {
+      const st = state.status.get(p.id);
+      const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
+      const tickets = agentsState.briefs.get(p.id)?.tickets;
+      const known = chat.beadIds.get(p.id) ?? new Set<string>();
+      const agents = list.map((a) => {
+        const bead = taskBead(a, tickets, known, chat.beadClaims.get(p.id));
+        return { ...a, name: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? bead : null };
+      });
+      return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local: p.kitchen.host === "local", remote: isRemoteAgent(p) };
+    }),
+  );
+}
+
+const STATUS: Record<PersonAgent["status"], string> = { working: "Working", free: "Free", held: "Held", paused: "Paused" };
+
+function agentLine(a: PersonAgent): HTMLElement {
+  const row = button([
+    h("span", { class: `dir-status dir-${a.status}`, title: STATUS[a.status] }, STATUS[a.status]),
+    h("span", { class: "dir-agent-name" }, a.name),
+    h("span", { class: "dir-does" }, [a.does, a.model].filter(Boolean).join(" · ")),
+    h("span", { class: "dir-where muted" }, a.on ? `${a.projectName}: ${a.on}` : a.projectName),
+  ], () => openAgent(a.project, a.name), "dir-agent");
+  row.setAttribute("title", `Open ${a.name} in ${a.projectName}`);
+  return h("li", {}, row);
+}
+
+function personCard(p: Person): HTMLElement {
+  const here = p.you && availability.value ? (availability.value.mode === "here" ? "Here" : "Away") : null;
+  return h(
+    "section",
+    { class: "dir-person", "aria-label": p.name },
+    h("h2", {}, p.name, p.you ? h("span", { class: "muted" }, " (you)") : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null),
+    p.roles.length
+      ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, r.role === "host" ? "Host" : r.role[0].toUpperCase() + r.role.slice(1)), ` in ${r.projectName}: `, r.can)))
+      : h("p", { class: "muted" }, "Not in any of your projects' rooms; their agents reach yours."),
+    p.agents.length
+      ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
+      : h("p", { class: "muted" }, "No agents."),
+  );
+}
+
+/** Who to ask and what they can do: each person, their roles, and their agents under them. */
+export function directoryView(): HTMLElement {
+  if (hostName === null) void readPeople();
+  const people = currentDirectory();
+  return h(
+    "main",
+    { class: "form-view directory" },
+    h("p", { class: "muted dir-lead" }, "Everyone in your projects and what they can do, with each agent under the person it belongs to."),
+    ...people.map(personCard),
+  );
+}
+
+/** Read the rooms again next time the directory opens: someone may have joined. */
+export function leaveDirectory() {
+  hostName = null;
+}
