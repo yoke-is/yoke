@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { canSaveEdit, clock, kindWord, readAnswers, libraryRights, loadsContent, matching, previewOf, readDensity, sizeLabel, webAddress, focusAfterRemove, type LibraryItem } from "./libraryLogic";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, canSaveEdit, readAnswers } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
 describe("library logic", () => {
+  it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
+    const a = { item: item({ id: "a" }), at: 1_000 };
+    const b = { item: item({ id: "b" }), at: 5_000 };
+    expect(undoable([a, b], 6_000)).toEqual([a, b]);
+    // The file of `a` is gone after a day: Undo skips to the ones still kept.
+    expect(undoable([a, b], a.at + KEEP_REMOVED_MS)).toEqual([b]);
+    expect(undoable([a, b], b.at + KEEP_REMOVED_MS)).toEqual([]);
+  });
+
+  it("puts a removal that failed to come back behind the others, so Undo reaches them", () => {
+    const a = { item: item({ id: "a" }), at: 1 };
+    const b = { item: item({ id: "b" }), at: 2 };
+    const c = { item: item({ id: "c" }), at: 3 };
+    expect(setAside([a, b, c], "c").map((r) => r.item.id)).toEqual(["c", "a", "b"]);
+    expect(setAside([a, b], "x")).toEqual([a, b]);
+  });
+
   it("keeps a saved view and falls back to Normal", () => {
     expect(readDensity("expanded")).toBe("expanded");
     expect(readDensity("huge")).toBe("normal");
@@ -81,6 +98,18 @@ describe("libraryRights", () => {
   });
 });
 
+describe("focusAfterRemove", () => {
+  it("moves to the next item, or the one before for the last", () => {
+    expect(focusAfterRemove(["a", "b", "c"], "a")).toBe("b");
+    expect(focusAfterRemove(["a", "b", "c"], "b")).toBe("c");
+    expect(focusAfterRemove(["a", "b", "c"], "c")).toBe("b");
+  });
+  it("has nowhere to go when the item was the only one, or wasn't shown", () => {
+    expect(focusAfterRemove(["a"], "a")).toBeNull();
+    expect(focusAfterRemove(["a", "b"], "z")).toBeNull();
+  });
+});
+
 describe("the item editor", () => {
   it("offers Save on a text item only once its words are read, never while saving", () => {
     expect(canSaveEdit({ id: "a", saving: false })).toBe(true);
@@ -101,17 +130,5 @@ describe("the item editor", () => {
     // Already answered, whether the words came or the read failed.
     expect(readAnswers({ ...open, words: { saved: "x" } }, "a", 2)).toBe(false);
     expect(readAnswers({ ...open, words: { failed: "x" } }, "a", 2)).toBe(false);
-  });
-});
-
-describe("focusAfterRemove", () => {
-  it("moves to the next item, or the one before for the last", () => {
-    expect(focusAfterRemove(["a", "b", "c"], "a")).toBe("b");
-    expect(focusAfterRemove(["a", "b", "c"], "b")).toBe("c");
-    expect(focusAfterRemove(["a", "b", "c"], "c")).toBe("b");
-  });
-  it("has nowhere to go when the item was the only one, or wasn't shown", () => {
-    expect(focusAfterRemove(["a"], "a")).toBeNull();
-    expect(focusAfterRemove(["a", "b"], "z")).toBeNull();
   });
 });

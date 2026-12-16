@@ -83,23 +83,41 @@ input, select { font: inherit; color: inherit; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
 .side .add .icon { width: 20px; color: var(--faint); }
 .side .add[aria-current="page"] { background: var(--side-sel); color: var(--ink); }
-.side .person { display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px; }
-.side .person-chip { display: flex; flex-direction: column; align-items: flex-start; padding: 6px 10px; border-radius: var(--radius-control); text-align: left; }
-.side .person-chip:hover, .side .person-chip[aria-expanded="true"] { background: var(--side-hover); }
-.side .person-chip .sub { color: var(--muted); font-size: 12px; }
-.side .person-menu { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px 10px; }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
-.version-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 10px 0; font-size: 11.5px; }
-.version-row .version { color: var(--faint); font: inherit; padding: 0; }
-.version-row .version:hover { color: var(--muted); text-decoration: underline; }
 .update-note { color: var(--faint); }
+.side .account { position: relative; display: flex; flex-direction: column; margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); }
+.side .account-row { position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: var(--radius-control); text-align: left; font-weight: 500; }
+.side .account-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side .account-row > .icon { color: var(--faint); }
+.side .account-row:hover, .side .account-row[aria-expanded="true"] { background: var(--side-hover); }
+.side .account-row.signed-out { padding: 4px 0; gap: 6px; }
+.side .account-row.signed-out:hover { background: none; }
+.side .account-row .sign-in { flex: 1; }
+.side .account-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
+.side .account-more:hover, .side .account-more[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
+.side .avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
+.side .update-dot { position: absolute; top: 6px; left: 28px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--side); }
+.side .account-row.signed-out .update-dot { top: 2px; left: auto; right: 2px; }
+.account-menu { position: absolute; left: 0; bottom: calc(100% + 4px); min-width: 100%; width: max-content; max-width: 320px; z-index: 30; display: flex; flex-direction: column; padding: 6px; border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
+.account-menu .item { display: flex; align-items: center; gap: 8px; width: 100%; white-space: nowrap; padding: 6px 8px; border-radius: var(--radius-control); text-align: left; color: var(--ink); }
+.account-menu .item:hover, .account-menu .item:focus-visible { background: var(--side-hover); }
+.account-menu .menu-head { gap: 10px; }
+.account-menu .menu-head .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.account-menu .menu-head .who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-menu .menu-head .sub { color: var(--muted); font-size: 12px; }
+.account-menu .menu-head > .icon { color: var(--faint); transition: transform 0.12s; }
+.account-menu .menu-head[aria-expanded="true"] > .icon { transform: rotate(90deg); }
+.account-menu .account-actions { display: flex; flex-direction: column; padding-left: 36px; }
+.account-menu .account-actions .item { color: var(--muted); }
+.account-menu hr { width: 100%; margin: 6px 0; border: 0; border-top: 1px solid var(--rule); }
+.account-menu .menu-version { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--faint); }
+.account-menu .update-note.error { color: var(--danger); }
+.account-menu .check-item .tick { display: inline-flex; width: 14px; }
 .update-note.ready { color: var(--ink); font-weight: 500; }
-.update-note.error { color: var(--danger); flex-basis: 100%; }
-.version-row .restart { font: inherit; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: var(--amber); }
 .update-prompt { position: fixed; right: 20px; top: 64px; z-index: 20; width: min(360px, calc(100vw - 40px)); padding: 16px; border-radius: 6px; background: var(--white); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--line); }
 .update-prompt p { margin: 0 24px 12px 0; }
 .update-prompt .dialog-x { top: 10px; right: 10px; }
@@ -391,6 +409,10 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
+/* Interrupt's question takes a line of its own under the waiting line. */
+.working:has(.interrupt) { flex-wrap: wrap; row-gap: 4px; }
+.working .interrupt.confirm { flex-basis: 100%; }
+.working.interrupted { display: block; }
 .bead-pill .dot { width: 7px; height: 7px; border-radius: 2px; background: #cfccc4; }
 .mem-pill { display: inline-flex; align-items: center; gap: 4px; }
 /* The memory icon is green, the one mark of a saved memory; its key stays ink. */
@@ -409,22 +431,10 @@ input, select { font: inherit; color: inherit; }
 button.link { text-decoration: underline; font-weight: 500; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }
 .banner .spacer { flex: 1; }
-.kitchens { width: min(980px, 100% - 64px); margin-inline: auto; }
-.k-cards { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
-.k-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; height: 100%; box-sizing: border-box; padding: 12px 14px; text-align: left; border-radius: 8px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; }
-button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--side); }
-.k-card > span { display: block; }
-.k-card > .k-head { display: flex; }
-.k-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
-.k-tag { margin-left: auto; font-size: 11px; color: var(--muted); padding: 0 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
-.k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
-.k-dot.ok { background: var(--ok); }
-.k-dot.problem { background: var(--warn); }
-.k-dot.blocked { background: var(--bad); }
-.k-place { color: var(--muted); overflow-wrap: anywhere; }
-.k-state { font-weight: 600; }
-.k-unread { font-weight: 600; }
-.k-problem { color: var(--muted); overflow-wrap: anywhere; }
+.macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.macs .error { margin: 2px 0 0; overflow-wrap: anywhere; }
+.macs .muted { color: var(--muted); }
+#mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }
 .team-line .muted { color: var(--muted); }
@@ -507,7 +517,6 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .report .diagnostics { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .report .status.error { color: var(--danger); }
 .report .status .link { padding: 0; font: inherit; text-decoration: underline; }
-.version-row .help-link { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .help-name { display: inline-flex; align-items: center; gap: 4px; }
 .help-card { max-width: 520px; margin: 0 0 20px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
 .help-card h3 { margin: 0 0 6px; font-size: 13px; }
@@ -539,8 +548,14 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
    corner, a PDF tag at the bottom left, and the bottom right kept for the attachment's actions. */
 .attach-chip.attach-image { --tile: 76px; position: relative; padding: 0; width: var(--tile); height: var(--tile); max-width: none; overflow: hidden; border-radius: 6px; background: var(--white); }
 .attach-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rule); pointer-events: none; }
-.attach-strip.sent { padding: 8px 0 0; gap: 8px; }
+.attach-strip.sent { padding: 8px 0 0; gap: 8px; align-items: flex-start; }
 .attach-strip.sent .attach-image { --tile: 120px; }
+/* A sent picture: its thumbnail, then its file name (for the host, a link that shows it in Finder). */
+.attach-sent { display: flex; flex-direction: column; gap: 4px; width: 120px; }
+.attach-caption { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; font: 12px/1.4 system-ui, sans-serif; color: var(--muted); text-align: left; }
+button.attach-caption.link { font-weight: 400; text-decoration: none; cursor: pointer; }
+button.attach-caption.link:hover { color: var(--ink); text-decoration: underline; }
+button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .attach-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: zoom-in; }
 .attach-open:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .attach-thumb { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--white); }
@@ -764,18 +779,36 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .dialog .room.share > div { margin: 0; }
 .share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
 .share-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
-.share-lead { margin: 0 0 10px; color: var(--muted); }
-.share-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
-.share-role { display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; }
-.share-role.has-link { border-style: solid; justify-items: stretch; }
-.share-role-name { font-weight: 600; }
+.share-card h3 + .share-roles { margin-top: 10px; }
+.share-roles { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.share-role { position: relative; grid-row: 1; display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; background: var(--white); }
+.share-role[data-at="0"] { grid-column: 1; }
+.share-role[data-at="1"] { grid-column: 2; }
+.share-role[data-at="2"] { grid-column: 3; }
+.share-role.has-link { border-style: solid; }
+/* Open, a card lies over part of its neighbours, so the link has room. */
+.share-role.open { grid-column: 1 / -1; margin-right: 30%; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
+.share-role.open[data-at="1"] { margin: 0 15%; }
+.share-role.open[data-at="2"] { margin: 0 0 0 30%; }
+.share-roles.has-open .share-role:not(.open) { align-self: start; }
+.share-role-name { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+/* The whole closed card opens it; its own controls stay on top. */
+.share-role:not(.open) .share-role-name::after { content: ""; position: absolute; inset: 0; }
+.share-role .btn { position: relative; z-index: 1; justify-self: center; }
 .share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
-.share-link { display: grid; gap: 6px; }
-.share-url { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
-.share-link-acts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px; }
+.share-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+.share-url { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
+.share-copy { display: inline-flex; padding: 5px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); color: var(--muted); cursor: pointer; }
+.share-copy:hover { color: var(--ink); }
+.share-copied { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-size: 12px; font-weight: 600; }
+.share-link-acts { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .share-joined { color: var(--muted); font-size: 12px; }
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
+.share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-size: 12px; font-weight: 600; }
+.share-forget { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
+.share-forget:hover { color: var(--ink); }
+.share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }

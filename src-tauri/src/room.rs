@@ -853,7 +853,7 @@ impl HostRoom {
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
                         self.add_invite(&invite);
-                        Answer::Link(invite_link(&self.room, &secret))
+                        Answer::Link(invite_link_role(invite_link(&self.room, &secret), *role))
                     }),
                 ),
                 // Only someone in the room's list, as the relay gave it: the id goes into a
@@ -1519,7 +1519,7 @@ impl HostRoom {
         LinkView {
             id: l.id.clone(),
             role: l.role,
-            url: invite_link(&self.room, &l.secret),
+            url: invite_link_role(invite_link(&self.room, &l.secret), l.role),
             created: l.created,
             joined,
         }
@@ -1933,9 +1933,13 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"beads": beads, "omitted": omitted})
 }
 
-/// An event small enough for one frame: an oversized context is left out,
-/// then an overlong text cut, each saying so. None if even that won't fit.
+/// An event as the room gets it, small enough for one frame: an oversized context is left
+/// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
+/// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
 fn fit_event(mut e: Event) -> Option<Event> {
+    if let Event::Sent { ticket, .. } = &mut e {
+        *ticket = None;
+    }
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -2207,12 +2211,21 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
 }
 
 /// The invite link a guest opens: the key and invite secret ride in the
-/// fragment, which never reaches a server.
+/// fragment, which never reaches a server. A room on Yoke's staging relay gets a
+/// link on yoke.is, whose join page is the same, with `&relay=` naming the relay the
+/// room is on so the guest's Yoke goes there.
 pub fn invite_link(room: &Room, secret: &str) -> String {
-    format!(
-        "{}/join/{}#k={}&i={secret}",
-        room.relay, room.room, room.key
-    )
+    let relay = room.relay.trim_end_matches('/');
+    if relay.eq_ignore_ascii_case(crate::relay::STAGING_RELAY) {
+        return format!(
+            "{}/join/{}#k={}&i={secret}&relay={}",
+            crate::relay::PRODUCTION_RELAY,
+            room.room,
+            room.key,
+            crate::relay::STAGING_RELAY
+        );
+    }
+    format!("{relay}/join/{}#k={}&i={secret}", room.room, room.key)
 }
 
 /// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
@@ -2225,6 +2238,11 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
         }
         None => Ok(link),
     }
+}
+
+/// A display hint for the join page. Admission still uses the relay's stored role.
+pub fn invite_link_role(link: String, role: RoomRole) -> String {
+    format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
 
 /// `link` with the project's display name (`&n=`), for the join page to show.
@@ -2295,6 +2313,7 @@ pub(crate) mod tests {
             let n = self.sent.borrow().len();
             self.sent.borrow_mut().push((text.into(), author.clone()));
             Ok(Event::Sent {
+                ticket: None,
                 id: format!("T{n}"),
                 at: 0,
                 text: text.into(),
@@ -2673,6 +2692,25 @@ pub(crate) mod tests {
             serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
                 .unwrap();
         assert_eq!(a.owner, None);
+    }
+
+    #[test]
+    fn a_messages_ticket_id_stays_off_the_room() {
+        let e = Event::Sent {
+            id: "01M".into(),
+            at: 5,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+        };
+        let Some(Event::Sent { ticket, text, .. }) = fit_event(e) else {
+            panic!("expected the message")
+        };
+        assert_eq!((ticket, text.as_str()), (None, "hi"));
     }
 
     #[test]
@@ -3096,6 +3134,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
+        let key = RoomKey::random().encode();
+        let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            let link = invite_link_role(plain.clone(), role);
+            assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
+            let invite = crate::guest::parse_link(&link, "").unwrap();
+            assert_eq!((&invite.key, invite.secret.as_str()), (&key, "abc"));
+        }
+    }
+
+    #[test]
     fn an_invite_link_carries_the_project_display_name_encoded() {
         let link = "https://yoke.is/join/r#k=a&i=b".to_string();
         assert_eq!(
@@ -3288,6 +3338,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let sent = |text: String| Event::Sent {
+            ticket: None,
             id: "U".into(),
             at: 2,
             text,
@@ -3897,7 +3948,10 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         let (first, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(made);
-        assert_eq!(first.url, invite_link(&h.room, "secret0"));
+        assert_eq!(
+            first.url,
+            invite_link_role(invite_link(&h.room, "secret0"), first.role)
+        );
         assert_eq!(
             (first.id.as_str(), first.created, first.joined),
             ("l0", 100, Some(0))

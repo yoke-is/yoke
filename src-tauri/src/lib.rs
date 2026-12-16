@@ -135,6 +135,7 @@ const HOST_ONLY: &[&str] = &[
     "capacity_estimate",
     "set_allocation",
     "set_risk_levels",
+    "set_autonomy_instructions",
     "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -148,6 +149,7 @@ const HOST_ONLY: &[&str] = &[
     // Attaching reads the host's files and screen.
     "chat_attach",
     "pdf_pages",
+    "reveal_file",
     "screenshot_access",
     "screenshot_request_access",
     "screenshot_take",
@@ -202,6 +204,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_brief",
     "agent_type",
     "agent_press",
+    "chat_interrupt",
     "agent_prompts",
     "agent_answer",
     "agent_retire",
@@ -245,6 +248,9 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
+    // Opening or downloading a Library file acts on the host's Mac.
+    "library_open",
+    "library_download",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1624,6 +1630,32 @@ async fn chat_send(
     .await
 }
 
+/// Press Escape on `cook` in project `to`'s kitchen, ending the turn it is in the middle of, and
+/// record that in project `id`'s thread. Host only: a guest's Yoke has no kitchen to press in.
+#[tauri::command]
+async fn chat_interrupt(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    to: String,
+    cook: String,
+) -> R<Event> {
+    if g.mode() != guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the host can interrupt an agent.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let to = b.store().get_project(&to)?;
+        Ok(t.interrupt_cook(b, &id, &to, &cook)?)
+    })
+    .await
+}
+
 const STEER_ONE_AGENT: &str = "Steer goes to one agent: start the message with its @name.";
 
 /// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
@@ -2140,6 +2172,9 @@ struct SettingsView {
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
+    /// Each autonomy level's agent instructions; empty when they couldn't be read.
+    autonomy_instructions: Vec<risk::LevelInstructions>,
+    autonomy_instructions_error: Option<String>,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -2169,6 +2204,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         let switch_at = c.switch_at().unwrap_or(0);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
+        let (autonomy_instructions, autonomy_instructions_error) =
+            match risk::instructions_for_settings(b.store().dir(), &risk_levels) {
+                Ok(levels) => (levels, None),
+                Err(_) => (Vec::new(), Some("Saved autonomy instructions could not be read. Fix or remove autonomy-instructions.json in Yoke's folder; agents' messages wait until then.".to_string())),
+            };
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
@@ -2177,6 +2217,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
+            autonomy_instructions,
+            autonomy_instructions_error,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
@@ -2224,6 +2266,20 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 #[tauri::command]
 async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
     blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+/// Saves the host's wording for one autonomy level's agent instructions; empty text goes back
+/// to the generated default.
+#[tauri::command]
+async fn set_autonomy_instructions(
+    b: State<'_, Bridge>,
+    level: risk::Autonomy,
+    text: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(risk::save_instructions(b.store().dir(), level, &text)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2753,6 +2809,16 @@ async fn library_content(
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
+/// Open an item's saved file in its default app on this Mac.
+#[tauri::command]
+async fn library_open(b: State<'_, Bridge>, id: String, item: String) -> R<()> {
+    blocking(&b, move |b| {
+        let path = project_library(b, &id)?.openable(&item)?;
+        Ok(links::open_file(&path)?)
+    })
+    .await
+}
+
 /// A guest's change to the host's Library: the host's app makes it if their role may.
 async fn library_change_in_room(
     b: &State<'_, Bridge>,
@@ -2767,6 +2833,21 @@ async fn library_change_in_room(
             (library_room::Reply::Changed { item }, _) => Ok(item),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
+    })
+    .await
+}
+
+/// Save a copy of an item's file in ~/Downloads and show it in Finder. Returns the copy's name.
+#[tauri::command]
+async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<String> {
+    blocking(&b, move |b| {
+        let to = project_library(b, &id)?.download(&item, &store::home().join("Downloads"))?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
     })
     .await
 }
@@ -4037,6 +4118,18 @@ async fn pdf_pages(
     .await
 }
 
+/// Show an attachment's file at `path` selected in Finder.
+#[tauri::command]
+async fn reveal_file(b: State<'_, Bridge>, path: String) -> R<()> {
+    blocking(&b, move |_| {
+        Ok(desktop::reveal(
+            std::path::Path::new(&path),
+            desktop::system_open,
+        )?)
+    })
+    .await
+}
+
 /// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
 #[tauri::command]
 fn screenshot_access() -> &'static str {
@@ -4546,6 +4639,7 @@ pub fn run() {
             chat_history,
             chat_image,
             chat_send,
+            chat_interrupt,
             presence_state,
             presence_set,
             presence_configure,
@@ -4580,6 +4674,7 @@ pub fn run() {
             voices_set,
             set_guidelines,
             set_risk_levels,
+            set_autonomy_instructions,
             knightwatch_settings,
             set_knightwatch_mode,
             knightwatch_setup,
@@ -4603,6 +4698,8 @@ pub fn run() {
             library_list,
             library_add,
             library_content,
+            library_open,
+            library_download,
             library_edit,
             library_remove,
             library_restore,
@@ -4712,6 +4809,7 @@ pub fn run() {
             terminal::terminal_close,
             chat_attach,
             pdf_pages,
+            reveal_file,
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
@@ -4804,6 +4902,7 @@ mod tests {
         let s = store.path();
         let ana = root(s, Some("user_ana")).unwrap();
         let events = vec![crate::chat::Event::Sent {
+            ticket: None,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
