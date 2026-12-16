@@ -29,6 +29,13 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(headline(m)).toBe("ok let's ship it");
   });
 
+  it("carries a found memory's Library source into its timeline item", () => {
+    const m = moment("1", "memory", "Ship on Tuesday", "person:Lena Ortiz", "Lena Ortiz");
+    const library_item = "01JFDEMQ000000000000000002";
+    expect(memoryItems([{ ...m, library_item }], new Set(), "people")[0]).toMatchObject({ libraryItem: library_item, message: null });
+    expect(memoryItems([m], new Set(), "all")[0]).not.toHaveProperty("libraryItem");
+  });
+
   it("finds only bead ids this project has, once each", () => {
     const known = new Set(["srch-44", "srch-42.1"]);
     expect(beadFinder(known)("Raise srch-44 now; srch-44 again, and srch-42.1 and srch-99 and e-mail")).toEqual(["srch-44", "srch-42.1"]);

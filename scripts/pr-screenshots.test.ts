@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 const script = fileURLToPath(new URL("./pr-screenshots.sh", import.meta.url));
 const identity = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...identity } }).trim();
+const fixtureEnv = (env = process.env) => ({ ...env, GIT_DIR: undefined, GIT_WORK_TREE: undefined });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: fixtureEnv({ ...process.env, ...identity }) }).trim();
 
 function run(cwd: string, remote: string, ...args: string[]) {
   return runWith({}, cwd, remote, ...args);
@@ -28,7 +29,7 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
   return execFileSync("bash", [script, ...args], {
     cwd,
     encoding: "utf8",
-    env: {
+    env: fixtureEnv({
       ...process.env,
       ...identity,
       PR_SCREENSHOTS_REMOTE: remote,
@@ -36,17 +37,12 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
       FAKE_PRS: "1,2,12,34",
       ...env,
       PATH: `${ghBin}:${env.PATH ?? process.env.PATH}`,
-    },
+    }),
   });
 }
 
 it("adds images under the PR's folder on one branch, keeping earlier folders, and prints raw links", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
-  const remote = join(dir, "remote.git");
-  const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
-  git(work, "commit", "-q", "--allow-empty", "-m", "main");
+  const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "before.png"), png("B"));
   writeFileSync(join(dir, "after.png"), png("A"));
 
@@ -64,12 +60,7 @@ it("adds images under the PR's folder on one branch, keeping earlier folders, an
 });
 
 it("builds on the remote tip without reading FETCH_HEAD, which another fetch in the same checkout can rewrite", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
-  const remote = join(dir, "remote.git");
-  const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
-  git(work, "commit", "-q", "--allow-empty", "-m", "main");
+  const { dir, remote, work } = emptyRemote();
   // A `git` on PATH that empties FETCH_HEAD after every fetch, as a concurrent fetch in the
   // same checkout does between this script's fetch and its next command.
   const bin = join(dir, "bin");
@@ -95,15 +86,60 @@ it("refuses a PR number that isn't a number", () => {
   expect(() => run(tmpdir(), "/nonexistent", "../x", "a.png")).toThrow(expect.objectContaining({ status: 2 }));
 });
 
-function emptyRemote() {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
+function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env = process.env) {
   const remote = join(dir, "remote.git");
   const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
+  const hooks = join(dir, "hooks");
+  mkdirSync(hooks);
+  // Configure hooks during init too, before the repository-local config exists.
+  const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
+  const options = { env: fixtureEnv(env) };
+  execFileSync("git", [...init, "--bare", remote], options);
+  execFileSync("git", [...init, work], options);
+  git(work, "config", "--local", "core.hooksPath", hooks);
+  git(remote, "config", "--local", "core.hooksPath", hooks);
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
   return { dir, remote, work };
 }
+
+it("initializes and pushes in the fixture without running inherited hooks", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
+  const globalHooks = join(dir, "global-hooks");
+  mkdirSync(globalHooks);
+  for (const name of ["reference-transaction", "pre-push", "pre-receive"]) {
+    writeFileSync(join(globalHooks, name), "#!/bin/sh\necho 'fixture inherited a global hook' >&2\nexit 1\n", { mode: 0o755 });
+  }
+  const globalConfig = join(dir, "global.gitconfig");
+  execFileSync("git", ["config", "--file", globalConfig, "core.hooksPath", globalHooks]);
+  const env = { GIT_CONFIG_GLOBAL: globalConfig };
+  const { remote, work } = emptyRemote(dir, { ...process.env, ...env });
+  const shot = join(dir, "shot.png");
+  writeFileSync(shot, png("x"));
+
+  runWith(env, work, remote, "12", shot);
+  expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+});
+
+it("keeps fixture Git commands out of the inherited checkout", () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-shots-parent-"));
+  const foreign = join(root, "foreign");
+  const fixture = join(root, "fixture");
+  mkdirSync(foreign);
+  mkdirSync(fixture);
+  vi.stubEnv("GIT_DIR", join(foreign, ".git"));
+  vi.stubEnv("GIT_WORK_TREE", foreign);
+  try {
+    const { remote, work } = emptyRemote(fixture);
+    const shot = join(fixture, "shot.png");
+    writeFileSync(shot, png("x"));
+    run(work, remote, "12", shot);
+    expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+    expect(readdirSync(foreign)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {
   const { dir, remote, work } = emptyRemote();
@@ -119,6 +155,37 @@ it("says gh failed, not that the PR is missing, when gh can't answer", () => {
   writeFileSync(join(dir, "shot.png"), png("x"));
   expect(() => runWith({ FAKE_GH_ERROR: "HTTP 401: Bad credentials" }, work, remote, "12", join(dir, "shot.png"))).toThrow(
     expect.objectContaining({ status: 1, stderr: expect.stringContaining("couldn't check PR #12 with gh:\n  A new release of gh is available\n  HTTP 401: Bad credentials\n") }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("names both identical screenshots and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  const narrow = join(dir, "after-760.png");
+  const wide = join(dir, "after-1440.png");
+  writeFileSync(narrow, png("same screenshot"));
+  writeFileSync(wide, png("same screenshot"));
+
+  expect(() => run(work, remote, "12", narrow, wide)).toThrow(
+    expect.objectContaining({ status: 2, stderr: expect.stringContaining(`${narrow} and ${wide}`) }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("names both screenshots in a filename collision and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  mkdirSync(join(dir, "narrow"));
+  mkdirSync(join(dir, "wide"));
+  const narrow = join(dir, "narrow", "after.png");
+  const wide = join(dir, "wide", "after.png");
+  writeFileSync(narrow, png("narrow screenshot"));
+  writeFileSync(wide, png("wide screenshot"));
+
+  expect(() => run(work, remote, "12", narrow, wide)).toThrow(
+    expect.objectContaining({
+      status: 2,
+      stderr: expect.stringContaining(`${narrow} and ${wide} to the same path (12/after.png)`),
+    }),
   );
   expect(git(remote, "branch", "--list")).toBe("");
 });

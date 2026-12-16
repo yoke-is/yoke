@@ -74,7 +74,7 @@ export function addForm(): HTMLElement {
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));
     if (errs.length || submit.disabled) return;
     busy(true);
-    const err = await addProject(f);
+    const err = await addProject(f, () => form.isConnected);
     busy(false);
     if (err) errors.replaceChildren(h("li", {}, err.message));
   });

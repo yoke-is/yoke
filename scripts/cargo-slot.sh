@@ -10,12 +10,15 @@
 # gets 4 jobs and 4 test threads unless the caller set CARGO_BUILD_JOBS or RUST_TEST_THREADS.
 # Afterwards it notes when the machine's load passed its core count, since a timing test that
 # failed may only have been slow. Like slot.sh it never blocks for good, and its exit status is
-# cargo's.
+# cargo's. A new checkout's first build starts from the third-party crates another checkout compiled
+# (scripts/cargo-warm.py).
 #
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
 #   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 900)
+#   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
+#                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
 #                        runner has the machine to itself.
 #   YOKE_CARGO, YOKE_CARGO_LOAD  the cargo to run and a load to report, for tests
@@ -28,6 +31,30 @@ cargo="${YOKE_CARGO:-cargo}"
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+
+# A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
+# now rather than after the slot wait.
+if [ -z "${YOKE_CARGO:-}" ] && ! command -v cargo >/dev/null 2>&1; then
+  if [ -x "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+  else
+    echo "cargo-slot: cargo is not on PATH or in ~/.cargo/bin; install Rust with rustup (https://rustup.rs)." >&2
+    exit 127
+  fi
+fi
+
+# slot.sh runs this script again once it has a slot, so copying crates waits its turn too.
+if [ "${1:-}" = --holding-slot ]; then
+  shift
+  warmed=""
+  case "${1:-}" in
+    build|check|clippy|test) warmed=$(python3 "$here/cargo-warm.py" fill "$cargo") ;;
+  esac
+  "$cargo" "$@"
+  status=$?
+  [ -z "$warmed" ] || python3 "$here/cargo-warm.py" save "$warmed"
+  exit "$status"
+fi
 
 if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
 
@@ -48,7 +75,7 @@ cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null |
 before=$(load)
 # The cargo pool is separate from slot.sh's general one, so a build run under `slot.sh --` still
 # waits for a cargo slot: unset YOKE_SLOT_HELD, which would otherwise let it skip the wait.
-YOKE_SLOT_HELD="" pool bash "$here/slot.sh" --label "cargo $* ($PWD)" -- "$cargo" "$@"
+YOKE_SLOT_HELD="" pool bash "$here/slot.sh" --label "cargo $* ($PWD)" -- bash "$here/cargo-slot.sh" --holding-slot "$@"
 status=$?
 after=$(load)
 peak=$(( before > after ? before : after ))

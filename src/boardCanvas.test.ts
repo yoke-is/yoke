@@ -732,7 +732,7 @@ describe("Share and Export on a canvas", () => {
     await openAdded(el, "c1");
     expect(shareButton(el).hidden).toBe(false);
     shareButton(el).click();
-    await vi.waitFor(() => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "p1", "t-1"));
+    await vi.waitFor(() => expect(dialogs.openDialog).toHaveBeenCalledWith("invite", "p1", "t-1", "c1"));
   });
 
   it("Export hands what's drawn to the backend's save panel as a picture or an .excalidraw file, and says where it went", async () => {
@@ -770,6 +770,27 @@ describe("Share and Export on a canvas", () => {
     // Escape with nothing focused in the panel.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu().hidden).toBe(true);
+  });
+
+  it("a guest invited from a card's second canvas lands on that canvas; one the host doesn't list opens the first", async () => {
+    const { guestTake } = await import("./canvas/live");
+    const { CanvasRoom } = await import("./canvas/canvasSync");
+    const toGuest: Part[] = [];
+    const host = new CanvasRoom({ send: async (parts) => void toGuest.push(...parts) }, "host", async () => null, undefined, undefined, true, async (b) => (b === "t-1" ? ["k1", "k2"] : []));
+    hostAnswers = async (parts) => {
+      await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
+      await new Promise((r) => setTimeout(r, 0));
+      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+    };
+    // Ids no other test opens: a guest's live canvas stays joined across boards.
+    const opened = () => call.mock.calls.filter((c) => c[0] === "guest_canvas_send").flatMap((c) => (c[1] as { parts: { doc: string; op: string }[] }).parts).filter((p) => p.op === "sync1").map((p) => p.doc);
+    for (const [canvas, doc] of [["k2", "t-1/k2"], ["k9", "t-1/k1"]]) {
+      call.mockClear();
+      landOn("t-1", true, canvas);
+      boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+      await vi.waitFor(() => expect(opened()).toEqual([doc]));
+      stopBoard();
+    }
   });
 
   it("a guest invited to a card lands on it with its canvas open; an unknown card leaves them on the board", async () => {

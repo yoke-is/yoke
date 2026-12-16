@@ -16,7 +16,11 @@ An optional `snapshot` is an embedded PNG, JPEG, GIF or WebP data URL, within th
 
 The card names the origin before connecting. **Load live page** requests that page only when the person presses it. **Reload** requests a fresh view; **Snapshot** closes the live frame and returns to the still. Expand opens the same card at full size, with Close returning to its original place. A page can refuse embedding or redirect elsewhere; Open externally remains available. A loaded frame is not a verified successful page response.
 
-The app permits a private preview protocol rather than arbitrary HTTP frames. A one-use local wrapper permits only the requested page origin and contains no scripts or host APIs. Both frames omit same-origin, top-navigation, popup, download and device permissions. The remote page can make its normal resource requests, as a website does. No local material is proxied or uploaded. Guests see literal private-network addresses, `.local` names and localhost references as **Host only**. This is an address heuristic: other names, including private DNS names, can resolve differently on each Mac; Yoke does not relay a host server. Stop removes live frames and invalidates pending wrappers; Resume never reloads them automatically.
+The app permits a private preview protocol rather than arbitrary HTTP frames. A one-use local wrapper permits only the requested page origin and contains no scripts or host APIs. Both frames omit same-origin, top-navigation, popup, download and device permissions. The remote page can make its normal resource requests, as a website does. No local material is proxied or uploaded. People invited to the project see literal private-network addresses, `.local` names and localhost references as **Host only**. This is an address heuristic: other names, including private DNS names, can resolve differently on each Mac; Yoke does not relay a host server. Stop removes live frames and invalidates pending wrappers; Resume never reloads them automatically.
+
+On a host-only page card in a project on this Mac, **Deploy preview** opens the built-preview settings: the folder to publish, current access and price. **Deploy and share** uses the same filtered static-site deployment as the Deploy tab, then records its stable address in the sealed project thread. A failed share can be retried without redeploying. No upload or share happens merely because a card is shown.
+
+The published address replaces matching cards in chat and task Media, including after reload; the original dev-server reference remains in the stored conversation. New previews stay Permissioned; existing previews keep their current access. Invited people can Load live page or Open externally, where Permissioned previews can require browser sign-in. A published build is not hot reload: newer source changes need another build and deploy. No dev-server traffic is tunneled. Stop or closing the publishing dialog prevents late sharing after an upload finishes.
 
 ## Sketches
 
@@ -29,6 +33,18 @@ Attached pictures and editable scenes remain together under the app’s `sketche
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
 
 ## Repeat the browser check
+
+For publishing a built preview, record the actual native thread post and isolated wrapper, then replay them under the production CSP with host, Viewer and Collaborator windows. The HTTPS demo is intercepted locally; the check does not make a paid deployment:
+
+```sh
+fixture_dir=$(mktemp -d)
+(cd src-tauri && YOKE_PUBLISHED_PREVIEW_FIXTURE="$fixture_dir/post.json" \
+  YOKE_PREVIEW_FIXTURE="$fixture_dir/wrapper.json" YOKE_PREVIEW_TEST_URL=https://built.example.test/ \
+  ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib page_)
+PUBLICATION_FIXTURE="$fixture_dir/post.json" PREVIEW_FIXTURE="$fixture_dir/wrapper.json" \
+  SCREENSHOT_DIR="$fixture_dir/shots" scripts/slot.sh -- \
+  python3 scripts/check-ui.py --timeout 240 -- node dev/guestPreviewDeploy.check.mjs
+```
 
 The check needs two browsers and a Rust toolchain. After `npm ci`, install the Chromium and WebKit builds that the repo's pinned `playwright-core` expects with `npx playwright-core install chromium webkit`. Leave `CHROME_PATH` unset to use that Chromium, or set it to another Chrome. Rust stable records the wrapper fixture.
 

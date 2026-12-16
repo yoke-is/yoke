@@ -6,6 +6,8 @@ import { stateWord } from "./agentLogic";
 
 export interface DirMember {
   name: string;
+  /** Where their photo is, when they have one. */
+  photo?: string | null;
   admitted: boolean;
   /** owner, collaborator or viewer; a room saved before roles reads as collaborator. */
   role?: string;
@@ -57,6 +59,8 @@ export interface PersonAgent {
 
 export interface Person {
   name: string;
+  /** Where their photo is, when a room has one for them. */
+  photo: string | null;
   you: boolean;
   /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed
    *  in. Names that Mac ("this Mac", or the remote's name); null for a person. */
@@ -96,7 +100,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   // else by the same name gets an entry of their own.
   const person = (name: string, you = false, mac: string | null = null): Person => {
     let p = people.find((q) => q.you === you && (q.mac === null || mac === null ? q.mac === mac : same(q.mac, mac)) && same(q.name, name));
-    if (!p) people.push((p = { name: name.trim(), you, mac, roles: [], agents: [] }));
+    if (!p) people.push((p = { name: name.trim(), photo: null, you, mac, roles: [], agents: [] }));
     return p;
   };
   const me = person(host.trim() || "You", true);
@@ -107,7 +111,9 @@ export function directory(host: string, viewer: string | null, projects: readonl
     for (const m of p.members) {
       if (!m.admitted || !m.name.trim()) continue;
       const role = m.role && m.role in CAN ? m.role : "collaborator";
-      person(m.name).roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
+      const who = person(m.name);
+      who.photo ??= m.photo ?? null;
+      who.roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
     }
   }
   for (const p of projects) {

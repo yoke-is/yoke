@@ -1,6 +1,6 @@
 //! A project's Library: the files, pasted text, links and voice recordings people keep for it.
 //!
-//! Everything stays on the host Mac as plain files under the store folder:
+//! The Library is stored on the host Mac as plain files under the store folder:
 //! `library/<project id>/items.json` lists the items, and each item's content is
 //! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
 //! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
@@ -443,6 +443,42 @@ impl Library {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (found, path) = self.find_stored(item)?;
         Ok((found.mime, fs::read(path)?))
+    }
+
+    /// Read only the selected item's saved text, with room for four UTF-8 bytes per character.
+    pub fn memory_text(&self, item: &str, expected_file: &str) -> io::Result<String> {
+        let (found, path) = self.stored(item)?;
+        let plain_file = found.kind == Kind::File
+            && matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("txt" | "md")
+            );
+        if found.kind != Kind::Text && !plain_file {
+            return Err(invalid(
+                "Memory can read pasted text and .txt or .md files.",
+            ));
+        }
+        if found.file.as_deref() != Some(expected_file) {
+            return Err(invalid(
+                "This item's text changed. Open it again before sending it to Memory.",
+            ));
+        }
+        let max = crate::sparkle::LIBRARY_MAX_TEXT;
+        let text = read_capped(&path, max * 4).ok_or_else(|| {
+            invalid("Memory needs readable UTF-8 text of at most 8,000 characters.")
+        })?;
+        if text.chars().count() > max {
+            return Err(invalid(
+                "Memory can read up to 8,000 characters from this item.",
+            ));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return Err(invalid("Memory needs a plain text file."));
+        }
+        Ok(text)
     }
 
     /// A listed item and the path of its saved file. Callers read the file after the lock is
@@ -2343,6 +2379,48 @@ mod tests {
         assert_eq!(c.mime, "image/png");
         assert_eq!(c.data, b64(&[137, 80, 78, 71]));
         assert!(l.content("../items").is_err());
+    }
+
+    #[test]
+    fn memory_reads_only_selected_text_in_this_library() {
+        let (dir, l) = lib();
+        let other = Library::of(dir.path(), "other").unwrap();
+        let elsewhere = add_text(&other, "Different project", "private notes");
+        let pasted = add_text(&l, "Notes", "one\ntwo");
+        let markdown = add_file(&l, "notes.MD", "", "# Café".as_bytes());
+        let binary = add_file(&l, "recording.txt", "", b"not\0text");
+        let pdf = add_file(&l, "notes.pdf", "", b"ordinary text in an unsupported file");
+        let over = add_text(
+            &l,
+            "Long notes",
+            &"é".repeat(crate::sparkle::LIBRARY_MAX_TEXT + 1),
+        );
+
+        let read = |item: &Item| l.memory_text(&item.id, item.file.as_deref().unwrap());
+        assert_eq!(read(&pasted).unwrap(), "one\ntwo");
+        assert_eq!(read(&markdown).unwrap(), "# Café");
+        let edited = l
+            .edit(
+                &pasted.id,
+                Edit {
+                    text: Some("different text".into()),
+                    expected: EditVersion {
+                        file: pasted.file.clone(),
+                        title: None,
+                    },
+                    ..Edit::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        assert!(read(&pasted).is_err());
+        assert_eq!(read(&edited).unwrap(), "different text");
+        for item in [elsewhere, binary, pdf, over] {
+            assert!(read(&item).is_err(), "{}", item.title);
+        }
+        l.remove(&pasted.id, "AD", 3).unwrap();
+        assert!(read(&edited).is_err());
     }
 
     #[test]

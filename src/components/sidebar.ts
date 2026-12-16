@@ -2,7 +2,7 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, h, img } from "../dom";
+import { button, focusKeyed, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
@@ -66,8 +66,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       state.role === "guest" ? null : withContext(withShortcut(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    list,
-    agentConversations(navigate),
+    // One scroll for both lists, projects first, so agent conversations never take their room.
+    h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
     inboxRow(navigate),
     peopleRow(navigate),
@@ -138,12 +138,12 @@ function agentConversations(navigate: Navigate): HTMLElement | null {
     { class: "side-group", "aria-label": "Agent conversations" },
     h("div", { class: "side-head" }, h("h2", {}, "Agent conversations")),
     h("ul", { class: "agent-talk" }, ...rows.map((p) => {
-      const row = button([icon(MessagesSquare), h("span", { class: "name" }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
+      const row = button([icon(MessagesSquare), h("span", { class: "name", title: p.name }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
         select(p.id);
         openAgentChatLog(p.id);
       }), "add");
       if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
-      return h("li", {}, withContext(row, controlContext(`Show what ${p.name}'s agents said to each other`, p)));
+      return h("li", {}, withContext(focusKeyed(row, `agent-talk:${p.id}`), controlContext(`Show what ${p.name}'s agents said to each other`, p)));
     })),
   );
 }

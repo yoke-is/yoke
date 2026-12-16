@@ -271,11 +271,12 @@ it("shows every part of the task open: the assignee row right under the title, t
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
   await openBead(task.id);
   const panel = drawer(el)!;
-  expect(panel.querySelector("details, summary")).toBeNull();
+  // The audit log is the one part that opens and closes.
+  expect([...panel.querySelectorAll("details")].map((d) => d.className)).toEqual(["task-audit"]);
   const title = panel.querySelector(".title-edit")!;
   expect(title.nextElementSibling?.classList.contains("task-assignee")).toBe(true);
   expect(title.nextElementSibling?.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
-  expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
+  expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
   expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
   expect(panel.querySelector('[data-task-section="comments"] .comment-box')).not.toBeNull();

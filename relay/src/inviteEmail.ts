@@ -1,0 +1,110 @@
+// Invite email: the host's Yoke asks the relay to email one invite link to one address, and the
+// relay sends it through Resend. The link never carries the room key: the host's app wraps that to
+// the guest's own key once the host admits them (src-tauri/src/keywrap.rs). So a copy of the link
+// lets nobody read the room unless the host admits whoever used it. The relay keeps neither the
+// address nor the link; the only thing it stores is when each send happened, for the rate limits.
+// (Resend keeps the emails it sends for 30 days.)
+
+import { cleanName } from "./text";
+
+export interface InviteEmailEnv {
+  /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
+   *  app opens the host's mail app instead. */
+  RESEND_API_KEY?: string;
+  /** Sender, e.g. `Yoke <invites@yoke.is>`; on a domain verified in Resend. */
+  INVITE_FROM?: string;
+}
+
+export const INVITE_FROM = "Yoke <invites@yoke.is>";
+/** Sends one room may make: per hour and per day. */
+export const ROOM_SENDS_PER_HOUR = 10;
+export const ROOM_SENDS_PER_DAY = 30;
+/** Sends one person may make across all their rooms in a day. */
+export const PERSON_SENDS_PER_DAY = 50;
+export const HOUR_MS = 60 * 60 * 1000;
+export const DAY_MS = 24 * HOUR_MS;
+
+/** Origins an emailed link may point at: Yoke's own, or the relay serving this request. */
+export const LINK_ORIGINS = ["https://yoke.is", "https://relay-staging.yoke.is"];
+
+/** An address fit to send to: one `@`, a dot in the domain, nothing a mail header could read as another field. */
+export function isEmail(s: string): boolean {
+  if (s.length > 254 || /[\s<>,;:"()[\]\\]/.test(s) || /\p{C}/u.test(s)) return false;
+  const at = s.indexOf("@");
+  if (at < 1 || at !== s.lastIndexOf("@")) return false;
+  const labels = s.slice(at + 1).split(".");
+  return labels.length > 1 && labels.every((l) => l.length > 0);
+}
+
+/** What follows the `#` of an emailed link, exactly as the app writes it: the invite's secret, the
+ *  staging relay for a room there, the invite's token, the task it opens on and that task's canvas,
+ *  the role and the project's name, each no longer than the app makes it (a name is 40 characters,
+ *  percent-encoded; a canvas id's rule is `stem` in src-tauri/src/canvas.rs).
+ *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
+const FRAGMENT =
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?$/;
+
+/** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
+ *  says; else null. The link goes into the email exactly as given. */
+export function linkSecret(link: string, room: string, origins: string[]): string | null {
+  const at = link.indexOf("#");
+  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`)) return null;
+  return FRAGMENT.exec(link.slice(at + 1))?.[1] ?? null;
+}
+
+/** Each send in `sends` (ms timestamps) still inside the day, or null when `now` is over a limit. */
+export function underLimits(sends: number[], now: number, perHour: number, perDay: number): number[] | null {
+  const day = sends.filter((t) => t > now - DAY_MS);
+  if (day.length >= perDay || day.filter((t) => t > now - HOUR_MS).length >= perHour) return null;
+  return day;
+}
+
+const ROLE_LABELS: Record<string, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+
+/** The email: plain text, naming who invited them, to what, as which role. */
+export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {
+  const inviter = cleanName(i.inviter) || "Someone";
+  const project = cleanName(i.project) || "a Yoke project";
+  const role = ROLE_LABELS[i.role] ?? "Collaborator";
+  return {
+    subject: `${inviter} invited you to ${project} on Yoke`,
+    text:
+      `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
+      `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
+      `Whoever opens it first can join, so don't forward it.\n` +
+      `Not expecting this? You can ignore it.\n`,
+  };
+}
+
+export type SendResult = { ok: true } | { ok: false; error: "email_unavailable" | "email_failed"; status: number };
+
+/** Hand one email to Resend. No key: email_unavailable. Resend refusing or unreachable: email_failed. */
+export async function sendInviteEmail(
+  env: InviteEmailEnv,
+  mail: { to: string; replyTo?: string; subject: string; text: string },
+): Promise<SendResult> {
+  if (!env.RESEND_API_KEY) return { ok: false, error: "email_unavailable", status: 503 };
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      // A redirect counts as a failure below: the address, the link and the key go nowhere else.
+      redirect: "manual",
+      // Before the app gives up on the relay (15 s), so it hears that this failed.
+      signal: AbortSignal.timeout(10_000),
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        from: env.INVITE_FROM || INVITE_FROM,
+        to: [mail.to],
+        subject: mail.subject,
+        text: mail.text,
+        ...(mail.replyTo && isEmail(mail.replyTo) ? { reply_to: mail.replyTo } : {}),
+      }),
+    });
+    // Only the status is logged: never the address, the link or Resend's body.
+    if (!res.ok) console.warn(`invite email: Resend answered ${res.status}`);
+    return res.ok ? { ok: true } : { ok: false, error: "email_failed", status: 502 };
+  } catch {
+    console.warn("invite email: Resend unreachable");
+    return { ok: false, error: "email_failed", status: 502 };
+  }
+}

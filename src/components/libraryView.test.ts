@@ -18,6 +18,7 @@ const app = {
 vi.mock("../app", () => app);
 
 const { libraryView } = await import("./libraryView");
+const { keepingFocus } = await import("../dom");
 const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const show = () => {
@@ -50,6 +51,32 @@ describe("Library file items", () => {
     [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "deck.pdf")!.click();
     await flush();
     expect(calls("library_open")).toEqual([{ id: "p1", item: "f1" }]);
+  });
+
+  it("keeps keyboard focus on Open, Download or the name across the redraw that follows", async () => {
+    // The app's render() replaces the whole view, as main.ts does.
+    app.render.mockImplementation(() => keepingFocus(() => show()));
+    try {
+      const press = async (find: () => HTMLElement) => {
+        const b = find();
+        b.focus();
+        b.click();
+        await flush();
+        return document.activeElement;
+      };
+      const name = () => [...document.querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "deck.pdf")!;
+      for (const label of ["Open deck.pdf", "Download deck.pdf"]) {
+        const at = await press(() => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!);
+        expect(at?.getAttribute("aria-label"), label).toBe(label);
+        expect(at?.isConnected).toBe(true);
+      }
+      const at = await press(name);
+      expect(at).toBe(name());
+      refuse = "library_download";
+      expect((await press(() => document.querySelector<HTMLElement>('[aria-label="Download deck.pdf"]')!))?.getAttribute("aria-label")).toBe("Download deck.pdf");
+    } finally {
+      app.render.mockReset();
+    }
   });
 
   it("says why a file didn't open", async () => {

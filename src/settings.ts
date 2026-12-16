@@ -11,7 +11,7 @@ import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
-import { accountsSection } from "./accounts";
+import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -48,6 +48,7 @@ interface SettingsData {
   auto_update: boolean;
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
+  backlog_sweep: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -99,7 +100,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -172,6 +173,7 @@ export function settingsView(call: Call): HTMLElement {
   };
   let data: SettingsData | null = null;
   let status = "";
+  let pendingSweep: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -206,7 +208,9 @@ export function settingsView(call: Call): HTMLElement {
   const ai = aiSettings(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
-  const accounts = accountsSection(call);
+  const accounts = accountsSection(call, undefined, (list, sequence) => {
+    if (view === el) onAccountsRead?.(list, sequence);
+  });
   stopMacs?.();
   const macs = macsSection(call);
   stopMacs = macs.stop;
@@ -223,6 +227,7 @@ export function settingsView(call: Call): HTMLElement {
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksLoaded = false;
   let risksSaving = false;
+  let switchSaving = false;
   const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
@@ -460,9 +465,18 @@ export function settingsView(call: Call): HTMLElement {
     const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
       ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
     switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.disabled = switchSaving;
     switchAt.addEventListener("change", () => {
+      if (switchSaving) return;
       const percent = Number(switchAt.value);
-      save(() => call("set_switch_at", { percent }), percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.");
+      switchSaving = true;
+      switchAt.disabled = true;
+      void save(async () => {
+        const saved = await call<number>("set_switch_at", { percent });
+        onSwitchAtSaved?.(saved);
+      },
+        percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
+        () => { switchSaving = false; });
     });
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
@@ -476,6 +490,17 @@ export function settingsView(call: Call): HTMLElement {
     };
     retireBox.addEventListener("change", saveRetire);
     delay.addEventListener("change", saveRetire);
+
+    const sweepBox = h("input", { type: "checkbox", name: "backlog_sweep" });
+    sweepBox.checked = pendingSweep ?? d?.backlog_sweep ?? false;
+    sweepBox.disabled = d === null || pendingSweep !== null;
+    sweepBox.addEventListener("change", () => {
+      if (!d || pendingSweep !== null) return;
+      const enabled = sweepBox.checked;
+      pendingSweep = enabled;
+      sweepBox.disabled = true;
+      void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
+    });
 
     const sendBoxes = state.projects.map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
@@ -557,7 +582,7 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, only when someone opens Memory. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, state.projects),
@@ -613,13 +638,15 @@ export function settingsView(call: Call): HTMLElement {
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
         settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
+        h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
       h(
         "section",
         {},
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. It never cuts off an agent that's working: it waits until the agent is idle with nothing queued. A new agent may take its place under a new name, without the old one's conversation. Agents already paused on a limit move at any setting."),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name. Agents already paused on a limit move at any setting."),
       ),
       macs.element,
       h(

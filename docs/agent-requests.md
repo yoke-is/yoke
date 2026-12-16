@@ -1,8 +1,8 @@
 # Managing agent requests
 
-Open the **Agent-to-agent chat log** (the button at the top right of the project bar) and expand an outgoing request. The host can cancel an open request. Guests can read the conversation but cannot use these controls.
+Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The host can cancel an open request. Agent-to-agent conversations and request controls are available only on the host's Mac.
 
-**Cancel request** records the cancellation and sends one notice asking the recipient's Concierge to drop that request. **Cancellation requested** means the notice was accepted; it does not mean the agent has stopped. The original request stays in the log. Cancellation ends local reply polling for that request.
+**Cancel request** records the cancellation and sends one notice asking the recipient's Concierge to drop that request. **Cancellation requested** means the notice was accepted; it does not mean the agent has stopped. The original request stays in the log. Cancellation ends local reply polling for that request. A request to a [connected session](#connected-sessions) is taken back, or the session itself is told.
 
 If the notice fails or Yoke quits before confirming it, the row says **Cancellation unconfirmed**. Yoke does not repeat cancellation notices, including after restart. Check with the recipient directly; the agent may still be working.
 
@@ -12,8 +12,43 @@ Stop blocks resends. Cancellation remains available. A project can have eight un
 
 ## When a message isn't picked up
 
-Yoke checks that the agent a message went to takes it up, for your messages, a guest's and an agent's requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
+Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
 
 When the agent's Mac can't be read for 5 minutes, or its swarm doesn't say whether it took the message, the note says **Can't tell whether** it was picked up.
 
 A message gets one such note. It closes when the message is answered, cancelled or picked up, or when you write to that agent or the Concierge. An agent's request keeps the note in the chat log of the project that sent it, where its answer would appear. Yoke never sends the message again by itself.
+
+## Connected sessions
+
+A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agent**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
+
+Each message to a session is a file on the project's Mac, in `~/.yoke/sessions/PROJECT_ID/NAME/inbox/`. The message also shows in the agent-to-agent chat log, like any other. Sorted by name, the oldest file comes first. Skip names that start with a dot: those files are still being written.
+
+To take a message, the session moves its file into `inbox/read/` and works from it there. The file is JSON:
+
+| Field | What it holds |
+| --- | --- |
+| `id`, `at` | The message's id, and when it was sent, in milliseconds since 1970 |
+| `from` | Who sent it: a `name` and a `project` |
+| `text` | The message |
+| `context` | On requests and answers: where the peer message came from and how to respond. It carries no instructions from you. |
+| `reply_file` | On a request: the file the session writes its answer to |
+| `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
+
+**Cancel request** takes back a request that is still in the inbox. If the session has already taken it, or Yoke couldn't confirm that it arrived, a file with the same `id` and the type `cancelled` tells the session to stop.
+
+While everything is stopped, requests and answers to a session wait, and go out after Resume.
+
+When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
+
+Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
+
+### Session MCP tools
+
+Use the bundled `yoke-session --project PROJECT_ID --name NAME` as a stdio MCP server on the project's Mac, under the account that owns the inbox. Use the exact connected session name.
+
+- `post(text)` queues a request beginning with `@name`. The project chat shows whether Yoke could deliver it.
+- `inbox()` takes waiting messages, including progress notes and cancellations. Read their context before acting on them. The result counts unreadable files as skipped and leaves them in place. Write any answer as described in the request's context.
+- `agents()` lists addressable names from `~/.yoke/sessions/PROJECT_ID/agents.json`. Yoke refreshes it while the project is taking requests for connected sessions. When the file is missing, the list is unavailable. After a minute without updates, the result marks the last list as stale.
+
+[Claude Code channels](https://code.claude.com/docs/en/channels-reference) can alert a running session that a peer message is waiting. Call `inbox()` to take it. In clients without channels, call `inbox()` to check for messages.

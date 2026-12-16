@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,11 @@ spec.loader.exec_module(publisher)
 
 class PublishTest(unittest.TestCase):
     def setUp(self):
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("GIT_DIR", None)
+        os.environ.pop("GIT_WORK_TREE", None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -20,11 +26,12 @@ class PublishTest(unittest.TestCase):
         self.remote = root / "remote.git"
         self.images = root / "images"
         self.images.mkdir()
-        subprocess.run(["git", "init", "--bare", str(self.remote)], check=True, capture_output=True)
-        subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
         hooks = root / "hooks"
         hooks.mkdir()
-        self.git("config", "core.hooksPath", str(hooks))
+        for repo, options in ((self.remote, ["--bare"]), (self.repo, ["-b", "main"])):
+            subprocess.run(["git", "-c", f"core.hooksPath={hooks}", "init", *options, str(repo)],
+                           check=True, capture_output=True)
+            publisher.git(repo, "config", "--local", "core.hooksPath", str(hooks))
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
         self.git("remote", "add", "origin", str(self.remote))

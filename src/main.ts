@@ -1,6 +1,6 @@
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
-import { limitBar, watchLimits } from "./components/limitBanner";
+import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
@@ -41,6 +41,7 @@ import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel } from "./components/panes";
+import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
@@ -150,7 +151,7 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();
@@ -172,8 +173,8 @@ function draw(top: HTMLElement[]) {
   withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
-  // The open agent-to-agent chat log takes the right-hand column in any project view; a task
-  // open beside Chat stays requested and comes back when the log closes.
+  // The open agent-to-agent chat log takes the right-hand column in any project view. Of the log
+  // and a task open beside Chat, the one opened last shows; the other comes back when it closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
   else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
@@ -201,7 +202,8 @@ function draw(top: HTMLElement[]) {
   const bar = toolbar();
   if (compact) {
     const agents = panel && !taskPanel && !side ? panel : null;
-    if (!agents && guestPane === "agents") guestPane = null;
+    // The log opens from the Agents pane, which comes back when it closes.
+    if (!agents && !side && guestPane === "agents") guestPane = null;
     const projectsOpen = guestPane === "projects";
     const panelOpen = !projectsOpen && !!(side || taskPanel || guestPane === "agents");
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
@@ -211,7 +213,7 @@ function draw(top: HTMLElement[]) {
     bar.append(guestPaneButton("projects", nav));
     if (agents) bar.append(guestPaneButton("agents", agents));
     bar.addEventListener("click", (event) => {
-      if (event.target instanceof Element && event.target.closest(".view-toggle button, .agent-log-toggle")) dismissGuestProjects();
+      if (event.target instanceof Element && event.target.closest(".view-toggle button")) dismissGuestProjects();
     }, { capture: true });
   } else {
     main.inert = false;
@@ -223,7 +225,7 @@ function draw(top: HTMLElement[]) {
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
       compact ? bar : nav, compact ? nav : bar, main, panel,
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }

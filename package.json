@@ -1,12 +1,13 @@
 {
   "name": "yoke",
   "private": true,
-  "version": "0.1.21",
+  "version": "0.1.22",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "test:affected": "node scripts/test-affected.mjs",
     "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts",
     "tauri": "tauri"
   },

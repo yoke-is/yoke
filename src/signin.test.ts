@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
@@ -124,7 +124,11 @@ describe("sign-in", () => {
       await settle();
     };
     await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6");
-    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6");
+    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6", true, null);
+    await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6&c=mfx2-0a1b");
+    expect(board.landOn).toHaveBeenCalledWith("yoke-7k2.6", true, "mfx2-0a1b");
+    await join("https://yoke.is/join/r#k=x&i=y&b=yoke-7k2.6&c=../x");
+    expect(board.landOn).toHaveBeenLastCalledWith("yoke-7k2.6", true, null);
     expect((app.state as { view?: string }).view).toBe("board");
     board.landOn.mockClear();
     (app.state as { view?: string }).view = "chat";
@@ -321,7 +325,7 @@ describe("sign-in", () => {
     expect(chip.textContent).toBe("Welcome, AnaAAna Lee");
     openMenu();
     // Project access lives in the Invite dialog; the org page no longer controls project rooms.
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Settings", "Help", "Sign out", "AAna Lee"]);
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["AAna LeeHooli hackathon", "Edit profile", "Settings", "Help", "Sign out", "AAna Lee"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -330,6 +334,57 @@ describe("sign-in", () => {
     await loadRoom(null, "p4");
     click(roomFacts({ ...project, id: "p4" }), "Invite someone to this project");
     expect(signInOverlay()).not.toBeNull();
+  });
+
+  it("a Sign out that fails keeps showing the session the Mac still has, and says why", async () => {
+    const KEPT = "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
+    await signInFrom(ANA, "p7");
+    app.state.role = "host";
+    app.showNotice.mockClear();
+    // The Keychain refuses: the backend still holds Ana's session.
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "account", message: KEPT };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(personChip()).not.toBeNull();
+    expect(app.showNotice).toHaveBeenCalledWith(KEPT);
+    // Any other failure, with the session still there, gets plain words, never the raw error.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "auth", message: "sign-in failed: errSecInteractionNotAllowed" };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(app.showNotice).toHaveBeenLastCalledWith("Couldn't sign out. Try again.");
+    // The backend can't say who is signed in either: the row keeps what it showed, with the notice.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "account", message: KEPT };
+      if (cmd === "auth_person") throw { kind: "auth", message: "unreachable" };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(app.showNotice).toHaveBeenLastCalledWith(KEPT);
+    // A failure after the session was already gone signs out quietly.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "network", message: "offline" };
+      if (cmd === "auth_person") return null;
+      return answer(cmd, ...rest);
+    });
+    app.showNotice.mockClear();
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(personChip()).toBeNull();
+    expect(app.showNotice).not.toHaveBeenCalled();
   });
 
   it("never shows the org's id when Clerk gave no name", async () => {

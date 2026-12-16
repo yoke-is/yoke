@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.21"
+version = "0.1.22"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -14,10 +14,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "yoke"
 path = "src/main.rs"
 
-# Command-line checks for development. They need the `dev-tools` feature, so the app
-# bundle ships `yoke` alone: the Tauri CLI (2.13) bundles only binaries whose required
-# features are on. When the bundle is built with any other CLI version, check that
-# Yoke.app/Contents/MacOS still holds just `yoke`.
+[[bin]]
+name = "yoke-session"
+path = "src/bin/yoke-session.rs"
+
+# The Tauri CLI (2.13) bundles Cargo binaries whose required features are on.
+# Keep the development checks behind `dev-tools` so release bundles omit them.
 [[bin]]
 name = "yoke-roundtrip"
 path = "src/bin/yoke-roundtrip.rs"
@@ -78,6 +80,10 @@ tauri-plugin-global-shortcut = "2"
 ureq = { version = "2", features = ["json"] }
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
+# Invite links without the room key: the host wraps it to the guest's one-time X25519 key.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+hmac = "0.12"
 # Pairing a phone: the control room's link as a QR code.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
