@@ -568,9 +568,10 @@ export interface AuditEntry {
   text: string;
 }
 
-/** An agent's comment that asks a person something: an unblock request or a question. */
+/** An agent's comment that asks a person something: an unblock request, or a question mark
+ *  ending a sentence (not one inside a link's query). */
 function asks(text: string): boolean {
-  return /^\s*unblock:/i.test(text) || text.includes("?");
+  return /^\s*unblock:/i.test(text) || /\?(\s|$)/.test(text);
 }
 
 /** A task's comments for its page: people's comments, and what an agent asks of them, stay in

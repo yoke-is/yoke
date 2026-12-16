@@ -14,9 +14,10 @@ describe("a task's comments and audit log", () => {
       c("Finch ", "Unblock: approve merging #973 (sign-in)."),
       c("finch", "Should the chip read High risk?"),
       c("someone-new", "Status: still waiting."),
+      c("imac-ph5", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."),
     ], ["finch", "imac-ph5"]);
     expect(people.map((x) => x.text)).toEqual(["Ship it after the release.", "Unblock: approve merging #973 (sign-in).", "Should the chip read High risk?", "Status: still waiting."]);
-    expect(notes.map((x) => x.text)).toEqual(["PR #966 queued at 78a7916a."]);
+    expect(notes.map((x) => x.text)).toEqual(["PR #966 queued at 78a7916a.", "Rebased; see https://github.com/yoke-is/yoke/pull/9?diff=split for the diff."]);
   });
 
   it("lists notes and Accountable changes together, newest first, saying what it was before", () => {
@@ -63,5 +64,21 @@ describe("the task page's audit log", () => {
     pick.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(drawer().querySelector(".task-audit > summary")!.textContent).toBe("Audit log (2)"));
     expect(drawer().querySelector(".audit-list li")!.textContent).toContain("Made DROdio Accountable");
+  });
+
+  it("says so when who changed Accountable can't be read, and gives no count it doesn't have", async () => {
+    const proj = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [{ ...hostTask }];
+      if (cmd === "bead_show") return { bead: { ...hostTask }, comments: [c("finch", "Tests pass.")] };
+      if (cmd === "accountable_history") throw { kind: "failed", message: "unreadable" };
+      return null;
+    });
+    document.body.append(boardView(proj, call as never, false, undefined, undefined, undefined, undefined, undefined, undefined, () => ["finch"]));
+    await openBead(hostTask.id);
+    const audit = () => document.querySelector<HTMLElement>(".drawer .task-audit")!;
+    await vi.waitFor(() => expect(audit().textContent).toContain("couldn't be read"));
+    expect(audit().querySelector("summary")!.textContent).toBe("Audit log");
+    expect(audit().textContent).toContain("Tests pass.");
   });
 });
