@@ -1056,7 +1056,9 @@ impl GuestRoom {
         match f.kind.as_str() {
             "presence" if crate::library_room::is_library(&body) => {
                 self.host_seen = Some(now);
-                self.on_library(&body, now);
+                if let Err(e) = self.on_library(&body, now) {
+                    eprintln!("yoke: a Library part from the host was refused: {e}");
+                }
                 return;
             }
             "presence" => {
@@ -1354,27 +1356,18 @@ impl GuestRoom {
     }
 
     /// A part of the host's Library answer: kept only for a request this window is waiting on.
-    fn on_library(&mut self, body: &str, now: Instant) {
-        let req = body.split_once('.').and_then(|(id, _)| {
-            id.strip_prefix(crate::library_room::PREFIX)?
-                .rsplit_once('-')
-                .map(|(req, _)| req)
-        });
-        if !req.is_some_and(|req| self.library_waiting.contains(req)) {
-            return;
+    fn on_library(&mut self, body: &str, now: Instant) -> Result<(), String> {
+        if !crate::library_room::request_id(body)
+            .is_some_and(|req| self.library_waiting.contains(req))
+        {
+            return Ok(());
         }
-        let p = match crate::library_room::open(&self.key, Sender::Host, &self.j.room, body) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("yoke: a Library part from the host was refused: {e}");
-                return;
-            }
-        };
+        let p = crate::library_room::open(&self.key, Sender::Host, &self.j.room, body)?;
         // The request ID is visible on the wire. Only our own parts may extend the wait.
         if p.recipient.as_deref() != Some(self.j.member.as_str())
             || !self.library_waiting.contains(&p.req)
         {
-            return;
+            return Ok(());
         }
         let req = p.req.clone();
         self.library_seen = Some(now);
@@ -1382,6 +1375,7 @@ impl GuestRoom {
             self.library_waiting.remove(&req);
             self.library_done.insert(req, done);
         }
+        Ok(())
     }
 
     /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
@@ -3265,37 +3259,19 @@ pub(crate) mod tests {
 
     #[test]
     fn library_answers_for_other_requests_are_not_opened() {
-        const CHILD: &str = "YOKE_TEST_LIBRARY_REQUEST_FILTER";
-        if std::env::var_os(CHILD).is_some() {
-            let d = tempfile::tempdir().unwrap();
-            let (_h, mut g) = pair(d.path());
-            g.library_waiting.insert("mine-one".into());
-            let other_key = crate::seal::RoomKey::random();
-            for id in ["lib-other-0", "lib-mine-one-extra-0", "lib-mine-one-0"] {
-                let body = other_key.seal(Sender::Host, "presence", &g.j.room, id, b"{}");
-                g.on_library(&body, Instant::now());
-            }
-            return;
-        }
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        g.library_waiting.insert("mine-one".into());
+        let other_key = crate::seal::RoomKey::random();
         // Only our request reaches authentication; unrelated ciphertext stays unopened.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "guest::tests::library_answers_for_other_requests_are_not_opened",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            errors
-                .matches("a Library part from the host was refused")
-                .count(),
-            1,
-            "only the pending request should be opened: {errors}"
-        );
+        for (id, opened) in [
+            ("lib-other-0", false),
+            ("lib-mine-one-extra-0", false),
+            ("lib-mine-one-0", true),
+        ] {
+            let body = other_key.seal(Sender::Host, "presence", &g.j.room, id, b"{}");
+            assert_eq!(g.on_library(&body, Instant::now()).is_err(), opened, "{id}");
+        }
     }
 
     #[test]
