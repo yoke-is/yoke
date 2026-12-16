@@ -62,12 +62,15 @@ export function jobsForm(p: Project): HTMLElement {
     draw();
     try {
       const after = undo ? null : draftOf(k);
-      view = readJobs(await call("jobs_set", { id: p.id, job: k, after, expect: view.changes[k] ?? 0 }));
+      const expect = view.changes[k] ?? 0;
+      view = readJobs(await call("jobs_set", { id: p.id, job: k, after, expect }));
       drafts.delete(k);
-      notes.set(k, undo ? "Put back as it was." : "Saved.");
-      if (undo) undoable.delete(k);
+      // A save that changed nothing isn't logged, so Undo would take back an earlier change.
+      const changed = (view.changes[k] ?? 0) > expect;
+      notes.set(k, undo ? "Put back as it was." : changed ? "Saved." : "Nothing changed.");
+      if (undo || !changed) undoable.delete(k);
       else undoable.add(k);
-      showNotice(undo ? `Undid the last change to ${JOB_NAMES[k]}.` : `Saved ${JOB_NAMES[k]}.`);
+      if (changed) showNotice(undo ? `Undid the last change to ${JOB_NAMES[k]}.` : `Saved ${JOB_NAMES[k]}.`);
     } catch (e) {
       notes.set(k, `Couldn't save: ${message(e)}`);
       // Someone else changed it: show theirs, not this window's guess.
@@ -130,9 +133,14 @@ export function jobsForm(p: Project): HTMLElement {
     on.checked = d.on;
     on.addEventListener("change", () => ((d.on = on.checked), draw()));
     const parts: (Node | null)[] = [h("label", { class: "check" }, on, ` Turn on ${JOB_NAMES[k]}`)];
-    const pick = choices(agents(), { ...view, jobs: { ...view.jobs, ...Object.fromEntries(drafts) } }, k);
+    // An agent kept in the job stays shown even when it isn't in the project's list now (retired,
+    // or the list not read yet), so the form shows everything Save keeps.
+    const listed = choices(agents(), { ...view, jobs: { ...view.jobs, ...Object.fromEntries(drafts) } }, k);
+    const kept = [d.lead, ...(d.workers ?? [])].filter((n): n is string => !!n && !listed.includes(n));
+    const pick = [...listed, ...kept];
+    const shown = (n: string) => (kept.includes(n) ? `${n} (not in this project now)` : n);
     if (d.on) {
-      const lead = h("select", { "aria-label": `${JOB_NAMES[k]} lead` }, h("option", { value: "" }, "No lead yet"), ...pick.map((n) => h("option", { value: n }, n)));
+      const lead = h("select", { "aria-label": `${JOB_NAMES[k]} lead` }, h("option", { value: "" }, "No lead yet"), ...pick.map((n) => h("option", { value: n }, shown(n))));
       lead.value = d.lead ?? "";
       lead.addEventListener("change", () => {
         d.lead = lead.value || undefined;
@@ -143,7 +151,7 @@ export function jobsForm(p: Project): HTMLElement {
         const box = h("input", { type: "checkbox" });
         box.checked = (d.workers ?? []).includes(n);
         box.addEventListener("change", () => (d.workers = box.checked ? [...(d.workers ?? []), n] : (d.workers ?? []).filter((w) => w !== n)));
-        return h("label", { class: "check" }, box, ` ${n}`);
+        return h("label", { class: "check" }, box, ` ${shown(n)}`);
       });
       const rules = d.rules ?? (d.rules = []);
       parts.push(
