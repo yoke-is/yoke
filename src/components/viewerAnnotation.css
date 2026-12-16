@@ -1,0 +1,24 @@
+.image-dialog > .viewer-actions[hidden],
+.image-dialog > img[hidden] { display: none; }
+
+.viewer-annotation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(900px, calc(100vw - 48px));
+  height: min(650px, calc(100vh - 130px));
+}
+
+.viewer-annotation .canvas-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--white);
+}
+
+.viewer-annotation-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Editor dialogs portal to the document body, above the image viewer. */
+body:has(.viewer-annotation) > .excalidraw.excalidraw-modal-container { --zIndex-modal: 10001; }

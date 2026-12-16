@@ -9,7 +9,7 @@ const { call, selectedProject, isGuestIn, openViewer, pngViewerActions, openPopo
   selectedProject: vi.fn<() => Project | undefined>(),
   isGuestIn: vi.fn<(id: string) => boolean>(),
   openViewer: vi.fn(),
-  pngViewerActions: vi.fn((_png: string, _name: string, chat: () => void) => ({ chat })),
+  pngViewerActions: vi.fn((_name: string, chat: (picture: string) => void) => ({ chat })),
   openPopover: vi.fn(),
   contextBlock: vi.fn(() => "[Selected screenshot in Yoke]"),
 }));
@@ -49,8 +49,8 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-function invokeChat() {
-  pngViewerActions.mock.calls[0][2]();
+function invokeChat(picture = png) {
+  pngViewerActions.mock.calls[0][1](picture);
   return openPopover.mock.calls[0][4] as Prepare;
 }
 
@@ -60,7 +60,7 @@ describe("a screenshot sent in chat", () => {
     const opener = () => button;
     openChatScreenshot(project, "m1", screenshot, opener);
 
-    expect(pngViewerActions).toHaveBeenCalledWith(png, screenshot.name, expect.any(Function));
+    expect(pngViewerActions).toHaveBeenCalledWith(screenshot.name, expect.any(Function));
     expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value);
     expect(openPopover).not.toHaveBeenCalled();
     expect(call).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe("a screenshot sent in chat", () => {
     try {
       openChatScreenshot(project, "m1", jpeg, opener);
       await vi.waitFor(() => expect(openViewer).toHaveBeenCalled());
-      expect(pngViewerActions).toHaveBeenCalledWith(png, screenshot.name, expect.any(Function));
+      expect(pngViewerActions).toHaveBeenCalledWith(screenshot.name, expect.any(Function));
       expect(openViewer).toHaveBeenCalledWith(screenshot, opener, pngViewerActions.mock.results[0].value);
       expect(await invokeChat()("What is this?")).toBe(`What is this?\n\n![Screenshot](${jpeg.picture})`);
       expect(call).not.toHaveBeenCalled();
@@ -89,18 +89,18 @@ describe("a screenshot sent in chat", () => {
     }
   });
 
-  it("reattaches the kept bytes for chat in an owned remote project", async () => {
+  it.each([png, "data:image/png;base64,ZWRpdGVk"])("reattaches the displayed screenshot in owned Chat (%s)", async (displayed) => {
     const button = document.body.appendChild(document.createElement("button"));
     const saved = "/tmp/yoke-shots/Drawing-new.png";
     const remoteCopy = "/remote/yoke-attach-new-Drawing-new.png";
     call.mockResolvedValueOnce(saved).mockResolvedValueOnce({
-      path: remoteCopy, name: "Drawing-new.png", image: png,
+      path: remoteCopy, name: "Drawing-new.png", image: displayed,
     });
     const withOriginalPath = { ...screenshot, path: "/tmp/a path supplied by the message.png" };
     openChatScreenshot(project, "m1", withOriginalPath, () => button);
-    const prepare = invokeChat();
+    const prepare = invokeChat(displayed);
     expect(openPopover).toHaveBeenCalledWith(
-      project, expect.any(Object), "[Selected screenshot in Yoke]", expect.any(Function), prepare,
+      project, expect.any(Object), "[Selected screenshot in Yoke]", expect.any(Function), prepare, "screenshot",
     );
     expect(contextBlock).toHaveBeenCalledWith(
       [{ kind: "region", text: "Screenshot-1.png from msg-m1" }], "Yoke", "screenshot",
@@ -109,22 +109,45 @@ describe("a screenshot sent in chat", () => {
 
     const message = await prepare("What should change here?");
     expect(call.mock.calls).toEqual([
-      ["drawing_save", { png: "a2VwdA==" }],
+      ["drawing_save", { png: displayed.split(",")[1] }],
       ["chat_attach", { id: "remote", path: saved }],
     ]);
     expect(message).toBe(
-      "What should change here?\n\nAttached:\n- " + remoteCopy + "\n\n![Screenshot-1.png](" + png + ")",
+      "What should change here?\n\nAttached:\n- " + remoteCopy + "\n\n![Screenshot-1.png](" + displayed + ")",
     );
   });
 
-  it("uses the kept PNG inline for an invited project without native file calls", async () => {
+  it.each([
+    [png, "Screenshot"],
+    ["data:image/png;base64,ZWRpdGVk", "Screenshot-1.png"],
+  ])("uses the displayed image inline for an invited project (%s)", async (displayed, alt) => {
     const button = document.body.appendChild(document.createElement("button"));
     isGuestIn.mockReturnValue(true);
     openChatScreenshot(project, "m1", screenshot, () => button);
 
-    expect(await invokeChat()("What is this?")).toBe("What is this?\n\n![Screenshot](" + png + ")");
+    expect(await invokeChat(displayed)("What is this?")).toBe(`What is this?\n\n![${alt}](${displayed})`);
     expect(isGuestIn).toHaveBeenCalledWith("remote");
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it("re-encodes an edited PNG that would overflow an invited message", async () => {
+    const button = document.body.appendChild(document.createElement("button"));
+    isGuestIn.mockReturnValue(true);
+    const oversized = "data:image/png;base64," + "A".repeat(200 * 1024);
+    const jpeg = "data:image/jpeg;base64,anBlZw==";
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ fillRect: vi.fn(), drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    const data = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(jpeg);
+    try {
+      openChatScreenshot(project, "m1", screenshot, () => button);
+      expect(await invokeChat(oversized)("What is this?")).toBe(`What is this?\n\n![Screenshot-1.png](${jpeg})`);
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+      context.mockRestore();
+      data.mockRestore();
+    }
   });
 
   it("closes chat on Escape and focuses the redrawn thumbnail", () => {
