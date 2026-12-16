@@ -23,8 +23,8 @@ export const HOST: Author = { name: "", role: "host" };
 export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
-  /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
-  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
+  /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together. */
+  | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string }
   /** A message the Concierge posted unasked, from its outbox. */
   | { type: "posted"; id: string; at: number; file: string; text: string }
@@ -51,6 +51,8 @@ export interface ReplyPart {
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
+  /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
+  group_id?: string;
   at: number;
   text: string;
   /** Project whose chief of staff got the message. */
@@ -117,6 +119,7 @@ export function turns(events: ChatEvent[]): Turn[] {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
+      if (e.group_id) t.group_id = e.group_id;
       byId.set(e.id, t);
       out.push(t);
     } else if (e.type === "bot" && e.role === "me") {
@@ -189,7 +192,7 @@ export interface Mentionable {
 /** Where a message goes. */
 export type Target =
   | { kind: "kitchen"; project: string; label: string }
-  /** One of `here`'s cooks, by its kitchen name; `body` is the text after the leading @name. */
+  /** A cook by its kitchen name. Single-recipient routing removes the leading @name from `body`. */
   | { kind: "cook"; project: string; cook: string; label: string; body: string }
   /** A Plow-chat bot; `body` is the text without the leading @alias. */
   | { kind: "bot"; alias: string; body: string }
@@ -255,6 +258,48 @@ export function route(text: string, here: Project, projects: Project[], bots: Bo
     if (hit) return { kind: "kitchen", project: hit.project, label: hit.label };
   }
   return { kind: "kitchen", project: here.id, label: chiefLabel(here) };
+}
+
+type RecipientMention = Mentionable & { cook?: string };
+type CooksFor = (project: Project) => readonly Cook[];
+
+/** One recipient per handle. Concierge handles keep their precedence and local cooks win ties with other kitchens. */
+export function recipientMentions(here: Project, projects: Project[], cooksFor: CooksFor = () => []): RecipientMention[] {
+  const known: RecipientMention[] = mentionables(projects, here);
+  const seen = new Set(known.map(({ handle }) => handle.toLowerCase()));
+  for (const project of [here, ...projects.filter((p) => p.id !== here.id)]) {
+    for (const cook of cooksFor(project)) {
+      const key = cook.name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      known.push({ handle: cook.name, project: project.id, label: cook.label, cook: cook.name });
+    }
+  }
+  return known;
+}
+
+/** The distinct swarm recipients of a host message, in mention order. Leading Plow aliases use their own chat. */
+export function routes(text: string, here: Project, projects: Project[], bots: BotSettings = NO_BOTS, cooksFor?: CooksFor): Target[] {
+  const known = new Map(recipientMentions(here, projects, cooksFor).map((m) => [m.handle.toLowerCase(), m]));
+  const lead = leadingMention(text)?.[1].toLowerCase() ?? "";
+  const first = known.get(lead);
+  if (!first || (first.cook && first.project !== here.id)) {
+    // A remote cook newly available by name doesn't shadow a configured leading Plow alias.
+    const bot = routeBot(text, bots);
+    if (bot && (!first || bot.kind === "bot")) return [bot];
+  }
+  const targets: Target[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(MENTION)) {
+    const recipient = known.get(m[2].toLowerCase());
+    if (!recipient) continue;
+    const { project, cook, label } = recipient;
+    const key = JSON.stringify([project, cook]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(cook ? { kind: "cook", project, cook, label, body: text } : { kind: "kitchen", project, label });
+  }
+  return targets.length ? targets : [{ kind: "kitchen", project: here.id, label: chiefLabel(here) }];
 }
 
 /** Code points that draw as blank but are letters or symbols: Hangul fillers and the braille blank. */

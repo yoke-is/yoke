@@ -10,7 +10,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, leadingMention, mentionables, mentionAt, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -38,7 +38,7 @@ interface Choice {
   bead?: string;
 }
 
-/** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
+/** Guests can pick a cook at the start of their message. The host can add recipients anywhere. */
 function choicesFor(query: string, leading: boolean): Choice[] {
   const q = query.toLowerCase();
   const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
@@ -47,12 +47,18 @@ function choicesFor(query: string, leading: boolean): Choice[] {
       return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
-  // This project's cooks, as its agents panel lists them.
-  const cooks = current && leading
-    ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
-    : [];
-  // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
-  if (state.role === "guest") return [...cooks, ...tasks];
+  const guest = state.role === "guest";
+  const knownCooks = !current ? [] : guest
+    ? (leading ? cookMentionables(current.id, projectCooks(current)) : [])
+    : recipientMentions(current, state.projects, projectCooks).filter((m) => m.cook);
+  const cooks = completions(query, knownCooks).map((c) => {
+    const here = c.project === current?.id;
+    const place = state.projects.find((p) => p.id === c.project)?.name ?? "Other project";
+    const detail = c.label === c.handle ? (here ? "Agent here" : place) : `${c.label}, ${here ? "agent here" : place}`;
+    return { insert: `@${c.handle} `, name: `@${c.handle}`, detail };
+  });
+  // Guests reach the room's own agents and tasks.
+  if (guest) return [...cooks, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -213,9 +219,9 @@ function withRef(id: string | undefined, text: string): string {
 
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
-  const hint = state.role === "guest"
-    ? (state.joined?.access === "owner" ? " — @ to ask an agent, ⌥↩ to steer an agent mid-task" : " — @ to ask an agent")
-    : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`;
+  const guest = state.role === "guest";
+  const canSteer = state.role === "host" || (guest && state.joined?.access === "owner");
+  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
@@ -404,7 +410,7 @@ function build(): Built {
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text);
       } catch (error) {
         failed = { error };
       }

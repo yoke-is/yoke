@@ -3517,6 +3517,7 @@ mod tests {
         };
         let sent = Event::Sent {
             ticket: None,
+            group_id: None,
             id: "T0".into(),
             at: 0,
             text: "make the button blue".into(),
@@ -3554,6 +3555,7 @@ mod tests {
             0,
             Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: "T0".into(),
                 at: 0,
                 text: "hi".into(),
@@ -3586,6 +3588,7 @@ mod tests {
         let (mut h, mut g) = pair(d.path());
         let sent = |author: Author| Event::Sent {
             ticket: None,
+            group_id: None,
             id: "T0".into(),
             at: 0,
             text: "hi".into(),
@@ -4025,6 +4028,7 @@ mod tests {
             let id = format!("T{}", t.len());
             let e = Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: text.into(),

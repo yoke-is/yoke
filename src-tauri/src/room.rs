@@ -2864,6 +2864,7 @@ pub(crate) mod tests {
             self.sent.borrow_mut().push((text.into(), author.clone()));
             Ok(Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: format!("T{n}"),
                 at: 0,
                 text: text.into(),
@@ -2911,6 +2912,7 @@ pub(crate) mod tests {
                 context: None,
                 author: author.clone(),
                 ticket: None,
+                group_id: None,
             })
         }
     }
@@ -3394,6 +3396,7 @@ pub(crate) mod tests {
             context: None,
             author: Author::default(),
             ticket: Some("t1".into()),
+            group_id: None,
         };
         let Some(Event::Sent { ticket, text, .. }) = fit_event(e) else {
             panic!("expected the message")
@@ -4469,6 +4472,7 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         let sent = |text: String| Event::Sent {
             ticket: None,
+            group_id: None,
             id: "U".into(),
             at: 2,
             text,
