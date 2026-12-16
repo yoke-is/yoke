@@ -341,7 +341,7 @@ impl Threads {
                 };
                 let whose = match (author.role, author.name.as_str()) {
                     (Role::Host, _) => "your message".into(),
-                    (_, "") => "a guest's message".into(),
+                    (_, "") => "an invited person's message".into(),
                     (_, name) => format!("{name}'s message"),
                 };
                 Some((label, whose, text, peer))
@@ -848,7 +848,10 @@ mod tests {
 
     #[test]
     fn a_guests_message_is_named_as_theirs() {
-        for (name, whose) in [("Sam", "Sam's message"), ("", "a guest's message")] {
+        for (name, whose) in [
+            ("Sam", "Sam's message"),
+            ("", "an invited person's message"),
+        ] {
             let s = Swarm::on(LOCAL);
             s.add(Event::Sent {
                 id: "m1".into(),

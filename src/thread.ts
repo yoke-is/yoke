@@ -85,7 +85,7 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Host" : "Guest");
+  return a.name.trim() || (a.role === "host" ? "Host" : "Invited person");
 }
 
 /**

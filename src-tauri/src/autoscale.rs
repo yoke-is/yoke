@@ -479,7 +479,7 @@ impl Runner {
             }
             if world.paused() {
                 return Err(
-                    "Automatic staffing is paused by Stop, guest mode, or Autonomy.".into(),
+                    "Automatic staffing is paused by Stop, by Autonomy, or in a project you joined.".into(),
                 );
             }
             current.pending = Some(c.clone());
