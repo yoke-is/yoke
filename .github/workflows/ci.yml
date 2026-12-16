@@ -33,6 +33,7 @@ jobs:
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
+      capture: ${{ steps.classify.outputs.capture }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
@@ -50,6 +51,8 @@ jobs:
             echo "macOS jobs wait for the merge queue"
             echo "macos=false" | tee -a "$GITHUB_OUTPUT"
             echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
+            echo "Screenshot captures run in the App screenshots workflow"
+            echo "capture=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
           case "$GITHUB_EVENT_NAME" in
@@ -67,13 +70,20 @@ jobs:
             if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/check-(app-bar-fit\.mjs|ui\.py)$|\.github/workflows/ci\.yml$)' > /dev/null; then
               app_bar_fit=true
             fi
+            # What the captures render or read: the app, the mock, their scripts and the app's CSP.
+            capture=false
+            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/screenshots/|scripts/check-ui\.py$|src-tauri/tauri\.conf\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              capture=true
+            fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
             app_bar_fit=true
+            capture=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
+          echo "capture=$capture" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -133,6 +143,31 @@ jobs:
         run: npm run build
       - name: UI tests
         run: npm test
+
+  # The screenshot captures wait on labels and classes a UI change can rename. The App screenshots
+  # workflow runs them on PRs without blocking; here a group that would strand one can't land.
+  capture:
+    needs: changes
+    if: needs.changes.outputs.capture == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - name: Standard scenes capture
+        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
+      - name: Every release scene captures
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
@@ -269,7 +304,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, build-and-test, app-bar-fit]
+    needs: [changes, web, relay, build-and-test, app-bar-fit, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -280,6 +315,8 @@ jobs:
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
+          CAPTURE: ${{ needs.capture.result }}
+          WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
@@ -295,4 +332,9 @@ jobs:
             [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
           else
             [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
+          fi
+          if [ "$WANT_CAPTURE" = true ]; then
+            [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
+          else
+            [ "$CAPTURE" = skipped ] || { echo "the screenshot captures should have been skipped"; exit 1; }
           fi
