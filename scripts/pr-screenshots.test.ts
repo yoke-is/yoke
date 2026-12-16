@@ -41,12 +41,7 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
 }
 
 it("adds images under the PR's folder on one branch, keeping earlier folders, and prints raw links", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
-  const remote = join(dir, "remote.git");
-  const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
-  git(work, "commit", "-q", "--allow-empty", "-m", "main");
+  const { dir, remote, work } = emptyRemote();
   writeFileSync(join(dir, "before.png"), png("B"));
   writeFileSync(join(dir, "after.png"), png("A"));
 
@@ -64,12 +59,7 @@ it("adds images under the PR's folder on one branch, keeping earlier folders, an
 });
 
 it("builds on the remote tip without reading FETCH_HEAD, which another fetch in the same checkout can rewrite", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
-  const remote = join(dir, "remote.git");
-  const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
-  git(work, "commit", "-q", "--allow-empty", "-m", "main");
+  const { dir, remote, work } = emptyRemote();
   // A `git` on PATH that empties FETCH_HEAD after every fetch, as a concurrent fetch in the
   // same checkout does between this script's fetch and its next command.
   const bin = join(dir, "bin");
@@ -95,15 +85,38 @@ it("refuses a PR number that isn't a number", () => {
   expect(() => run(tmpdir(), "/nonexistent", "../x", "a.png")).toThrow(expect.objectContaining({ status: 2 }));
 });
 
-function emptyRemote() {
-  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
+function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env = process.env) {
   const remote = join(dir, "remote.git");
   const work = join(dir, "work");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  execFileSync("git", ["init", "-q", work]);
+  const hooks = join(dir, "hooks");
+  mkdirSync(hooks);
+  // Configure hooks during init too, before the repository-local config exists.
+  const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
+  execFileSync("git", [...init, "--bare", remote], { env });
+  execFileSync("git", [...init, work], { env });
+  git(work, "config", "--local", "core.hooksPath", hooks);
+  git(remote, "config", "--local", "core.hooksPath", hooks);
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
   return { dir, remote, work };
 }
+
+it("initializes and pushes in the fixture without running inherited hooks", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
+  const globalHooks = join(dir, "global-hooks");
+  mkdirSync(globalHooks);
+  for (const name of ["reference-transaction", "pre-push", "pre-receive"]) {
+    writeFileSync(join(globalHooks, name), "#!/bin/sh\necho 'fixture inherited a global hook' >&2\nexit 1\n", { mode: 0o755 });
+  }
+  const globalConfig = join(dir, "global.gitconfig");
+  execFileSync("git", ["config", "--file", globalConfig, "core.hooksPath", globalHooks]);
+  const env = { GIT_CONFIG_GLOBAL: globalConfig };
+  const { remote, work } = emptyRemote(dir, { ...process.env, ...env });
+  const shot = join(dir, "shot.png");
+  writeFileSync(shot, png("x"));
+
+  runWith(env, work, remote, "12", shot);
+  expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+});
 
 it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {
   const { dir, remote, work } = emptyRemote();
