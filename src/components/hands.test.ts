@@ -3,6 +3,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "view" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
+const tellAboutTask = vi.hoisted(() => vi.fn());
+vi.mock("../attention", () => ({ tellAboutTask }));
 vi.mock("../agentPrompts", () => ({ prompts: live }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map() } }));
@@ -10,7 +12,7 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
+beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 it("keeps human-only steps together and saves completion with Undo", async () => {
   const hands = await import("./hands");
   let snapshot = { items: [{ ...item }], last_shown: hands.localDay() };
@@ -46,6 +48,16 @@ it("keeps guest sessions out of the host checklist", async () => {
   app.state.role = "guest";
   const hands = await import("./hands"); await hands.refreshHands(true);
   expect(hands.handsButton()).toBeNull(); expect(hands.handsOverlay()).toBeNull(); expect(app.call).not.toHaveBeenCalled();
+});
+it("routes a reviewed task warning through host attention", async () => {
+  const hands = await import("./hands");
+  const warning = { project: "p", title: "Finish sign-in", body: "Urgent review for yoke-human." };
+  app.call.mockImplementation(async (cmd) => ({
+    items: [], last_shown: hands.localDay(),
+    ...(cmd === "hands_refresh" ? { warnings: [warning] } : {}),
+  }));
+  await hands.refreshHands(true);
+  await vi.waitFor(() => expect(tellAboutTask).toHaveBeenCalledWith("p", warning.title, warning.body));
 });
 it("uses the local calendar day for the daily presentation", async () => {
   const { localDay } = await import("./hands");

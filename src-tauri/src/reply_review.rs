@@ -16,6 +16,22 @@ struct Review {
     #[serde(default)]
     at: u64,
     verdict: Option<Verdict>,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    retried: bool,
+}
+
+impl Review {
+    fn expired(&self) -> bool {
+        self.at == 0 || crate::chat::now_ms().saturating_sub(self.at) >= WAIT_MS
+    }
+
+    // Zero records a refused dispatch. A timestamp alone can't distinguish an
+    // accepted ticket from an unconfirmed receipt or an older saved record.
+    fn can_retry(&self) -> bool {
+        !self.retried && (self.at == 0 || self.confirmed)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,6 +196,8 @@ pub(crate) fn check_in_background(
             id: store::new_id(),
             at: crate::chat::now_ms(),
             verdict: None,
+            confirmed: false,
+            retried: false,
         };
         // Persist first so an unconfirmed ticket cannot be dispatched twice.
         store::write_json(&path, &review)?;
@@ -206,35 +224,48 @@ pub(crate) fn allows(
         .preamble();
     let hash = key(&project.id, source, text, &policy);
     let path = review_path(bridge, &hash);
-    let Some(review) = store::read_json::<Review>(&path)? else {
-        let review = Review {
-            id: store::new_id(),
-            at: crate::chat::now_ms(),
-            verdict: None,
-        };
-        // An uncertain dispatch may already be queued; persist before crossing that boundary.
-        store::write_json(&path, &review)?;
-        if let Err(error) = bridge.send_background_review(
-            project,
-            &review.id,
-            &prompt(source, text, &policy, &review.id, &hash),
-            threads,
-        ) {
-            if !matches!(error, BridgeError::Unconfirmed(_)) {
-                let expired = Review { at: 0, ..review };
-                store::write_json(&path, &expired)?;
-                return Ok(true);
-            }
-            return Err(held());
+    let task = source.starts_with("task/");
+    let retried = if let Some(review) = store::read_json::<Review>(&path)? {
+        let expired = review.expired();
+        let retry = task && expired && review.can_retry();
+        match poll_verdict(bridge, project, &hash, &path, review) {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) if retry && enabled(bridge) => true,
+            _ if expired => return Ok(true),
+            _ => return Err(held()),
         }
-        return Err(held());
+    } else {
+        false
     };
-    let expired = crate::chat::now_ms().saturating_sub(review.at) >= WAIT_MS;
-    match poll_verdict(bridge, project, &hash, &path, review) {
-        Ok(Some(_)) => Ok(true),
-        _ if expired => Ok(true),
-        _ => Err(held()),
+    let mut review = Review {
+        id: store::new_id(),
+        at: crate::chat::now_ms(),
+        verdict: None,
+        confirmed: false,
+        retried,
+    };
+    // Persist the fresh ID and reserve the retry before crossing the dispatch boundary.
+    store::write_json(&path, &review)?;
+    match bridge.send_background_review(
+        project,
+        &review.id,
+        &prompt(source, text, &policy, &review.id, &hash),
+        threads,
+    ) {
+        Ok(()) if task => {
+            review.confirmed = true;
+            store::write_json(&path, &review)?;
+        }
+        Ok(()) | Err(BridgeError::Unconfirmed(_)) => {}
+        // Losing SSH can happen after the remote kitchen has received the ticket.
+        Err(BridgeError::Unreachable(_)) if task => {}
+        Err(_) => {
+            review.at = 0;
+            store::write_json(&path, &review)?;
+            return Ok(true);
+        }
     }
+    Err(held())
 }
 
 fn without_attention_markers(text: &str) -> String {
@@ -370,8 +401,8 @@ pub(crate) fn candidate_text(
             match v.replacement(text) {
                 Some(replacement) => {
                     format!(
-                    "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
-                )
+                        "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
+                    )
                 }
                 None => format!("_Reviewer objected: {reason}_\n\n{original}"),
             }
@@ -487,6 +518,121 @@ mod failure_tests {
         )
         .unwrap();
     }
+
+    #[test]
+    fn a_refused_task_review_retries_once_then_settles() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let ticket_count = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+        fs::write(
+            rig.dir.path().join("ticket-refused"),
+            "ERR_KITCHEN unknown cook sous; available: eng1.",
+        )
+        .unwrap();
+
+        let _ = check();
+        assert_eq!(ticket_count(), 1);
+        let (_, _, hash) = record(&rig, &project, &source, text);
+        let _ = check();
+        assert_eq!(ticket_count(), 2, "a definite refusal gets one retry");
+        assert!(settled(&rig.bridge, &hash).unwrap());
+
+        fs::remove_file(rig.dir.path().join("ticket-refused")).unwrap();
+        assert!(check().unwrap().is_some());
+        assert_eq!(ticket_count(), 2, "no more dispatches after the retry");
+    }
+
+    #[test]
+    fn an_unanswered_task_review_retries_once_and_ignores_its_old_verdict() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let ticket_count = || {
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count()
+        };
+
+        assert!(check().is_err());
+        assert!(check().is_err());
+        assert_eq!(
+            ticket_count(),
+            1,
+            "an outstanding review is given time to answer"
+        );
+        let (path, mut original, hash) = record(&rig, &project, &source, text);
+        original.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &original).unwrap();
+
+        let _ = check();
+        assert_eq!(ticket_count(), 2, "an unanswered review gets one retry");
+        let (_, mut retry, _) = record(&rig, &project, &source, text);
+        assert_ne!(
+            retry.id, original.id,
+            "the retry has its own review binding"
+        );
+        assert!(!settled(&rig.bridge, &hash).unwrap());
+        answer(
+            &rig,
+            &original,
+            &hash,
+            Some("The original review is late."),
+            false,
+        );
+        assert!(
+            check().is_err(),
+            "a late answer to the old ticket leaves the retry pending"
+        );
+
+        retry.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &retry).unwrap();
+        let shown = check().unwrap().unwrap();
+        assert!(shown.contains(text));
+        assert!(!shown.contains("The original review is late."));
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            ticket_count(),
+            2,
+            "no more dispatches after the retry expires"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_task_review_does_not_retry_after_expiry() {
+        let (rig, project, threads, _) = setup();
+        let source = format!("task/{}/test-1", project.id);
+        let text = "Finish sign-in.";
+        let check = || reviewed_text(&rig.bridge, &threads, &project, &source, text);
+        let unreadable = rig.dir.path().join("ticket-reply-unreadable");
+        fs::write(&unreadable, "").unwrap();
+
+        assert!(check().is_err());
+        fs::remove_file(unreadable).unwrap();
+        let (path, mut review, hash) = record(&rig, &project, &source, text);
+        review.at = crate::chat::now_ms().saturating_sub(WAIT_MS + 1);
+        store::write_json(&path, &review).unwrap();
+
+        assert!(check().unwrap().unwrap().contains(text));
+        assert!(settled(&rig.bridge, &hash).unwrap());
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count(),
+            1,
+            "an unconfirmed ticket may have been queued"
+        );
+    }
+
     #[test]
     fn a_rejected_draft_is_corrected_as_text_without_rewriting_its_source() {
         let (rig, project, threads, dir) = setup();
@@ -780,6 +926,8 @@ mod hands_settlement_tests {
             id: "expired".into(),
             at: crate::chat::now_ms(),
             verdict: None,
+            confirmed: false,
+            retried: false,
         };
         store::write_json(&path, &review).unwrap();
         assert!(!settled(&rig.bridge, "expired").unwrap());
@@ -790,15 +938,11 @@ mod hands_settlement_tests {
 }
 
 pub(crate) fn settled(bridge: &KitchenBridge, hash: &str) -> Result<bool> {
-    Ok(store::read_json::<Review>(
-        &bridge
-            .store()
-            .dir()
-            .join("reply-reviews")
-            .join(format!("{hash}.json")),
-    )?
-    .is_some_and(|r| r.verdict.is_some() || crate::chat::now_ms().saturating_sub(r.at) >= WAIT_MS))
+    Ok(store::read_json::<Review>(&review_path(bridge, hash))?
+        .is_some_and(|review| review.verdict.is_some() || review.expired() && !review.can_retry()))
 }
+
+pub(crate) const URGENT_MARKER: &str = "<!-- yoke:urgent -->\n";
 
 /// Review metadata determines interruption, never arbitrary candidate prose.
 pub(crate) fn reviewed_text(
@@ -831,15 +975,16 @@ pub(crate) fn reviewed_text(
     let Some(verdict) = review.and_then(|r| r.verdict) else {
         return Ok(Some(candidate));
     };
+    let urgency = if verdict.urgent { URGENT_MARKER } else { "" };
     // An unresolved objection must retain its visible request or warning.
     if candidate.starts_with("_Reviewer objected:") {
-        return Ok(Some(candidate));
+        return Ok(Some(format!("{urgency}{candidate}")));
     }
     let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
         if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
             return Ok(Some(format!(
-                "<!-- yoke:needs-answer -->\n{candidate}\n\n_Your checklist couldn't be updated._"
+                "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n_Your checklist couldn't be updated._"
             )));
         }
     }
@@ -853,7 +998,7 @@ pub(crate) fn reviewed_text(
         } else {
             ""
         };
-        return Ok(Some(format!("<!-- yoke:urgent -->\n{ask}{candidate}")));
+        return Ok(Some(format!("{urgency}{ask}{candidate}")));
     }
     if has_action {
         let candidate = candidate.trim_start();
@@ -1079,6 +1224,8 @@ mod objection_tests {
                     urgent: false,
                     routine: false,
                 }),
+                confirmed: false,
+                retried: false,
             },
         )
         .unwrap();
