@@ -150,7 +150,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       if (!!state.muted === muted) return;
       const from = Math.max(0, Math.min(state.paragraphs[state.paragraph]?.text.length ?? 0, state.word?.start ?? 0));
       set({ ...state, muted });
-      if (state.status === "playing") speakFrom(++generation, state.paragraph, liveVoice, from);
+      if (state.status === "playing" && !speaker.setMuted?.(muted)) speakFrom(++generation, state.paragraph, liveVoice, from);
     },
     stop() {
       const reading = state.status === "playing" || state.status === "charging";
