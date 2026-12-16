@@ -127,6 +127,24 @@ describe("a sent message's attachments", () => {
     root.remove();
     other.remove();
   });
+
+  it("keep focus on the second of two pictures of the same file, not the first", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const twice = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: twice, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    const names = () => [...root.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
+    expect(names().length).toBe(2);
+    names()[1].focus();
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    expect(document.activeElement).toBe(names()[1]);
+    root.remove();
+  });
 });
 
 describe("the user's own message bubble", () => {
