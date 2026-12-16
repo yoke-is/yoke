@@ -314,7 +314,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   background: #f3f2ee; border: 1px solid var(--b-rule);
 }
 
-/* The standalone drawer and Canvas sit over the current project view. */
+/* The standalone drawer and Canvas overlay the current view. Uncovered controls stay usable. */
 .window > .board-view.task-panel {
   position: absolute; inset: var(--bar-h) 0 0 var(--side-w, 232px); z-index: 20;
   height: auto; width: auto; margin: 0; padding: 0; border: 0; overflow: hidden;

@@ -1031,7 +1031,7 @@ class Board {
     if (refer) talk?.addEventListener("click", () => refer(id));
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
-    return h("div", { class: "drawer-head" }, this.idChip(id, data, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, talk, close));
+    return h("div", { class: "drawer-head" }, this.idChip(id, data, heading, canvasOpen), heading, h("span", { class: "drawer-actions" }, canvas, talk, close));
   }
 
   /** Press on a card: past a few pixels it is lifted and dropped on a column. ⌥ leaves it to drag-to-ask. */
@@ -1780,15 +1780,16 @@ class Board {
   }
 
   /** The header uses the same identity and metadata as a Board card. */
-  private idChip(id: string, data: BeadDetail | UiError | null, canvasOpen = false): HTMLElement {
+  private idChip(id: string, data: BeadDetail | UiError | null, heading: HTMLElement, canvasOpen: boolean): HTMLElement {
+    const hasTitle = heading.matches("input, h2");
     const focus = () => {
-      const target = this.el.querySelector<HTMLElement>(canvasOpen ? ".canvas-panel h2" : ".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
-      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      const target = hasTitle ? heading : this.el.querySelector<HTMLElement>(canvasOpen ? ".canvas-panel .canvas-status" : ".drawer .error, .task-panel-content > p.muted");
+      if (target && !target.matches("input")) target.tabIndex = -1;
       target?.focus({ preventScroll: true });
     };
     const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
-    const action = (data && !("kind" in data)) || (canvasOpen && known) ? "Focus task title" : "Focus task status";
+    const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
       ? this.identityPill(known, byId, { open: focus, action })
       : taskIdPill({ id }, focus, { action });

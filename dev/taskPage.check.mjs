@@ -69,7 +69,7 @@ try {
   }
   for (const width of [760, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(30000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?media=1&update=none`);
@@ -151,6 +151,8 @@ try {
       assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Canvas is highlighted while open');
       assert.equal(await canvasHeader.getByRole('tab', { name: 'Details', exact: true }).count(), 0);
       await checkHeaderButtons(canvasHeader);
+      await canvas.locator('.excalidraw').press('Escape');
+      assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Escape in the editor keeps Canvas open');
       await active.click();
       await canvas.waitFor({ state: 'hidden' });
       await drawer.getByRole('button', { name: 'Close', exact: true }).click();

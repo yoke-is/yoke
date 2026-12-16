@@ -17,15 +17,15 @@ export function openChatTask(project: string, id: string, back: HTMLElement | nu
 
 /** Tasks in the current project open where the person is. Other projects open their own Board. */
 export function openProjectTask(project: string, id: string, back: HTMLElement | null, beforeOpen?: () => void) {
-  const sameView = state.selected === project && state.mode.kind === "view";
+  const wasHere = state.selected === project && state.mode.kind === "view";
   beforeOpen?.();
-  if (!sameView || state.selected !== project || state.mode.kind !== "view") {
-    if (state.selected !== project || state.mode.kind !== "view") select(project);
-    setView("board");
-  } else if (state.view !== "board") {
+  const isHere = state.selected === project && state.mode.kind === "view";
+  if (wasHere && isHere && state.view !== "board") {
     openChatTask(project, id, back);
     return;
   }
+  if (!isHere) select(project);
+  if (!wasHere || !isHere) setView("board");
   void openBead(id);
 }
 
