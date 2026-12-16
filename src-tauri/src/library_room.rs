@@ -3,8 +3,9 @@
 //! own member record and answers. Each message is a JSON header line, then the item's bytes
 //! if it carries any, base64'd and cut into parts that each fit one relay frame. The parts are
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
-//! passes a guest's parts only to the host and never stores presence. The host seals the
-//! recipient into answers for guests that request it, and those guests check it on each part.
+//! passes a guest's parts only to the host and never stores presence. Host answers still go to
+//! admitted members online, who share the room key. A guest checks the sealed recipient of each
+//! answer before using it.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -15,10 +16,8 @@ use std::time::{Duration, Instant};
 
 /// The relay frame type the parts travel as.
 pub const KIND: &str = "presence";
-/// Every Library part's sealed id starts with this, so it is told from a cursor unopened.
+/// Every Library part's id starts with this. The relay uses it to route guest parts to the host.
 pub const PREFIX: &str = "lib-";
-/// A guest using this request prefix can read answers with a sealed recipient.
-const ADDRESSED_REQ_PREFIX: &str = "bound-";
 /// Base64 characters in one part: with its JSON around it, well under a frame's plaintext.
 pub const PART_CHARS: usize = 160_000;
 /// The longest header: a list of many items.
@@ -113,6 +112,7 @@ pub enum Reply {
 #[serde(deny_unknown_fields)]
 pub struct Part {
     pub req: String,
+    /// Who should receive the answer. Older guests omit it from their asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient: Option<String>,
     pub part: u32,
@@ -176,10 +176,11 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 
 /// A fresh request id.
 pub fn new_req() -> String {
-    format!("{ADDRESSED_REQ_PREFIX}{}", crate::store::new_id())
+    crate::store::new_id()
 }
 
-/// Seals `header` and `payload` as the parts of request `req`.
+/// Builds a legacy frame for testing, without a recipient.
+#[cfg(test)]
 pub fn seal(
     key: &RoomKey,
     sender: Sender,
@@ -191,16 +192,28 @@ pub fn seal(
     seal_parts(key, sender, room, req, header, payload, None)
 }
 
+/// Carries the expected recipient of the answer. Older hosts refuse the extra field before
+/// applying an ask that they couldn't confirm with an addressed reply.
+pub fn seal_ask(
+    key: &RoomKey,
+    room: &str,
+    req: &str,
+    member: &str,
+    ask: &Ask,
+    payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, Sender::Guest, room, req, ask, payload, Some(member))
+}
+
 /// Seals an answer to the authenticated asker. Older guests only understand the original part.
 pub fn seal_reply(
     key: &RoomKey,
     room: &str,
     req: &str,
-    member: &str,
+    recipient: Option<&str>,
     reply: &Reply,
     payload: &[u8],
 ) -> Result<Vec<Frame>, String> {
-    let recipient = req.starts_with(ADDRESSED_REQ_PREFIX).then_some(member);
     seal_parts(key, Sender::Host, room, req, reply, payload, recipient)
 }
 
@@ -451,7 +464,7 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal_reply(&key, "r1", &new_req(), "m1", &header, &bytes).unwrap();
+        let frames = seal_reply(&key, "r1", &new_req(), Some("m1"), &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
             assert_eq!(f.kind, "presence");
@@ -473,7 +486,7 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Reply>(&h).unwrap(), header);
         assert_eq!(payload, bytes);
 
-        let legacy = seal_reply(&key, "r1", "q1", "m1", &header, &[]).unwrap();
+        let legacy = seal_reply(&key, "r1", "q1", None, &header, &[]).unwrap();
         assert!(parts_of(&key, Sender::Host, &legacy)[0].recipient.is_none());
     }
 
