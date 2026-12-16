@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { eventKey, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { eventKey, isQuiet, isRoomConversation, isUrgent, needsAnswer, waitingAsks, type Author, type ChatEvent } from "./thread";
 
 export interface InboxItem {
   project: string;
@@ -179,12 +179,17 @@ export const agentsCursor = (project: string) => `${project}#agents`;
 
 /** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
  *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count. */
+/** Whether a line asks for attention, as the dock badge decides (`itemsIn`): never a quiet one,
+ *  and room talk only when it is urgent or asks something. */
+const needsYou = (text: string) =>
+  !isQuiet(text) && (isUrgent(text) || needsAnswer(text) || !isRoomConversation(text));
+
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
   for (let i = firstNew(events, cursor); i < events.length; i++) {
     const e = events[i];
-    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (!("text" in e) || !e.text.trim() || !needsYou(e.text)) continue;
     if (kind === "agents") {
       if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
       continue;

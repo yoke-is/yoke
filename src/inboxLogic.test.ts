@@ -139,6 +139,26 @@ describe("unreadIn", () => {
     expect(unreadIn(thread, undefined, HOST, "chat")).toBe(0);
     expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);
   });
+
+  it("a quiet line counts nowhere, unless it is also urgent or asks something; room talk counts when it asks", () => {
+    const QUIET = "<!-- yoke:quiet -->", URGENT = "<!-- yoke:urgent -->", ASK = "<!-- yoke:needs-answer -->";
+    const final = (id: string, text: string): ChatEvent => ({ type: "reply", id: "s2", at: 20, file: id, seq: null, is_final: true, text });
+    const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 21, file: `${id}.md`, text });
+    const talk = (id: string, text: string): ChatEvent => ({ type: "agent_chat", id, at: 22, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text });
+    const seen = seenAll(thread);
+    const count = (e: ChatEvent, kind: "chat" | "agents" = "chat") => unreadIn([...thread, e], seen, HOST, kind);
+    expect(count(final("q1", `${QUIET}\nprogress only`))).toBe(0);
+    expect(count(posted("q2", `${QUIET}\n${ROOM_MARKER}\nnoted`))).toBe(0);
+    expect(count(talk("q3", `${QUIET}\nfyi`), "agents")).toBe(0);
+    expect(count(final("u1", `${QUIET}\n${URGENT}\nThe deploy is failing.`))).toBe(1);
+    expect(count(final("u2", `${ROOM_MARKER}\n${ASK}\nShould I ship?`))).toBe(1);
+    expect(count(final("u3", `${ROOM_MARKER}\n${URGENT}\nProduction is down.`))).toBe(1);
+    // A quiet marker below the text is an example, not the policy.
+    expect(count(final("e1", `Done.\n\n${QUIET}`))).toBe(1);
+    // Once the viewer has read past them, none of these count.
+    const all = [...thread, final("u1", `${QUIET}\n${URGENT}\nThe deploy is failing.`)];
+    expect(unreadIn(all, seenAll(all), HOST, "chat")).toBe(0);
+  });
 });
 
 it("names a mention from someone invited with no name as an invited person", () => {
