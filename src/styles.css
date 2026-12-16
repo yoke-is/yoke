@@ -169,6 +169,8 @@ input, select { font: inherit; color: inherit; }
 /* A view's own bar under the app bar (Build's Chat | Board, Memory's History filters): one slim row
    whose controls are all the select's height. */
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
+/* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
+.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); }
 .sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 /* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
 .sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
@@ -461,7 +463,6 @@ button.link { text-decoration: underline; font-weight: 500; }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 /* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
    on across the panel; it stays put while the list scrolls under it. */
-.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); }
 .panel > h2:first-child {
   position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h); display: flex; align-items: center;
   margin: -18px -16px 12px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: var(--white);
