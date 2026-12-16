@@ -1,0 +1,71 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import { HOST, NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
+
+const app = vi.hoisted(() => ({
+  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, view: "chat", selected: "p" as string | null },
+  call: vi.fn(async () => "DROdio"),
+  render: vi.fn(),
+  select: vi.fn(),
+  setMode: vi.fn(),
+}));
+vi.mock("../app", () => app);
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
+vi.mock("../chat", () => ({ chat, writableAgents: () => new Set<string>() }));
+const showInChat = vi.hoisted(() => vi.fn());
+vi.mock("./chatView", () => ({ showInChat }));
+
+const events: ChatEvent[] = [
+  { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
+  { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: "Shipped." },
+  { type: "posted", id: "q1", at: 30, file: "g", text: `${NEEDS_ANSWER_MARKER}\nDeploy now?` },
+];
+
+beforeEach(() => {
+  localStorage.clear();
+  chat.threads = new Map([["p", events]]);
+  app.state.mode = { kind: "inbox" };
+  app.select.mockReset();
+  app.setMode.mockReset();
+  showInChat.mockReset();
+});
+
+const sections = (el: HTMLElement) => Object.fromEntries([...el.querySelectorAll("section")].map((s) => [s.getAttribute("aria-label"), [...s.querySelectorAll(".inbox-item")].map((b) => b.textContent)]));
+
+it("starts each project read up to now, so only what comes after shows; a question waits regardless", async () => {
+  const { inboxView } = await import("./inboxView");
+  const el = inboxView();
+  const found = sections(el);
+  expect(found["Needs your answer"]).toHaveLength(1);
+  expect(found["Needs your answer"][0]).toContain("Deploy now?");
+  expect([found.Mentions, found["New in your threads"]]).toEqual([[], []]);
+  expect(el.textContent).toContain("No new mentions of you.");
+});
+
+it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: 15 } }));
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  let el = inboxView();
+  expect(sections(el)["New in your threads"]).toHaveLength(1);
+  expect(inboxBadge()).toBe(2);
+  el.querySelector<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")!.click();
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+  expect(app.select).toHaveBeenCalledWith("p");
+  expect(showInChat).toHaveBeenCalledWith("p", "s1");
+  el = inboxView();
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(sections(inboxView())["New in your threads"]).toHaveLength(0);
+  expect(inboxBadge()).toBe(1);
+});
+
+it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: 15 } }));
+  const { noteInboxSeen } = await import("./inboxView");
+  const { readCursors } = await import("../inboxRead");
+  app.state.mode = { kind: "inbox" };
+  noteInboxSeen();
+  expect(readCursors(HOST).p).toBe(15);
+  app.state.mode = { kind: "view" };
+  noteInboxSeen();
+  expect(readCursors(HOST).p).toBe(30);
+});
