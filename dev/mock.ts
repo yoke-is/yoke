@@ -1882,6 +1882,20 @@ mockIPC(async (cmd, args) => {
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
+    case "hands_list":
+    case "hands_refresh": return hands();
+    case "hands_set_done": {
+      const next = hands();
+      const item = next.items.find(i => i.id === a.id);
+      if (item) item.done = Boolean(a.done);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
+    case "hands_seen": {
+      const next = hands(); next.last_shown = String(a.day);
+      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
+      return next;
+    }
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -2321,4 +2335,13 @@ if (params.has("attach")) {
   setTimeout(() => {
     for (const label of ["Attach a file", "Take a screenshot"]) document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
   }, 1500);
+}
+
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[]; last_shown: string | null } {
+  const saved = localStorage.getItem("yoke-mock-hands");
+  if (saved) return JSON.parse(saved);
+  return { last_shown: null, items: params.has("hands") ? [
+    { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network."] }, done: false, active: true },
+  ] : [] };
 }
