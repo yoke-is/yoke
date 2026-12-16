@@ -6,6 +6,26 @@ const config = { name: "ydp-preview", origin: "https://relay.example.test" };
 beforeEach(() => sessionStorage.clear());
 const fixture = () => ({ location: { replace: vi.fn() }, status: document.createElement("p"), storage: sessionStorage, now: () => 100_000 });
 
+it("keeps the requested preview path through sign-in and the grant bootstrap", async () => {
+  const options = fixture();
+  const returning = { ...config, returnTo: "/settings/profile?tab=security" };
+  await openPreview({ load: vi.fn(), session: null }, returning, options);
+  expect(new URLSearchParams(new URL(options.location.replace.mock.calls[0][0]).hash.slice(1)).get("return")).toBe(returning.returnTo);
+  options.location.replace.mockClear();
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) });
+  await openPreview({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } }, returning, { ...options, fetch: fetcher });
+  expect(new URL(options.location.replace.mock.calls[0][0]).searchParams.get("return")).toBe(returning.returnTo);
+});
+
+it("reads the sign-in return path from per-tab storage and clears it after exchange", async () => {
+  const options = fixture();
+  sessionStorage.setItem("yoke-preview-return:" + config.name, "/draft?view=2");
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) });
+  await openPreview({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } }, config, { ...options, fetch: fetcher });
+  expect(new URL(options.location.replace.mock.calls[0][0]).searchParams.get("return")).toBe("/draft?view=2");
+  expect(sessionStorage.getItem("yoke-preview-return:" + config.name)).toBeNull();
+});
+
 it("redirects a signed-out viewer once, offers sign-in during a loop, and expires the guard", async () => {
   const options = fixture();
   const clerk = { load: vi.fn(), session: null };

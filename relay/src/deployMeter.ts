@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, rollBack, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
-import { accessHash, GRANT_MS, type DeployAccess } from "./deployAccess";
+import { accessHash, GRANT_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
 import type { Room } from "./room";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
@@ -13,6 +13,7 @@ export const RENEW_RETRY_MS = 10 * 60 * 1000;
  * down: taken down. none: this person never deployed the project. */
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
+type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session" };
 export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
@@ -68,33 +69,52 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!await this.guarded()) return null;
       if (!await this.member(user)) return null;
-      const now = Date.now();
-      const grants = (await this.ctx.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants") ?? []).filter(g => g.expires > now);
-      const mine = grants.filter(g => g.user === user);
-      if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
-      if (grants.length >= 100) grants.shift();
-      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
-      const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
-      const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
-      grants.push({ hash: await accessHash(token), user, expires: now + GRANT_MS });
-      await this.ctx.storage.put("access_grants", grants);
-      return token;
+      return this.mintGrant(user, "bootstrap", GRANT_MS);
     });
+  }
+
+  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number): Promise<string> {
+    const now = Date.now();
+    const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
+    const mine = grants.filter(g => g.user === user);
+    if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
+    if (grants.length >= 100) grants.shift();
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
+    const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
+    const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
+    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind });
+    await this.ctx.storage.put("access_grants", grants);
+    return token;
+  }
+
+  /** A URL capability is spent once; the longer credential travels only in an HttpOnly cookie.
+   * Both remain scoped to this preview and current membership is checked on every asset. */
+  async exchangeGrant(token: string): Promise<string | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const grant = await this.readGrant(token);
+      if (!grant || grant.kind === "session" || !await this.member(grant.user)) return null;
+      await this.ctx.storage.put("access_grants", (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.hash !== grant.hash));
+      return this.mintGrant(grant.user, "session", PREVIEW_SESSION_MS);
+    });
+  }
+
+  private async readGrant(token: string): Promise<AccessGrant | undefined> {
+    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return undefined;
+    const [nonce, signature] = token.split(".");
+    const bytes = await this.ctx.storage.get<Uint8Array>("access_key");
+    if (!bytes) return undefined;
+    const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    if (!await crypto.subtle.verify("HMAC", key, Uint8Array.from(signature.match(/../g)!, b => parseInt(b, 16)), new TextEncoder().encode(nonce))) return undefined;
+    const hash = await accessHash(token);
+    const grants = await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? [];
+    return grants.find(g => g.hash === hash && g.expires > Date.now());
   }
 
   async checkAccess(token: string): Promise<boolean> {
     const meter = await this.meter();
     if (!meter || meter.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
     if (await this.ctx.storage.get<DeployAccess>("access") === "public") return true;
-    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return false;
-    const [nonce, signature] = token.split(".");
-    const bytes = await this.ctx.storage.get<Uint8Array>("access_key");
-    if (!bytes) return false;
-    const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
-    if (!await crypto.subtle.verify("HMAC", key, Uint8Array.from(signature.match(/../g)!, b => parseInt(b, 16)), new TextEncoder().encode(nonce))) return false;
-    const hash = await accessHash(token);
-    const grants = await this.ctx.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants") ?? [];
-    const grant = grants.find(g => g.hash === hash && g.expires > Date.now());
+    const grant = await this.readGrant(token);
     return !!grant && await this.member(grant.user);
   }
 

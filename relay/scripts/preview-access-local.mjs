@@ -20,7 +20,8 @@ try {
   // Only this fixture chooses a policy by path; production gets its identity from a binding.
   await writeFile(join(dir, "entry.mjs"), `import preview from './preview.mjs'; export default { fetch(request, env) { const u = new URL(request.url); const mode = u.pathname.split('/')[1]; if (mode === 'public' || mode === 'outage') { env = {...env, YOKE_PREVIEW: mode}; u.pathname = u.pathname.slice(mode.length + 1) || '/'; request = new Request(u, request); } return preview.fetch(request, env); } };`);
   const grant = "a".repeat(64) + "." + "b".repeat(64);
-  await writeFile(join(dir, "access.mjs"), `export default { fetch(request) { const p = new URL(request.url).pathname; if (p.endsWith('/outage')) return new Response(null, {status:503}); return new Response(null, {status:p.endsWith('/public') || request.headers.get('x-yoke-preview-grant') === ${JSON.stringify(grant)} ? 200 : 403}); } };`);
+  const session = "c".repeat(64) + "." + "d".repeat(64);
+  await writeFile(join(dir, "access.mjs"), `export default { fetch(request) { const u=new URL(request.url),p=u.pathname,token=request.headers.get('x-yoke-preview-grant'); if(p.endsWith('/outage'))return new Response(null,{status:503}); if(u.searchParams.get('exchange')==='1')return token===${JSON.stringify(grant)}?Response.json({ok:true,session:${JSON.stringify(session)},expires_in:28800}):new Response(null,{status:403}); return p.endsWith('/public')||token===${JSON.stringify(session)}?Response.json({ok:true}):new Response(null,{status:403}); } };`);
   await writeFile(join(dir, "preview.toml"), `name="local-preview"\nmain="entry.mjs"\ncompatibility_date="2026-12-01"\n[vars]\nYOKE_PREVIEW="ydp-00000000000000000000"\n[assets]\ndirectory="assets"\nbinding="ASSETS"\nrun_worker_first=true\n[[services]]\nbinding="YOKE_ACCESS"\nservice="local-access"\n`);
   await writeFile(join(dir, "access.toml"), `name="local-access"\nmain="access.mjs"\ncompatibility_date="2026-12-01"\n`);
   const probe = createServer(); await new Promise(r => probe.listen(0, "127.0.0.1", r));
@@ -34,11 +35,14 @@ try {
   assert(ready, "Wrangler did not start:\n" + log);
   for (const path of ["/", "/app.js", "/missing", "/outage/app.js"]) assert.equal((await request(path)).status, 403, path);
   assert.equal((await request("/__yoke/access?grant=forged")).status, 403);
-  const opened = await request("/__yoke/access?grant=" + grant);
-  assert.equal(opened.status, 303); assert.equal(opened.headers.get("location"), "/");
+  const opened = await request("/__yoke/access?grant=" + grant + "&return=" + encodeURIComponent("/settings/profile?tab=security"));
+  assert.equal(opened.status, 303); assert.equal(opened.headers.get("location"), "/settings/profile?tab=security");
   assert.equal(opened.headers.get("referrer-policy"), "no-referrer");
   const cookie = opened.headers.get("set-cookie");
-  for (const flag of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=300"]) assert(cookie.includes(flag), flag);
+  for (const flag of ["Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=28800"]) assert(cookie.includes(flag), flag);
+  assert(cookie.includes(session)); assert(!cookie.includes(grant));
+  const refusedReturn = await request("/__yoke/access?grant=" + grant + "&return=" + encodeURIComponent("//evil.example"));
+  assert.equal(refusedReturn.headers.get("location"), "/");
   const permitted = await request("/app.js", { headers: { cookie: cookie.split(";")[0] } });
   assert.equal(permitted.status, 200); assert.equal(permitted.headers.get("cache-control"), "private, no-store");
   assert((await permitted.text()).includes("asset reached"));
