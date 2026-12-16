@@ -70,10 +70,11 @@ async function held(engine) {
     const anchor = await page.evaluate(() => window.__frames[0].key);
     assert.match(anchor, /^q\d+#0$/, 'the view holds a seeded reply');
     const turn = anchor.split('#')[0];
+    const replyAt = 1_001 + Number(turn.slice(1)) * 10;
     const above = Number(turn.slice(1)) - 3;
     const below = above + 12;
-    const note = async (turn, n, text) => {
-      await record({ type: 'reply', id: turn, at: Date.now(), file: `${turn}.${n}.md`, seq: n, is_final: false, text });
+    const note = async (turn, n, text, at = Date.now()) => {
+      await record({ type: 'reply', id: turn, at, file: `${turn}.${n}.md`, seq: n, is_final: false, text });
       await page.locator('.thread', { hasText: text.split('\n')[0] }).waitFor({ state: 'attached' });
     };
     const updates = [
@@ -82,7 +83,8 @@ async function held(engine) {
       async (n) => { const id = `pic${n}`; await record({ type: 'posted', id, at: Date.now(), file: `${id}.md`, text: `![shot](data:image/png;base64,${PNG})` }); await page.locator(`.thread [data-msg^="${id}#"] img`).waitFor({ state: 'attached' }); },
       (n) => note(`q${above}`, n, `A late note above the view, ${n}.\n\nWith a second paragraph.`),
       (n) => note(`q${below}`, n, `A late note below the view, ${n}.`),
-      (n) => note(turn, n, `A late note on the reply in view, ${n}.`),
+      // The first one is found in the same poll as the reply in view, so it shares its time.
+      (n) => note(turn, n, `A late note on the reply in view, ${n}.`, n === 6 ? replyAt : Date.now()),
     ];
     for (let n = 1; n <= 20; n++) {
       await page.evaluate((n) => window.__frames.push({ update: n }), n);
