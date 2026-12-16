@@ -2306,6 +2306,7 @@ async fn accountable_history(
 /// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
 /// the change under their name.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
@@ -2313,11 +2314,19 @@ async fn accountable_set(
     id: String,
     bead: String,
     name: String,
-) -> R<String> {
+    expect: Option<String>,
+    version: Option<usize>,
+) -> R<serde_json::Value> {
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+            from_room(g.set_accountable(&bead, &name, expect.as_deref(), version)).map(|done| {
+                // A host from before the check: changed, but it can't check an Undo first.
+                done.map_or_else(
+                    || serde_json::json!({ "changed": true, "undo": false }),
+                    accountable_answer,
+                )
+            })
         })
         .await;
     }
@@ -2326,10 +2335,31 @@ async fn accountable_set(
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
-        accountable::set(b.store().dir(), &id, &bead, &name, &host, &people)?;
-        Ok(host)
+        Ok(accountable_answer(accountable::set(
+            b.store().dir(),
+            &id,
+            &bead,
+            &name,
+            &host,
+            &people,
+            accountable::Expect {
+                shown: expect.as_deref(),
+                version,
+            },
+        )?))
     })
     .await
+}
+
+/// What a window is told of a change of who is Accountable: whether it changed, who it was
+/// before and the task's change count, so Undo is offered only for a real change, puts back
+/// what was there, and only if nothing changed after.
+fn accountable_answer(c: accountable::Changed) -> serde_json::Value {
+    serde_json::json!({
+        "changed": c.before != c.after,
+        "before": c.before.unwrap_or_default(),
+        "version": c.version,
+    })
 }
 
 /// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
@@ -5930,6 +5960,27 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn a_window_is_told_whether_its_accountable_pick_changed_and_who_it_was() {
+        let c = |before: Option<&str>, after: Option<&str>, version| crate::accountable::Changed {
+            before: before.map(str::to_string),
+            after: after.map(str::to_string),
+            version,
+        };
+        assert_eq!(
+            super::accountable_answer(c(Some("Ana"), Some("Sam"), 3)),
+            serde_json::json!({ "changed": true, "before": "Ana", "version": 3 })
+        );
+        assert_eq!(
+            super::accountable_answer(c(Some("Ana"), Some("Ana"), 2)),
+            serde_json::json!({ "changed": false, "before": "Ana", "version": 2 })
+        );
+        assert_eq!(
+            super::accountable_answer(c(None, Some("Ana"), 1)),
+            serde_json::json!({ "changed": true, "before": "", "version": 1 })
+        );
     }
 
     #[test]

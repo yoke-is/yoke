@@ -339,6 +339,8 @@ class Board {
       this.onBeads(beads);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
+      // A guest may have changed who is Accountable since the host's open task was drawn.
+      else if (this.detail) void this.reloadAccountable();
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
       if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
@@ -578,7 +580,10 @@ class Board {
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
-  private async makeAccountable(b: Bead, to: string) {
+  /** The change goes through only if the task's choice is still what this window showed, so
+   *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes, and `version`, the
+   *  task's change count after it) takes away a change someone made since. */
+  private async makeAccountable(b: Bead, to: string, undoOf?: string, version?: number) {
     const before = this.accountable[b.id] ?? "";
     if (to === before || this.accounting.has(b.id)) return;
     const set = (who: string) => {
@@ -592,8 +597,9 @@ class Board {
     set(to);
     this.render();
     let ok = true;
+    let done: { changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null = null;
     try {
-      await this.call<string>("accountable_set", { id: this.project.id, bead: b.id, name: to });
+      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -604,7 +610,30 @@ class Board {
     // The change history stays on the host's Mac: a guest's board doesn't read it.
     else if (!this.room) await this.readAccountableChanges(b.id);
     this.render();
-    if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
+    if (!ok) {
+      // Someone may have changed it since: show who it is now rather than this window's guess.
+      void (this.room ? this.loadRoomAccountable().then((c) => c && this.render()) : this.reloadAccountable());
+      return;
+    }
+    // Someone else had already made the same choice: there's nothing of this window's to undo.
+    if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
+    const message = to ? `${to} is Accountable now.` : "Accountable is back to the default.";
+    // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
+    if (done?.undo === false) return this.toast(message);
+    // Undo puts back what the host had, which may not be what this window last showed.
+    const was = typeof done?.before === "string" ? done.before : before;
+    const changes = typeof done?.version === "number" ? done.version : undefined;
+    this.toast(message, () => void this.makeAccountable(b, was, to, changes));
+  }
+
+  /** The host's own picks, read again; a pick being saved here keeps what this window shows. */
+  private async reloadAccountable() {
+    const gen = this.accountableGen;
+    const chosen = await this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null);
+    if (!chosen || typeof chosen !== "object" || gen !== this.accountableGen || this.accounting.size) return;
+    if (JSON.stringify(chosen) === JSON.stringify(this.accountable)) return;
+    this.accountable = { ...chosen };
+    if (this.detail) this.render();
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
