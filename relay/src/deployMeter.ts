@@ -76,9 +76,10 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number): Promise<string> {
     const now = Date.now();
     const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
-    const mine = grants.filter(g => g.user === user);
+    const mine = grants.filter(g => g.user === user && (g.kind ?? "session") === kind);
     if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
-    if (grants.length >= 100) grants.shift();
+    const family = grants.filter(g => (g.kind ?? "session") === kind);
+    if (family.length >= 100) grants.splice(grants.indexOf(family[0]), 1);
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
     const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
     const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
@@ -115,7 +116,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     if (!meter || meter.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
     if (await this.ctx.storage.get<DeployAccess>("access") === "public") return true;
     const grant = await this.readGrant(token);
-    return !!grant && await this.member(grant.user);
+    return !!grant && (grant.kind === "session" || grant.kind === undefined) && await this.member(grant.user);
   }
 
   async access(): Promise<DeployAccess> {

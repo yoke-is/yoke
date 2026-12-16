@@ -6,6 +6,13 @@ const config = { name: "ydp-preview", origin: "https://relay.example.test" };
 beforeEach(() => sessionStorage.clear());
 const fixture = () => ({ location: { replace: vi.fn() }, status: document.createElement("p"), storage: sessionStorage, now: () => 100_000 });
 
+it.each(["/.//evil.example", "/a/..//evil.example"])("does not rebuild a network-path return from %s", async returnTo => {
+  const options = fixture();
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ url: "https://preview.example.test", token: "test-preview-grant" }) });
+  await openPreview({ load: vi.fn(), session: { getToken: vi.fn().mockResolvedValue("test-session-token") } }, { ...config, returnTo }, { ...options, fetch: fetcher });
+  expect(new URL(options.location.replace.mock.calls[0][0]).searchParams.has("return")).toBe(false);
+});
+
 it("keeps the requested preview path through sign-in and the grant bootstrap", async () => {
   const options = fixture();
   const returning = { ...config, returnTo: "/settings/profile?tab=security" };

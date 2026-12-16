@@ -14,11 +14,12 @@ export async function openPreview(clerk, config, options = {}) {
   };
   try {
     await clerk.load();
-    const requested = config.returnTo ?? new URLSearchParams((location.hash ?? '').slice(1)).get('return') ?? storage.getItem(returnKey);
+    const remembered = storage.getItem(returnKey); storage.removeItem(returnKey);
+    const requested = config.returnTo ?? new URLSearchParams((location.hash ?? '').slice(1)).get('return') ?? remembered;
     let returnTo = '/';
     try {
       const target = new URL(requested ?? '/', 'https://preview.invalid');
-      if (requested?.startsWith('/') && target.origin === 'https://preview.invalid' && target.pathname !== '/__yoke/access') returnTo = target.pathname + target.search + target.hash;
+      if (requested?.startsWith('/') && target.origin === 'https://preview.invalid' && !target.pathname.startsWith('//') && target.pathname !== '/__yoke/access') returnTo = target.pathname + target.search + target.hash;
     } catch {}
     if (returnTo !== '/') {
       const url = new URL(login); url.hash = new URLSearchParams({ return: returnTo }).toString(); login = url.href;

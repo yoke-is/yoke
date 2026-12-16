@@ -39,7 +39,7 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
 export function previewReturn(value: string | null): string {
   try {
     const url = new URL(value ?? "/", "https://preview.invalid");
-    return value?.startsWith("/") && url.origin === "https://preview.invalid" && url.pathname !== "/__yoke/access" ? url.pathname + url.search + url.hash : "/";
+    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && url.pathname !== "/__yoke/access" ? url.pathname + url.search + url.hash : "/";
   } catch { return "/"; }
 }
 
