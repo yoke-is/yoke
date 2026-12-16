@@ -14,7 +14,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 let stop = () => {};
 afterEach(() => { stop(); vi.useRealTimers(); });
 
-it("lists the other Macs and says which one it can't reach, in the app's words", async () => {
+it("lists the other Macs and says which one it can't reach, without the raw ssh error", async () => {
   const call = vi.fn(async () => [
     card({}),
     card({ host: "air.local" }),
@@ -26,7 +26,8 @@ it("lists the other Macs and says which one it can't reach, in the app's words",
   const rows = [...s.element.querySelectorAll(".macs li")];
   expect(rows.map((r) => r.querySelector("strong")!.textContent)).toEqual(["air.local", "imac.local"]);
   expect(rows[0].querySelector(".error")).toBeNull();
-  expect(rows[1].querySelector(".error")!.textContent).toBe("Can't reach imac.local: ssh: Could not resolve hostname imac.local");
+  expect(rows[1].querySelector(".error")!.textContent).toBe("Can't reach imac.local");
+  expect(s.element.textContent).not.toContain("ssh");
   expect(s.element.querySelector("h2")!.textContent).toBe("Macs");
 });
 
@@ -42,7 +43,7 @@ it("Add a Mac opens the worker setup in place", async () => {
   expect(setup.shown).toHaveBeenCalled();
 });
 
-it("reads again every few seconds until Settings closes, and keeps the last list through a failed read", async () => {
+it("reads again every few seconds until Settings closes, and drops the old rows when a read fails", async () => {
   vi.useFakeTimers();
   let answer: () => KitchenCard[] = () => [card({ host: "imac.local" })];
   const call = vi.fn(async () => answer()) as never;
@@ -51,12 +52,26 @@ it("reads again every few seconds until Settings closes, and keeps the last list
   await vi.advanceTimersByTimeAsync(0);
   answer = () => { throw new Error("offline"); };
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(s.element.querySelector(".macs strong")!.textContent).toBe("imac.local");
+  expect(s.element.querySelector(".macs")!.textContent).toBe("Couldn't check the other Macs");
   answer = () => [card({ host: "imac.local", reach: "unreachable", problem: "timed out" })];
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(s.element.querySelector(".macs .error")!.textContent).toBe("Can't reach imac.local: timed out");
+  expect(s.element.querySelector(".macs .error")!.textContent).toBe("Can't reach imac.local");
   s.stop();
   const calls = (call as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
   await vi.advanceTimersByTimeAsync(30_000);
   expect((call as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(calls);
+});
+
+it("starts no read while one is still on its way, and drops an answer that lands after Settings closed", async () => {
+  vi.useFakeTimers();
+  const pending: ((cards: KitchenCard[]) => void)[] = [];
+  const call = vi.fn(() => new Promise<KitchenCard[]>((r) => pending.push(r))) as never;
+  const s = macsSection(call);
+  stop = s.stop;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(pending).toHaveLength(1);
+  s.stop();
+  pending[0]([card({ host: "imac.local" })]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(s.element.querySelectorAll(".macs li")).toHaveLength(0);
 });
