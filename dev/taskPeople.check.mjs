@@ -45,9 +45,7 @@ try {
   await option('Accountable', 'Priya Nair').click();
 
   await responsible.fill('sam');
-  await responsible.press('Enter');
-  await option('Responsible', 'Sam Ortiz').waitFor();
-  await responsible.fill('Sam Ortiz');
+  assert.equal(await option('Responsible', 'Sam Ortiz').getAttribute('aria-selected'), 'true');
   await responsible.press('Enter');
   await toast('Assigned to Sam Ortiz.');
   await remove('Sam Ortiz', 'Responsible').click();
