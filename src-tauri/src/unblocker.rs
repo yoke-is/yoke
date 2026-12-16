@@ -408,7 +408,7 @@ impl Port for LivePort<'_> {
         !self.live.halted.load(Ordering::SeqCst)
             && self.live.generation.load(Ordering::SeqCst) == self.generation
             && !self.live.stop.is_stopped()
-            && self.live.guest.mode() == guest::Mode::Host
+            && self.live.guest.hosting()
             && !self.live.bridge.config().no_ai_enabled
     }
     fn generation(&self) -> u64 {
@@ -513,7 +513,7 @@ impl Controller {
         stop: Arc<stop::Stop>,
     ) -> std::io::Result<Self> {
         let path = bridge.store().dir().join("unblock-reviews.json");
-        let host = guest.mode() == guest::Mode::Host;
+        let host = guest.hosting();
         let state = if host {
             store::read_json(&path)?.unwrap_or_default()
         } else {
