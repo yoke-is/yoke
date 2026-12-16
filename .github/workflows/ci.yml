@@ -46,19 +46,20 @@ jobs:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
           BASE: ${{ github.event.merge_group.base_sha }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "macOS jobs wait for the merge queue"
+            echo "macos=false" | tee -a "$GITHUB_OUTPUT"
+            echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$GITHUB_EVENT_NAME" in
-            pull_request) base=pr ;;
             merge_group)
               git fetch --no-tags --depth=1 origin "$BASE"
               base=$BASE
               ;;
             *) base= ;;
           esac
-          if [ "$base" = pr ]; then
-            echo "macOS jobs wait for the merge queue"
-            macos=false
-            app_bar_fit=false
-          elif [ -n "$base" ]; then
+          if [ -n "$base" ]; then
             files=$(git diff --name-only --no-renames "$base" HEAD)
             printf '%s\n' "$files"
             app_bar_fit=false
