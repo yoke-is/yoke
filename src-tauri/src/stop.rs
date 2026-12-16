@@ -1062,6 +1062,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("give_own_team", "prepare a project swarm"),
     ("room_create", "share a project"),
+    ("item_share_create", "share an item"),
+    ("item_share_visibility", "change link visibility"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_link", "invite someone"),
@@ -1208,6 +1210,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_canvas_send",
     "room_canvas_refuse",
     "canvas_export",
+    // The current window's pixels stay here, like reading a canvas or opening a picture.
+    "selection_capture",
     "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",
@@ -1324,6 +1328,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_owned",
     "room_delete",
     "room_link_revoke",
+    "item_share_get",
+    "item_share_revoke",
     "env_undo_restore",
     "env_delete_replaced",
 ];

@@ -166,6 +166,25 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
   expect(document.querySelector(".room-note")?.textContent).toContain("Owner link revoked.");
 });
 
+it("closes just the role card and reopens the existing secret link", async () => {
+  const ownerLink = link("owner");
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_view" ? openRoom : cmd === "room_links" ? [ownerLink] : null,
+  );
+  mount(project("sharing-reopen-link"));
+  await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
+  openCard("Owner");
+  const close = inCard("Owner", "Close Owner link details");
+  expect(close).toBeDefined();
+  close!.click();
+  const share = inCard("Owner", "Share secret link");
+  expect(card("Owner").querySelector(".share-url")).toBeNull();
+  expect(share?.nextElementSibling?.textContent).toBe("No one yet");
+  share!.click();
+  expect(card("Owner").querySelector<HTMLInputElement>(".share-url")?.value).toBe(ownerLink.url);
+  expect(app.call.mock.calls.some(([cmd]) => cmd === "room_link")).toBe(false);
+});
+
 it("a links read that started before Create doesn't undo the new link", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   let answer!: (v: unknown) => void;

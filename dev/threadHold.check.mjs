@@ -8,18 +8,10 @@
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/threadHold.check.mjs
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { PNG, seedThread, record as recordIn } from './threadFixture.mjs';
 
-const ID = '01SEEDLOCAL';
-const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 // 320×160, so a picture above the view takes real height once it is decoded.
 const WIDE = 'iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAABaElEQVR42u3TwQkAAAgDsY7ezXUIX0IgExxc2gGeigRgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYMDAYGDAwICBwcCAgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgcHAKoCBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAgIHBwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYMDAYGDAwYGAwMGBgwMCAgcHAgIEBA4OBVQADAwYGDAwGBgwMGBgwMBgYMDBwswpdT2IN+to/AAAAAElFTkSuQmCC';
-const seeded = [
-  ...Array.from({ length: 150 }, (_, i) => [
-    { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-    { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.` },
-  ]).flat(),
-  ...['wait1', 'wait2'].map((id, i) => ({ type: 'sent', id, at: 3_000 + i, to: ID, label: 'Concierge', text: `Still waiting ${i}` })),
-];
 
 async function held(engine) {
   const browser = await engine.launch({ headless: true, ...(engine === chromium && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -28,12 +20,7 @@ async function held(engine) {
     page.setDefaultTimeout(60_000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(([key, events]) => {
-      if (sessionStorage.getItem('seeded')) return;
-      sessionStorage.setItem('seeded', '1');
-      // The waiting questions are recent, so the app polls for their answers.
-      localStorage.setItem(key, JSON.stringify(events.map((e) => (e.id.startsWith('wait') ? { ...e, at: Date.now() } : e))));
-    }, [`yoke-mock-thread-${ID}`, seeded]);
+    await seedThread(page, ['wait1', 'wait2']);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor();
     await page.locator('.thread [data-msg="wait2"]').waitFor({ state: 'attached' });
@@ -72,7 +59,7 @@ async function held(engine) {
       requestAnimationFrame(tick);
     });
 
-    const record = (event) => page.evaluate(async ([id, event]) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event }); }, [ID, event]);
+    const record = (event) => recordIn(page, event);
     await page.waitForFunction(() => window.__frames.length > 0);
     const anchor = await page.evaluate(() => window.__frames[0].key);
     assert.match(anchor, /^q\d+#0$/, 'the view holds a seeded reply');

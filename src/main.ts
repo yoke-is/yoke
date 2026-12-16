@@ -5,6 +5,8 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
+import { registerSecretItemPublisher } from "./components/secretLinkButton";
+import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
 import { browserGuest } from "./platform";
@@ -234,15 +236,37 @@ function draw(top: HTMLElement[]) {
     if (panel) panel.inert = false;
     if (taskPanel) taskPanel.inert = false;
   }
+  const className = `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}`;
+  const beforeDialog = [
+    compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
+    compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null, liveOverlay(),
+  ];
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
-  root.replaceChildren(
-    ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
-      compact ? bar : nav, compact ? nav : bar, main, panel, taskPanel,
-      compact ? null : paneHandle("side"), !compact && panel && !side ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
-  );
+  const dialog = state.mode.kind === "settings" ? null : dialogOverlay();
+  const afterDialog = [
+    allocationOverlay(), handsOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
+  ];
+  const frame = dialog?.parentElement;
+  if (dialog && frame?.parentElement === root) {
+    // Detaching a native select closes its menu even if focus is restored afterward.
+    frame.className = className;
+    replaceSiblings(dialog, beforeDialog, afterDialog);
+    replaceSiblings(frame, top);
+  } else {
+    root.replaceChildren(...top, h("div", { class: className }, ...beforeDialog, dialog, ...afterDialog));
+  }
   notePlace();
+}
+
+/** Refresh the siblings of a mounted element without moving the element itself. */
+function replaceSiblings(kept: HTMLElement, before: (HTMLElement | null)[], after: (HTMLElement | null)[] = []) {
+  const parent = kept.parentElement!;
+  for (const child of [...parent.childNodes]) {
+    if (child !== kept) child.remove();
+  }
+  kept.before(...before.filter((child) => child !== null));
+  kept.after(...after.filter((child) => child !== null));
 }
 
 if (!browserGuest) installCommandPalette(dismissGuestProjects);
@@ -318,6 +342,7 @@ async function boot() {
     setInterval(tickClocks, 1000);
     return;
   }
+  registerSecretItemPublisher(itemSharePublisher);
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();
