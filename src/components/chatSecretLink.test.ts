@@ -1,0 +1,80 @@
+// @vitest-environment happy-dom
+import { expect, it, vi } from "vitest";
+import type { Project } from "../logic";
+import type { ChatEvent } from "../thread";
+
+const app = vi.hoisted(() => ({
+  call: vi.fn(async () => null),
+  render: vi.fn(),
+  setView: vi.fn(),
+  state: {
+    role: "host",
+    projects: [] as unknown[],
+    selected: "p",
+    status: new Map(),
+    beads: new Map(),
+    rooms: new Map(),
+    joined: { room: "room", member: "g", access: "viewer", name: "Sam", outbox: [] },
+  },
+}));
+vi.mock("../app", () => app);
+
+it("shares the selected chat row in toolbar order without including neighboring text or attachment data", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { registerSecretItemPublisher } = await import("./secretLinkButton");
+  const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } } as Project;
+  app.state.projects = [project];
+  const events: ChatEvent[] = [
+    {
+      type: "sent", id: "ask", at: 1, to: project.id, label: "Concierge",
+      text: "Selected question\n\nAttached:\n- /private/shot.png\n\n![shot.png](data:image/png;base64,QUFB)",
+      context: "Private selection context",
+    },
+    { type: "reply", id: "ask", at: 2, file: "progress.md", seq: 1, is_final: false, text: "Selected progress" },
+    {
+      type: "reply", id: "ask", at: 3, file: "answer.md", seq: null, is_final: true,
+      text: "Selected answer\n\n![Sketch](data:image/png;base64,QkJC)\n\n<!-- yoke:private-marker -->",
+    },
+    {
+      type: "sent", id: "other", at: 4, to: project.id, label: "Concierge", text: "Invited person's message",
+      author: { id: "g", name: "Sam", role: "guest" },
+    },
+    { type: "posted", id: "post", at: 5, file: "post.md", text: "Selected announcement" },
+    { type: "sent", id: "file", at: 6, to: project.id, label: "Concierge", text: "Attached:\n- /private/notes.pdf" },
+  ];
+  chat.threads.set(project.id, events);
+
+  let available = false;
+  const open = vi.fn();
+  registerSecretItemPublisher({ canShare: (id) => id === project.id && available, open });
+  const shareSelector = "button[aria-label='Secret link']";
+  expect(chatView(project).querySelector(shareSelector)).toBeNull();
+
+  available = true;
+  const view = chatView(project);
+  expect(open).not.toHaveBeenCalled();
+  for (const [id, title, text] of [
+    ["ask", "Message from Host", "Selected question\n\n[Attachment: shot.png]"],
+    ["ask#0", "Message from Concierge", "Selected progress"],
+    ["ask#1", "Message from Concierge", "Selected answer\n\n[Image: Sketch]"],
+    ["other", "Message from Sam", "Invited person's message"],
+    ["post#0", "Message from Concierge", "Selected announcement"],
+    ["file", "Message from Host", "[Attachment: notes.pdf]"],
+  ]) {
+    const share = view.querySelector<HTMLButtonElement>(`[data-msg="${id}"] ${shareSelector}`)!;
+    const reply = share.previousElementSibling!;
+    expect(reply.getAttribute("aria-label")).toBe("Reply");
+    expect(reply.previousElementSibling!.getAttribute("aria-label")).toBe("Copy message");
+    expect(share.nextElementSibling!.className).toBe("msg-menu");
+    share.click();
+    expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, text }, share);
+  }
+  expect(open).toHaveBeenCalledTimes(6);
+
+  const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
+  app.state.role = "guest";
+  keptShare.click();
+  expect(open).toHaveBeenCalledTimes(6);
+  expect(chatView(project).querySelector(shareSelector)).toBeNull();
+});
