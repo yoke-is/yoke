@@ -232,7 +232,8 @@ pub struct Room {
     #[serde(default)]
     pub revoked_links: Vec<RevokedLink>,
     /// Who made each single-use invite the relay still lists, by invite id. One made before
-    /// this was kept has no entry: its maker is unknown.
+    /// this was kept has no entry: its maker is unknown. Each entry is a person's invite;
+    /// reading the history drops those the relay no longer lists.
     #[serde(default)]
     pub invited_by: BTreeMap<String, Maker>,
 }
@@ -4205,6 +4206,30 @@ pub(crate) mod tests {
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.revoked_links.len(), 1);
         assert_eq!(saved.room.links[0].by, Some(Maker::Host));
+    }
+
+    #[test]
+    fn the_history_reaches_the_window_in_the_shape_it_reads() {
+        let v = InviteView {
+            id: "l".into(),
+            role: RoomRole::Viewer,
+            reusable: true,
+            created: Some(1),
+            expires: None,
+            status: InviteStatus::Revoked,
+            revoked: Some(2),
+            by: Some(Who::You),
+            revoked_by: Some(Who::Owner("Ana".into())),
+            people: vec!["user_bo".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&v).unwrap(),
+            serde_json::json!({
+                "id": "l", "role": "viewer", "reusable": true, "created": 1, "expires": null,
+                "status": "revoked", "revoked": 2, "by": { "kind": "you" },
+                "revoked_by": { "kind": "owner", "name": "Ana" }, "people": ["user_bo"],
+            })
+        );
     }
 
     #[test]
