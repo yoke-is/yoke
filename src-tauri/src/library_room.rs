@@ -358,18 +358,26 @@ impl Budget {
 pub const GUEST_ADD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const GUEST_ADD_MAX_ITEMS: usize = 5_000;
 
-/// Whether a guest may add an item of `size` bytes to a Library holding `items` (the listed
-/// ones: a removed item's file, kept a day for Undo, doesn't count).
-pub fn room_for_guest_add(items: &[crate::library::Item], size: usize) -> Result<(), String> {
+/// Whether a guest may add an item of `size` bytes to a Library holding `items` and `kept` bytes
+/// more for Undo (removed items' files and replaced words, which stay on disk for a day).
+pub fn room_for_guest_add(
+    items: &[crate::library::Item],
+    kept: u64,
+    size: usize,
+) -> Result<(), String> {
     if items.len() >= GUEST_ADD_MAX_ITEMS {
         return Err(FULL_FOR_GUESTS.into());
     }
-    room_for_guest_bytes(items, size as u64)
+    room_for_guest_bytes(items, kept, size as u64)
 }
 
-/// Whether a guest may grow a Library holding `items` by `growth` bytes.
-pub fn room_for_guest_bytes(items: &[crate::library::Item], growth: u64) -> Result<(), String> {
-    let held: u64 = items.iter().map(|i| i.size).sum();
+/// Whether a guest may grow a Library holding `items` and `kept` bytes for Undo by `growth` bytes.
+pub fn room_for_guest_bytes(
+    items: &[crate::library::Item],
+    kept: u64,
+    growth: u64,
+) -> Result<(), String> {
+    let held: u64 = items.iter().map(|i| i.size).sum::<u64>() + kept;
     if growth > 0 && held + growth > GUEST_ADD_MAX_BYTES {
         return Err(FULL_FOR_GUESTS.into());
     }
@@ -543,10 +551,13 @@ mod tests {
             added_by: "Sam".into(),
             added_at: 0,
         };
-        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 10).is_ok());
-        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 11).is_err());
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
+        // What's kept a day for Undo is on the host's disk too.
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 1, 10).is_err());
+        assert!(room_for_guest_bytes(&[], GUEST_ADD_MAX_BYTES, 1).is_err());
         let many: Vec<_> = (0..GUEST_ADD_MAX_ITEMS).map(|_| item(1)).collect();
-        assert!(room_for_guest_add(&many, 1).is_err());
+        assert!(room_for_guest_add(&many, 0, 1).is_err());
     }
 
     #[test]
