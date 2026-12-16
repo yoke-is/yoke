@@ -6,6 +6,7 @@ import { changesBetween, hostHears, noticeFor, taskState, type ArciLists, type T
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
 import { addTaskNews, pruneTaskNews } from "./taskNews";
+import { toldKey } from "./toldKey";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
@@ -80,7 +81,7 @@ interface SentChange extends Pick<TaskChange, "title" | "to"> {
  *  changed before this Yoke's first look isn't news, so that look only notes where to start, and
  *  a browser gives it (`first`) even while the person is at another tab. */
 export async function tellGuest(room: string, member: string) {
-  const key = `yoke.told.${room}.${member}`;
+  const key = toldKey(room, member);
   const first = localStorage.getItem(key) === null;
   const sent = await call<SentChange[] | null>("room_task_changes", { id: room, first }).catch(() => null);
   if (!sent) return;
