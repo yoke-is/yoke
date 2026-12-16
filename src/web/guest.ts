@@ -103,6 +103,8 @@ export class GuestRoom {
     }
     if (!this.host || f.from !== this.host || (f.seq !== undefined && f.seq <= (this.record.last_seq ?? 0))) return;
     if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
+    // The room key wrapped for someone whose link had none. A link that opens here carries it.
+    if (String(f.body).startsWith('keywrap.')) return;
     const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
     const body = JSON.parse(new TextDecoder().decode(opened.plain));
     if (f.type === 'presence') { this.hostSeen = this.env.now(); this.env.changed(); return; }
