@@ -250,7 +250,7 @@ struct Cache {
     /// The conversation new lines go to, while Sparkle keeps it open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     open: Option<Open>,
-    /// Explicit Library reads have their own conversations, separate from the project's chat.
+    /// Explicit Library reads, keyed by item and prepared text, separate from the project's chat.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     library: HashMap<String, LibraryJob>,
 }
@@ -265,7 +265,6 @@ enum LibraryJob {
 struct LibraryRead {
     conversation: String,
     turn: String,
-    digest: String,
     human: String,
     at: u64,
     stage: LibraryStage,
@@ -583,6 +582,8 @@ pub struct Followed {
     pub last: Option<String>,
     /// The conversation ended: the next line opens another.
     pub ended: bool,
+    /// Why Sparkle ended the conversation, when it reported a reason.
+    pub end_reason: Option<String>,
     /// Sparkle could no longer replay every event after the requested position.
     pub reset: bool,
 }
@@ -607,6 +608,7 @@ const LIBRARY_SPEAKER: &str = "Library";
 /// Prepared text and local provenance for one explicitly selected Library item.
 pub struct LibraryInput {
     item: String,
+    key: String,
     text: String,
     at: u64,
     human: String,
@@ -624,6 +626,7 @@ impl LibraryInput {
         }
         Ok(Self {
             item: item.into(),
+            key: format!("{item}:{:x}", Sha256::digest(text.as_bytes())),
             text: text.into(),
             at,
             human: human.into(),
@@ -659,25 +662,29 @@ fn library_cache(path: &Path) -> Result<Cache, String> {
         .map_err(|_| "Couldn't read this project's local Memory history.".into())
 }
 
-/// A completed item can be reopened without allocating another provider credential.
-pub fn library_result(dir: &Path, project: &str, item: &str) -> Result<Option<usize>, String> {
-    let cache = library_cache(&dir.join("memory").join(format!("{project}.json")))?;
-    Ok(match cache.library.get(item) {
-        Some(LibraryJob::Complete(count)) => Some(*count),
-        _ => None,
-    })
+#[derive(Debug, PartialEq, Eq)]
+pub enum LibraryProgress {
+    /// Reserve for the selected text; an earlier attempt may have lost its acknowledgement.
+    Upload,
+    /// The provider has the text. A credential is needed only to collect the result.
+    Collect,
+    /// Show the saved result without allocating a credential.
+    Complete(usize),
 }
 
-/// A previously acknowledged turn only needs a credential for the end and stream calls.
-pub fn library_needs_upload(dir: &Path, project: &str, item: &str) -> Result<bool, String> {
+pub fn library_progress(
+    dir: &Path,
+    project: &str,
+    input: &LibraryInput,
+) -> Result<LibraryProgress, String> {
     let cache = library_cache(&dir.join("memory").join(format!("{project}.json")))?;
-    Ok(matches!(
-        cache.library.get(item),
-        None | Some(LibraryJob::Pending(LibraryRead {
-            stage: LibraryStage::Sending,
-            ..
-        }))
-    ))
+    Ok(match cache.library.get(&input.key) {
+        Some(LibraryJob::Complete(count)) => LibraryProgress::Complete(*count),
+        Some(LibraryJob::Pending(job)) if !matches!(job.stage, LibraryStage::Sending) => {
+            LibraryProgress::Collect
+        }
+        _ => LibraryProgress::Upload,
+    })
 }
 
 /// Find memories in one Library item. Retain each acknowledged step so an interruption can
@@ -703,11 +710,10 @@ pub fn classify_library_held(
     let checkpoint = |cache: &mut Cache, job: &LibraryRead| {
         cache
             .library
-            .insert(input.item.clone(), LibraryJob::Pending(job.clone()));
+            .insert(input.key.clone(), LibraryJob::Pending(job.clone()));
         keep(cache)
     };
-    let digest = format!("{:x}", Sha256::digest(input.text.as_bytes()));
-    let mut job = match cache.library.remove(&input.item) {
+    let mut job = match cache.library.remove(&input.key) {
         Some(LibraryJob::Complete(count)) => return Ok(count),
         Some(LibraryJob::Pending(job)) => job,
         None => {
@@ -718,7 +724,6 @@ pub fn classify_library_held(
             let job = LibraryRead {
                 conversation: api.open_library()?,
                 turn: crate::store::new_id(),
-                digest: digest.clone(),
                 human: input.human.clone(),
                 at: input.at,
                 stage: LibraryStage::Sending,
@@ -729,9 +734,6 @@ pub fn classify_library_held(
         }
     };
     if matches!(job.stage, LibraryStage::Sending) {
-        if job.digest != digest {
-            return Err("This item's text changed since it was sent. The previous attempt can't be retried with different text.".into());
-        }
         if !api.allows_library(input.seconds()) {
             return Err("This item needs more credits before Memory can read it.".into());
         }
@@ -752,7 +754,25 @@ pub fn classify_library_held(
     check()?;
     let got = api.follow(&job.conversation, last.as_deref(), WAIT)?;
     if got.reset {
-        return Err("Sparkle couldn't replay all of this item's memories.".into());
+        // Keep the moments we already have. The next read starts at the beginning of this
+        // conversation and merges duplicate moment IDs without sending the item again.
+        if last.take().is_some() {
+            checkpoint(&mut cache, &job)?;
+        }
+        return Err("Sparkle lost its place. Try again to collect this item's memories.".into());
+    }
+    if got.ended && got.end_reason.as_deref() != Some("requested") {
+        let reason = got.end_reason.as_deref();
+        if matches!(reason, Some("failed" | "idle" | "plan_limit")) {
+            // Only a confirmed unsuccessful end permits another upload, after a fresh click.
+            keep(&cache)?;
+            return Err(if reason == Some("plan_limit") {
+                "Sparkle reached a limit while reading this item. Check your Memory credits and try again."
+            } else {
+                "Sparkle couldn't finish reading this item. Try again to start a new read."
+            }.into());
+        }
+        return Err("Sparkle didn't confirm it finished reading this item.".into());
     }
     if got.last.is_some() {
         *last = got.last;
@@ -809,7 +829,7 @@ pub fn classify_library_held(
     );
     cache
         .library
-        .insert(input.item.clone(), LibraryJob::Complete(count));
+        .insert(input.key.clone(), LibraryJob::Complete(count));
     keep(&cache)?;
     Ok(count)
 }
@@ -1401,24 +1421,27 @@ impl Api for Http {
     fn follow(&self, id: &str, after: Option<&str>, wait: Duration) -> Result<Followed, String> {
         let mut moments = Vec::new();
         let mut reset = false;
+        let mut end_reason = None;
         let stopped = self
             .live
             .follow(id, after, &mut HashSet::new(), wait, |e| match e {
                 crate::sparkle_live::Event::Moment(m) => moments.push(m),
                 crate::sparkle_live::Event::Reset => reset = true,
-                crate::sparkle_live::Event::Ended { .. } => {}
+                crate::sparkle_live::Event::Ended { reason } => end_reason = reason,
             })?;
         Ok(match stopped {
             crate::sparkle_live::Stopped::Ended => Followed {
                 moments,
                 last: None,
                 ended: true,
+                end_reason,
                 reset,
             },
             crate::sparkle_live::Stopped::Dropped { last } => Followed {
                 moments,
                 last,
                 ended: false,
+                end_reason: None,
                 reset,
             },
         })
@@ -1449,7 +1472,7 @@ mod tests {
         }
 
         fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
-            assert_eq!(id, "cnv_library");
+            assert!(id.starts_with("cnv_library_"));
             self.sent.borrow_mut().extend_from_slice(turns);
             if self.lost_ack.replace(false) {
                 return Err("lost response from Sparkle".into());
@@ -1458,7 +1481,7 @@ mod tests {
         }
 
         fn follow(&self, id: &str, last: Option<&str>, _: Duration) -> Result<Followed, String> {
-            assert_eq!(id, "cnv_library");
+            assert!(id.starts_with("cnv_library_"));
             self.followed.borrow_mut().push(last.map(str::to_owned));
             Ok(self.replies.borrow_mut().pop_front().expect("stream reply"))
         }
@@ -1467,11 +1490,11 @@ mod tests {
     impl LibraryApi for LibraryFake {
         fn open_library(&self) -> Result<String, String> {
             self.opened.set(self.opened.get() + 1);
-            Ok("cnv_library".into())
+            Ok(format!("cnv_library_{}", self.opened.get()))
         }
 
         fn end_library(&self, id: &str) -> Result<(), String> {
-            assert_eq!(id, "cnv_library");
+            assert!(id.starts_with("cnv_library_"));
             self.ended.set(self.ended.get() + 1);
             Ok(())
         }
@@ -1499,6 +1522,15 @@ mod tests {
         }
     }
 
+    fn library_finished(moments: Vec<RawMoment>) -> Followed {
+        Followed {
+            ended: true,
+            end_reason: Some("requested".into()),
+            moments,
+            ..Followed::default()
+        }
+    }
+
     #[test]
     fn library_follows_a_dropped_stream_without_sending_twice_and_keeps_the_source() {
         let dir = tempfile::tempdir().unwrap();
@@ -1517,29 +1549,24 @@ mod tests {
                 moments: vec![found_in_library("m1", "memory")],
                 ..Followed::default()
             },
-            Followed {
-                ended: true,
-                moments: vec![
-                    found_in_library("m1", "memory"),
-                    found_in_library("m2", "decision"),
-                ],
-                ..Followed::default()
-            },
+            library_finished(vec![
+                found_in_library("m1", "memory"),
+                found_in_library("m2", "decision"),
+            ]),
         ]);
         assert!(find_library(&api, dir.path(), &input)
             .unwrap_err()
             .contains("still reading"));
-        assert_eq!(library_result(dir.path(), "project", &input.item), Ok(None));
         assert_eq!(
-            library_needs_upload(dir.path(), "project", &input.item),
-            Ok(false)
+            library_progress(dir.path(), "project", &input),
+            Ok(LibraryProgress::Collect)
         );
         api.seconds.set(1);
         assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
         assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
         assert_eq!(
-            library_result(dir.path(), "project", &input.item),
-            Ok(Some(1))
+            library_progress(dir.path(), "project", &input),
+            Ok(LibraryProgress::Complete(1))
         );
         assert_eq!(api.opened.get(), 1);
         assert_eq!(api.ended.get(), 1);
@@ -1568,11 +1595,14 @@ mod tests {
         );
         assert_eq!(moments[0].message, None);
         forget(dir.path(), "project");
-        assert_eq!(library_result(dir.path(), "project", &input.item), Ok(None));
+        assert_eq!(
+            library_progress(dir.path(), "project", &input),
+            Ok(LibraryProgress::Upload)
+        );
     }
 
     #[test]
-    fn library_retries_an_unconfirmed_turn_with_the_same_id_and_only_the_same_text() {
+    fn library_retries_the_same_prepared_text_and_accepts_a_revised_item() {
         let dir = tempfile::tempdir().unwrap();
         let api = LibraryFake::default();
         let input = LibraryInput::new("item", "Keep the original words", 5, "Person").unwrap();
@@ -1588,23 +1618,104 @@ mod tests {
             Err("lost response from Sparkle".into())
         );
         assert_eq!(
-            library_needs_upload(dir.path(), "project", &input.item),
-            Ok(true)
+            library_progress(dir.path(), "project", &input),
+            Ok(LibraryProgress::Upload)
         );
-        let changed = LibraryInput::new("item", "Keep the revised words", 5, "Person").unwrap();
-        assert!(find_library(&api, dir.path(), &changed)
-            .unwrap_err()
-            .contains("text changed"));
-        assert_eq!(api.sent.borrow().len(), 1);
-        api.replies.borrow_mut().push_back(Followed {
-            ended: true,
-            ..Followed::default()
-        });
+        let changed = LibraryInput::new("item", "Keep the revised words", 6, "Editor").unwrap();
+        api.replies.borrow_mut().extend([
+            library_finished(vec![found_in_library("revised", "memory")]),
+            library_finished(vec![]),
+            library_finished(vec![found_in_library("newest", "memory")]),
+        ]);
+        assert_eq!(find_library(&api, dir.path(), &changed), Ok(1));
         assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
-        assert_eq!(api.opened.get(), 1);
+        let newest = LibraryInput::new("item", "Keep the newest note", 7, "Writer").unwrap();
+        assert_eq!(find_library(&api, dir.path(), &newest), Ok(1));
+        let same = LibraryInput::new("item", " Keep the newest note \n", 8, "Other").unwrap();
+        assert_eq!(find_library(&api, dir.path(), &same), Ok(1));
+        assert_eq!(api.opened.get(), 3);
         let sent = api.sent.borrow();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0], sent[1]);
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0], sent[2]);
+        assert_ne!(sent[0].id, sent[1].id);
+        assert_ne!(sent[1].id, sent[3].id);
+        let MemoryState::Ready { moments, .. } = cached(dir.path(), "project") else {
+            panic!("the revisions should be available to Memory");
+        };
+        assert_eq!(moments.len(), 2);
+        assert_eq!(moments[0].human.as_deref(), Some("Editor"));
+        assert_eq!(moments[1].human.as_deref(), Some("Writer"));
+        assert!(moments
+            .iter()
+            .all(|m| m.library_item.as_deref() == Some("item")));
+    }
+
+    #[test]
+    fn library_replays_from_the_start_when_sparkle_resets_a_stale_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = LibraryFake::default();
+        let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+        api.seconds.set(input.seconds());
+        api.replies.borrow_mut().extend([
+            Followed {
+                last: Some("expired-cursor".into()),
+                moments: vec![found_in_library("m1", "memory")],
+                ..Followed::default()
+            },
+            Followed {
+                reset: true,
+                ..library_finished(vec![])
+            },
+            library_finished(vec![
+                found_in_library("m1", "memory"),
+                found_in_library("m2", "memory"),
+            ]),
+        ]);
+        assert!(find_library(&api, dir.path(), &input).is_err());
+        assert!(find_library(&api, dir.path(), &input).is_err());
+        assert_eq!(find_library(&api, dir.path(), &input), Ok(2));
+        assert_eq!(
+            *api.followed.borrow(),
+            vec![None, Some("expired-cursor".into()), None]
+        );
+        assert_eq!(api.opened.get(), 1);
+        assert_eq!(api.sent.borrow().len(), 1);
+        assert_eq!(api.ended.get(), 1);
+    }
+
+    #[test]
+    fn library_only_reuploads_after_an_explicit_retry_of_a_confirmed_failure() {
+        for (reason, retryable) in [
+            (None, false),
+            (Some("failed"), true),
+            (Some("plan_limit"), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = LibraryFake::default();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            api.seconds.set(input.seconds());
+            api.replies.borrow_mut().push_back(Followed {
+                ended: true,
+                end_reason: reason.map(str::to_owned),
+                ..Followed::default()
+            });
+            assert!(find_library(&api, dir.path(), &input).is_err());
+            let progress = if retryable {
+                LibraryProgress::Upload
+            } else {
+                LibraryProgress::Collect
+            };
+            assert_eq!(
+                library_progress(dir.path(), "project", &input),
+                Ok(progress)
+            );
+            assert_eq!(api.opened.get(), 1);
+            assert_eq!(api.sent.borrow().len(), 1);
+
+            api.replies.borrow_mut().push_back(library_finished(vec![]));
+            assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
+            assert_eq!(api.opened.get(), if retryable { 2 } else { 1 });
+        }
     }
 
     #[test]
@@ -2351,6 +2462,7 @@ mod tests {
                 },
                 last: (!self.ends.get()).then(|| format!("evt_{}", self.followed.borrow().len())),
                 ended: self.ends.get(),
+                end_reason: None,
                 reset: false,
             })
         }
