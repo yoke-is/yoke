@@ -69,8 +69,19 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  if (state.role === "host") return toast("This Yoke hosts projects; join a project from another Mac or user.");
-  if (state.role === "guest") return toast("Leave this project before joining another.");
+  // The room id's first 8 characters: enough to match a room, and the log's redaction keeps them,
+  // where it hides the whole 32-character id as a key. The fragment, with the key, secret or token, never goes.
+  const room = /\/join\/([0-9a-fA-F]{8})/.exec(link)?.[1] ?? "?";
+  const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
+  if (state.role === "host") {
+    log("refused, this Yoke hosts projects");
+    return toast("This Yoke hosts projects; join a project from another Mac or user.");
+  }
+  if (state.role === "guest") {
+    log("refused, this Yoke is already a guest");
+    return toast("Leave this project before joining another.");
+  }
+  log("put in the Join form");
   linkField().value = link;
   invited = true;
   joinError = null;
