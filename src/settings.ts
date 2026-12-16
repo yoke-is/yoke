@@ -5,6 +5,7 @@ import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
+import { matchSettings, type SettingEntry } from "./settingsSearchLogic";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
@@ -92,6 +93,48 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let searchBox: HTMLInputElement | null = null;
+
+/** ⌘F in Settings: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  if (!searchBox?.isConnected) return false;
+  searchBox.focus();
+  searchBox.select();
+  return true;
+}
+
+type Found = SettingEntry & { el: HTMLElement; sectionEl: HTMLElement };
+
+/** A setting's own words: its label's text, without the options, fields or help inside it. */
+function ownText(el: HTMLElement): string {
+  if (!(el instanceof HTMLLabelElement)) return (el.textContent ?? "").replace(/\s+/g, " ").trim();
+  let text = "";
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) text += ` ${node.textContent}`;
+    else if (node instanceof HTMLElement && !node.matches("select, textarea, input, button, .help") && !node.querySelector("select, textarea, input")) text += ` ${node.textContent}`;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Every section and setting Settings shows, with the help line that follows each setting. */
+function settingEntries(sections: HTMLElement[]): Found[] {
+  return sections.flatMap((sectionEl) => {
+    const section = sectionEl.querySelector("h2")!.textContent!;
+    const found: Found[] = [{ section, label: section, description: "", isSection: true, el: sectionEl, sectionEl }];
+    const seen = new Set([section]);
+    for (const el of sectionEl.querySelectorAll<HTMLElement>("label, summary, h3")) {
+      // "More" folds hold notes, not settings; the notes are found by their section.
+      if (el.closest("[hidden]") || el.matches(".settings-more > summary")) continue;
+      const label = ownText(el);
+      if (!label || seen.has(label)) continue;
+      seen.add(label);
+      const next = el.nextElementSibling;
+      const description = next instanceof HTMLElement && next.matches("p.help") ? next.textContent ?? "" : "";
+      found.push({ section, label, description, el, sectionEl });
+    }
+    return found;
+  });
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -106,6 +149,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   view = el;
   bindSettingsDetails(el);
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
+  const search = h("input", { type: "search", class: "settings-search", placeholder: "Search settings", "aria-label": "Search settings", spellcheck: "false", autocomplete: "off" }) as HTMLInputElement;
+  searchBox = search;
+  const list = h("div", { class: "settings-nav-list" });
+  nav.append(search, list);
   const content = h("div", { class: "settings-content" });
   let currentSection = "Autonomy";
   let settingsLoaded = false;
@@ -115,22 +162,71 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     if (next.length === sections.length && next.every((section, index) => section === sections[index])) return;
     sections = next;
     if (!sections.some((section) => section.querySelector("h2")!.textContent === currentSection)) currentSection = sections[0]?.querySelector("h2")!.textContent ?? "";
-    nav.replaceChildren(...sections.map((section) => {
-      const label = section.querySelector("h2")!.textContent!;
-      section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-      const button = btn(label, () => {
-        section.scrollIntoView({ block: "start" });
-        highlight(label);
-      });
-      button.setAttribute("aria-controls", section.id);
-      return button;
-    }));
-    highlight(currentSection);
+    for (const section of sections) section.id = `settings-${section.querySelector("h2")!.textContent!.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+    drawList();
     revealSection?.();
   };
+  /** The section list, or while the box holds a query, what matches it across every section. */
+  const drawList = () => {
+    const query = search.value;
+    if (!query.trim()) {
+      list.replaceChildren(...sections.map((section) => {
+        const label = section.querySelector("h2")!.textContent!;
+        const button = btn(label, () => {
+          section.scrollIntoView({ block: "start" });
+          highlight(label);
+        });
+        button.setAttribute("aria-controls", section.id);
+        return button;
+      }));
+      highlight(currentSection);
+      return;
+    }
+    const found = matchSettings(settingEntries(sections), query);
+    list.replaceChildren(...(found.length
+      ? found.map((entry) => {
+          const button = h("button", { type: "button", class: entry.isSection ? "settings-result section" : "settings-result" },
+            h("span", { class: "settings-result-label" }, entry.label),
+            entry.isSection ? null : h("span", { class: "settings-result-section" }, entry.section));
+          // Settings redraws its fields as it saves and loads: find the setting as it is now.
+          button.addEventListener("click", () => reveal(settingEntries(sections).find((e) => e.section === entry.section && e.label === entry.label) ?? entry));
+          return button;
+        })
+      : [h("p", { class: "settings-no-match", role: "status" }, "No setting matches.")]));
+  };
+  /** Bring a found setting into view in its section, opening what folds it away, and mark it a moment. */
+  const reveal = (entry: Found) => {
+    for (let parent = entry.el.parentElement; parent && parent !== content; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !entry.el.matches("summary")) parent.open = true;
+    }
+    entry.el.scrollIntoView({ block: entry.isSection ? "start" : "center" });
+    highlight(entry.section);
+    if (entry.isSection) return;
+    entry.el.classList.remove("settings-found");
+    void entry.el.offsetWidth;
+    entry.el.classList.add("settings-found");
+    setTimeout(() => entry.el.classList.remove("settings-found"), 1600);
+  };
+  search.addEventListener("input", drawList);
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && search.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      search.value = "";
+      drawList();
+    } else if (e.key === "Enter") {
+      list.querySelector<HTMLButtonElement>("button.settings-result")?.click();
+    } else if (e.key === "ArrowDown") {
+      const first = list.querySelector<HTMLButtonElement>("button");
+      if (first) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
   const highlight = (label: string) => {
     currentSection = label;
-    for (const button of nav.querySelectorAll("button")) {
+    for (const button of list.querySelectorAll("button:not(.settings-result)")) {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
