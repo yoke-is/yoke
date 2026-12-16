@@ -46,6 +46,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** The reply file it was read from, unique within its turn. */
+  file?: string;
 }
 
 /** One message from the human and what came back for it. */
@@ -153,7 +155,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final });
+    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final, file: e.file });
     t.answered ||= e.is_final;
   }
   // Progress notes in order, the answer last.
