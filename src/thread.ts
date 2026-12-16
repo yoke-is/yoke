@@ -46,8 +46,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
-  /** The reply file it was read from, unique within its turn. */
-  file?: string;
+  /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
+  key: string;
 }
 
 /** One message from the human and what came back for it. */
@@ -135,14 +135,14 @@ export function turns(events: ChatEvent[]): Turn[] {
       // No ticket, so no report: nothing waits on an answer.
       out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
-      const reply = { at: e.at, text: e.text, isFinal: true };
+      const reply = { key: eventKey(e), at: e.at, text: e.text, isFinal: true };
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });
     }
   }
   const seen = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
-      byId.get(e.id)?.replies.push({ at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
+      byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
       continue;
     }
     if (e.type === "cancelled") {
@@ -155,7 +155,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    t.replies.push({ at: e.at, text: e.text, isFinal: e.is_final, file: e.file });
+    t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final });
     t.answered ||= e.is_final;
   }
   // Progress notes in order, the answer last.
