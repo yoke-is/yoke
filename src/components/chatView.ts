@@ -6,12 +6,13 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
+import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { openAgentChatLog } from "./agentChatLogPanel";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
@@ -25,6 +26,7 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
+import { withArci } from "./arciPill";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
@@ -97,6 +99,8 @@ export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
+  // A reply can redraw the thread before the browser dispatches the user's scroll event.
+  rememberScroll(s, true);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
@@ -224,7 +228,9 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
 
 /** "Agents exchanged N messages · Open log": a stretch of agent traffic the log holds. */
 function agentRun(p: Project, id: string, count: number): HTMLElement {
-  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", button("Open log", () => openAgentChatLog(p.id), "link"));
+  // A redraw replaces the row; the key hands keyboard focus to the new Open log (dom.ts keepingFocus).
+  const open = focusKeyed(button("Open log", () => openAgentChatLog(p.id), "link"), `agent-run:${p.id}:${id}`);
+  return h("div", { class: "agent-chat-summary", "data-msg": `run-${id}` }, h("span", {}, agentRunLabel(count)), " · ", open);
 }
 
 /** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
@@ -339,25 +345,26 @@ function earlier(s: Scroller) {
   render();
 }
 
+function rememberScroll(s: Scroller, beforeLayoutChange = false) {
+  const el = s.el;
+  if (!el.isConnected) return;
+  const top = el.scrollTop;
+  if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
+  const height = el.clientHeight;
+  if (beforeLayoutChange && height === 0) return;
+  s.top = top;
+  const atEnd = el.scrollHeight - top - height <= AT_END_PX;
+  // The end of a window that stops short of the thread's end isn't the newest message.
+  s.win.atBottom = atEnd && !s.win.last;
+  s.pinned = atEnd ? s.top : null;
+}
+
 function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null };
-    el.addEventListener("scroll", () => {
-      if (!el.isConnected) return;
-      // A jump to the end fires its scroll event later, by which time an image may have
-      // loaded and grown the thread: the reader didn't leave the end, the end moved.
-      if (el.scrollTop === made.pinned) return;
-      made.top = el.scrollTop;
-      const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-      // Only a reader at the end follows new turns; one any way up keeps their place on a redraw.
-      // The end of a window that stops short of the thread's end isn't the newest message.
-      made.win.atBottom = fromEnd <= AT_END_PX && !made.win.last;
-      // Still exactly at the end (the thread shrank and the browser moved the view): keep
-      // following. A reader who scrolled up at all stops following, however little.
-      made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
-    });
+    el.addEventListener("scroll", () => rememberScroll(made));
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
@@ -366,7 +373,9 @@ function scroller(id: string): Scroller {
       made.top = el.scrollTop;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (el.isConnected && made.pinned !== null) pin(made);
+      if (!el.isConnected || made.pinned === null || !el.clientHeight) return;
+      rememberScroll(made, true);
+      if (made.pinned !== null) pin(made);
     });
     scrollers.set(id, (s = made));
   }
@@ -407,6 +416,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   // What the message carries shows as thumbnails under its words, not as its list of paths.
   const files = sentAttachments(t.text);
+  // The host's own window, for a file the host attached: a guest can name any path.
+  const hostFiles = state.role === "host" && t.author.role === "host";
+  // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
+  const keepable = hostFiles && p.kitchen.host === "local";
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -415,9 +428,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     h(
       "div",
       { class: "bubble" },
-      ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+      ...markdown(files ? files.body : t.text, withArci((run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text)))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       // A guest's message names its files itself: the host's Finder never goes where a guest points it.
-      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
+      files ? sentAttachmentStrip(files.files, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -444,7 +457,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies), keepReplyButton(p.id, `${t.id}#${n}`, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
@@ -620,12 +633,12 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
   return markdown(
     text,
-    (t) =>
+    withArci((t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
       agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      ))),
+      )))),
     runAction(p),
     scope,
     images,
