@@ -473,7 +473,7 @@ impl KitchenBridge {
     fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
-                "a guest runs no tools: this Mac only joins a room".into(),
+                "Only the host's Mac can run these tools.".into(),
             ));
         }
         Ok(())
@@ -5000,7 +5000,12 @@ esac
         rig.bridge.set_guest(true);
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for host in [LOCAL, "box"] {
-            assert!(rig.bridge.list_kitchens(host).is_err());
+            let error = crate::UiError::from(rig.bridge.list_kitchens(host).unwrap_err());
+            assert_eq!(error.kind, "failed");
+            assert_eq!(
+                error.message,
+                "command failed: Only the host's Mac can run these tools."
+            );
         }
         assert!(rig.bridge.status(&p).is_err() && rig.bridge.send_to_sous(&p, "hi").is_err());
         assert!(rig.calls().is_empty(), "nothing ran");
