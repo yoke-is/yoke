@@ -381,11 +381,11 @@ export function guestBanner(p?: Project): HTMLElement | null {
   const v = state.joined;
   if (!v || !isGuestIn(p?.id)) return null;
   const why = v.deleted
-    ? "The host stopped sharing this project. Leave it to join another."
+    ? "The project owner stopped sharing this project. Leave it to join another."
     : v.left_org
-    ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
+    ? "This project no longer lets your Yoke account in. Ask an Owner for a new link, or leave it to join another."
     : v.removed
-      ? "The host removed you from this project. Leave it to join another."
+      ? "An Owner removed you from this project. Leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected

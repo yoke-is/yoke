@@ -30,6 +30,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   deleted             the joined room (mode=guest or joined) is deleted: its owner stopped sharing it
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
 //   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
@@ -97,6 +98,7 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
+//   removed             an Owner removed the guest (mode=guest) or this Mac (joined) from the joined room
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -560,7 +562,7 @@ let joined = params.has("joined");
 const INVITED = "a".repeat(32);
 /** Whether this Mac is a guest in project `id`. */
 const guestIn = (id: unknown) => params.get("mode") === "guest" || (joined && id === INVITED);
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || params.has("deleted"), deleted: params.has("deleted"), left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));

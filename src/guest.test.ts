@@ -20,11 +20,11 @@ const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connecte
 describe("guest banner", () => {
   it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
     app.state.joined = view({ removed: true, deleted: true });
-    expect(guestBanner()?.textContent).toBe("The host stopped sharing this project. Leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("The project owner stopped sharing this project. Leave it to join another.");
     app.state.joined = view({ removed: true });
-    expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("An Owner removed you from this project. Leave it to join another.");
     app.state.joined = view({ removed: true, left_org: true });
-    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask an Owner for a new link, or leave it to join another.");
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.

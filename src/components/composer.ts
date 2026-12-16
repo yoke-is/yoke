@@ -112,15 +112,27 @@ export function hasComposerDrafts(): boolean {
   return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
-/** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(): HTMLElement {
-  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
+/** A composer greyed with why: nothing to type into or send. */
+function viewOnly(why: string): HTMLElement {
+  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: why, "aria-label": `Message: ${why[0].toLowerCase()}${why.slice(1)}` }) as HTMLTextAreaElement;
   box.disabled = true;
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
+/** Why this Mac can't write in project `id`, which it joined, or null when it can. Yoke refuses
+ *  sends to a project that let this Mac go. */
+function cannotWriteIn(id: string): string | null {
+  const v = isGuestIn(id) ? state.joined : null;
+  if (!v) return null;
+  if (v.deleted) return "The project owner stopped sharing this project";
+  if (v.left_org) return "This project no longer lets your Yoke account in";
+  if (v.removed) return "An Owner removed you from this project";
+  return v.access === "viewer" ? "You can view only" : null;
+}
+
 export function composer(p: Project): HTMLElement {
-  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
+  const why = cannotWriteIn(p.id);
+  if (why) return viewOnly(why);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
