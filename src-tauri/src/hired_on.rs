@@ -76,6 +76,8 @@ pub(crate) fn stamp_in(
     let saved = kitchen_accounts(store, root);
     for a in &mut st.agents {
         // What another Mac's kitchen calls an account is in that Mac's kitchen.json, not this one's.
+        // Null leaves Yoke's record standing: a kitchen updated since the hire can say it for an
+        // agent the older one's shim runs on an account.
         let said = a.kitchen_account.as_ref().filter(|_| project.is_local());
         a.account = said
             .map(|name| saved.get(name).unwrap_or(name))
