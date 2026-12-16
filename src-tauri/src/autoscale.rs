@@ -676,7 +676,7 @@ fn reserved_names(
     projects: &[Project],
     agents: &[AgentState],
     aliases: &crate::agents::Aliases,
-) -> Result<BTreeSet<String>> {
+) -> BTreeSet<String> {
     let mut reserved: BTreeSet<_> = agents.iter().map(|a| a.name.to_ascii_lowercase()).collect();
     for p in projects {
         reserved.insert(
@@ -693,9 +693,9 @@ fn reserved_names(
     if let Some(names) = aliases.projects.get(&p.id) {
         reserved.extend(names.values().map(|n| n.to_ascii_lowercase()));
     }
-    let sessions = crate::session_members::list(store, &p.id).map_err(|e| e.to_string())?;
-    reserved.extend(sessions.iter().map(|s| s.name.to_ascii_lowercase()));
-    Ok(reserved)
+    let sessions = crate::session_members::names(store, &p.id);
+    reserved.extend(sessions.iter().map(|s| s.to_ascii_lowercase()));
+    reserved
 }
 pub(crate) trait World {
     fn paused(&self) -> bool;
@@ -863,7 +863,7 @@ impl World for Live<'_> {
                         }
                     };
                     let reserved =
-                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases)?;
+                        reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
                     h.pools.push(Pool {
                         project: p.clone(),
                         ready: ready(&beads),
@@ -1946,7 +1946,7 @@ mod tests {
         let picked = |p: &Project| {
             let mut h = host();
             h.pools[0].reserved =
-                reserved_names(rig.bridge.store(), p, &projects, &[], &Default::default()).unwrap();
+                reserved_names(rig.bridge.store(), p, &projects, &[], &Default::default());
             pick(&mut State::default(), &[h], 0).unwrap().name
         };
         assert_eq!(picked(&p), "Cedar");
