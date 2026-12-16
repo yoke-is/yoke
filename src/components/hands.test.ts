@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "view" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn() }));
+const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "view" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 vi.mock("../agentPrompts", () => ({ prompts: live }));
-vi.mock("./promptCard", () => ({ promptCards: () => [Object.assign(document.createElement("button"), { textContent: "Approve once" })] }));
+vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map() } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
@@ -81,4 +81,15 @@ it("rejects a stale read started while completion is being saved", async () => {
   finishRead(structuredClone(before)); await refreshing;
   document.body.replaceChildren(hands.handsOverlay()!);
   expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
+});
+
+it("closes Hands and routes to the prompt project chat before its live view", async () => {
+  app.select.mockReset(); app.setView.mockReset();
+  live.open.set("p", [{ id: "cut-off" }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue({ items: [], last_shown: hands.localDay() });
+  await hands.refreshHands(true); hands.openHands(); document.body.replaceChildren(hands.handsOverlay()!);
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Approve once")!.click();
+  expect(hands.handsOverlay()).toBeNull();
+  expect(app.select).toHaveBeenCalledWith("p"); expect(app.setView).toHaveBeenCalledWith("chat");
 });

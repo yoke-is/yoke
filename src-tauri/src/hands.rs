@@ -202,6 +202,14 @@ fn sync_tasks_at(
     if !allowed() || crate::remote_recovery::running(bridge).is_err() {
         return Ok(());
     }
+    if bridge.config().no_reply_review || bridge.config().no_ai_enabled {
+        let _lock = bridge.store().lock();
+        let mut saved = load(bridge)?;
+        if saved.problem.take().is_some() {
+            store::write_json(&path(bridge), &saved)?;
+        }
+        return Ok(());
+    }
     static CHECKED: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Instant>>> = OnceLock::new();
     let mut checked = CHECKED
         .get_or_init(Default::default)
@@ -297,6 +305,31 @@ mod task_intake_tests {
         fs,
         time::{Duration, Instant},
     };
+    #[test]
+    fn hands_task_intake_skips_disabled_review_or_ai() {
+        for ai_off in [false, true] {
+            let rig = crate::bridge::tests::Rig::new();
+            rig.project("box", "chef", "/");
+            if ai_off {
+                rig.review_replies();
+                rig.bridge.set_ai_enabled(false).unwrap();
+            }
+            let mut saved = load(&rig.bridge).unwrap();
+            saved.problem =
+                Some("Some tasks are still being reviewed or couldn't be checked.".into());
+            store::write_json(&path(&rig.bridge), &saved).unwrap();
+            let now = Instant::now();
+            for seconds in [0, 61, 122] {
+                sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(seconds)).unwrap();
+                assert!(read(&rig.bridge).unwrap().problem.is_none());
+            }
+            assert!(
+                rig.calls().is_empty(),
+                "disabled review must not inspect tasks"
+            );
+        }
+    }
+
     #[test]
     fn a_task_label_waits_for_policy_review_and_resolved_tasks_leave_the_list() {
         let rig = crate::bridge::tests::Rig::new();
