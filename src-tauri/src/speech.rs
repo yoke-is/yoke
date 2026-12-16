@@ -503,7 +503,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{natural, Charge, Emit, SpeakRequest, Speech, Voice};
+    use super::{natural, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -611,30 +611,41 @@ mod commands {
         let stop = Arc::clone(&stop);
         let live = Arc::clone(&speech);
         let generation = speech.natural_generation();
-        let allowed = move || {
+        let check = move || {
+            if let Some(refusal) = crate::stopped_refusal(stop.is_stopped(), "tts_natural") {
+                return Err(refusal);
+            }
             let config = bridge.config();
-            config.natural_speech
-                && !config.no_ai_enabled
-                && !stop.is_stopped()
-                && generation == live.natural_generation()
+            if config.no_ai_enabled {
+                return Err(UiError {
+                    kind: Refusal::AiOff.kind().into(),
+                    message: Refusal::AiOff.message().into(),
+                });
+            }
+            Ok(config.natural_speech && generation == live.natural_generation())
         };
-        let authorized = allowed.clone();
-        let Some(task) = speech.start_natural(generation, async move {
-            natural::synthesize(&text, &authorized).await
-        }) else {
+        if !check()? {
             return Ok(natural::Reply::Unavailable);
+        }
+        let authorized = check.clone();
+        let Some(task) = speech.start_natural(generation, async move {
+            natural::synthesize(&text, &|| matches!(authorized(), Ok(true))).await
+        }) else {
+            return check().map(|_| natural::Reply::Unavailable);
         };
         let result = task.await.unwrap_or(natural::Reply::Unavailable);
-        Ok(speech.finish_natural(
+        let access = check();
+        let result = speech.finish_natural(
             generation,
             playback,
             reply_key,
-            if allowed() {
+            if matches!(access, Ok(true)) {
                 result
             } else {
                 natural::Reply::Unavailable
             },
-        ))
+        );
+        access.map(|_| result)
     }
 
     /// Speak the fixed preview line in `voice` at `rate`, for ▶ and Test voice. Not charged.

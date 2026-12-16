@@ -106,6 +106,54 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("reads a new reply if credits have been added since the cached zero balance", async () => {
+    saved.set("yoke.readAloud", "1");
+    status = { ...ON, active: false, balance_units: 0 };
+    const { toggle, readNewReply } = await load();
+    status = ON;
+
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
+    await flush();
+
+    expect(spoken().map(({ text }) => text)).toEqual(["First reply."]);
+    expect(cmds().filter((cmd) => cmd === "ai_status")).toHaveLength(2);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("asks the meter to authorize playback when the balance recheck fails", async () => {
+    saved.set("yoke.readAloud", "1");
+    status = { ...ON, active: false, balance_units: 0 };
+    const { readNewReply } = await load();
+    status = new Error("offline");
+
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
+    await flush();
+
+    expect(cmds()).toContain("tts_charge");
+    expect(spoken().map(({ text }) => text)).toEqual(["First reply."]);
+  });
+
+  it.each(["Stop", "a route change", "turning Read aloud off"])("does not start a reply after %s during the balance recheck", async (action) => {
+    saved.set("yoke.readAloud", "1");
+    status = { ...ON, active: false, balance_units: 0 };
+    const { chatHidden, toggle, readNewReply } = await load(true);
+    const { stopped } = await import("../stopSignal");
+    let finishCheck!: (value: typeof ON) => void;
+    status = new Promise<typeof ON>((resolve) => { finishCheck = resolve; });
+
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
+    await flush();
+    expect(cmds().filter((cmd) => cmd === "ai_status")).toHaveLength(2);
+    if (action === "Stop") stopped();
+    else if (action === "a route change") chatHidden();
+    else toggle().click();
+    finishCheck(ON);
+    await flush();
+
+    expect(cmds()).not.toContain("tts_natural");
+    expect(cmds()).not.toContain("tts_charge");
+  });
+
   it("shows its shortcut, ⌘⇧R, on hover and to assistive tech", async () => {
     const { toggle } = await load();
     expect([toggle().dataset.shortcut, toggle().getAttribute("aria-keyshortcuts")]).toEqual(["⌘⇧R", "Meta+Shift+R"]);

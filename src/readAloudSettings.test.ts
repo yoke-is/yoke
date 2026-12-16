@@ -68,6 +68,24 @@ describe("Settings > Read aloud", () => {
     s.dispose();
   });
 
+  it("offers the labelled Google opt-in without an available Mac voice list", async () => {
+    setVoicePreview(null);
+    const call = fakeCall(true);
+    const base = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "tts_voices") return [];
+      if (cmd === "tts_natural_preference") return false;
+      return base(cmd, args);
+    });
+    const s = readAloudSection(call);
+    await settle();
+    expect(s.element.hidden).toBe(false);
+    const toggle = s.element.querySelector<HTMLInputElement>('[role="switch"]')!;
+    expect(toggle.closest("label")?.textContent).toBe("Use Google natural voice");
+    expect(toggle.hasAttribute("aria-label")).toBe(false);
+    s.dispose();
+  });
+
   it("saves the default voice and the default speed, and offers no Siri natural voices", async () => {
     const call = fakeCall(true);
     const s = readAloudSection(call);

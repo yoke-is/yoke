@@ -83,7 +83,7 @@ it("requests v1beta1, API-key header, MP3 and SSML marks; emits the neutral even
   vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
     expect(url).toBe("https://texttospeech.googleapis.com/v1beta1/text:synthesize");
     expect(init?.method).toBe("POST");
-    expect(init?.redirect).toBe("error");
+    expect(new Request(url, init).redirect).toBe("manual");
     expect(new Headers(init?.headers).get("x-goog-api-key")).toBe(key);
     payload = JSON.parse(String(init?.body));
     return Response.json(success);
