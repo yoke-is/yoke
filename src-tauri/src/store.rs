@@ -216,6 +216,9 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
+    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     #[serde(default)]
     pub undone: bool,
     /// The person closed its Undo with Done; it stays in the log.
@@ -642,6 +645,7 @@ mod tests {
                 host: LOCAL.into(),
                 name: "old".into(),
             }),
+            file: None,
             after: KitchenRef {
                 host: LOCAL.into(),
                 name: "new".into(),

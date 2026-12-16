@@ -374,7 +374,7 @@ const sharedBeads = (): unknown[] => {
 };
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
 /** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
 const claudeMd = new Set<string>();
@@ -1016,7 +1016,7 @@ mockIPC(async (cmd, args) => {
     case "point_claude_md": {
       const p = load().find((x) => x.id === a.id)!;
       claudeMd.add(p.id);
-      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "claude_pointer", summary: `Wrote ${p.folder}/CLAUDE.md with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.`, after: p.kitchen, undone: false };
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "claude_pointer", summary: `Wrote ${p.folder}/CLAUDE.md with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.`, after: p.kitchen, file: `${p.folder}/CLAUDE.md`, undone: false };
       actions.push(act);
       return act;
     }

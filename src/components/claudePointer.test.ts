@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from "vitest";
 
-const backend = vi.hoisted(() => ({ offer: true, calls: [] as [string, unknown][] }));
+const backend = vi.hoisted(() => ({ offer: true, fail: false, calls: [] as [string, unknown][] }));
 vi.mock("../app", async (orig) => ({
   ...(await orig<typeof import("../app")>()),
   call: vi.fn(async (cmd: string, args?: unknown) => {
     backend.calls.push([cmd, args]);
     if (cmd === "claude_pointer_offer") return backend.offer;
+    if (cmd === "point_claude_md" && backend.fail) throw { message: "Yoke couldn't write CLAUDE.md in this project's folder." };
     if (cmd === "point_claude_md") return { id: "A1", kind: "claude_pointer", project: "p", summary: "Wrote CLAUDE.md", undone: false };
     return null;
   }),
@@ -19,6 +20,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   document.body.replaceChildren();
   backend.offer = true;
+  backend.fail = false;
   backend.calls = [];
 });
 
@@ -57,4 +59,13 @@ it("never offers it for a Codex agent, which reads AGENTS.md, or on another Mac"
   expect(pointButton(await addAgent("local", "Codex"))).toBeUndefined();
   expect(pointButton(await addAgent("imac", "Claude"))).toBeUndefined();
   expect(backend.calls.some(([c]) => c === "claude_pointer_offer")).toBe(false);
+});
+
+it("says why a write failed and lets the person try again", async () => {
+  backend.fail = true;
+  const el = await addAgent("local", "Claude");
+  pointButton(el)!.click();
+  await settle();
+  expect(el.textContent).toContain("Yoke couldn't write CLAUDE.md in this project's folder.");
+  expect(pointButton(el)!.disabled).toBe(false);
 });

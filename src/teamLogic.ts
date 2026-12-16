@@ -10,6 +10,8 @@ export interface ProjectAction {
   summary: string;
   before?: KitchenRef;
   after: KitchenRef;
+  /** The file it wrote, for an action that wrote one. */
+  file?: string;
   undone: boolean;
   dismissed?: boolean;
 }
