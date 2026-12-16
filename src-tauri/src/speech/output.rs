@@ -516,7 +516,9 @@ mod tests {
             if opens <= losses {
                 lost.send(()).unwrap();
             } else {
-                events.send((Instant::now(), SynthEvent::Done)).unwrap();
+                // Playing on for a while gives a late report time to be noticed.
+                let end = Instant::now() + Duration::from_millis(50);
+                events.send((end, SynthEvent::Done)).unwrap();
             }
             replaced.push(lost);
             Ok(())
