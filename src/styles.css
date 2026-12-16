@@ -325,6 +325,9 @@ input, select { font: inherit; color: inherit; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .msg .who b { font-weight: 600; }
+.msg .who:has(> .review-badge) { gap: 4px; }
+.msg .who:has(> .review-badge) > span { white-space: nowrap; }
+.review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
@@ -432,6 +435,9 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
+/* An ask's work state: its status square, then the words. */
+.working.work-state { gap: 6px; }
+.work-state .dot { flex: none; width: 7px; height: 7px; border-radius: 2px; }
 /* Interrupt's question takes a line of its own under the waiting line. */
 .working:has(.interrupt) { flex-wrap: wrap; row-gap: 4px; }
 .working .interrupt.confirm { flex-basis: 100%; }
@@ -909,3 +915,20 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .side .agent-talk .add { width: 100%; scroll-margin-top: 28px; }
 .side .agent-talk .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side .agent-talk .unread-badge { flex: none; }
+
+/* People and agents: who to ask and what they can do, agents under their person. */
+.directory > * { width: min(860px, 100% - 64px); margin-inline: auto; }
+.directory .dir-person { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.directory .dir-person h2 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; margin: 0 0 6px; }
+.directory .dir-here { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); }
+.directory .dir-roles { list-style: none; margin: 0 0 8px; padding: 0; font-size: 13px; color: var(--muted); }
+.directory .dir-roles strong { color: var(--ink); font-weight: 600; }
+.directory .dir-agents { list-style: none; margin: 0; padding: 0; }
+.directory .dir-agent { display: grid; grid-template-columns: 70px max-content minmax(0, max-content) minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; cursor: pointer; }
+.directory .dir-agent:hover, .directory .dir-agent:focus-visible { background: var(--side); }
+.directory .dir-status { font-size: 11px; color: var(--muted); }
+.directory .dir-status.dir-working { color: var(--ink); font-weight: 600; }
+.directory .dir-status.dir-needs { color: var(--ink); font-weight: 600; text-decoration: underline dotted; }
+.directory .dir-agent-name { font-weight: 600; }
+.directory .dir-does, .directory .dir-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .directory .dir-agent { grid-template-columns: 60px 1fr; } .directory .dir-does, .directory .dir-where { grid-column: 2; } }

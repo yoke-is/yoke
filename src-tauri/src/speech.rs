@@ -1,7 +1,7 @@
 //! Read-aloud on Mac voices (cargo feature `voice`): AVSpeechSynthesizer behind the `tts_*`
-//! commands. Nothing leaves the Mac.
+//! commands. An opted-in natural-voice request uses the signed-in relay.
 //!
-//! Commands: `tts_voices`, `tts_speak`, `tts_preview`, `tts_stop`. Events: `tts_word` {id, start, len} with
+//! Local speech emits `tts_word` {id, start, len} with
 //! UTF-16 offsets into the spoken text, `tts_done` {id} and `tts_error` {id, message}. One
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "macos")]
 pub mod mac;
+
+#[cfg(any(target_os = "macos", test))]
+mod natural;
 
 pub const WORD_EVENT: &str = "tts_word";
 pub const DONE_EVENT: &str = "tts_done";
@@ -215,6 +218,11 @@ struct Current {
 #[derive(Default)]
 struct Inner {
     generation: u64,
+    natural_generation: u64,
+    #[cfg(target_os = "macos")]
+    natural_abort: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(target_os = "macos")]
+    natural_paid_reply: Option<(String, String)>,
     current: Option<Current>,
     /// The latest charge, for a reply that hasn't started playing yet.
     charged: Option<String>,
@@ -244,6 +252,53 @@ impl Speech {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn natural_generation(&self) -> u64 {
+        self.lock().natural_generation
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_natural(
+        &self,
+        generation: u64,
+        work: impl std::future::Future<Output = natural::Reply> + Send + 'static,
+    ) -> Option<tauri::async_runtime::JoinHandle<natural::Reply>> {
+        let mut inner = self.lock();
+        if inner.natural_generation != generation || inner.natural_abort.is_some() {
+            return None;
+        }
+        // one-shot: one synthesis request, aborted when playback stops
+        let task = tauri::async_runtime::spawn(work);
+        let abort = task.inner().abort_handle();
+        inner.natural_abort = Some(Box::new(move || abort.abort()));
+        Some(task)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn finish_natural(
+        &self,
+        generation: u64,
+        playback: String,
+        reply_key: String,
+        result: natural::Reply,
+    ) -> natural::Reply {
+        let mut inner = self.lock();
+        if inner.natural_generation != generation {
+            return natural::Reply::Unavailable;
+        }
+        inner.natural_abort = None;
+        let current = (playback, reply_key);
+        match result {
+            natural::Reply::Audio { .. } => inner.natural_paid_reply = Some(current),
+            natural::Reply::Fallback if inner.natural_paid_reply.as_ref() == Some(&current) => {
+                inner.charged = Some(current.1);
+                return natural::Reply::PaidFallback;
+            }
+            _ => {}
+        }
+        result
     }
 
     /// Record a successful charge for `reply_key`, letting its utterances play. The playback
@@ -349,6 +404,14 @@ impl Speech {
             let mut inner = self.lock();
             inner.charged = None;
             inner.playing = None;
+            inner.natural_generation = inner.natural_generation.wrapping_add(1);
+            #[cfg(target_os = "macos")]
+            {
+                inner.natural_paid_reply = None;
+                if let Some(abort) = inner.natural_abort.take() {
+                    abort();
+                }
+            }
             inner.current.take().is_some()
         };
         if stopped {
@@ -441,7 +504,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{Charge, Emit, SpeakRequest, Speech, Voice};
+    use super::{natural, Charge, Emit, Refusal, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -518,6 +581,74 @@ mod commands {
         })
     }
 
+    #[tauri::command]
+    pub async fn tts_natural_preference(
+        bridge: State<'_, Arc<KitchenBridge>>,
+        speech: State<'_, Arc<Speech>>,
+        on: Option<bool>,
+    ) -> Result<bool, UiError> {
+        match on {
+            Some(on) => {
+                let on = crate::blocking(&bridge, move |b| Ok(b.set_natural_speech(on)?)).await?;
+                if !on {
+                    speech.stop();
+                }
+                Ok(on)
+            }
+            None => Ok(bridge.config().natural_speech),
+        }
+    }
+
+    #[tauri::command]
+    pub async fn tts_natural(
+        bridge: State<'_, Arc<KitchenBridge>>,
+        stop: State<'_, Arc<crate::stop::Stop>>,
+        speech: State<'_, Arc<Speech>>,
+        playback: String,
+        reply_key: String,
+        text: String,
+    ) -> Result<natural::Reply, UiError> {
+        let bridge = Arc::clone(&bridge);
+        let stop = Arc::clone(&stop);
+        let live = Arc::clone(&speech);
+        let generation = speech.natural_generation();
+        let check = move || {
+            if let Some(refusal) = crate::stopped_refusal(stop.is_stopped(), "tts_natural") {
+                return Err(refusal);
+            }
+            let config = bridge.config();
+            if config.no_ai_enabled {
+                return Err(UiError {
+                    kind: Refusal::AiOff.kind().into(),
+                    message: Refusal::AiOff.message().into(),
+                });
+            }
+            Ok(config.natural_speech && generation == live.natural_generation())
+        };
+        if !check()? {
+            return Ok(natural::Reply::Unavailable);
+        }
+        let authorized = check.clone();
+        let Some(task) = speech.start_natural(generation, async move {
+            natural::synthesize(&text, &|| matches!(authorized(), Ok(true))).await
+        }) else {
+            return check().map(|_| natural::Reply::Unavailable);
+        };
+        let result = task.await.unwrap_or(natural::Reply::Unavailable);
+        let access = check();
+        let result = speech.finish_natural(
+            generation,
+            playback,
+            reply_key,
+            if matches!(access, Ok(true)) {
+                result
+            } else {
+                natural::Reply::Unavailable
+            },
+        );
+        access.map(|_| result)
+    }
+
     /// Speak the fixed preview line in `voice` at `rate`, for ▶ and Test voice. Not charged.
     #[tauri::command]
     pub async fn tts_preview(
@@ -560,7 +691,15 @@ fn record_if_paid(speech: &Speech, reply_key: &str, charge: Charge) -> Charge {
 #[cfg(target_os = "macos")]
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     use commands::*;
-    tauri::generate_handler![tts_voices, tts_charge, tts_speak, tts_preview, tts_stop]
+    tauri::generate_handler![
+        tts_voices,
+        tts_charge,
+        tts_natural_preference,
+        tts_natural,
+        tts_speak,
+        tts_preview,
+        tts_stop
+    ]
 }
 
 #[cfg(test)]
@@ -609,6 +748,88 @@ mod tests {
         let s = Arc::clone(&seen);
         let emit: Emit = Arc::new(move |e| s.lock().unwrap().push(e));
         (speech, stub, seen, emit)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_paid_fallback_belongs_only_to_the_same_playback() {
+        let (speech, ..) = setup();
+        let generation = speech.natural_generation();
+        let finish = |playback: &str, reply: &str, response| {
+            speech.finish_natural(generation, playback.into(), reply.into(), response)
+        };
+        assert!(matches!(
+            finish("one", "reply", natural::Reply::Fallback),
+            natural::Reply::Fallback
+        ));
+        finish("one", "reply", natural::Reply::Audio { clips: Vec::new() });
+        assert!(matches!(
+            finish("two", "reply", natural::Reply::Fallback),
+            natural::Reply::Fallback
+        ));
+        assert!(matches!(
+            finish("one", "other", natural::Reply::Fallback),
+            natural::Reply::Fallback
+        ));
+        assert!(matches!(
+            finish("one", "reply", natural::Reply::Fallback),
+            natural::Reply::PaidFallback
+        ));
+        speech.stop();
+        assert!(matches!(
+            finish("one", "reply", natural::Reply::Fallback),
+            natural::Reply::Unavailable
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stop_closes_the_in_flight_natural_response() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut request = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                assert!(!line.is_empty(), "the client closed before its request");
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx")
+                .unwrap();
+            assert_eq!(
+                stream.read(&mut [0]).unwrap(),
+                0,
+                "the peer must see the response close"
+            );
+        });
+        let (speech, ..) = setup();
+        let (ready, receiving) = mpsc::channel();
+        let task = speech
+            .start_natural(speech.natural_generation(), async move {
+                let mut response = natural::client().unwrap().get(url).send().await.unwrap();
+                assert_eq!(response.chunk().await.unwrap().unwrap().as_ref(), b"x");
+                ready.send(()).unwrap();
+                let _ = response.chunk().await;
+                natural::Reply::Unavailable
+            })
+            .unwrap();
+        receiving.recv_timeout(Duration::from_secs(10)).unwrap();
+        speech.stop();
+        assert!(tauri::async_runtime::block_on(task).is_err());
+        peer.join().unwrap();
     }
 
     fn req(id: &str, text: &str, reply: &str) -> SpeakRequest {
