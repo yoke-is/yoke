@@ -162,3 +162,21 @@ it("a task bd no longer has isn't shown from its last copy", async () => {
   void openBead("demo-1");
   await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
 });
+
+it("a task opened while another's read is still running is read too", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const second = { ...first, id: "demo-2", title: "Make the logo round" };
+  const b = backend([first, second]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-2"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value).toBe("Make the logo round");
+  expect(el.querySelector(".drawer .task-updating")).toBeNull();
+});

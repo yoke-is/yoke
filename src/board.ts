@@ -160,8 +160,8 @@ class Board {
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   /** The open card's latest read failed while its last good copy stays shown. */
   private detailError: UiError | null = null;
-  /** The open card is being read: a copy shown meanwhile says so, and Try again waits. */
-  private detailReading = false;
+  /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
+  private readonly readingDetails = new Set<string>();
   /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
   private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
   private timer: number | undefined;
@@ -339,15 +339,16 @@ class Board {
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
     void this.loadPeople();
+    const read = this.readDetail(id);
     this.render();
-    await this.readDetail(id);
+    await read;
   }
 
   /** Read an open card; a failure keeps a copy already shown and says so beside it. */
+  /** Marks `id` as being read before its first await, so a render right after says so. */
   private async readDetail(id: string) {
-    if (this.detailReading) return;
-    this.detailReading = true;
-    if (this.detail?.id === id && this.detail.data) this.render();
+    if (this.readingDetails.has(id)) return;
+    this.readingDetails.add(id);
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       keepDetail(this.project, id, d);
@@ -368,7 +369,7 @@ class Board {
         }
       }
     } finally {
-      this.detailReading = false;
+      this.readingDetails.delete(id);
     }
     this.render();
   }
@@ -444,8 +445,10 @@ class Board {
       if (!fixed && JSON.stringify(d) === JSON.stringify(this.detail.data)) return;
       this.detail.data = d;
       this.render();
-    } catch {
-      /* the last good copy stays; the next poll tries again */
+    } catch (e) {
+      // The last good copy stays while bd is slow or out of reach; the next poll tries again.
+      // Any other failure may mean the task is gone, so it isn't offered on the next open.
+      if (!isUnreachable(asUiError(e))) forgetDetail(this.project, id);
     }
   }
 
@@ -1402,7 +1405,7 @@ class Board {
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const held = !this.room && data && !("kind" in data);
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
-      : held && this.detailReading ? h("p", { class: "task-updating", role: "status" }, "Updating…")
+      : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
@@ -1693,9 +1696,14 @@ class Board {
   }
 
   private taskRefreshNote(id: string, e: UiError): HTMLElement {
-    const retry = h("button", { type: "button" }, this.detailReading ? "Trying…" : "Try again");
-    retry.disabled = this.detailReading;
-    retry.addEventListener("click", () => void this.readDetail(id));
+    const reading = this.readingDetails.has(id);
+    const retry = h("button", { type: "button" }, reading ? "Trying…" : "Try again");
+    retry.disabled = reading;
+    retry.addEventListener("click", () => {
+      const read = this.readDetail(id);
+      this.render();
+      void read;
+    });
     return h("p", { class: "task-refresh-note", role: "status", title: e.message }, `Couldn't refresh this task (${refreshReason(e, this.project.kitchen.host)}). Showing the last copy. `, retry);
   }
 
