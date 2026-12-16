@@ -181,7 +181,8 @@ YOKE_AGENT_JSON
   agent's name in its swarm). The text must start with @recipient and a request.
   @AP names a configured project's Concierge; @project-name uses its name
   lowercased with non-alphanumeric runs replaced by hyphens. @agent-name names
-  an agent in this project. Duplicate Concierge names require a unique project
+  an agent in this project, or a session connected to it.
+  Duplicate Concierge names require a unique project
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
   this project's Agent-to-agent chat log, and the project chat shows a

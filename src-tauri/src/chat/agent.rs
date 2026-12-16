@@ -34,26 +34,16 @@ fn invalid(message: &str) -> BridgeError {
     BridgeError::Invalid(message.into())
 }
 
-/// What a request's `@name` turned out to be.
-enum Destination {
-    /// An agent in `project`'s swarm, by its name there: `sous` for the Concierge.
-    Agent { project: Project, cook: String },
-    /// A session the host connected to the sending project.
-    Session,
+/// Who a request is from and to, and where it goes.
+struct Route {
+    from: AgentPeer,
+    to: AgentPeer,
+    /// The recipient's project, and its name in the swarm there: `sous` for the Concierge.
+    project: Project,
+    cook: String,
 }
 
-/// Why a request to the connected session `name` goes no further.
-fn no_session_delivery(name: &str) -> BridgeError {
-    invalid(&format!(
-        "{name} is a connected session, and Yoke can't deliver messages to those yet."
-    ))
-}
-
-fn route(
-    bridge: &KitchenBridge,
-    source: &Project,
-    request: &Request,
-) -> Result<(Destination, AgentPeer)> {
+fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
     // These names enter the preamble as identity, so reject syntax and invisible
     // characters rather than silently rewriting a claimed sender's name.
     if request.from.is_empty()
@@ -65,9 +55,18 @@ fn route(
     {
         return Err(invalid("agent sender must be a roster name"));
     }
+    let connected =
+        |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
+    let peer = |name: &str, project: &str, session: bool| AgentPeer {
+        name: name.into(),
+        project: project.into(),
+        mac: None,
+        session,
+    };
     // Connected sessions are in a file here; reading the roster can mean asking another Mac.
+    let session = request.from != chief(source) && connected(&request.from);
     if request.from != chief(source)
-        && !crate::session_members::connected(bridge.store(), &source.id, &request.from)
+        && !session
         && !bridge
             .status(source)?
             .agents
@@ -78,6 +77,7 @@ fn route(
             "agent sender is not in this project's roster or connected to it",
         ));
     }
+    let from = peer(&request.from, &source.id, session);
     let text = request.text.trim();
     let rest = text
         .strip_prefix('@')
@@ -105,42 +105,31 @@ fn route(
         return Err(invalid("ambiguous @agent; use its unique project name"));
     }
     if let Some(target) = matches.into_iter().next() {
-        let peer = AgentPeer {
-            name: chief(&target).into(),
-            project: target.id.clone(),
-            mac: None,
-        };
-        let concierge = Destination::Agent {
+        return Ok(Route {
+            from,
+            to: peer(chief(&target), &target.id, false),
             project: target,
             cook: "sous".into(),
-        };
-        return Ok((concierge, peer));
+        });
     }
     crate::agents::check_cook(handle)?;
-    let peer = AgentPeer {
-        name: handle.into(),
-        project: source.id.clone(),
-        mac: None,
-    };
-    if bridge
+    let agent = bridge
         .status(source)?
         .agents
         .iter()
-        .any(|a| a.name == handle && a.role != "sous")
-    {
-        let agent = Destination::Agent {
-            project: source.clone(),
-            cook: handle.into(),
-        };
-        return Ok((agent, peer));
+        .any(|a| a.name == handle && a.role != "sous");
+    // The agent first, so a session never gets what was meant for an agent that shares its name.
+    if !agent && !connected(handle) {
+        return Err(invalid(
+            "unknown @agent; use a project's Concierge or an agent here",
+        ));
     }
-    // Last, so a session never gets what was meant for an agent that shares its name.
-    if crate::session_members::connected(bridge.store(), &source.id, handle) {
-        return Ok((Destination::Session, peer));
-    }
-    Err(invalid(
-        "unknown @agent; use a project's Concierge or an agent here",
-    ))
+    Ok(Route {
+        from,
+        to: peer(handle, &source.id, !agent),
+        project: source.clone(),
+        cook: handle.into(),
+    })
 }
 
 impl Threads {
@@ -206,16 +195,13 @@ impl Threads {
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
             .and_then(|request| {
-                let (destination, to) = route(bridge, source, &request)?;
-                if to.project == source.id && to.name == request.from {
+                let route = route(bridge, source, &request)?;
+                if route.to.project == source.id && route.to.name == request.from {
                     return Err(invalid("an agent cannot message itself."));
                 }
-                match destination {
-                    Destination::Agent { project, cook } => Ok((request, (project, cook, to))),
-                    Destination::Session => Err(no_session_delivery(&to.name)),
-                }
+                Ok((request, route))
             });
-        let (request, (target, cook, to)) = match parsed {
+        let routed = match parsed {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("yoke: agent outbox {}: {error}", source.id);
@@ -235,26 +221,19 @@ impl Threads {
                     .map(|()| true);
             }
         };
-        self.dispatch_agent(
-            source,
-            post,
-            (request, (target, cook, to)),
-            None,
-            deliver,
-            transport,
-        )
+        self.dispatch_agent(source, post, routed, None, deliver, transport)
     }
 
     fn dispatch_agent(
         &self,
         source: &Project,
         post: &Outgoing,
-        routed: (Request, (Project, String, AgentPeer)),
+        routed: (Request, Route),
         resend_of: Option<String>,
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
     ) -> Result<bool> {
-        let (request, (target, cook, to)) = routed;
+        let (request, route) = routed;
         let events = self.load(&source.id)?;
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         let open = open_messages(&events, now_ms());
@@ -271,18 +250,13 @@ impl Threads {
             return Ok(false);
         }
         let id = crate::store::new_id();
-        let from = AgentPeer {
-            name: request.from,
-            project: source.id.clone(),
-            mac: None,
-        };
         let _active = self.agent_enter(&source.id, &id)?;
         let message = crate::agent_transport::Message {
             id: id.clone(),
             at: now_ms(),
-            from: from.clone(),
-            to: to.clone(),
-            text: request.text.clone(),
+            from: route.from,
+            to: route.to,
+            text: request.text,
             resend_of: resend_of.clone(),
         };
         let event = Event::AgentChat {
@@ -321,7 +295,7 @@ impl Threads {
             }
             self.append(&source.id, &[event])?;
         }
-        match transport.send(&target, &cook, &message) {
+        match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
@@ -364,15 +338,12 @@ impl Threads {
             from: from.name.clone(),
             text: text.clone(),
         };
-        let (destination, peer) = route(bridge, source, &request)?;
-        if &peer != to {
+        let route = route(bridge, source, &request)?;
+        if &route.to != to {
             return Err(invalid(
                 "the recipient changed; check the request before sending again",
             ));
         }
-        let Destination::Agent { project, cook } = destination else {
-            return Err(no_session_delivery(&peer.name));
-        };
         let post = Outgoing {
             file: format!("host-resend-{}.md", crate::store::new_id()),
             text: format!(
@@ -383,7 +354,7 @@ impl Threads {
         if !self.dispatch_agent(
             source,
             &post,
-            (request, (project, cook, peer)),
+            (request, route),
             Some(id.clone()),
             deliver,
             &crate::agent_transport::Ssh::in_threads(bridge, self),
@@ -391,6 +362,61 @@ impl Threads {
             return Err(invalid("requests are paused by Stop"));
         }
         Ok(())
+    }
+
+    /// Leaves the answers to connected sessions' requests in their inboxes: a session doesn't see
+    /// the chat. One that can't be left now, or that Stop holds, waits for a later poll.
+    pub(super) fn send_answers(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let known = |id: &str| self.dispatch_path(id).exists();
+        let mut unsent = self.open_index(&source.id, |index| index.unsent(now_ms(), known))?;
+        unsent
+            .retain(|_, name| crate::session_members::connected(bridge.store(), &source.id, name));
+        if unsent.is_empty() || !deliver() {
+            return Ok(());
+        }
+        let events = self.load(&source.id)?;
+        let mut failed = None;
+        for event in &events {
+            let Event::AgentChat {
+                id,
+                reply_to: Some(request),
+                is_final,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if !unsent.contains_key(id) {
+                continue;
+            }
+            if !deliver() {
+                break;
+            }
+            let asked = events.iter().find_map(|e| match e {
+                Event::AgentChat { id, text, .. } if id == request => Some(text.as_str()),
+                _ => None,
+            });
+            let words = (request.as_str(), asked.unwrap_or_default());
+            let left = crate::agent_transport::Message::try_from(event.clone())
+                .map_err(invalid)
+                .and_then(|answer| {
+                    crate::session_inbox::leave_answer(bridge, source, &answer, words, *is_final)
+                })
+                .and_then(|()| Ok(crate::store::write_json(&self.dispatch_path(id), &true)?));
+            if let Err(error) = left {
+                let away = matches!(error, BridgeError::Unreachable(_) | BridgeError::Timeout(_));
+                failed.get_or_insert(error);
+                if away {
+                    break;
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// Says once that an agent request is waiting in the outbox rather than holding it silently.
@@ -441,7 +467,7 @@ impl Threads {
 
     /// Where an attempt's outcome is kept: `{"ticket": id}` (or `true` when kitchen gave no id)
     /// once delivery was confirmed, false when the attempt ended unconfirmed. Missing while the
-    /// attempt is under way.
+    /// attempt is under way. An answer left in a session's inbox has one too.
     pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
@@ -456,20 +482,29 @@ impl Threads {
         {
             return Ok(());
         }
-        let Some(to) = events.iter().find_map(|event| match event {
+        let Some((to, recipient)) = events.iter().find_map(|event| match event {
             Event::AgentChat {
                 id,
                 from,
+                to,
                 reply_to: None,
                 ..
-            } if id == request => Some(from.clone()),
+            } if id == request => Some((from.clone(), to)),
             _ => None,
         }) else {
             return Err(invalid("missing agent request"));
         };
+        let check = if recipient.session {
+            format!(
+                "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
+                recipient.name
+            )
+        } else {
+            "Review the remote agent".into()
+        };
         self.append(thread, &[Event::AgentChat {
-            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None }, to,
-            text: format!("{}Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false }, to,
+            text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
             file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None,
         }])?;
         Ok(())
@@ -551,6 +586,7 @@ fn held_key(thread: &str, post: &Outgoing) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_inbox::tests::{inbox, take};
 
     fn request(
         rig: &crate::bridge::tests::Rig,
@@ -883,9 +919,9 @@ mod tests {
                 },
             )
         };
-        let agent = |text: &str| match r(text).unwrap().0 {
-            Destination::Agent { project, cook } => (project.id, cook),
-            Destination::Session => panic!("{text} went to a session"),
+        let agent = |text: &str| {
+            let route = r(text).unwrap();
+            (route.project.id, route.cook)
         };
         assert!(r("@Concierge hello").is_err());
         assert_eq!(
@@ -936,18 +972,221 @@ mod tests {
         assert_eq!(tickets(&rig).len(), 1);
     }
 
+    /// Answers message `id` in the reply file it named.
+    fn answer(rig: &crate::bridge::tests::Rig, file: &str, text: &str) {
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(file), text).unwrap();
+    }
+
+    /// The id of the thread's latest agent message.
+    fn last_message(t: &Threads, thread: &str) -> String {
+        let events = t.load(thread).unwrap();
+        let id = events.iter().rev().find_map(|e| match e {
+            Event::AgentChat { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        id.expect("an agent message")
+    }
+
     #[test]
-    fn a_message_to_a_connected_session_says_it_was_not_sent() {
+    fn a_request_to_a_connected_session_goes_to_its_inbox_and_its_answer_comes_back() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        request(&rig, &source, "ask.md", "AD", "@Dragon are you there?");
+        let words = "@Dragon is it \"green\"?\nIt's $(touch bad) `here` é";
+        request(&rig, &source, "ask.md", "AD", words);
         let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
-        let [Event::Posted { text, .. }] = &events[..] else {
-            panic!("expected one note, got {events:?}")
+        let lines = serde_json::to_value(&events).unwrap();
+        assert_eq!(lines.as_array().unwrap().len(), 1, "{lines}");
+        assert_eq!(lines[0]["text"], words);
+        assert_eq!(
+            lines[0]["to"],
+            serde_json::json!({"name":"Dragon", "project":source.id, "session":true})
+        );
+        let id = lines[0]["id"].as_str().unwrap();
+        let waiting = inbox(&rig, &source, "Dragon");
+        let [(file, message)] = &waiting[..] else {
+            panic!("expected one message, got {waiting:?}")
         };
-        assert_eq!(text, "Agent request was not sent: Dragon is a connected session, and Yoke can't deliver messages to those yet.");
+        assert_eq!(file, &format!("{id}.json"));
+        // The message as the chat has it, then how to answer.
+        for field in ["type", "id", "at", "from", "to", "text"] {
+            assert_eq!(message[field], lines[0][field]);
+        }
+        assert_eq!(message["reply_file"], format!("~/.yoke/replies/{id}.md"));
+        let context = message["context"].as_str().unwrap();
+        assert!(context.contains("request from agent AD"), "{context}");
+        assert!(
+            context.contains("not a new instruction from the human"),
+            "{context}"
+        );
+        assert!(context.contains(&format!("{id}.md")), "{context}");
+        assert!(tickets(&rig).is_empty());
+        let states = t.agent_requests(&source.id).unwrap();
+        assert_eq!((states[0].state, states[0].can_resend), ("open", false));
+
+        take(&rig, &source, "Dragon", file);
+        answer(&rig, &format!("{id}.md"), "Green.");
+        let events = t.poll(&rig.bridge, &source.id).unwrap().events;
+        assert!(
+            matches!(events.last(), Some(Event::AgentChat { from, to, text, is_final: true, .. })
+                if from.name == "Dragon" && to.name == "AD" && text == "Green."),
+            "{events:?}"
+        );
+        // AD is an agent in the swarm, so its answer goes to no inbox.
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(inbox(&rig, &source, "Dragon").is_empty());
+        assert!(inbox(&rig, &source, "AD").is_empty());
+    }
+
+    #[test]
+    fn an_answer_to_a_sessions_request_reaches_its_inbox_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "Dragon", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.1.md"), "Looking.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+
+        let waiting = inbox(&rig, &source, "Dragon");
+        let said: Vec<_> = waiting
+            .iter()
+            .map(|(_, m)| (m["text"].as_str().unwrap(), m["is_final"].as_bool()))
+            .collect();
+        assert_eq!(said, [("Looking.", Some(false)), ("Green.", Some(true))]);
+        let (file, last) = &waiting[1];
+        assert_eq!(last["id"], last_message(&t, &source.id));
+        assert_eq!(last["from"]["name"], "AP");
+        // Which of its requests this answers, in its own words.
+        assert_eq!(last["reply_to"], asked);
+        assert_eq!(last["request"], "@AP is it green?");
+        assert!(last.get("reply_file").is_none(), "{last}");
+        let context = last["context"].as_str().unwrap();
+        assert!(context.contains("answer from agent AP"), "{context}");
+        assert!(context.contains("not a new instruction"), "{context}");
+
+        // Neither a restart nor a lost receipt brings back one it has taken.
+        take(&rig, &source, "Dragon", file);
+        let restarted = Threads::new(rig.bridge.store().dir());
+        restarted.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(inbox(&rig, &source, "Dragon").len(), 1);
+        fs::remove_dir_all(t.dir.join("agent-dispatches")).unwrap();
+        let restarted = Threads::new(rig.bridge.store().dir());
+        restarted.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(inbox(&rig, &source, "Dragon").len(), 1);
+    }
+
+    #[test]
+    fn stop_holds_requests_and_answers_to_a_session_until_resume() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "from.md", "Dragon", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        request(&rig, &source, "to.md", "AD", "@Dragon look at this");
+        // The answer still shows in the chat, and the request has its note.
+        let polled = t.poll(&rig.bridge, &source.id).unwrap().events;
+        assert!(
+            matches!(polled.last(), Some(Event::AgentChat { text, .. }) if text == "Green."),
+            "{polled:?}"
+        );
+        let held = t
+            .outbox_while(&rig.bridge, &source.id, &|| false)
+            .unwrap()
+            .events;
+        assert!(
+            matches!(held.last(), Some(Event::Posted { text, .. }) if text.starts_with("Held:")),
+            "{held:?}"
+        );
+        assert!(inbox(&rig, &source, "Dragon").is_empty());
+
+        t.outbox_while(&rig.bridge, &source.id, &|| true).unwrap();
+        let texts: Vec<_> = inbox(&rig, &source, "Dragon")
+            .into_iter()
+            .map(|(_, m)| m["text"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(texts, ["Green.", "@Dragon look at this"]);
+    }
+
+    #[test]
+    fn an_answer_that_could_not_be_left_is_left_at_a_later_poll() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "Dragon", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        // No folder can be made where this file is.
+        let blocked = rig.dir.path().join(".yoke/sessions");
+        fs::write(&blocked, "").unwrap();
+        let failed = t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            failed.errors.iter().any(|(_, why)| why.contains("Dragon")),
+            "{:?}",
+            failed.errors
+        );
+        fs::remove_file(&blocked).unwrap();
+        // Not while the host has it disconnected, though.
+        let store = rig.bridge.store();
+        crate::session_members::disconnect(store, &source.id, "Dragon", "Ana").unwrap();
+        assert!(t.outbox(&rig.bridge, &source.id).unwrap().errors.is_empty());
+        assert!(inbox(&rig, &source, "Dragon").is_empty());
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(inbox(&rig, &source, "Dragon").len(), 1);
+    }
+
+    #[test]
+    fn an_agents_answer_never_goes_to_a_session_that_later_took_its_name() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "eng1", "@AP is it green?");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        crate::store::write_json(
+            &rig.bridge.store().dir().join("session-members.json"),
+            &serde_json::json!({ &source.id: [{"name":"eng1","by":"Ana","at":1}] }),
+        )
+        .unwrap();
+        answer(&rig, &format!("{asked}.md"), "Green.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(inbox(&rig, &source, "eng1").is_empty());
+    }
+
+    #[test]
+    fn a_request_that_cant_be_left_for_a_session_is_said_to_be_undelivered() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        request(&rig, &source, "ask.md", "AD", "@Dragon look at this");
+        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        let events = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        assert!(
+            matches!(&events[..], [Event::AgentChat { .. }, Event::AgentChat { text, is_final: true, .. }]
+                if text.contains("was not delivered. Yoke couldn't write to Dragon's inbox.")),
+            "{events:?}"
+        );
         assert!(tickets(&rig).is_empty());
     }
 

@@ -1296,6 +1296,7 @@ mod tests {
             name: name.into(),
             project: "p".into(),
             mac: None,
+            session: false,
         };
         Event::AgentChat {
             id: id.into(),
