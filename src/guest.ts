@@ -69,8 +69,9 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  // The room alone: the fragment holds the key, secret or token.
-  const room = /\/join\/([0-9a-fA-F]+)/.exec(link)?.[1] ?? "?";
+  // The room id's first 8 characters: enough to match a room, and the log's redaction keeps them,
+  // where it hides the whole 32-character id as a key. The fragment, with the key, secret or token, never goes.
+  const room = /\/join\/([0-9a-fA-F]{8})/.exec(link)?.[1] ?? "?";
   const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
   if (state.role === "host") {
     log("refused, this Yoke hosts projects");
