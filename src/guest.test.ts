@@ -181,17 +181,19 @@ describe("an invite link Yoke was opened with", () => {
     app.call.mockReset();
     const browser = "https://app.test/join/abc#k=key&i=secret&n=Site&relay=https://relay.test";
     let answer: (v: unknown) => void = () => {};
-    app.call
-      .mockResolvedValueOnce("yoke://join/abc#k=key&i=secret&n=Site")
-      .mockResolvedValueOnce({ project: "Site", browser: null })
-      .mockReturnValueOnce(new Promise((r) => (answer = r)));
+    // By command, so other calls along the way (a log line) don't take these answers.
+    const answers = (link: string, named: () => Promise<unknown>, full: () => Promise<unknown>) =>
+      app.call.mockImplementation((cmd: string, a?: { relay?: boolean }) =>
+        cmd === "take_join_link" ? Promise.resolve(link) : cmd !== "host_invite" ? Promise.resolve(undefined) : a?.relay ? full() : named(),
+      );
+    answers("yoke://join/abc#k=key&i=secret&n=Site", () => Promise.resolve({ project: "Site", browser: null }), () => new Promise((r) => (answer = r)));
     const taking = takeJoinLink();
     // The name shows before the relay answers.
     await vi.waitFor(() => expect(hostInviteNotice()?.textContent).toContain("You're invited to the Site project."));
     expect([...hostInviteNotice()!.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open in browser");
     answer({ project: "Site", browser });
     await taking;
-    expect(app.call.mock.calls.slice(1)).toEqual([
+    expect(app.call.mock.calls.filter((c) => c[0] === "host_invite")).toEqual([
       ["host_invite", { link: "yoke://join/abc#k=key&i=secret&n=Site", relay: false }],
       ["host_invite", { link: "yoke://join/abc#k=key&i=secret&n=Site", relay: true }],
     ]);
@@ -199,14 +201,13 @@ describe("an invite link Yoke was opened with", () => {
     const notice = hostInviteNotice()!;
     expect(notice.textContent).toContain("This Mac's Yoke hosts your projects, so it can't join someone else's here.");
     expect(document.querySelector(".toast")).toBeNull();
-    app.call.mockResolvedValue(undefined);
     [...notice.querySelectorAll("button")].find((b) => b.textContent === "Open in browser")!.click();
     expect(app.call).toHaveBeenLastCalledWith("open_url", { url: browser });
     notice.querySelector<HTMLButtonElement>("button[aria-label=Close]")!.click();
     expect(hostInviteNotice()).toBeNull();
     // A link the browser can't open, from a relay that can't be read: the other way to join.
     app.call.mockReset();
-    app.call.mockResolvedValueOnce("yoke://join/abc#i=secret&w=token").mockRejectedValueOnce(new Error("down")).mockRejectedValueOnce(new Error("down"));
+    answers("yoke://join/abc#i=secret&w=token", () => Promise.reject(new Error("down")), () => Promise.reject(new Error("down")));
     await takeJoinLink();
     const other = hostInviteNotice()!;
     expect(other.textContent).toContain("You're invited to a Yoke project");
