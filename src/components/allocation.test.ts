@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const project = (id: string, name: string) => ({ id, name, folder: "/", kitchen: { host: "local", name: id } });
-let capacity: unknown = { agents: 10, complete: true, hosts: [] };
+const macs = (...caps: (number | null)[]) => ({ agents: 0, capacity: caps.reduce<number>((n, c) => n + (c ?? 0), 0), complete: !caps.includes(null), hosts: caps.map((capacity, i) => ({ host: `mac${i}`, agents: 0, capacity })) });
+let capacity: unknown = macs(36);
 const app = {
   state: { projects: [project("a", "Yoke"), project("b", "Site")] as unknown[], role: "host" },
   call: vi.fn(async () => {
@@ -28,7 +29,7 @@ beforeEach(() => {
   saved.clear();
   closeAllocation();
   app.state.projects = [project("a", "Yoke"), project("b", "Site")];
-  capacity = { agents: 10, complete: true, hosts: [] };
+  capacity = macs(36);
   app.state.role = "host";
 });
 
@@ -43,53 +44,138 @@ describe("agent allocation", () => {
     allocationBadge("a")!.click();
     await flush();
     let d = show();
-    expect([...d.querySelectorAll(".alloc-legend li")].map((l) => l.textContent)).toEqual(["Yoke50%", "Site50%"]);
+    expect([...d.querySelectorAll(".alloc-seg")].map((l) => l.textContent)).toEqual(["50% (18 agents)", "50% (18 agents)"]);
+    expect([...d.querySelectorAll(".alloc-name")].map((l) => l.textContent)).toEqual(["Yoke", "Site"]);
     const divider = d.querySelector(".alloc-divider") as HTMLElement;
     divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
     d = show();
     expect(allocationBadge("a")!.textContent).toBe("55%");
     expect(allocationBadge("b")!.textContent).toBe("45%");
-    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 100, b: 0 }, agents: null }));
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 100, b: 0 }, agents: 36 }));
     expect(allocationBadge("b")!.textContent).toBe("0%");
     expect(allocationBadge("b")!.getAttribute("aria-label")).toBe("Site: 0% of agents. Change the split");
-    expect(show().querySelector(".alloc-legend li:last-child")!.textContent).toBe("Site0%no agents");
+    expect(show().querySelector(".alloc-name:last-of-type")!.textContent).toBe("Site 0% (0 agents)");
     expect(show().textContent).not.toContain("Paused");
   });
 
-  it("shows the estimate as room for more agents, never as the total", async () => {
-    capacity = { agents: 2, complete: true, hosts: [] };
+  it("estimates the Macs' capacity and asks nothing else", async () => {
     openAllocation();
     await flush();
     const d = show();
-    expect((d.querySelector(".alloc-total") as HTMLInputElement).value).toBe("");
-    expect(d.textContent).toContain("Yoke estimates room for about 2 more agents. Type how many your Macs can run at once.");
-    expect(d.querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%");
+    expect(d.querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBe(36);
+    // The bar, the names and the one line: no legend, no total to type, no explanations.
+    expect(d.querySelector("input, .alloc-legend, .muted")).toBeNull();
+    expect(d.querySelector(".dialog")!.textContent).toBe("Split agents across projectsYour Mac can run ~36 agents at once50% (18 agents)50% (18 agents)YokeSite");
   });
 
-  it("says when some Macs didn't answer, and that none answering is no estimate", async () => {
-    capacity = { agents: 3, complete: false, hosts: [] };
+  it("adds up the Macs that answered, and keeps the last estimate when none do", async () => {
+    capacity = macs(36, 12, null);
     openAllocation();
     await flush();
-    expect(show().textContent).toContain("Yoke estimates room for about 3 more agents on the Macs that answered.");
-    capacity = { agents: 0, complete: false, hosts: [] };
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    for (const none of [macs(null), new Error("offline")]) {
+      capacity = none;
+      openAllocation();
+      await flush();
+      expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    }
+    saved.clear();
     openAllocation();
     await flush();
-    expect(show().textContent).toContain("Yoke couldn't estimate this; type a number.");
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("");
+    expect(show().querySelector(".alloc-seg")!.textContent).toBe("50%");
   });
 
-  it("lets the person type over the estimate, and asks for a number when there is none", async () => {
-    capacity = new Error("no estimate");
+  it("remembers how many Macs the total covers, and a partial answer doesn't lower it", async () => {
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: {}, agents: 48, macs: 2 }));
+    capacity = new Error("offline");
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    capacity = macs(36, null);
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    capacity = macs(36);
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+  });
+
+  it("drops an answer to an older request that arrives after a newer one", async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    const later = () => new Promise((r) => answers.push(r)) as never;
+    app.call.mockImplementationOnce(later).mockImplementationOnce(later);
+    openAllocation();
+    openAllocation();
+    answers[1](macs(36));
+    await flush();
+    answers[0](macs(18));
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+  });
+
+  it("saves the typed share and opens the next one in a single press on another percent", async () => {
+    openAllocation();
+    await flush();
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    (document.querySelector(".alloc-edit") as HTMLInputElement).value = "70";
+    const site = [...show().querySelectorAll<HTMLElement>(".alloc-pct")].find((b) => b.dataset.id === "b")!;
+    site.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+    expect(allocationBadge("a")!.textContent).toBe("70%");
+    expect((document.querySelector(".alloc-edit") as HTMLInputElement).getAttribute("aria-label")).toBe("Site's share, 0 to 100");
+  });
+
+  it("commits a typed share on blur against the projects as they are then, and returns focus after Enter", async () => {
+    openAllocation();
+    await flush();
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    const input = document.querySelector(".alloc-edit") as HTMLInputElement;
+    app.state.projects = [project("a", "Yoke"), project("b", "Site"), project("c", "Docs")];
+    show();
+    input.value = "60";
+    input.dispatchEvent(new Event("blur"));
+    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).shares).toEqual({ a: 60, b: 20, c: 20 });
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    const again = document.querySelector(".alloc-edit") as HTMLInputElement;
+    again.value = "40";
+    again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect((document.activeElement as HTMLElement).dataset.id).toBe("a");
+    expect(allocationBadge("a")!.textContent).toBe("40%");
+  });
+
+  it("puts a thin slice's share under the bar with its name", async () => {
+    app.state.projects = [project("a", "Yoke"), project("b", "DROdio"), project("c", "Arcanist"), project("d", "Sparkle")];
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 79, b: 10, c: 9, d: 2 }, agents: 36 }));
+    capacity = macs(36);
     openAllocation();
     await flush();
     const d = show();
-    expect(d.textContent).toContain("Yoke couldn't estimate this; type a number.");
-    const input = d.querySelector(".alloc-total") as HTMLInputElement;
-    input.value = "8";
-    input.dispatchEvent(new Event("change"));
-    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBe(8);
-    expect(show().querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%about 4 agents");
-    expect(d.textContent).toContain("Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. A project with nothing for its agents to do lends its share to the others until it has work again. 0% pauses a project.");
-    expect(d.querySelector(".alloc-rules")).toBeNull();
+    expect([...d.querySelectorAll(".alloc-seg")].map((s) => s.textContent)).toEqual(["79% (28 agents)", "10%4 agents", "9%3 agents", ""]);
+    expect([...d.querySelectorAll(".alloc-name")].map((s) => s.textContent)).toEqual(["Yoke", "DROdio", "Arcanist", "Sparkle 2% (1 agent)"]);
+    expect(d.querySelectorAll(".alloc-pct")).toHaveLength(4);
+  });
+
+  it("types a share instead of dragging; Escape cancels it without closing the dialog", async () => {
+    openAllocation();
+    await flush();
+    const type = (text: string, key: string) => {
+      (show().querySelector(".alloc-pct") as HTMLElement).click();
+      const input = document.querySelector(".alloc-edit") as HTMLInputElement;
+      expect(input.value).toBe(String(JSON.parse(localStorage.getItem("yoke.allocation")!).shares?.a ?? 50));
+      input.value = text;
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    };
+    type("79", "Enter");
+    expect(allocationBadge("a")!.textContent).toBe("79%");
+    expect(allocationBadge("b")!.textContent).toBe("21%");
+    type("30", "Escape");
+    expect(allocationBadge("a")!.textContent).toBe("79%");
+    expect(show().querySelector(".alloc")).not.toBeNull();
+    type("150", "Enter");
+    expect(allocationBadge("a")!.textContent).toBe("79%");
+    expect(show().querySelector(".alloc-edit")).toBeNull();
   });
 });
 
@@ -102,11 +188,9 @@ describe("allocation reaches the Concierges", () => {
     syncAllocation();
     syncAllocation();
     expect(sends()).toEqual([{ allocation: { shares: { a: 34, b: 33, c: 33 }, agents: null } }]);
+    capacity = macs(6);
     allocationBadge("a")!.click();
     await flush();
-    const input = show().querySelector(".alloc-total") as HTMLInputElement;
-    input.value = "6";
-    input.dispatchEvent(new Event("change"));
     expect(sends().at(-1)).toEqual({ allocation: { shares: { a: 34, b: 33, c: 33 }, agents: 6 } });
     app.state.role = "guest";
     app.state.projects = [project("a", "Yoke"), project("b", "Site")];
@@ -124,6 +208,13 @@ describe("allocation bar layout", () => {
   // pointer can't catch, and the share can't be dragged back.
   it("doesn't clip a divider that sits on the bar's edge", () => {
     expect(rule(".alloc-bar")).not.toMatch(/overflow\s*:\s*(hidden|clip)/);
+  });
+
+  it("draws each divider as a pull-bar reaching past the bar's edges", () => {
+    const line = rule(".alloc-divider::after");
+    expect(Number(line.match(/top\s*:\s*-(\d+)px/)?.[1] ?? 0)).toBeGreaterThan(0);
+    expect(Number(line.match(/bottom\s*:\s*-(\d+)px/)?.[1] ?? 0)).toBeGreaterThan(0);
+    expect(line).toMatch(/background\s*:\s*var\(--ink\)/);
   });
 
   it("gives each divider a grab area wider than its line", () => {

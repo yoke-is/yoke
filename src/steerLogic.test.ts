@@ -18,8 +18,10 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX)))).toMatchObject({ cook: "eng1" });
   });
 
-  it("refuses guests and fresh windows: only the host steers", () => {
-    for (const role of ["guest", "fresh"] as const) expect(steerRefusal(role, cook("go"))).toMatch(/^Only the host/);
+  it("lets an Owner guest steer, and refuses other guests and windows in no room", () => {
+    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toEqual({ project: "p", cook: "eng1", body: "go" });
+    for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only the host or an Owner/);
+    expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only the host or an Owner/);
   });
 
   it("refuses anything but one cook", () => {
