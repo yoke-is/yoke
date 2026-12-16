@@ -44,7 +44,7 @@ async function bootWeb() {
     persist: async () => navigator.storage?.persist?.(),
     changed: () => {},
   };
-  const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, initialInvite);
+  const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, callback ? null : initialInvite);
   let sharedItem = initialSharedItem;
   const takePendingSharedItem = () => {
     const pending = env.session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
@@ -56,18 +56,18 @@ async function bootWeb() {
     location.replace("/");
   });
 
-  let resumeJoin = false;
+  let resumeJoin: string | null = null;
   if (callback) {
     const invite = takeSignInInvite(env.session);
     const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
-      resumeJoin = !!invite;
+      resumeJoin = invite;
       sharedItem = invite ? null : item;
     } catch {
       notice("Sign-in didn't finish. Try signing in again.");
+      client.restoreInvite(invite);
     }
-    client.restoreInvite(invite);
   }
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
@@ -90,7 +90,7 @@ async function bootWeb() {
       }
       case "web_resume_join": {
         const resume = resumeJoin;
-        resumeJoin = false;
+        resumeJoin = null;
         return resume as T;
       }
       case "open_url": {

@@ -44,6 +44,22 @@ it("keeps known navigation links out of network APIs and catches relative-origin
   expect(result.stderr).toContain("https://cdn.example");
 });
 
+it("allows the three sharing destinations for navigation and rejects them as connections", () => {
+  const destinations = [
+    "https://x.com/intent/tweet",
+    "https://www.linkedin.com/feed/?shareActive=true",
+    "https://www.facebook.com/",
+  ];
+  const app = join(dist, "app.js");
+  writeFileSync(app, `const destinations = ${JSON.stringify(destinations)};`);
+  expect(check().status).toBe(0);
+
+  writeFileSync(app, destinations.map((url) => `fetch(${JSON.stringify(url)});`).join("\n"));
+  const result = check();
+  expect(result.status).toBe(1);
+  for (const url of destinations) expect(result.stderr).toContain(new URL(url).origin);
+});
+
 it("refuses a planted insertAdjacentHTML and direct markup assignments", () => {
   writeFileSync(join(src, "app.ts"), 'a.insertAdjacentHTML("beforeend", data); a["innerHTML"] = data; a.setAttribute("srcdoc", data);');
   const result = check();
