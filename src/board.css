@@ -125,8 +125,6 @@
 .board-view .drawer .unblock-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
-.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
-.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
 .board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
 .board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .board-view .drawer .mentions-list .mention-expand { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
@@ -181,7 +179,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .lane.drop { background: rgba(255, 178, 0, 0.08); border-radius: 8px; box-shadow: inset 0 0 0 1.5px var(--amber); }
 
 .board-view .drawer .title-edit {
-  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 10px; padding: 4px 6px; margin-left: -6px;
+  width: 100%; font: 600 17px/1.3 system-ui, sans-serif; margin: 12px 0 2px; padding: 4px 6px; margin-left: -6px;
   border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink);
   resize: none; field-sizing: content; overflow: hidden;
 }
@@ -308,10 +306,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
 
-.board-view .task-more { margin: 10px 0; }
-.board-view .task-more > summary { cursor: pointer; color: var(--b-muted); font-size: 12.5px; }
-.board-view .task-more[open] > summary { margin-bottom: 8px; }
-.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.board-view .drawer .task-section { margin: 16px 0 0; }
+.board-view .drawer .task-section > h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
 /* The task drawer's assignee picker, styled like the memory editor's. */
 .drawer .assignee-pick { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
