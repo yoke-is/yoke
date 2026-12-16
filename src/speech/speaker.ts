@@ -5,10 +5,12 @@ import type { AiStatus } from "../aiSettings";
 /** One paragraph to speak. `voice` null means the speaker's default; `rate` is a multiplier
  *  (1 = normal). `reply` names the reply it belongs to, which the meter charged; `last` marks
  *  its final paragraph, whose end ends the playback. */
-export type Utterance = { text: string; naturalText?: string; voice: string | null; rate: number; reply: string; last: boolean };
+export type Utterance = { text: string; naturalText?: string; voice: string | null; rate: number; reply: string; last: boolean; muted?: boolean };
 
 /** Word offsets are UTF-16 units into the utterance's text, as `prepareSpeech` counts them. */
 export type SpeakHandlers = {
+  /** Authorization and any asynchronous setup have completed. */
+  started?(): void;
   word(start: number, len: number): void;
   done(): void;
   error(message: string): void;
@@ -19,10 +21,14 @@ export interface Speaker {
   id: string;
   /** How its speech is paid for; the player charges through its meter either way. */
   billing: "free" | "credits";
+  /** Reports started after asynchronous synthesis or fallback authorization. */
+  waitsForStart?: boolean;
   /** Start speaking `u`, replacing anything this speaker is saying. */
   speak(u: Utterance, on: SpeakHandlers): void;
   /** Stop at once; the stopped utterance reports nothing more. */
   stop(): void;
+  /** Return true when the current playback was muted in place. */
+  setMuted?(muted: boolean): boolean;
 }
 
 /** `stopped`: everything is stopped, so the charge was refused with what Resume would allow. */
