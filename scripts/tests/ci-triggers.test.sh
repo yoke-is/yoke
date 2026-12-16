@@ -97,14 +97,14 @@ export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
 # A PR and a merge group diff against their base, so they fetch the base commit first; a scheduled
 # or manual run has none. Linux clippy runs on every run that has no base, and otherwise when the
-# change touches Rust, Cargo or CI files (needs-rust-linux.test.sh covers which).
+# change touches Rust, Cargo or CI files (needs-rust-linux.test.sh covers which paths count).
 classify_case() { # event, changed paths, want macOS build, want app-bar fit[, merge-group runs]
   : > "$output"
   : > "$fetched"
-  want_fetch="" base=""
+  want_fetch="" base="" want_rust=true
   case "$1" in pull_request | merge_group) want_fetch='fetch --no-tags --depth=1 origin base123' base=base123 ;; esac
-  want_rust=true
-  [ -n "$base" ] && want_rust=$(tr ' ' '\n' <<<"$2" | scripts/ci/needs-rust-linux.sh)
+  # Rust, Cargo or CI paths in these cases: src-tauri/, a Cargo.lock, ci.yml.
+  [ -n "$base" ] && ! grep -qE 'src-tauri/|Cargo\.lock|\.github/' <<<"$2" && want_rust=false
   if BASE=$base CHANGED="$2" RUNS="${5:-}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
       bash -eu -c "$classify" > /dev/null 2>&1 && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
       grep -qx "rust_linux=$want_rust" "$output" && [ "$(cat "$fetched")" = "$want_fetch" ]; then

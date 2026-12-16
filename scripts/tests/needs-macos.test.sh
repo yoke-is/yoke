@@ -43,8 +43,8 @@ expect true test-fixtures/secret-redaction.json
 expect true package-lock.json
 expect true package.json
 
-# Every file outside src-tauri/ that the Rust code embeds or the app bundles must send a change to the macOS legs,
-# or a change to it alone could break the Rust build or tests without running them.
+# Every file outside src-tauri/ that the Rust code embeds or the app bundles must send a change to the macOS legs
+# and to Linux clippy, or a change to it alone could break the Rust build or tests without running them.
 root=$(pwd -P)
 found=0
 while IFS=: read -r file rel; do
@@ -54,12 +54,14 @@ while IFS=: read -r file rel; do
   target=${target#"$root"/}
   case "$target" in src-tauri/*) continue ;; esac
   found=1
-  if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = true ]; then
-    echo "ok   true: $target (embedded by $file)"
-  else
-    echo "FAIL $target is embedded by $file but does not run the macOS legs"
-    fail=1
-  fi
+  for classify in needs-macos needs-rust-linux; do
+    if [ "$(printf '%s\n' "$target" | scripts/ci/$classify.sh)" = true ]; then
+      echo "ok   $classify true: $target (embedded by $file)"
+    else
+      echo "FAIL $target is embedded by $file but $classify.sh says false"
+      fail=1
+    fi
+  done
 done < <(grep -rEo --exclude-dir=target 'include_(str|bytes)!\("[^"]+"\)' src-tauri --include='*.rs' |
   sed -E 's/include_(str|bytes)!\("([^"]+)"\)/\2/')
 # The scan reads only a literal path on the same line; any other include form must fail, not pass unread.
@@ -71,12 +73,14 @@ unread=$(grep -rnE --exclude-dir=target 'include_(str|bytes)!\(' src-tauri --inc
 bundled=0
 while IFS= read -r target; do
   bundled=1
-  if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = true ]; then
-    echo "ok   true: $target (bundled by a src-tauri/tauri*.json)"
-  else
-    echo "FAIL $target is bundled by a src-tauri/tauri*.json but does not run the macOS legs"
-    fail=1
-  fi
+  for classify in needs-macos needs-rust-linux; do
+    if [ "$(printf '%s\n' "$target" | scripts/ci/$classify.sh)" = true ]; then
+      echo "ok   $classify true: $target (bundled by a src-tauri/tauri*.json)"
+    else
+      echo "FAIL $target is bundled by a src-tauri/tauri*.json but $classify.sh says false"
+      fail=1
+    fi
+  done
 done < <(grep -hoE '"\.\./[^"]+"' src-tauri/tauri*.json | tr -d '"' | sed 's|^\.\./||' | grep -vE '^dist(/|$)' | sort -u)
 [ "$bundled" = 1 ] || { echo "FAIL found no file outside src-tauri/ bundled by src-tauri/tauri*.json"; fail=1; }
 [ "$found" = 1 ] || { echo "FAIL found no file outside src-tauri/ embedded by the Rust code"; fail=1; }
