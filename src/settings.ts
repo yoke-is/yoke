@@ -203,6 +203,7 @@ export function settingsView(call: Call): HTMLElement {
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call);
+  stopMacs?.();
   const macs = macsSection(call);
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, () => state.projects);

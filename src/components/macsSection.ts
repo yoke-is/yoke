@@ -1,6 +1,5 @@
 // Settings' Macs: each other Mac Yoke runs swarms on, a line for one it can't reach, and Add a Mac.
 // Read when Settings opens and every few seconds while it stays open.
-import { problemDetail } from "../logic";
 import { button, h } from "../dom";
 import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
 import { workerSetup, workerSetupShown } from "./workerSetup";
@@ -14,8 +13,8 @@ function line(m: MacLine): HTMLElement {
     "li",
     {},
     h("strong", {}, m.host),
-    // Only the reason, in the app's words; never a raw error.
-    m.problem === null ? null : h("p", { class: "error" }, m.problem ? `Can't reach ${m.host}: ${problemDetail(m.host, m.problem)}` : `Can't reach ${m.host}.`),
+    // The cause and Try again are on the project's own banner; here, only that it can't be reached.
+    m.problem === null ? null : h("p", { class: "error" }, `Can't reach ${m.host}`),
   );
 }
 
@@ -34,22 +33,35 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
   add.setAttribute("aria-expanded", "false");
   add.setAttribute("aria-controls", "mac-setup");
   let shown = "";
+  let reading = false;
+  let stopped = false;
+  const show = (next: string, rows: HTMLElement[]) => {
+    // An unchanged read leaves the list as it is, keeping hover and focus.
+    if (next === shown) return;
+    shown = next;
+    list.replaceChildren(...rows);
+  };
   const read = async () => {
+    // Over SSH a read can outlast the interval: one at a time, so an old answer never lands last.
+    if (reading || stopped) return;
+    reading = true;
     try {
       const macs = macsFrom(await call<KitchenCard[]>("kitchens_overview"));
-      // An unchanged read leaves the list as it is, keeping hover and focus.
-      const next = JSON.stringify(macs);
-      if (next === shown) return;
-      shown = next;
-      list.replaceChildren(...macs.map(line));
+      if (!stopped) show(JSON.stringify(macs), macs.map(line));
     } catch {
-      // The list keeps its last read; a project on an unreachable Mac says so in its own view.
+      // No old rows under a failed read: they may no longer be true.
+      if (!stopped) show("failed", [h("li", { class: "muted" }, "Couldn't check the other Macs")]);
+    } finally {
+      reading = false;
     }
   };
   void read();
   const timer = setInterval(() => void read(), EVERY_MS);
   return {
     element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
-    stop: () => clearInterval(timer),
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
   };
 }
