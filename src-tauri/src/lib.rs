@@ -2078,7 +2078,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
     .map_err(Into::into)
 }
 
-/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+/// Read one PR through the host's GitHub login; shorthand uses the project's repository.
 #[tauri::command]
 async fn pull_request(
     b: State<'_, Bridge>,
