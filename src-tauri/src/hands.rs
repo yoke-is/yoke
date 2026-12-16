@@ -281,7 +281,6 @@ fn sync_tasks_at(
             }
             let detail = match detail {
                 Ok(detail) => detail,
-                Err(BridgeError::NotDelivered(_)) => return read(bridge),
                 Err(_) => {
                     incomplete = true;
                     unknown.insert(source);
@@ -302,13 +301,13 @@ fn sync_tasks_at(
                 if reviewed.is_ok_and(|text| {
                     text.is_some_and(|text| text.starts_with(crate::reply_review::URGENT_MARKER))
                 }) {
-                    // The reviewed text contains task comments. Only the task identity goes to attention.
+                    // The reviewed text contains task comments. Only the task title goes to attention.
                     warnings.push((
                         hash.clone(),
                         TaskWarning {
                             project: project.id.clone(),
                             title: detail.bead.title,
-                            body: format!("Urgent review for {}.", task.id),
+                            body: "Needs you soon. It's on the Board.".into(),
                         },
                     ));
                 }
@@ -505,7 +504,7 @@ mod task_intake_tests {
         let warnings = sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
         assert_eq!(
             serde_json::to_value(warnings.warnings).unwrap(),
-            serde_json::json!([{"project":project.id,"title":"Finish sign-in","body":"Urgent review for yoke-human."}]),
+            serde_json::json!([{"project":project.id,"title":"Finish sign-in","body":"Needs you soon. It's on the Board."}]),
         );
         assert!(read(&rig.bridge).unwrap().items.is_empty());
         let warnings =

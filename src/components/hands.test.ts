@@ -51,7 +51,7 @@ it("keeps guest sessions out of the host checklist", async () => {
 });
 it("routes a reviewed task warning through host attention", async () => {
   const hands = await import("./hands");
-  const warning = { project: "p", title: "Finish sign-in", body: "Urgent review for yoke-human." };
+  const warning = { project: "p", title: "Finish sign-in", body: "Needs you soon. It's on the Board." };
   app.call.mockImplementation(async (cmd) => ({
     items: [], last_shown: hands.localDay(),
     ...(cmd === "hands_refresh" ? { warnings: [warning] } : {}),
