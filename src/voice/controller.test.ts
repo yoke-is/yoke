@@ -1674,3 +1674,35 @@ describe("answers marked as room conversation", () => {
     expect(c.view().notice).toBeNull();
   });
 });
+
+describe("read-aloud capture pause", () => {
+  it("keeps the draft and rejects playback transcripts until a fresh mic session", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    const playback = (on: boolean) => (c as unknown as { setPlayback?: (active: boolean) => void }).setPlayback?.(on);
+    c.typed("Keep this draft.");
+    playback(true); await flush();
+    fb.emit({ type: "interim", text: "Yoke's reply" });
+    fb.emit({ type: "partial", text: "Yoke's reply", voice: { matched: false, score: 0.1 } });
+    fb.emit({ type: "speech-end" });
+    expect(c.view().held).toBeNull(); expect(c.view().interim).toBe("");
+    expect(c.view().draft).toBe("Keep this draft.");
+    expect(fb.calls.filter(x => x === "stop")).toHaveLength(1);
+    advance(20_000); expect(sent).toEqual([]);
+    fb.emit({ type: "final", text: "" });
+    playback(false); await flush();
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+    expect(c.view().listening).toBe(true);
+    fb.emit({ type: "partial", text: "My next words." });
+    expect(c.view().draft).toBe("Keep this draft. My next words.");
+    c.destroy();
+  });
+  it("keeps the person's Send-mode choice when playback ends", async () => {
+    const { c, fb } = await setup("speak");
+    const playback = (on: boolean) => (c as unknown as { setPlayback?: (active: boolean) => void }).setPlayback?.(on);
+    playback(true); await flush(); fb.emit({ type: "final", text: "" });
+    c.setMode("send"); playback(false); await flush();
+    expect(c.view().mode).toBe("send"); expect(c.view().listening).toBe(false);
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(1);
+    c.destroy();
+  });
+});

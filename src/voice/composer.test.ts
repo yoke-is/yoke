@@ -539,3 +539,13 @@ it("page Return still serves a countdown when a newer composer is idle", async (
     await flush(); expect(first.sent).toEqual(["Ship the memo."]); expect(second.sent).toEqual([]);
   } finally { first.vc.destroy(); second.vc.destroy(); }
 });
+
+it("does not mark the Speak microphone live during reply playback", async () => {
+  const { setSpeechPlaying } = await import("../speech/playback");
+  const { vc, emit } = await mount();
+  try {
+    setSpeechPlaying(true); await flush();
+    expect(vc.el.querySelector<HTMLElement>('[data-mode="speak"]')!.dataset.mic).toBe("");
+    expect(vc.el.querySelector<HTMLElement>('[data-mode="speak"]')!.title).toBe("Paused while Yoke speaks");
+  } finally { emit({ type: "final", text: "" }); setSpeechPlaying(false); vc.destroy(); }
+});
