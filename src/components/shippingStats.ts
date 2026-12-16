@@ -1,6 +1,7 @@
 import { call, render } from "../app";
 import { messageAuthor } from "../chat";
 import { h } from "../dom";
+import { isGuestIn } from "../role";
 import { accountableFor, accountablePeople, type Member } from "../accountableLogic";
 import { readBeadsAnswer, type Bead, type BeadsAnswer } from "../boardLogic";
 import type { Project } from "../logic";
@@ -30,7 +31,8 @@ async function load(p: Project, state: Loaded) {
     const beads = readBeadsAnswer(answer, null).beads ?? [];
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     if (request !== state.request) return;
-    state.value = { beads, host: typeof host === "string" ? host : "", members, chosen: chosen && typeof chosen === "object" ? chosen : {} };
+    // The Mac always has an account name; "Host" only stands in if reading it failed.
+    state.value = { beads, host: typeof host === "string" && host.trim() ? host : "Host", members, chosen: chosen && typeof chosen === "object" ? chosen : {} };
     state.error = false;
   } catch {
     if (request !== state.request) return;
@@ -45,7 +47,9 @@ export function reloadShipping(p: Project) {
   if (state) void load(p, state);
 }
 
-export function shippingSection(p: Project): HTMLElement {
+/** Why each task was closed stays on the host's Mac, so a guest's Deploy tab has no graph. */
+export function shippingSection(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id)) return null;
   let state = projects.get(p.id);
   if (!state) {
     state = { request: 0 };
@@ -74,7 +78,7 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
     const label = first ? new Date(`${first}T12:00:00`).toLocaleDateString(undefined, { month: "short" }) : "";
     return h("span", { class: "ship-month", style: `grid-column: ${i + 1}` }, label);
   });
-  return h("div", { class: "ship-graph" },
+  return h("div", { class: "ship-graph", style: `--weeks: ${weeks.length}` },
     h("div", { class: "ship-months", "aria-hidden": "true" }, ...months),
     h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${shipped(person.total)} in the last year` }, ...cells));
 }
@@ -83,12 +87,13 @@ function graph(person: PersonShipped, weeks: string[][], today: string): HTMLEle
 export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date()): HTMLElement {
   const head = [
     h("h3", {}, "Shipped by person"),
-    h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. Tasks closed without one aren't counted."),
+    h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. Tasks closed without one aren't counted. Each person's darkest square is their busiest day."),
   ];
   if (!value) {
     return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head,
       error ? h("p", { role: "alert" }, "Couldn't read this project's tasks. Press Refresh to try again.") : h("p", { role: "status" }, "Reading tasks…"));
   }
+  const stale = error ? h("p", { role: "alert" }, "Couldn't read this project's tasks again. Showing the last read.") : null;
   const weeks = weeksEnding(now, WEEKS);
   const people = accountablePeople(value.host, value.members);
   const byId = new Map(value.beads.map((b) => [b.id, b]));
@@ -97,7 +102,7 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   const today = dayKey(now);
   const legend = h("div", { class: "ship-legend", "aria-hidden": "true" }, "Less",
     ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More");
-  return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head,
+  return h("section", { class: "ship-stats", "aria-label": "Shipped by person", "data-project": projectId }, ...head, stale,
     rows.some((r) => r.total) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
       h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, `${shipped(r.total)} in the last year`)),

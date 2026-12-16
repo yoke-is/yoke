@@ -28,6 +28,12 @@ describe("shippedWork", () => {
       "Specific clamp concern belongs to unmerged PR #304",
       "Build-process lesson merged into existing split-work-around-owned-files memory",
       "Ticket 6a28f748: its triage lesson merged into bd memory roborev-branch-hygiene.",
+      "Fix is in #12, not yet merged",
+      "PR #40 wasn't merged; the branch was closed",
+      "Hasn't been deployed: waiting on credits",
+      "Won't do, not deployed",
+      "Obsolete: already merged upstream in #12",
+      "Code is ready but not released",
     ]) expect(shippedWork(task("a", reason)), String(reason)).toBe(false);
   });
 

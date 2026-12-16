@@ -10,9 +10,15 @@ export interface ClosedTask {
 
 /** Words a closing uses when the work went out: a merge, a release or a live deploy. */
 const SHIPPED = /\b(merged|landed|shipped|released|published|deployed|went live|is live|live on)\b/i;
-/** Closings that name a merge without shipping this task: a duplicate, a replaced task, an
- *  unmerged pull request, or a lesson merged into memory. */
-const NOT_SHIPPED = /^\s*(duplicate|superseded)\b|\b(not|never) (merged|shipped|shipping)\b|\bunmerged\b|\bmerged into\b[^.;]*\bmemor(y|ies)\b/i;
+/** Closings that name a merge without shipping this task: a duplicate, a replaced, dropped or
+ *  obsolete task, work that didn't go out ("not yet merged", "wasn't deployed"), or a lesson
+ *  merged into memory. */
+const NOT_SHIPPED = new RegExp([
+  String.raw`^\s*(duplicate|superseded|obsolete|won'?t (do|fix)|wontfix|not needed|dropped)\b`,
+  String.raw`\b(not|never|isn'?t|wasn'?t|hasn'?t|haven'?t|aren'?t|weren'?t|didn'?t)(\s+yet)?(\s+been)?(\s+get)?\s+(merged|shipped|shipping|deployed|released|published|live)\b`,
+  String.raw`\bunmerged\b`,
+  String.raw`\bmerged into\b[^.;]*\bmemor(y|ies)\b`,
+].join("|"), "i");
 
 /** A closed task, not an epic, whose closing says it went out. */
 export function shippedWork(b: ClosedTask): boolean {

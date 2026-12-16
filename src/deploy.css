@@ -82,7 +82,7 @@
 .ship-person { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
 .ship-person span { color: var(--muted); font-size: 12px; }
 .ship-graph { overflow-x: auto; padding-bottom: 2px; }
-.ship-months, .ship-days { display: grid; grid-template-columns: repeat(53, 10px); gap: 2px; width: max-content; }
+.ship-months, .ship-days { display: grid; grid-template-columns: repeat(var(--weeks), 10px); gap: 2px; width: max-content; }
 .ship-months { font-size: 10px; color: var(--muted); height: 14px; }
 .ship-month { white-space: nowrap; overflow: visible; }
 .ship-days { grid-template-rows: repeat(7, 10px); grid-auto-flow: column; }

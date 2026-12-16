@@ -3227,6 +3227,8 @@ pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value)
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::chat::Role;
+    use std::cell::RefCell;
 
     #[test]
     fn room_beads_leave_out_why_a_task_was_closed() {
@@ -3239,8 +3241,6 @@ pub(crate) mod tests {
         assert!(!fitted.to_string().contains("close_reason"));
         assert!(!fitted.to_string().contains("Merged in #12"));
     }
-    use crate::chat::Role;
-    use std::cell::RefCell;
 
     #[derive(Default)]
     pub(crate) struct FakeSous {
