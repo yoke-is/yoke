@@ -1,6 +1,9 @@
 import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt, sourceImage } from "../replySources";
+import { Reply } from "lucide";
+import { button } from "../dom";
+import { maskUrl } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
@@ -12,13 +15,18 @@ export interface ReplyThread {
   show: (anchor: string) => void;
 }
 
-/** The More menu following Copy; its first item replies with a quote of this message. */
+document.documentElement.style.setProperty("--reply-icon", maskUrl(Reply));
+
+/** What follows Copy: Reply, which quotes this message in yours, then the More menu. */
 export function replyActions(key: string, text: () => string | Promise<string>, thread: ReplyThread): HTMLElement[] {
-  const reply = () => {
+  // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
+  const reply = button([], () => {
     const ref = sourceAt(thread.events(), key);
     if (ref) thread.choose(ref);
-  };
-  return [msgMenu(text, { key, show: thread.show, reply })];
+  }, "message-reply");
+  reply.setAttribute("aria-label", "Reply");
+  reply.dataset.tip = "Reply";
+  return [reply, msgMenu(text, { key, show: thread.show })];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */
