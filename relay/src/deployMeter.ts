@@ -299,6 +299,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
         if (namespace) {
           for (const script of await this.namespaceScripts()) { await takeDown({ ...this.env, DEPLOY_DISPATCH_NAMESPACE: namespace }, script); await this.namespaceDeleted(script); }
           await this.clearNamespace();
+          await this.ctx.storage.put("namespace", namespace);
         } else await pause(this.env, meter.name);
         await this.ctx.storage.put("meter", { ...meter, state: "paused" });
       } catch (e) {

@@ -532,7 +532,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
         }
         if (!quota.was_live || blocked) {
           // A blocked redeploy's Worker is taken down whether or not this upload rewrote it.
-          if (made.worker || blocked) await takeDown(env, made.script ?? name);
+          if (made.worker || blocked) await takeDown(env, blocked ? name : made.script ?? name);
           if (blocked) await meter.takenDown();
           await account.setDeployLive(project, false);
           if (!quota.was_live) await revert();

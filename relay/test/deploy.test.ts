@@ -148,6 +148,23 @@ describe("access routes", () => {
 });
 
 describe("namespace hosting", () => {
+  it("removes all namespace versions when a failed redeploy races with a block", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "blocked-race", site())).status).toBe(200);
+    expect((await call("POST", "blocked-race", site())).status).toBe(200);
+    const name = await scriptName(subject, "blocked-race");
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(name));
+    const previous = await meter.namespaceScripts(); expect(previous).toHaveLength(2);
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    during = async () => { if (calls.at(-1)?.method === "PUT") await account.setDeployBlocked(true); };
+    fail = (_, method) => method === "PUT" ? 500 : null;
+    calls = [];
+    expect((await call("POST", "blocked-race", site())).status).toBe(502);
+    for (const script of previous) expect(calls.some(c => c.method === "DELETE" && c.path.includes(script))).toBe(true);
+    expect(await meter.namespaceScripts()).toEqual([]); expect(await meter.namespaceConfig()).toBeNull();
+    expect((await meter.status()).state).toBe("down"); expect(await account.liveDeploys()).toEqual([]);
+  });
   it("requires the staging suffix and returns a flat hostname covered by the domain wildcard", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "yoke-user-staging";
     settings.DEPLOY_CONTENT_DOMAIN = "yoke-site.com";
@@ -770,6 +787,19 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     expect((await call("POST", "p", site())).status).toBe(200);
     expect(await charges()).toHaveLength(2);
     expect((await status("p")).state).toBe("live");
+  });
+
+  it("keeps a paused namespace preview on its plane and allows a paid redeploy", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "paused-namespace", site())).status).toBe(200);
+    await drain(); await expire("paused-namespace");
+    const paused = await meter("paused-namespace");
+    await runDurableObjectAlarm(paused);
+    expect((await paused.status()).state).toBe("paused"); expect(await paused.namespaceScripts()).toEqual([]);
+    await topUp();
+    expect((await call("POST", "paused-namespace", site())).status).toBe(200);
+    expect(await paused.namespaceConfig()).toBe("projects"); expect((await paused.status()).state).toBe("live");
   });
 
   it("never charges for a preview that was taken down, by Take down or any other way", async () => {
