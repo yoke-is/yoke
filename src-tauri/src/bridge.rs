@@ -177,6 +177,16 @@ pub struct Sent {
     pub ticket: String,
 }
 
+impl Sent {
+    /// The id kitchen gave the ticket, as `kitchen status --full` lists it; None when it
+    /// printed something else.
+    pub fn ticket_id(&self) -> Option<String> {
+        let v: serde_json::Value = serde_json::from_str(self.ticket.trim()).ok()?;
+        let id = v.get("ticket")?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    }
+}
+
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
 /// Library item it names, from the Library of `thread`'s project. A guest's message, and any
 /// message to an agent on another Mac, goes as written: guests don't see the Library, and the
@@ -2476,6 +2486,31 @@ fn temp_file_script(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_id_is_read_from_what_kitchen_printed() {
+        let sent = |out: &str| Sent {
+            message_id: "m".into(),
+            ticket: out.into(),
+        };
+        assert_eq!(
+            sent(r#"{"status":"queued","ticket":"t1"}"#)
+                .ticket_id()
+                .as_deref(),
+            Some("t1")
+        );
+        let pretty = "{\n  \"status\": \"queued\",\n  \"ticket\": \"8dec2bd0\"\n}\n";
+        assert_eq!(sent(pretty).ticket_id().as_deref(), Some("8dec2bd0"));
+        for other in [
+            "",
+            "queued",
+            r#"{"status":"queued"}"#,
+            r#"{"ticket":""}"#,
+            r#"{"ticket":7}"#,
+        ] {
+            assert_eq!(sent(other).ticket_id(), None, "{other}");
+        }
+    }
 
     #[test]
     fn temp_file_script_saves_the_bytes_under_any_sh_and_never_overwrites() {

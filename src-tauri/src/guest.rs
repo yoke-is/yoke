@@ -79,7 +79,9 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
 }
 
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
-/// form the join page opens, which uses `default_relay`.
+/// form the join page opens, which uses `default_relay`. Either form may name the
+/// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
+/// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
     let bad = || "That isn't a Yoke invite link. Paste the whole link the host sent.".to_string();
     let (head, frag) = link.trim().split_once('#').ok_or_else(bad)?;
@@ -129,6 +131,17 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             .map(str::to_string)
     };
     let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
+    // The first non-empty `relay=`, as the join page reads it.
+    let named = frag
+        .split('&')
+        .filter_map(|kv| kv.strip_prefix("relay="))
+        .find(|v| !v.is_empty());
+    let relay = match named {
+        Some(r) if crate::relay::trusted(r, default_relay) => {
+            r.trim_end_matches('/').to_ascii_lowercase()
+        }
+        _ => relay,
+    };
     if RoomKey::decode(&key).is_none() || !valid_id(&secret) {
         return Err(
             "This invite link is damaged: its key doesn't read. Ask the host to copy it again."
@@ -1788,6 +1801,100 @@ mod tests {
     }
 
     #[test]
+    fn a_staging_rooms_link_is_on_yoke_is_and_still_leads_to_the_staging_relay() {
+        let key = RoomKey::random().encode();
+        let d = tempfile::tempdir().unwrap();
+        let mut room = host_room(d.path()).room;
+        room.relay = "https://relay-staging.yoke.is/".into();
+        room.room = ROOM.into();
+        room.key = key.clone();
+        let link = invite_link(&room, "abc");
+        assert_eq!(
+            link,
+            format!(
+                "https://yoke.is/join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is"
+            )
+        );
+        let staging = Invite {
+            relay: "https://relay-staging.yoke.is".into(),
+            room: ROOM.into(),
+            key: key.clone(),
+            secret: "abc".into(),
+        };
+        // Pasted, or opened from the join page by a Yoke whose default is production.
+        assert_eq!(parse_link(&link, "https://yoke.is").unwrap(), staging);
+        let opened =
+            format!("yoke://join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is");
+        assert_eq!(parse_link(&opened, "https://yoke.is").unwrap(), staging);
+        // A link handed out before, opened from the staging join page, which adds `relay=`.
+        let old = format!("https://relay-staging.yoke.is/join/{ROOM}#k={key}&i=abc");
+        assert_eq!(parse_link(&old, "https://yoke.is").unwrap(), staging);
+        // A role (`r=`) in the same link is not a relay, before or after `relay=`.
+        for both in [
+            format!("{link}&r=viewer"),
+            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&r=owner&relay=https://relay-staging.yoke.is"),
+            format!("yoke://join/{ROOM}#k={key}&r=viewer&i=abc&relay=https://relay-staging.yoke.is"),
+        ] {
+            assert_eq!(parse_link(&both, "https://yoke.is").unwrap(), staging, "{both}");
+        }
+        // The link as the host's app builds it, with its role hint, reads the same.
+        let with_role =
+            crate::room::invite_link_role(invite_link(&room, "abc"), crate::room::RoomRole::Viewer);
+        assert!(with_role.ends_with("&relay=https://relay-staging.yoke.is&r=viewer"));
+        assert_eq!(parse_link(&with_role, "https://yoke.is").unwrap(), staging);
+        // A room on any other relay keeps its link on that relay.
+        room.relay = "https://yoke.is".into();
+        assert_eq!(
+            invite_link(&room, "abc"),
+            format!("https://yoke.is/join/{ROOM}#k={key}&i=abc")
+        );
+    }
+
+    #[test]
+    fn a_links_relay_names_only_yokes_own_relays_or_the_configured_one() {
+        let key = RoomKey::random().encode();
+        let local = "http://127.0.0.1:8787";
+        // (relay=, relay with this Yoke on a local relay, relay with this Yoke on production)
+        for (r, on_local, on_production) in [
+            ("https://evil.example", "https://yoke.is", "https://yoke.is"),
+            (
+                "https://yoke.is.evil.example",
+                "https://yoke.is",
+                "https://yoke.is",
+            ),
+            (
+                "http://relay-staging.yoke.is",
+                "https://yoke.is",
+                "https://yoke.is",
+            ),
+            (
+                "https://RELAY-STAGING.yoke.is/",
+                "https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+            ),
+            (local, local, "https://yoke.is"),
+            ("https://yoke.is/x", "https://yoke.is", "https://yoke.is"),
+            ("https://yoke.is?x", "https://yoke.is", "https://yoke.is"),
+            // Empty, or empty before the relay the join page added: that one counts.
+            ("", "https://yoke.is", "https://yoke.is"),
+            (
+                "&relay=https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+                "https://relay-staging.yoke.is",
+            ),
+        ] {
+            let link = format!("https://yoke.is/join/{ROOM}#k={key}&i=abc&relay={r}");
+            assert_eq!(parse_link(&link, local).unwrap().relay, on_local, "{r}");
+            let opened = format!("yoke://join/{ROOM}#k={key}&i=abc&relay={r}");
+            assert_eq!(
+                parse_link(&opened, "https://yoke.is").unwrap().relay,
+                on_production,
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
     fn canvas_parts_cross_the_room_sealed_for_admitted_guests_and_the_projects_beads_only() {
         use crate::canvas_room::tests::part;
         let d = tempfile::tempdir().unwrap();
@@ -2169,6 +2276,7 @@ mod tests {
             text: "Done.".into(),
         };
         let sent = Event::Sent {
+            ticket: None,
             id: "T0".into(),
             at: 0,
             text: "make the button blue".into(),
@@ -2205,6 +2313,7 @@ mod tests {
         g.j.events.insert(
             0,
             Event::Sent {
+                ticket: None,
                 id: "T0".into(),
                 at: 0,
                 text: "hi".into(),
@@ -2345,6 +2454,7 @@ mod tests {
             let mut t = self.0.lock().unwrap();
             let id = format!("T{}", t.len());
             let e = Event::Sent {
+                ticket: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: text.into(),
