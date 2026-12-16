@@ -1146,8 +1146,10 @@ async fn site_deploy_state(
         let pack = (local && !stop.is_stopped())
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
+        // Only a preview that is up has an access to show: the next deploy sets its own.
+        let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
-            access: (local && !stop.is_stopped())
+            access: (up && local && !stop.is_stopped())
                 .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten(),
             local,
@@ -1242,9 +1244,14 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
         let stopped = || stop.is_stopped();
-        products::refresh(&store, &entry, &stopped, &|url, out| {
-            products::shoot_with_browser(url, out, &stopped)
-        });
+        let open = |url: &str| {
+            let (base, token) = (relay::base(), relay::clerk_token());
+            site_deploy::open_access_at(&base, &token, &entry.project, url, true).ok()
+        };
+        let shoot =
+            |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
+        let shoot = products::shoot_as_host(&open, &shoot);
+        products::refresh(&store, &entry, &stopped, &shoot);
     });
 }
 
@@ -1259,18 +1266,24 @@ async fn products(
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let projects = b.store().load_projects()?.unwrap_or_default();
-        // The Deploy tab's own read of each preview's state; none while everything is stopped.
-        let relay = |id: &str| {
+        // The Deploy tab's own reads of each preview; none while everything is stopped.
+        let state = |id: &str| {
             (!stop.is_stopped())
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
                 .flatten()
                 .map(|p| p.state)
         };
+        let access = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+        };
         Ok(products::list(
             b.store(),
             &projects,
             project.as_deref(),
-            &relay,
+            &state,
+            &access,
         ))
     })
     .await
@@ -1466,8 +1479,9 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
             message: "Couldn't open the preview. Sign in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
-        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
-            .map_err(|_| fail())?;
+        let (base, token) = (relay::base(), relay::clerk_token());
+        let url =
+            site_deploy::open_access_at(&base, &token, &id, &preview, false).map_err(|_| fail())?;
         links::open(&url).map_err(|_| fail())
     })
     .await

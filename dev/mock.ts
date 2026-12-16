@@ -1989,7 +1989,9 @@ mockIPC(async (cmd, args) => {
       return { total: MOCK_PDF_PAGES, pages };
     }
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
-    case "site_preview_open": return null;
+    case "site_preview_open":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
+      return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
@@ -2008,8 +2010,7 @@ mockIPC(async (cmd, args) => {
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      const now = Date.now() / 1000;
-      return SHIPPED.map(([project, name, description, state, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: "public", state, description, built_by, deployed_at: now - ago }));
+      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_thumbnail": {
       const kind = SHIPPED.findIndex(([project]) => project === a.project);
@@ -2076,11 +2077,14 @@ mockIPC(async (cmd, args) => {
   }
 }, { shouldMockEvents: true });
 
-/** Sample products: project, name, description, the relay's state, who deployed it, seconds ago. */
-const SHIPPED: [string, string, string, string, string, number][] = [
-  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "Wren Ito", 2 * 3600],
-  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "Ada Park", 26 * 3600],
-  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "Wren Ito", 5 * 86400],
+/** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
+const opened = Date.now() / 1000;
+
+/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+const SHIPPED: [string, string, string, string, string, string, number][] = [
+  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
+  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
+  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "permissioned", "Wren Ito", 5 * 86400],
 ];
 
 /** A small drawing of each sample's page: a chart, a form, a log. */
