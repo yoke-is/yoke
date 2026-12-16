@@ -363,14 +363,49 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, false)
+        self.add_item(new, by, now, false, &|| Ok(true))
     }
 
+    /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
+    /// is written before the index lock, which Forget's deletion shares, so the commit checks
+    /// again under it: a late add can't bring back a forgotten project's Library.
+    pub fn add_for(
+        store: &Store,
+        project: &str,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let still = || in_yoke(store, project);
+        Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
+    }
+
+    /// `add_for`, for an item an invited person added from a room.
+    pub(crate) fn add_from_room_for(
+        store_dir: &Path,
+        project: &str,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let store = Store::new(store_dir.to_path_buf());
+        let still = || in_yoke(&store, project);
+        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, true)
+        self.add_item(new, by, now, true, &|| Ok(true))
     }
 
-    fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
+    fn add_item(
+        &self,
+        new: NewItem,
+        by: &str,
+        now: u64,
+        from_room: bool,
+        still: &dyn Fn() -> io::Result<bool>,
+    ) -> io::Result<Item> {
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
@@ -437,6 +472,17 @@ impl Library {
         };
         self.write_item_file(&mut item, &bytes)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let staged = item.file.as_deref().and_then(|f| self.file_path(f));
+        if !still().inspect_err(|_| self.drop_file(&item))? || staged.is_some_and(|p| !p.exists()) {
+            self.drop_file(&item);
+            // Only empty folders this add made go; a Library still in use keeps its own.
+            let _ = fs::remove_dir(self.files());
+            let _ = fs::remove_dir(&self.dir);
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "This project is no longer in Yoke.",
+            ));
+        }
         let index = self.read().inspect_err(|_| self.drop_file(&item))?;
         self.write_added(index, item, false)
     }
@@ -1181,6 +1227,15 @@ fn quoted(s: &str) -> String {
 
 fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
+}
+
+/// Whether `project` is still in Yoke: Forget removes it before deleting its Library.
+fn in_yoke(store: &Store, project: &str) -> io::Result<bool> {
+    match store.get_project(project) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Deletes a removed project's Library, its files included. A project with none is fine.
@@ -2543,6 +2598,48 @@ mod tests {
         store.remove_project(&project.id).unwrap();
         forget_project(store.dir(), &project.id).unwrap();
         add(KEEP_REMOVED_MS + 5).unwrap();
+        assert!(!library.dir.exists());
+    }
+
+    #[test]
+    fn a_manual_add_caught_by_forget_cannot_bring_the_library_back() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let library = Library::of(store.dir(), &project.id).unwrap();
+        let file = || NewItem {
+            kind: Some(Kind::File),
+            title: "notes.txt".into(),
+            mime: "text/plain".into(),
+            data: Some(base64::engine::general_purpose::STANDARD.encode("notes")),
+            ..NewItem::default()
+        };
+        Library::add_for(store, &project.id, file(), "Ada", 1).unwrap();
+        assert_eq!(library.list().unwrap().len(), 1);
+
+        // The add writes its file, then waits for the index lock that Forget holds.
+        let forget = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::scope(|scope| {
+            let add = scope.spawn(|| Library::add_for(store, &project.id, file(), "Ada", 2));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fs::read_dir(library.files()).map_or(0, |d| d.count()) < 2 {
+                assert!(
+                    !add.is_finished() && std::time::Instant::now() < deadline,
+                    "the add never wrote its file"
+                );
+                std::thread::yield_now();
+            }
+            store.remove_project(&project.id).unwrap();
+            fs::remove_dir_all(&library.dir).unwrap();
+            drop(forget);
+            let refused = add.join().unwrap().unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+        });
+        assert!(!library.dir.exists(), "no items.json or files come back");
+
+        // Nor does an add that starts after Forget, from this Mac or from a room.
+        assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
+        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
         assert!(!library.dir.exists());
     }
 

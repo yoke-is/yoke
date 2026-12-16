@@ -3653,7 +3653,14 @@ async fn library_add(
     }
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
+        let p = b.store().get_project(&id)?;
+        Ok(library::Library::add_for(
+            b.store(),
+            &p.id,
+            item,
+            &by,
+            chat::now_ms(),
+        )?)
     })
     .await
 }
@@ -7309,8 +7316,7 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
 async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
     let guest = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?;
-        Ok(hands::read(b)?)
+        Ok(hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?)
     })
     .await
 }
