@@ -97,19 +97,33 @@ describe("a sent message's attachments", () => {
     app.state.projects = [p];
     app.state.role = "host";
     chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const { keepingFocus } = await import("../dom");
     const root = document.body.appendChild(document.createElement("main"));
+    // As main.ts's render() does: the whole window is rebuilt inside keepingFocus.
     const redraw = async () => {
-      root.replaceChildren(chatView(p as never));
+      keepingFocus(() => root.replaceChildren(chatView(p as never)));
       await new Promise((r) => setTimeout(r, 0));
     };
     await redraw();
-    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
+    first.focus();
     await redraw();
+    expect(root.querySelector("button.attach-caption")).not.toBe(first);
     expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
     const other = document.body.appendChild(document.createElement("button"));
     other.focus();
     await redraw();
     expect(document.activeElement).toBe(other);
+    // A click away that leaves the name in place: focus stays on the page, not the name.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    (document.activeElement as HTMLElement).blur();
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    // A name that had focus and left with its thread doesn't take focus when it is drawn again.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    keepingFocus(() => root.replaceChildren());
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
     root.remove();
     other.remove();
   });
