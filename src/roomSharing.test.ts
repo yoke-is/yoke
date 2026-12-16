@@ -345,19 +345,57 @@ describe("copying a secret link", () => {
     await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
     openCard("Owner");
     expect(inCard("Owner", "Owner")!.getAttribute("aria-expanded")).toBe("true");
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
-    try {
-      inCard("Owner", "Copy Owner secret link")!.click();
-      expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
-      for (let i = 0; i < 5; i++) await Promise.resolve();
-      app.render();
-      expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
-      vi.advanceTimersByTime(COPIED_MS);
-      expect(card("Owner").querySelector(".share-copied")).toBeNull();
-      expect(inCard("Owner", "Copy Owner secret link")).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-    }
+    inCard("Owner", "Copy Owner secret link")!.click();
+    expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
+    await vi.waitFor(() => expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied"));
+    app.render();
+    expect(card("Owner").querySelector(".share-copied")?.textContent).toBe("Copied");
+    await vi.waitFor(() => expect(inCard("Owner", "Copy Owner secret link")).toBeDefined(), { timeout: COPIED_MS + 1000 });
+    expect(card("Owner").querySelector(".share-copied")).toBeNull();
+  });
+
+  it("a refused write after Create falls back to a plain write, and says so when that fails too", async () => {
+    const clip = clipboard();
+    clip.write.mockRejectedValueOnce(new Error("NotAllowedError"));
+    clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
+    app.call.mockImplementation(async (cmd: string, a: { role: string }) =>
+      cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
+    );
+    mount(project("create-copy-refused"));
+    await vi.waitFor(() => expect(inCard("Owner", "Create secret link")).toBeDefined());
+    inCard("Owner", "Create secret link")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't copy. Select the link and copy it."));
+    expect(clip.writeText).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=owner");
+    expect(card("Owner").classList.contains("open")).toBe(true);
+    expect(card("Owner").querySelector(".share-copied")).toBeNull();
+    expect(document.body.textContent).not.toContain("NotAllowed");
+  });
+
+  it("without ClipboardItem, Create copies with a plain write", async () => {
+    const copy = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+    app.call.mockImplementation(async (cmd: string, a: { role: string }) =>
+      cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
+    );
+    mount(project("create-plain-write"));
+    await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+    inCard("Viewer", "Create secret link")!.click();
+    await vi.waitFor(() => expect(card("Viewer").querySelector(".share-copied")?.textContent).toBe("Copied"));
+    expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=viewer");
+  });
+
+  it("a link the relay doesn't make ends the started write with nothing copied", async () => {
+    const clip = clipboard();
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "room_link") throw { kind: "failed", message: "Sharing can't make links right now." };
+      return cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null;
+    });
+    mount(project("create-fails"));
+    await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+    inCard("Viewer", "Create secret link")!.click();
+    await expect(clip.written[0]).rejects.toEqual({ kind: "failed", message: "Sharing can't make links right now." });
+    await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Sharing can't make links right now."));
+    expect(clip.writeText).not.toHaveBeenCalled();
   });
 
   it("says so when the clipboard refuses, and a click outside the cards closes the open one", async () => {

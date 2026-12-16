@@ -167,14 +167,23 @@ async function loadLinks(p: Project) {
 export const COPIED_MS = 2000;
 /** The role whose link was just copied, per project, until COPIED_MS passes. */
 const copied = new Map<string, RoomRole>();
+const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function showCopied(p: Project, role: RoomRole) {
   copied.set(p.id, role);
+  clearTimeout(copiedTimers.get(p.id));
+  copiedTimers.set(
+    p.id,
+    setTimeout(() => {
+      copied.delete(p.id);
+      copiedTimers.delete(p.id);
+      render();
+    }, COPIED_MS),
+  );
   render();
-  setTimeout(() => {
-    if (copied.get(p.id) !== role) return;
-    copied.delete(p.id);
-    render();
-  }, COPIED_MS);
+}
+function copyFailed(p: Project) {
+  notes.set(p.id, "Couldn't copy. Select the link and copy it.");
+  render();
 }
 
 /** The role card open over the others, per project. */
@@ -185,6 +194,15 @@ function toggleCard(p: Project, role: RoomRole) {
   render();
 }
 
+/** Write `text` now. A refused or missing clipboard rejects rather than throws. */
+function writeNow(text: string): Promise<void> {
+  try {
+    return navigator.clipboard.writeText(text);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
 /** A clipboard write for text that isn't known yet. The app's webview (WebKit) refuses a write
  *  that starts after an await, such as the relay making the link, so the write starts now, in the
  *  click, and takes the text once it is known. `give` resolves true once the text is on the clipboard. */
@@ -192,30 +210,28 @@ function clipboardSlot() {
   let fill: ((text: string) => void) | undefined;
   let drop: ((e: unknown) => void) | undefined;
   let written: Promise<void> | null = null;
+  let stale: ReturnType<typeof setTimeout> | undefined;
   if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
     const text = new Promise<string>((resolve, reject) => ((fill = resolve), (drop = reject)));
+    text.catch(() => {});
     try {
       written = navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
     } catch (e) {
       written = Promise.reject(e);
     }
     written.catch(() => {});
-    text.catch(() => {});
+    // A slot never filled (sign-in abandoned) doesn't hold the clipboard.
+    stale = setTimeout(() => drop?.(new Error("not copied")), 60_000);
   }
-  // A slot never filled (sign-in abandoned) doesn't hold the clipboard.
-  const stale = setTimeout(() => drop?.(new Error("not copied")), 60_000);
   return {
     give(text: string): Promise<boolean> {
       clearTimeout(stale);
       const slot = written;
       written = null;
-      if (slot && fill) {
-        fill(text);
-        return slot.then(() => true, () => false);
-      }
-      // No slot, or a retry after it was used: try a plain write.
-      return Promise.resolve()
-        .then(() => navigator.clipboard.writeText(text))
+      fill?.(text);
+      // No slot, or one refused (or gone stale): a plain write, which may work outside WebKit.
+      return (slot ?? Promise.reject())
+        .catch(() => writeNow(text))
         .then(() => true, () => false);
     },
     fail(e: unknown) {
@@ -243,22 +259,17 @@ function createLink(p: Project, role: RoomRole, bead?: string) {
       openCards.set(p.id, role);
       render();
       if (await slot.give(linkOn(l.url, bead))) showCopied(p, role);
+      else copyFailed(p);
     }),
   );
 }
 
+/** Straight from the click, not after an await or a microtask: WebKit may refuse it then. */
 function copyLink(p: Project, l: LinkView, bead?: string) {
-  let write: Promise<void>;
-  // Straight from the click, not after an await or a microtask: WebKit may refuse it then.
-  try {
-    write = navigator.clipboard.writeText(linkOn(l.url, bead));
-  } catch (e) {
-    write = Promise.reject(e);
-  }
-  write.then(
-      () => showCopied(p, l.role),
-      () => (notes.set(p.id, "Couldn't copy. Select the link and copy it."), render()),
-    );
+  writeNow(linkOn(l.url, bead)).then(
+    () => showCopied(p, l.role),
+    () => copyFailed(p),
+  );
 }
 
 function revokeLink(p: Project, l: LinkView) {
