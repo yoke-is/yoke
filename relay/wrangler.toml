@@ -101,6 +101,9 @@ routes = [
   { pattern = "yoke.is/sign-up*", zone_name = "yoke.is" },
   { pattern = "yoke.is/signed-in*", zone_name = "yoke.is" },
   { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
+  # Preview deploys and the phone's mailbox, once apps default to this relay.
+  { pattern = "yoke.is/api/deploys*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/mail*", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },
