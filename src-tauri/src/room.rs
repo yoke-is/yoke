@@ -1109,8 +1109,8 @@ impl HostRoom {
                     |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
                     VIEWER_ONLY,
                 )?;
-                let held = lib.list().map_err(|e| e.to_string())?;
-                crate::library_room::room_for_guest_add(&held, payload.len())?;
+                let (held, kept) = lib.held().map_err(|e| e.to_string())?;
+                crate::library_room::room_for_guest_add(&held, kept, payload.len())?;
                 let mut new = NewItem {
                     kind: Some(kind),
                     title,
@@ -1146,11 +1146,10 @@ impl HostRoom {
                     None
                 };
                 if let Some(t) = &text {
-                    // New words count against the cap guests' adds keep under, as far as they grow it.
-                    let held = lib.list().map_err(|e| e.to_string())?;
-                    let was = held.iter().find(|i| i.id == item).map_or(0, |i| i.size);
-                    let growth = (t.len() as u64).saturating_sub(was);
-                    crate::library_room::room_for_guest_bytes(&held, growth)?;
+                    // New words count against the cap guests' adds keep under, all of them: the
+                    // old words stay on disk a day for Undo.
+                    let (held, kept) = lib.held().map_err(|e| e.to_string())?;
+                    crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
                 }
                 let change = crate::library::Edit { title, text };
                 let item = lib

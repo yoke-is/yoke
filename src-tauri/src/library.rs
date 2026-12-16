@@ -89,6 +89,8 @@ struct Removed {
 struct Replaced {
     item: String,
     file: String,
+    #[serde(default)]
+    size: u64,
     at: u64,
 }
 
@@ -175,10 +177,19 @@ impl Library {
 
     /// The items, newest first.
     pub fn list(&self) -> io::Result<Vec<Item>> {
+        Ok(self.held()?.0)
+    }
+
+    /// The items, newest first, and the bytes still on disk for Undo: removed items' files and
+    /// replaced words, until the day they're kept for is up.
+    pub fn held(&self) -> io::Result<(Vec<Item>, u64)> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut items = self.read()?.items;
+        let index = self.read()?;
+        let kept = index.removed.iter().map(|r| r.item.size).sum::<u64>()
+            + index.replaced.iter().map(|r| r.size).sum::<u64>();
+        let mut items = index.items;
         items.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(b.id.cmp(&a.id)));
-        Ok(items)
+        Ok((items, kept))
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
@@ -312,9 +323,9 @@ impl Library {
     }
 
     /// Renames an item, and for a text item replaces its words; either can be left as it is.
-    /// The page's Undo is another edit back to what was there; the replaced words stay on disk for
-    /// [`KEEP_REMOVED_MS`], named in the log, so the edit can be undone from anywhere. Logged
-    /// under `by`'s name.
+    /// The page's Undo is another edit back to what was there. The replaced words stay on disk for
+    /// [`KEEP_REMOVED_MS`], named in the log line, so they can still be found after the page is
+    /// gone. Logged under `by`'s name.
     pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
         let title = match change.title {
             Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
@@ -353,6 +364,7 @@ impl Library {
                 index.replaced.push(Replaced {
                     item: next.id.clone(),
                     file,
+                    size: before.size,
                     at: now,
                 });
             }
@@ -628,6 +640,42 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
         assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+    }
+
+    #[test]
+    fn each_edits_old_words_are_kept_and_counted_through_a_remove_and_restore() {
+        let (_dir, l) = lib();
+        let new = NewItem {
+            kind: Some(Kind::Text),
+            text: Some("one".into()),
+            ..NewItem::default()
+        };
+        let note = l.add(new, "Ana", 1).unwrap();
+        let words = |t: &str| Edit {
+            text: Some(t.into()),
+            ..Edit::default()
+        };
+        l.edit(&note.id, words("two!"), "Ana", 2).unwrap();
+        l.edit(&note.id, words("three"), "Ana", 3).unwrap();
+        // Both earlier versions stay, and count as held beside the current words.
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 3);
+        let (items, kept) = l.held().unwrap();
+        assert_eq!((items.len(), items[0].size, kept), (1, 5, 3 + 4));
+        // Removing and bringing it back keeps the old words, and their day, as they were.
+        l.remove(&note.id, "Ana", 4).unwrap();
+        assert_eq!(l.held().unwrap().1, 3 + 4 + 5);
+        l.restore(&note.id, "Ana", 5).unwrap();
+        assert_eq!(l.held().unwrap().1, 3 + 4);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
+        // A day after the first edit only its words go; the second's stay a moment longer.
+        l.edit(&note.id, named_again(), "Ana", 2 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert_eq!(l.held().unwrap().1, 4);
+        l.edit(&note.id, named_again(), "Ana", 3 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert_eq!(l.held().unwrap().1, 0);
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"three");
     }
 
     fn named_again() -> Edit {
