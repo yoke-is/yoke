@@ -1040,6 +1040,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_review", "review a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
+    ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
@@ -1095,6 +1096,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_open",
+    "library_download",
     "library_remove",
     "library_restore",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
