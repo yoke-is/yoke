@@ -295,6 +295,41 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
+  it.each([
+    ["settings", "board", "Settings"],
+    ["inbox", "chat", "Inbox"],
+    ["people", "chat", "People"],
+    ["add", "chat", "Add project"],
+    ["view", "library", "Library"],
+    ["view", "memory", "Memory"],
+  ])("puts a Yoke › Page breadcrumb with Here/Away and Stop on every top-level page (%s %s)", async (mode, view, name) => {
+    const { stop } = await import("../stop");
+    stop.state = { stopped: false, running: [], saved: true, global_key: true };
+    app.state.mode = { kind: mode };
+    app.state.view = view;
+    try {
+      const bar = (await import("./toolbar")).toolbar();
+      const crumb = bar.querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb.textContent).toBe(`Yoke › ${name}`);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"][aria-current="page"]')?.textContent).toBe(name);
+      expect(bar.querySelector("h1")).toBeNull();
+      expect(bar.querySelector(".view-toggle")).toBeNull();
+      expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
+      expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
+      crumb.querySelector<HTMLButtonElement>("button")!.click();
+      if (mode === "view") {
+        expect(app.setView).toHaveBeenCalledWith("chat");
+        expect(app.setMode).not.toHaveBeenCalled();
+      } else expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    } finally { stop.state = null; app.state.view = "chat"; }
+  });
+
+  it("keeps the project's bar on Chat, so its Build tabs stay", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    expect(bar.querySelector('nav[aria-label="Breadcrumb"]')).toBeNull();
+    expect(bar.querySelector(".view-toggle")).not.toBeNull();
+  });
+
   it("keeps Stop after every host toolbar action", async () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
@@ -370,6 +405,16 @@ describe("toolbar", () => {
     app.state.view = "deploy";
     const tabs = [...toolbar().querySelectorAll(".view-toggle button"), ...buildBar(p).querySelectorAll(".sub-seg button")];
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
+  });
+
+  it("gives a guest's Library page the breadcrumb, with no Build tab to look pressed", async () => {
+    app.state.role = "guest";
+    app.state.view = "library";
+    try {
+      const bar = (await import("./toolbar")).toolbar();
+      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Library");
+      expect(bar.querySelectorAll(".view-toggle button")).toHaveLength(0);
+    } finally { app.state.view = "chat"; }
   });
 
   it("hides Chat and Board off Build, and Build goes back to the last of them shown", async () => {

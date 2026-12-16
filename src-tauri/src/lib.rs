@@ -953,6 +953,14 @@ fn app_mode(g: GuestState<'_>) -> AppMode {
     }
 }
 
+/// Whether this launch looks up tools: only a folder that hosts, joined room or not. Any other
+/// folder (a guest's, or a first launch that hasn't chosen) refuses every tool until it hosts.
+pub(crate) fn tools_at_launch(g: &guest::Guest, b: &KitchenBridge) -> bool {
+    let host = g.mode() == guest::Mode::Host;
+    b.set_guest(!host);
+    host
+}
+
 /// First launch: this Mac hosts. Its tools are looked up from now on.
 #[tauri::command]
 async fn choose_host(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
@@ -4493,7 +4501,7 @@ async fn bot_poll(
     .await
 }
 
-/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+/// The read-aloud default voice and speed (`voices.json`).
 #[tauri::command]
 async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
     blocking(&b, |b| Ok(voices::load(b.store())?)).await
@@ -5684,15 +5692,12 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
-    let host = guest.mode() == guest::Mode::Host;
+    let host = tools_at_launch(&guest, &bridge);
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
         // one-shot: looks up the tools once
         std::thread::spawn(move || b.resolve_tools());
-    } else {
-        // A guest, or a first launch that hasn't chosen: no tools are looked up or run.
-        bridge.set_guest(true);
     }
     let joined = Arc::clone(&guest);
     let modes_of = Arc::clone(&guest);
@@ -7146,6 +7151,7 @@ mod tests {
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
+        "lib.rs tools_at_launch == Host",
         "lib.rs presence_state reads",
         "lib.rs presence_state reads",
         "lib.rs presence_set reads",
@@ -7157,7 +7163,6 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
-        "lib.rs run == Host",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
