@@ -186,19 +186,25 @@ let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
 const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_KEY) ?? "null") ?? SAVED_MEMORIES;
 
+const HOOLI_ASK = "01M9MAJBPEPKKS6V7RJBGMYF48";
+/** Hooli's tasks; with `?filed`, srch-43 cites the ask that scene adds to the chat. */
+const hooliBeads = () => [
+  ...HOOLI_BEADS.map((b) => (params.has("filed") && b.id === "srch-43" ? { ...b, description: `Asked in Yoke msg ${HOOLI_ASK}.` } : b)),
+  ...NEEDS_BEADS,
+];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
+  return hooli ? hooliBeads() : SAMPLE_BEADS;
 }
 /** The local list's version, as the backend gives one when asked with `known`: the dump's
  *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
 async function beadsVersion(): Promise<string> {
   const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
   const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
-  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? hooliBeads() : SAMPLE_BEADS);
   return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
@@ -642,7 +648,7 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
 
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
 // under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
-const FILED_ASK = hooli ? "01M9MAJBPEPKKS6V7RJBGMYF48" : "01M9MAJBPEPKKS6V7RJBGMYF46";
+const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
 if (params.has("filed") && !thread(seed[0].id).some((e) => e.id === FILED_ASK)) {
   const now = Date.now();
   const ask = (id: string, at: number, text: string, answer: string) => {
