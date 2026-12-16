@@ -157,6 +157,28 @@ describe("sendMessage", () => {
     ]),
   });
 
+  it("queues a single ticket when the Concierge and the same desk agent are mentioned", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    const calls: { to: string; cook?: string; groupId?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@AP and @Dragon, ask @ph-1 about the release.")).toBe(true);
+      expect(calls.map(({ to, cook }) => [to, cook ?? null])).toEqual([
+        [fanHome.id, null], [fanRemote.id, "ph-1"],
+      ]);
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
   it("queues one separately identifiable send for each of three mentioned agents", async () => {
     const { chat, sendMessage } = await import("./chat");
     setupFanout();
