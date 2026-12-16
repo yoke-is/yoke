@@ -2,7 +2,7 @@
 // relay sends it through Resend. The relay keeps neither the address nor the link; the only
 // thing it stores is when each send happened, for the rate limits.
 
-import { cleanName } from "./room";
+import { cleanName } from "./text";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
