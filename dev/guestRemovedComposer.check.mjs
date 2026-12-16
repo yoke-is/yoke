@@ -16,6 +16,8 @@ const scenes = [
   ['viewer', { mode: 'guest', access: 'viewer' }, null, 'You can view only'],
   ['collaborator', { mode: 'guest' }, null, null],
   ['host-joined-removed', { joined: '1', removed: '1', project: 'Launch' }, 'Launch', REMOVED],
+  // Main's mock has no removed or deleted flag: cutoff is the before picture of an ended project.
+  ['host-joined-cutoff', { joined: '1', cutoff: '1', project: 'Launch' }, 'Launch', 'This project no longer lets your Yoke account in'],
   ['host-own-project', { joined: '1', removed: '1', project: 'Launch' }, 0, null],
 ];
 const browser = await chromium.launch({ headless: true });
