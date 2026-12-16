@@ -50,10 +50,20 @@ export interface Person {
   role: string;
   name: string;
   email: string;
+  /** Where the person's photo is, when they have one. */
+  photo?: string | null;
   /** The issuer of the instance that said so. */
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
+}
+
+/** Where the person's own photo is: one they uploaded, or one that came with the account they signed
+ *  in with. Null when they have none, though Clerk then still gives the address of a picture it drew.
+ *  Only Clerk's image host counts, because apps load this address. */
+export function photoOf(user: { has_image?: unknown; image_url?: unknown }): string | null {
+  const url = user.image_url;
+  return user.has_image === true && typeof url === "string" && url.startsWith("https://img.clerk.com/") ? url : null;
 }
 
 /** Clerk could not be asked. Callers refuse new joins rather than guess. */
@@ -163,7 +173,7 @@ function refused(token: string, why: string): null {
   return null;
 }
 
-/** The user's role, name and email in the org, from Clerk's Backend API; null if not a member.
+/** The user's role, name, email and photo in the org, from Clerk's Backend API; null if not a member.
  *  `issuer` is their token's: the instance that holds both the user and the org. */
 export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
@@ -179,7 +189,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (res.status === 404) return null;
   if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
   const body = await res
-    .json<{ data?: { role: string; organization?: { name?: unknown }; public_user_data?: Record<string, string | null> }[] }>()
+    .json<{ data?: { role: string; organization?: { name?: unknown }; public_user_data?: { user_id?: string; first_name?: string | null; last_name?: string | null; identifier?: string | null; has_image?: boolean; image_url?: string } }[] }>()
     .catch(() => {
       throw new ClerkUnavailable("unreadable answer");
     });
@@ -187,7 +197,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, issuer: trimmed(env.CLERK_ISSUER) };
+  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
@@ -208,13 +218,13 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[];
+    email_addresses?: { id: string; email_address: string }[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email, issuer: trimmed(env.CLERK_ISSUER) };
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
