@@ -59,6 +59,9 @@ describe("join page", () => {
     const old = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV`);
     joinPage(old.w);
     expect(old.els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=https://relay-staging.yoke.is`);
+    const empty = fakeWindow(`https://relay-staging.yoke.is/join/${ROOM}#k=KEY&i=INV&r=`);
+    joinPage(empty.w);
+    expect(empty.els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&r=&r=https://relay-staging.yoke.is`);
   });
 
   it("names the project from the link, as plain text, with its first letter as the icon", () => {
