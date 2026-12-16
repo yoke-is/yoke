@@ -507,9 +507,10 @@ export async function prepareInvite(p: Project) {
     return;
   }
   if (rooms.get(p.id)) {
-    // Opening the dialog reads who has joined and the links as they are now; the cards keep
-    // showing the links last read until the new read answers.
-    void loadInvites(p);
+    // Opening the dialog reads who has joined, and with the room the invites, as they are now;
+    // the cards keep showing the links last read until the new read answers. Opening again is
+    // also a fresh try after a failed read.
+    inviteErrors.delete(p.id);
     void act(p, "refresh");
     return;
   }
@@ -558,7 +559,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   }
   // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
   // changed (a failed read waits for Try again).
-  if (!r.cut_off && !loadingInvites.has(p.id) && (staleInvites.has(p.id) || (!links.has(p.id) && !inviteErrors.has(p.id)))) void loadInvites(p);
+  if (!r.cut_off && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && (staleInvites.has(p.id) || !links.has(p.id))) void loadInvites(p);
   // A held message from someone not listed yet: read who has joined, once per person.
   // Once listed, forget the ask: someone removed who writes again is read again.
   for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
