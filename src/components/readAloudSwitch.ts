@@ -92,7 +92,7 @@ async function next() {
     preparing = true;
     let ready: { eligible(): boolean; release(): void } | null;
     try { ready = await prepareAutomaticReply(); } finally { preparing = false; }
-    if (!ready) return;
+    if (!ready) { if (queue[0] === item) queue.shift(); continue; }
     if (!automatic() || queue[0] !== item || busy()) { ready.release(); return; }
     queue.shift();
     const root = item.body();

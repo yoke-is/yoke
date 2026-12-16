@@ -77,7 +77,9 @@ export async function prepareAutomaticReply(): Promise<{ eligible(): boolean; re
   if (!source) return null;
   const policy = speakPolicies.get(source);
   if (!policy) return { eligible: () => speakSources.has(source), release() {} };
-  if (await policy.prepare() && speakSources.has(source) && policy.eligible()) return {
+  let prepared = false;
+  try { prepared = await policy.prepare(); } catch { /* Release a failed capture reservation below. */ }
+  if (prepared && speakSources.has(source) && policy.eligible()) return {
     eligible: () => speakSources.has(source) && policy.eligible(),
     release: () => policy.release(),
   };

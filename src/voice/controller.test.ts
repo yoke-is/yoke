@@ -1754,3 +1754,33 @@ it("commits the stopped capture before allowing automatic reply playback", async
   expect(c.view().listening).toBe(true);
   c.destroy();
 });
+
+it("bounds automatic preparation when the stopped capture emits no final", async () => {
+  const { c, fb } = await setup("speak");
+  vi.useFakeTimers();
+  try {
+    let ready = false;
+    const pending = c.prepareAutomaticReply().then(ok => { ready = ok; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).toBe(false);
+    await vi.advanceTimersByTimeAsync(FINAL_WAIT_MS);
+    await pending;
+    expect(ready).toBe(true);
+    c.releaseAutomaticReply(); await vi.advanceTimersByTimeAsync(0);
+    expect(fb.calls.filter(x => x === "start")).toHaveLength(2);
+  } finally { c.destroy(); vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+it("restarts the pending spoken countdown after an automatic reply", async () => {
+  const { c, fb, sent, advance } = await setup("speak");
+  fb.emit({ type: "partial", text: "Please keep this complete spoken request." });
+  fb.emit({ type: "speech-end" });
+  expect(c.view().countdown).not.toBeNull();
+  const pending = c.prepareAutomaticReply(); await flush();
+  fb.emit({ type: "final", text: "" }); await pending;
+  c.setPlayback(true); advance(20_000); expect(sent).toEqual([]);
+  c.setPlayback(false); c.releaseAutomaticReply(); await flush();
+  expect(c.view().countdown).not.toBeNull();
+  advance(20_000); expect(sent).toEqual(["Please keep this complete spoken request."]);
+  c.destroy();
+});
