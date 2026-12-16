@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -78,6 +81,108 @@ it("keeps --all, the check of every scene, away from the bundled release picture
     expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
   }
 }, 30_000);
+
+/** Whether a template piece builds a class name: a `class="` attribute still open in the template's
+ *  text so far, or the template's value used as a `class`/`className` property, a `.className =`
+ *  assignment or a `classList` argument (through parentheses, a ?: branch, `+`, `||` or `??`). */
+function classContext(node: ts.TemplateHead | ts.TemplateMiddle): boolean {
+  const template = ts.isTemplateHead(node) ? node.parent : node.parent.parent;
+  if (!ts.isTemplateExpression(template)) return false;
+  // The template's text up to and including this piece.
+  let upTo = template.head.text;
+  for (const span of template.templateSpans) {
+    if (node === template.head) break;
+    upTo += "${}" + span.literal.text;
+    if (span.literal === node) break;
+  }
+  if (/class="[^"]*$/.test(upTo)) return true;
+  let use: ts.Node = template;
+  for (;;) {
+    const up = use.parent;
+    if (ts.isParenthesizedExpression(up)) use = up;
+    else if (ts.isConditionalExpression(up) && up.condition !== use) use = up;
+    else if (ts.isBinaryExpression(up) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(up.operatorToken.kind)) use = up;
+    else break;
+  }
+  const at = use.parent;
+  if (ts.isPropertyAssignment(at)) return /^["']?class(Name)?["']?$/.test(at.name.getText());
+  if (ts.isBinaryExpression(at)) return [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken].includes(at.operatorToken.kind) && /\.className$/.test(at.left.getText());
+  if (ts.isCallExpression(at)) {
+    const callee = at.expression.getText();
+    return /\.classList\.(add|toggle|replace)$/.test(callee) || (/\.setAttribute$/.test(callee) && at.arguments[0]?.getText().slice(1, -1) === "class");
+  }
+  return false;
+}
+
+/** The text of every string and template piece in a source file, with the property each sits under. */
+function literals(file: string, text: string): { text: string; key?: string; head?: boolean; cls?: boolean }[] {
+  const out: { text: string; key?: string; head?: boolean; cls?: boolean }[] = [];
+  const visit = (node: ts.Node) => {
+    const parent = node.parent;
+    const key = parent && ts.isPropertyAssignment(parent) && parent.initializer === node ? parent.name.getText() : undefined;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push({ text: node.text, key });
+    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) out.push({ text: node.text, head: true, cls: classContext(node) });
+    else if (ts.isTemplateTail(node)) out.push({ text: node.text });
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  return out;
+}
+
+/** The class prefix a template piece ends in, such as `lane-` in `lane lane-${col}`, when it builds a class. */
+const classPrefix = (l: { text: string; head?: boolean; cls?: boolean }) =>
+  l.head && l.cls && /\S$/.test(l.text) ? l.text.split(/\s+/).pop()!.replace(/^.*class="/, "") : undefined;
+
+it("counts a template's prefix as a class only where it builds one", () => {
+  const prefixes = (code: string) => literals("x.ts", code).map(classPrefix).filter(Boolean);
+  expect(prefixes("h('div', { class: `lane lane-${k}` });")).toEqual(["lane-"]);
+  expect(prefixes("el.innerHTML = `<div class=\"lane ${a} tone-${t}\">`;")).toEqual(["tone-"]);
+  expect(prefixes("el.innerHTML = `<b>${n}</b><i class=\"tone-${t}\">${x}</i>`;")).toEqual(["tone-"]);
+  expect(prefixes("h('i', { class: on ? `x-${k}` : 'x' });")).toEqual(["x-"]);
+  expect(prefixes("el.className += ` v-${k}`; el.setAttribute('class', `u-${k}`);")).toEqual(["v-", "u-"]);
+  expect(prefixes("el.className = base + ` y-${k}`;")).toEqual(["y-"]);
+  expect(prefixes("el.classList.add(`z-${k}`);")).toEqual(["z-"]);
+  expect(prefixes("const id = `msg-${k}`; el.dataset.msg = `mem-${k}`;")).toEqual([]);
+  expect(prefixes("h('i', { class: `w-${k}` ? 'a' : 'b' });")).toEqual([]);
+});
+
+it("points every scene at classes the app still draws", async () => {
+  // A class renamed or removed in src/ strands its scene until the next release needs it; the
+  // full capture only runs in a non-required job, so check the names here, in the required one.
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const src = join(root, "src");
+  // Only TypeScript draws elements; a CSS rule can outlive the element it styled.
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+  const tokens = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const f of files) {
+    for (const l of literals(f, readFileSync(join(src, f), "utf8"))) {
+      const words = l.text.split(/\s+/).filter(Boolean);
+      // "a b" in a class string, or ".a" / "x.a > .b" in a selector string.
+      for (const w of words) {
+        tokens.add(w);
+        for (const [, cls] of w.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) tokens.add(cls);
+      }
+      // `lane-${col}`: the fixed text right before the hole ends in the class's prefix.
+      const prefix = classPrefix(l);
+      if (prefix) prefixes.add(prefix);
+    }
+  }
+  const drawn = (cls: string) => tokens.has(cls) || (cls.includes("-") && prefixes.has(cls.slice(0, cls.lastIndexOf("-") + 1)));
+  // Selectors: each step's control, and every other literal in the scenes file (run() and its
+  // helpers), less what's said to the reader and module paths.
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const path = join(root, "scripts/screenshots/release-scenes.mjs");
+  const selectors = [
+    ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+  ];
+  const missing = new Set<string>();
+  for (const at of selectors) {
+    for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) if (!drawn(cls)) missing.add(`.${cls} (${at})`);
+  }
+  expect([...missing]).toEqual([]);
+});
 
 it("starts capturing when the mock is ready, not when some on-screen copy shows", async () => {
   const { readFile } = await import("node:fs/promises");
