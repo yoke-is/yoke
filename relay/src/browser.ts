@@ -14,7 +14,8 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
   const result = new Response(response.body, response);
   const headers = result.headers;
   headers.append("vary", "Origin");
-  if (allowed) {
+  // A browser lets a page GET whatever its preflight allowed, so the answer itself has to say no.
+  if (allowed && (request.method === method || request.method === "OPTIONS")) {
     headers.set("access-control-allow-origin", origin!);
     headers.set("access-control-allow-methods", method);
     headers.set("access-control-allow-headers", "authorization, content-type");
