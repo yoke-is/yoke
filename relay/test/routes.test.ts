@@ -86,7 +86,7 @@ describe("shared item page routing", () => {
   };
 
   it("serves the item shell without loading Clerk or allowing indexing", async () => {
-    const page = await worker.fetch(new Request(`${origin}/s/${id}/${id}`), configured);
+    const page = await worker.fetch(new Request(`${origin}/s/${id}/${id}`), { ...configured, WEB_JOIN_RELAY: undefined });
     expect(page.status).toBe(200);
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(page.headers.get("referrer-policy")).toBe("no-referrer");

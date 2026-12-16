@@ -1368,6 +1368,18 @@ impl KitchenBridge {
         threads: &crate::chat::Threads,
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
+        self.send_review_to(project, agent, id, text, threads)
+    }
+
+    pub(crate) fn send_review_to(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
+        crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
             name: "Yoke automatic review".into(),

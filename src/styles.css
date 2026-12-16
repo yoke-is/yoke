@@ -342,7 +342,7 @@ input, select { font: inherit; color: inherit; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
-.bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
+.bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
@@ -380,9 +380,10 @@ input, select { font: inherit; color: inherit; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
-.msg .copy, .msg .message-reply, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .copy:hover, .msg .message-reply:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
+.msg .copy, .msg .message-reply, .msg .message-secret-link, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover, .msg .message-reply:hover, .msg .message-secret-link:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
+.secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .listen-button::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--listen-icon) center / contain no-repeat; mask: var(--listen-icon) center / contain no-repeat; }
@@ -398,6 +399,7 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
 .msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg:hover > .who .reply-keep, .msg .reply-keep:focus-visible, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover .message-secret-link, .msg .message-secret-link:focus-visible { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
 .msg .msg-menu { position: relative; align-self: center; }
 .msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
@@ -409,9 +411,13 @@ input, select { font: inherit; color: inherit; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
-.msg.me .bubble .msg-menu { position: absolute; top: -9px; right: 45px; }
-.msg.me .bubble > .message-reply { position: absolute; top: -9px; right: 18px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
-.msg.me .bubble .msg-menu > summary { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link, .msg-menu) { position: absolute; top: -9px; }
+.msg.me .bubble > :is(.copy, .message-reply, .message-secret-link), .msg.me .bubble .msg-menu > summary { background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
+.msg.me .bubble > .msg-menu { right: -9px; }
+.msg.me .bubble > .message-secret-link { right: 18px; }
+.msg.me .bubble > .message-reply { right: calc(18px + var(--share-gap, 0px)); }
+.msg.me .bubble > .copy { right: calc(45px + var(--share-gap, 0px)); }
+.msg.me .bubble:has(> .message-secret-link) { --share-gap: 27px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
 .toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
@@ -421,7 +427,6 @@ input, select { font: inherit; color: inherit; }
 .msg .copy.failed { color: var(--danger); }
 .msg .copy:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .msg .message-reply:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg.me .bubble { position: relative; }
-.msg.me .bubble > .copy { position: absolute; top: -9px; right: -9px; background: #fff; box-shadow: 0 0 0 1px var(--rule); }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }
 /* One box, so the icon never wraps away from its code; long code still wraps inside it. */
@@ -700,7 +705,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
-.limit-bar .limit-move, .limit-bar .limit-back { margin-left: auto; flex: none; }
+.limit-bar .limit-move { margin-left: auto; flex: none; }
+.limit-moved > span { min-width: 0; overflow-wrap: anywhere; }
+.limit-moved-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; white-space: nowrap; }
+.limit-move-details { color: inherit; font-weight: 600; text-decoration: underline; }
+.limit-move-dismiss { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-control); }
+.limit-move-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .limit-bar .limit-problem { margin: 0; font-weight: 600; }
 .limit-info { background: #e8f0fb; color: #1a3f73; }
 .limit-warn { background: #fff4d6; color: #5c4300; }
@@ -876,15 +886,20 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-role[data-at="1"] { grid-column: 2; }
 .share-role[data-at="2"] { grid-column: 3; }
 .share-role.has-link { border-style: solid; }
-/* Open, a card lies over part of its neighbours, so the link has room. */
-.share-role.open { grid-column: 1 / -1; margin-right: 30%; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); }
+/* The dialog clips the dimming shadow. Controls outside the card still take clicks. */
+.share-role.open { grid-column: 1 / -1; margin-right: 30%; z-index: 2; gap: 8px; padding: 14px 16px; border-style: solid; justify-items: stretch; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 0 0 100vmax rgba(21, 20, 15, 0.2); }
 .share-role.open[data-at="1"] { margin: 0 15%; }
 .share-role.open[data-at="2"] { margin: 0 0 0 30%; }
 .share-roles.has-open .share-role:not(.open) { align-self: start; }
-.share-role-name { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.share-role button { white-space: nowrap; }
+.share-role-name { display: inline-flex; align-items: center; justify-self: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.share-role-name:hover { background: var(--paper); }
+.share-role-name[aria-expanded="true"] .icon { transform: rotate(180deg); }
 /* The whole closed card opens it; its own controls stay on top. */
 .share-role:not(.open) .share-role-name::after { content: ""; position: absolute; inset: 0; }
 .share-role .btn { position: relative; z-index: 1; justify-self: center; }
+.share-role .btn.share-existing { background: var(--ink); color: var(--white); box-shadow: none; }
+.share-role .btn.share-existing:hover { background: var(--ink-2); }
 .share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .share-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
 .share-url { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }

@@ -163,17 +163,63 @@ export const SCENES = {
     },
   },
   'invite-people': {
-    alt: 'Share this Project: an email address, and the role the person joins as',
+    alt: 'Share the project, with an email invite and someone waiting to be admitted',
     query: 'relay=up',
     steps: [
-      { text: 'Type the email address of the person to invite.', at: '[data-release-frame] input.room-email' },
-      { text: 'Choose the role they join as.', at: '[data-release-frame] select.room-role' },
+      { text: 'Choose a role and enter the person’s email address.', at: '[data-release-frame] input.room-email' },
+      { text: 'Select Email invite to prepare the single-use invitation.', at: '[data-release-frame] button:text-is("Email invite")' },
+      { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
       const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
+    },
+  },
+  'edit-profile': {
+    alt: 'Edit profile, with a name, photo, and Save button',
+    steps: [
+      { text: 'Enter the name you want people in projects to see.', at: '.edit-profile .profile-name input' },
+      { text: 'Save your name and photo.', at: '.edit-profile button:text-is("Save")' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side .account button.account-row').click();
+      await page.getByRole('menuitem', { name: 'Edit profile', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Edit profile' });
+      await dialog.getByRole('textbox', { name: 'Name' }).fill('Ana Lee');
+      return { selector: '[role="dialog"][aria-label="Edit profile"]' };
+    },
+  },
+  'connected-session': {
+    alt: 'A connected session with its client and setup command',
+    steps: [
+      { text: 'Choose the client you use for the session.', at: '.session-setup select' },
+      { text: 'Copy the setup command and run it in the session’s working folder.', at: '.session-setup button[aria-label="Copy code"]' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await dialog.locator('.type-tile', { hasText: 'Session' }).click();
+      const form = dialog.getByRole('form', { name: 'Connect a session' });
+      await form.getByRole('textbox', { name: 'Name' }).fill('editor');
+      await form.getByRole('button', { name: 'Connect', exact: true }).click();
+      await form.locator('.session-setup code').scrollIntoViewIfNeeded();
+      return { selector: '.session-setup', pad: 30 };
+    },
+  },
+  'named-products': {
+    alt: 'The Add a product form on Deploy',
+    steps: [
+      { text: 'Give the product a name.', at: '.deploy-product-form label input' },
+      { text: 'Choose the folder containing its built site.', at: '.deploy-product-form button[aria-label="Choose folder"]' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'deploy');
+      await page.locator('.deploy-add-product').click();
+      const form = page.getByRole('form', { name: 'Add a product' });
+      await form.getByRole('textbox', { name: 'Name' }).fill('Customer portal');
+      return { selector: '.deploy-product-form', pad: 30 };
     },
   },
   'task-assignee': {

@@ -112,7 +112,7 @@ describe("the attachment viewer", () => {
     host = false;
     openViewer({ name: "x.pdf", picture: page(0), pdf: { path: "/tmp/x.pdf" } });
     await flush();
-    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing the first page only. The PDF is on the host's Mac.");
+    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing the first page only. The PDF is on the project owner's Mac.");
     expect(call).toHaveBeenCalledTimes(1);
   });
 });

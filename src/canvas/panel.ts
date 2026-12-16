@@ -38,7 +38,7 @@ export interface LivePanel {
 }
 
 const SAVED = "Saved in the project folder.";
-const SHARED = "Shared live with the project. The host's Mac keeps the file.";
+const SHARED = "Shared live with the project. The project owner's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
 /** A picture that takes longer is skipped: the canvas is kept without one. */
@@ -350,13 +350,13 @@ export class CanvasPanel {
   /** A guest's Send: the host snapshots its own copy, which has every edit that reached it,
    *  and says so if there's nothing on it; this Mac's copy may not have the host's yet. */
   private async ask(askHost: () => Promise<void>) {
-    this.status.textContent = "Asking the host to send it to agents…";
+    this.status.textContent = "Asking the project owner to send it to agents…";
     this.status.classList.remove("error");
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
       await askHost();
-      this.status.textContent = "Asked the host to send it to agents. Your message in the chat shows how it went.";
+      this.status.textContent = "Asked the project owner to send it to agents. Your message in the chat shows how it went.";
     } catch (e) {
       this.status.textContent = `Couldn't send it: ${message(e)}`;
       this.status.classList.add("error");
