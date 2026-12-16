@@ -55,10 +55,11 @@ describe("the attachment viewer", () => {
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
-    expect(buttons[2].getAttribute("aria-disabled")).toBe("true");
-    expect(buttons[2].title).toContain("coming soon");
-    buttons[2].click();
-    expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
+    for (const button of buttons.slice(2, 4)) {
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.title).toContain("coming soon");
+      button.click();
+    }
     for (const action of [copy, download, chat]) expect(action).not.toHaveBeenCalled();
 
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
@@ -87,70 +88,6 @@ describe("the attachment viewer", () => {
     viewer.querySelector<HTMLButtonElement>('[aria-label="Download"]')!.click();
     await flush();
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("");
-  });
-
-  it("posts the displayed picture only after Send and offers Undo for the confirmed post", async () => {
-    let finish!: (post: { id: string; url: string }) => void;
-    call.mockImplementation(async (command) => {
-      if (command === "social_x_status") return { available: true, username: "yoke_demo" };
-      if (command === "social_x_publish") return new Promise((resolve) => { finish = resolve; });
-    });
-    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, {
-      copy: vi.fn(), download: vi.fn(), chat: vi.fn(),
-    })!;
-    const share = viewer.querySelector<HTMLButtonElement>('[aria-label="Share"]')!;
-    const image = viewer.querySelector("img")!;
-    image.src = page(2);
-    share.click();
-    await flush();
-    const checkbox = viewer.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    const fields = viewer.querySelector<HTMLElement>(".viewer-share-fields")!;
-    const text = fields.querySelector("textarea")!;
-    const form = text.closest("form")!;
-    const send = form.querySelector("button")!;
-    const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
-    expect(document.activeElement).toBe(checkbox);
-    expect(fields.hidden).toBe(true);
-    checkbox.click();
-    expect(fields.hidden).toBe(false);
-    expect(send.disabled).toBe(true);
-    text.value = "An example from Yoke";
-    text.dispatchEvent(new Event("input"));
-    expect(call.mock.calls.map(([command]) => command)).toEqual(["social_x_status"]);
-
-    submit();
-    submit();
-    expect(send.disabled).toBe(true);
-    viewer.querySelector<HTMLButtonElement>(".viewer-close")!.click();
-    expect(viewer.isConnected).toBe(true);
-    expect(call).toHaveBeenCalledWith("social_x_publish", {
-      picture: page(2), text: "An example from Yoke", expectedUsername: "yoke_demo",
-    });
-    finish({ id: "123", url: "https://x.com/yoke_demo/status/123" });
-    await flush();
-    expect(viewer.querySelector(".viewer-share [role=status]")?.textContent).toBe("Posted to X as @yoke_demo.");
-    submit();
-    expect(call.mock.calls.filter(([command]) => command === "social_x_publish")).toHaveLength(1);
-    [...viewer.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
-    await flush();
-    expect(call).toHaveBeenLastCalledWith("social_x_undo", { id: "123" });
-    expect(viewer.querySelector(".viewer-share [role=status]")?.textContent).toBe("Post removed from X.");
-  });
-
-  it("offers Settings when no X account is connected and closes Share on Escape", async () => {
-    call.mockResolvedValueOnce({ available: true, username: null });
-    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, {
-      copy: vi.fn(), download: vi.fn(), chat: vi.fn(),
-    })!;
-    const share = viewer.querySelector<HTMLButtonElement>('[aria-label="Share"]')!;
-    share.click();
-    await flush();
-    expect(viewer.querySelector<HTMLElement>(".viewer-share-destination")!.hidden).toBe(true);
-    expect([...viewer.querySelectorAll("button")].find((b) => b.textContent === "Open Social accounts")!.hidden).toBe(false);
-    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(viewer.isConnected).toBe(true);
-    expect(share.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(share);
   });
 
   it("shows a PDF's first page at once, then its pages from this Mac", async () => {

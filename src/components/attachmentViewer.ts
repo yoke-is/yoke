@@ -2,9 +2,7 @@
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
 import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
 import { h } from "../dom";
-import { browserGuest } from "../platform";
 import { icon, iconButton, type Icon } from "./icons";
-import { socialShare } from "./socialShare";
 
 export interface Viewed {
   name: string;
@@ -56,21 +54,16 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
-  const share = !v.pdf && actions && !browserGuest ? socialShare(async () => (await backend()).call, () => first.src, () => {
-    if (shut()) void openSocialSettings();
-  }) : null;
-  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut(), share) : null;
+  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut()) : null;
   note.hidden = !tools;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, tools?.bar, note, share?.panel);
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, tools?.bar, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
   const shut = () => {
-    if (share?.busy()) return false;
     document.removeEventListener("keydown", key, true);
     watcher?.disconnect();
     scrim.remove();
     (typeof opener === "function" ? opener() : opener)?.focus();
-    return true;
   };
   const key = (e: KeyboardEvent) => {
     // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
@@ -78,8 +71,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (share && !share.panel.hidden) tools?.toggleShare();
-      else shut();
+      shut();
     }
   };
   close.addEventListener("click", shut);
@@ -87,16 +79,12 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (e.target === scrim) shut();
   });
   // Focus stays in the viewer, including the action buttons or scrollable PDF pages.
+  const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...(tools?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
     e.preventDefault();
-    const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...(tools?.buttons ?? [])];
-    if (share && !share.panel.hidden) {
-      stops.push(...[...share.panel.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled)")].filter((field) => !field.closest("[hidden]")));
-    }
     const at = stops.indexOf(document.activeElement as HTMLElement);
-    const first = e.shiftKey ? stops.length - 1 : 0;
-    stops[at < 0 ? first : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
+    stops[(at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
   });
   document.addEventListener("keydown", key, true);
   document.body.append(scrim);
@@ -105,13 +93,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-async function openSocialSettings() {
-  const [{ setMode }, { focusSettingsSection }] = await Promise.all([import("../app"), import("../settings")]);
-  setMode({ kind: "settings" });
-  focusSettingsSection("Social accounts");
-}
-
-function imageActions(actions: ViewerActions, note: HTMLElement, close: () => boolean, share: ReturnType<typeof socialShare> | null) {
+function imageActions(actions: ViewerActions, note: HTMLElement, close: () => void) {
   let busy = false;
   const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
     if (busy) return;
@@ -136,27 +118,12 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => bo
   const unavailable = (node: Icon, name: string) => h("button", {
     type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
   }, icon(node));
-  const toggleShare = () => {
-    if (!share || share.busy()) return;
-    if (share.panel.hidden) {
-      shareButton.setAttribute("aria-expanded", "true");
-      void share.open();
-    } else {
-      share.panel.hidden = true;
-      shareButton.setAttribute("aria-expanded", "false");
-      shareButton.focus();
-    }
-  };
-  const shareButton = share ? iconButton(Share2, "Share", toggleShare, "viewer-action") : unavailable(Share2, "Share");
-  if (share) {
-    shareButton.setAttribute("aria-expanded", "false");
-    shareButton.setAttribute("aria-controls", share.panel.id);
-  }
   const chat = iconButton(MessageSquare, "Chat", () => {
-    if (close()) actions.chat();
+    close();
+    actions.chat();
   }, "viewer-action");
-  const buttons = [copy, download, unavailable(Pencil, "Annotate"), shareButton, chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, toggleShare };
+  const buttons = [copy, download, unavailable(Pencil, "Annotate"), unavailable(Share2, "Share"), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page

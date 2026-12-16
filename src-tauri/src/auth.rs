@@ -673,58 +673,14 @@ fn await_callback(
     cancel: &AtomicBool,
     done: Option<&str>,
 ) -> Result<String, AuthError> {
-    await_callback_until(l, state, deadline, || cancel.load(Ordering::SeqCst), done)
-}
-
-/// A public OAuth client's one-shot loopback grant. The registered callback must match
-/// the fixed port, and the listener starts before the browser opens.
-pub(crate) fn native_grant(
-    endpoint: &str,
-    client_id: &str,
-    scopes: &str,
-    port: u16,
-    cancelled: impl Fn() -> bool,
-) -> Result<(String, String, String), AuthError> {
-    if cancelled() {
-        return Err(AuthError::Cancelled);
-    }
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|_| AuthError::Failed("Yoke couldn't open its sign-in port.".into()))?;
-    let redirect = format!("http://127.0.0.1:{port}/callback");
-    let (verifier, state) = (random_b64(32), random_b64(16));
-    let url = format!(
-        "{endpoint}?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
-        enc(client_id),
-        enc(&redirect),
-        enc(scopes),
-        challenge(&verifier),
-        state
-    );
-    crate::links::open(&url)
-        .map_err(|_| AuthError::Failed("Yoke couldn't open the browser.".into()))?;
-    let code = await_callback_until(
-        &listener,
-        &state,
-        Instant::now() + SIGN_IN_WAIT,
-        cancelled,
-        None,
-    )?;
-    Ok((code, verifier, redirect))
-}
-
-fn await_callback_until(
-    l: &TcpListener,
-    state: &str,
-    deadline: Instant,
-    cancelled: impl Fn() -> bool,
-    done: Option<&str>,
-) -> Result<String, AuthError> {
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
     loop {
         let stream = match l.accept() {
             Ok((s, _)) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && cancelled() => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock && cancel.load(Ordering::SeqCst) =>
+            {
                 return Err(AuthError::Cancelled)
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
