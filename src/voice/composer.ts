@@ -7,8 +7,9 @@
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
+import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechPlaying } from "../speech/playback";
+import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
 import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
@@ -92,6 +93,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const root = el("div", "vc");
   shortcutRoots.add(root);
   root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); });
+  let output: SpeechOutput = { active: false, muted: false, levels: [] };
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -103,7 +105,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
   returnKey.textContent = "↩";
   void stateDot;
-  listen.append(level, stateEl, hintEl);
+  const muteBtn = el("button", "vc-mute", { type: "button" });
+  muteBtn.addEventListener("click", () => setRepliesMuted(!(output.active ? output.muted : repliesMuted())));
+  listen.append(level, stateEl, hintEl, muteBtn);
 
   const bannerEl = el("div", "vc-banner", { role: "status" });
   const bannerText = bannerEl.appendChild(el("span"));
@@ -219,11 +223,26 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
   activeControllers.add(controller);
-  const unplayback = onSpeechPlaying(active => controller.setPlayback(active));
+  const unplayback = onSpeechOutput(state => {
+    output = state;
+    controller.setPlayback(state.active);
+    render(controller.view());
+  });
+  const unmute = onRepliesMuted(() => render(controller.view()));
   const unstop = onStop(() => controller.setMode("send"));
 
   function render(v: VoiceView) {
-    const bar = barState(v);
+    setSpeakMode(v.mode === "speak" && v.available === true && !v.background && root.isConnected && onScreen(), controller);
+    const bar = barState(v, output.muted);
+    const muted = output.active ? output.muted : repliesMuted();
+    const muteLabel = muted ? "Unmute reply audio" : "Mute reply audio";
+    muteBtn.hidden = v.mode !== "speak" || !v.available;
+    if (muteBtn.getAttribute("aria-label") !== muteLabel) {
+      const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
+      muteBtn.replaceChildren(glyph);
+      muteBtn.setAttribute("aria-label", muteLabel); muteBtn.title = muteLabel;
+      muteBtn.setAttribute("aria-pressed", String(muted));
+    }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
     listen.toggleAttribute("data-notice", bar.caption === v.notice);
@@ -240,10 +259,13 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const hint = sendNow ? "↩ to send now" : bar.hint ?? "";
     if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
-    const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
+    const response = bar.tone === "responding";
+    const heights = response
+      ? [...Array(Math.max(0, LEVEL_HISTORY - output.levels.length)).fill(0), ...output.levels].map(height => ({ height, speech: height > 0 }))
+      : barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
       bars[i].style.height = `${Math.max(2, Math.round(h.height * 14))}px`;
-      bars[i].classList.toggle("on", bar.levels && h.speech);
+      bars[i].classList.toggle("on", (bar.levels || response) && h.speech);
     });
 
     const b = banner(v);
@@ -378,6 +400,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();
       unplayback();
+      unmute();
+      setSpeakMode(false, controller);
       activeControllers.delete(controller);
       shortcutRoots.delete(root);
       controller.destroy();

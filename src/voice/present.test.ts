@@ -124,3 +124,9 @@ describe("heldLine", () => {
     expect(once).toBe("Couldn't check the latest was your voice. Held, not sent: “Bye, five.”");
   });
 });
+
+it("shows responding or muted from actual output playback", () => {
+  const speaking = { ...base, outputPlaying: true, listening: false };
+  expect(barState(speaking)).toMatchObject({ caption: "Responding", tone: "responding", levels: false });
+  expect(barState(speaking, true)).toMatchObject({ caption: "Muted", tone: "responding", levels: false });
+});
