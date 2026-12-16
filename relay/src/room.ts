@@ -87,6 +87,8 @@ export interface Frame {
   /** Where their photo is; absent when they have none. */
   photo?: string;
   role?: RoomRole;
+  /** On a `member` frame for someone who just redeemed one: the invite they came through. */
+  invite?: string;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
   /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
@@ -377,7 +379,13 @@ export class Room extends DurableObject<RoomEnv> {
           used: r.used === 1,
           joined: r.joined,
         }));
-      return json({ invites });
+      // Which invite each current member last joined through, for the host's invite history. Ids
+      // only: the host names them from its own member list. Someone who left or was removed is
+      // no longer a member, so no longer listed.
+      const people = this.sql
+        .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
+        .toArray();
+      return json({ invites, people });
     }
     if (pathname === "/invite-email" && method === "POST") {
       if (control) return error("control_room", 409);
@@ -530,7 +538,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
-    const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
+    const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
     // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
@@ -561,8 +569,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
-    if (moved || changed) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }), ...(removed && { returning: true }) });
+    // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
+    // the host gets a member frame naming that invite: a host that shows an invite history can
+    // read the invites again on it. Only a move or a changed profile repeats their admission, as
+    // before: the host acts on that.
+    if (moved || changed || was?.invite !== invite.id) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
