@@ -31,7 +31,7 @@ pub enum Why {
     Informed,
 }
 
-/// A task that became blocked or done, and still is.
+/// A task that became blocked or done, and still is. Its title and people are as of the last look.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     /// When, in milliseconds since the epoch. Each change's is later than the one before it, so a
@@ -49,8 +49,8 @@ pub struct Change {
 pub struct Changes {
     /// The latest ones, sent with the tasks.
     pub latest: Vec<Change>,
-    /// The tasks that weren't done at the last look, each with whether it was blocked.
-    open: BTreeMap<String, bool>,
+    /// Each task's state at the last look. A task not in it is new, and a new task isn't news.
+    was: BTreeMap<String, Option<State>>,
     /// The last change's `at`, also once it has left `latest`.
     at: u64,
 }
@@ -74,23 +74,30 @@ pub struct Look<'a> {
 }
 
 impl Changes {
-    /// Adds what became blocked or done since the last look, and drops what no longer holds.
+    /// Adds what became blocked or done since the last look, and brings the rest up to date.
     pub fn note(&mut self, look: &Look, now: u64) {
-        let by_id = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        let by_id: HashMap<&str, &Bead> = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
         let states: HashMap<&str, Option<State>> = (look.beads)
             .iter()
             .filter(|b| b.issue_type != "epic")
             .map(|b| (b.id.as_str(), state(b, &by_id)))
             .collect();
-        // A guest back after a while isn't told that a task is blocked when it no longer is.
-        (self.latest).retain(|c| states.get(c.id.as_str()) == Some(&Some(c.to)));
+        // A guest back after a while is told only what is still so: a task may have been unblocked,
+        // renamed or given to someone else.
+        self.latest.retain_mut(|c| {
+            if states.get(c.id.as_str()) != Some(&Some(c.to)) {
+                return false;
+            }
+            let b = by_id[c.id.as_str()];
+            c.title.clone_from(&b.title);
+            c.tell = look.concerned(b, &by_id);
+            !c.tell.is_empty()
+        });
         for b in look.beads {
             let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
                 continue;
             };
-            // A task that wasn't open at the last look is new, or was done already.
-            let was_blocked = self.open.get(&b.id);
-            if was_blocked.is_none_or(|blocked| *blocked && to == State::Blocked) {
+            if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
                 continue;
             }
             let tell = look.concerned(b, &by_id);
@@ -108,9 +115,8 @@ impl Changes {
         }
         let old = self.latest.len().saturating_sub(KEPT);
         self.latest.drain(..old);
-        self.open = (states.into_iter())
-            .filter(|(_, state)| *state != Some(State::Done))
-            .map(|(id, state)| (id.to_string(), state == Some(State::Blocked)))
+        self.was = (states.into_iter())
+            .map(|(id, state)| (id.to_string(), state))
             .collect();
     }
 }
@@ -325,11 +331,29 @@ mod tests {
     }
 
     #[test]
+    fn a_change_goes_out_with_its_tasks_title_and_people_as_they_are_now() {
+        let mut host = Host::informing_ana(&["t"]);
+        host.members
+            .push(member("m2", "Ben", true, RoomRole::Collaborator));
+        host.look(&json!([{"id": "t", "title": "Ship it"}]));
+        host.look(&json!([{"id": "t", "title": "Ship it", "status": "blocked"}]));
+        host.picks.lists.clear();
+        host.picks.chosen.insert("t".into(), "Ben".into());
+        host.look(&json!([{"id": "t", "title": "Ship it on Friday", "status": "blocked"}]));
+        assert_eq!(
+            json!(host.changes.latest),
+            json!([{"at": 3_000, "id": "t", "title": "Ship it on Friday", "to": "blocked", "tell": {"m2": "accountable"}}])
+        );
+    }
+
+    #[test]
     fn a_change_that_concerns_no_member_isnt_kept() {
         let mut host = Host::informing_ana(&["hers"]);
         let tasks = |status: &str| json!([{"id": "hers", "status": status}, {"id": "dans", "status": status}]);
         host.look(&tasks("open"));
         assert_eq!(host.look(&tasks("closed")), [("hers", State::Done)]);
+        host.picks.lists.clear();
+        assert_eq!(host.look(&tasks("closed")), []);
     }
 
     #[test]

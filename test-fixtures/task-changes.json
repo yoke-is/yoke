@@ -14,6 +14,7 @@
     { "id": "unblocked", "status": "blocked" },
     { "id": "blocked-then-finished", "status": "blocked" },
     { "id": "reopened", "status": "closed" },
+    { "id": "reopened-as-blocked", "status": "closed" },
     { "id": "epic", "status": "open", "issue_type": "epic" },
     { "id": "deleted", "status": "open" }
   ],
@@ -32,8 +33,10 @@
     { "id": "unblocked", "status": "in_progress" },
     { "id": "blocked-then-finished", "status": "closed", "labels": ["blocked"] },
     { "id": "reopened", "status": "open" },
+    { "id": "reopened-as-blocked", "status": "blocked" },
     { "id": "epic", "status": "closed", "issue_type": "epic" },
-    { "id": "new-and-finished", "status": "closed" }
+    { "id": "new-and-finished", "status": "closed" },
+    { "id": "new-and-blocked", "status": "blocked" }
   ],
   "changes": {
     "finished": "done",
@@ -42,7 +45,8 @@
     "label-stalled": "blocked",
     "label-needs-you": "blocked",
     "blocker-reopened": "blocked",
-    "blocked-then-finished": "done"
+    "blocked-then-finished": "done",
+    "reopened-as-blocked": "blocked"
   },
   "host": "Dan",
   "people": ["Dan", "Ana", "Ben", "Émile"],
