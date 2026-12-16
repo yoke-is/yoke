@@ -294,9 +294,7 @@ fn sync_tasks_at(
     checked.insert(path(bridge), now);
     drop(checked);
     let threads = crate::chat::Threads::new(bridge.store().dir());
-    let policy = crate::risk::for_ticket(bridge.store().dir())
-        .map_err(BridgeError::Invalid)?
-        .preamble();
+    let policy = crate::reply_review::policy(bridge)?;
     let mut incomplete = false;
     let mut warnings = Vec::new();
     for project in bridge.store().load_projects()?.unwrap_or_default() {
