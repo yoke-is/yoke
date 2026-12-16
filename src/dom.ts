@@ -22,7 +22,8 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
 /**
  * Run `f`, which may move the element holding focus elsewhere (moving it blurs it),
  * and give focus back to it, with a text field's caret, if it is still on the page
- * and nothing else took focus meanwhile.
+ * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
+ * focus to the one that carries the same `data-focus-key`.
  */
 export function keepingFocus(f: () => void) {
   const el = document.activeElement;
@@ -32,10 +33,19 @@ export function keepingFocus(f: () => void) {
   f();
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
-  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected || (now && now !== document.body)) return;
+  if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
+  const to = el.isConnected ? el : drawnAgain(el);
+  if (!to) return;
   // It had focus where it is now: don't scroll to it.
-  el.focus({ preventScroll: true });
-  if (field && caret) field.setSelectionRange(caret[0], caret[1]);
+  to.focus({ preventScroll: true });
+  if (to === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+}
+
+/** The element now on the page in place of `el`, matched by its `data-focus-key`. */
+function drawnAgain(el: HTMLElement): HTMLElement | null {
+  const key = el.dataset.focusKey;
+  if (!key) return null;
+  return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
 }
 
 export function img(src: string, cls: string, alt = ""): HTMLImageElement {

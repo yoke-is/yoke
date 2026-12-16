@@ -63,6 +63,12 @@ try {
   await names.first().click();
   await page.waitForFunction(() => (window.__revealed ?? []).length === 1);
   assert.match(await page.evaluate(() => window.__revealed[0]), /^\//, 'the host reveals the file by its path');
+  // A redraw builds the file names anew; the one with keyboard focus keeps it.
+  await names.first().focus();
+  await names.first().evaluate((el) => { el.dataset.old = '1'; });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => { const n = document.querySelector('button.attach-caption'); return n && !n.dataset.old; });
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('button.attach-caption:not([data-old])') ?? false), true, 'focus stays on the file name through a redraw');
   await sent.locator('.attach-tile.pdf .attach-open').click();
   await page.waitForFunction(() => document.querySelectorAll('.viewer-pages img').length === 4);
   await page.screenshot({ path: `${out}/5-sent-pdf-viewer.png` });
