@@ -64,26 +64,36 @@ run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works 
 
 # Without cargo the check can't run, and complaining would only send the agent back to
 # write about the hook (a roborev review stores that message in place of its review).
+# This machine's PATH minus every directory that holds a cargo, and a HOME with none.
+nocargo=""; IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do [ -x "$d/cargo" ] || nocargo="$nocargo${nocargo:+:}$d"; done
 reset; echo '// edit' >> "$r/src-tauri/src/main.rs"
-run '{}' /usr/bin:/bin; expect "no cargo on PATH: stops quietly" "0 skipped" "$? $(called)"
-expect "no cargo on PATH: says nothing" "" "$(cat "$tmp/err")"
+rm -f "$tmp/calls"
+printf '{}' | HOME="$tmp/home" PATH="$nocargo" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
+expect "no cargo anywhere: stops quietly" "0 skipped" "$? $(called)"
+expect "no cargo anywhere: says nothing" "" "$(cat "$tmp/err")"
+mkdir -p "$tmp/home/.cargo/bin"; cp "$tmp/bin/cargo" "$tmp/home/.cargo/bin/cargo"; touch "$tmp/fail"
+printf '{}' | HOME="$tmp/home" PATH="$nocargo" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
+expect "cargo only in ~/.cargo/bin: still checked" "2 checked" "$? $(called)"
+rm -rf "$tmp/home"
 
-# A roborev review session runs under the roborev daemon. A stand-in daemon named roborev
-# (a script, so it shows as `bash .../roborev`) runs the hook as its descendant.
+# roborev's daemon runs review agents as its descendants. A stand-in daemon named roborev
+# (a script, so it shows as `bash .../roborev daemon run`) runs the hook below it.
 mkdir -p "$tmp/rr"
 cat > "$tmp/rr/roborev" <<'SH'
 #!/usr/bin/env bash
 bash -c 'bash "$HOOK"'
 SH
-chmod +x "$tmp/rr/roborev"
-touch "$tmp/fail"; rm -f "$tmp/calls"
-printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/roborev" daemon run >/dev/null 2>"$tmp/err"
-expect "inside a roborev review: stops quietly without checking" "0 skipped" "$? $(called)"
-expect "inside a roborev review: says nothing" "" "$(cat "$tmp/err")"
+chmod +x "$tmp/rr/roborev"; cp "$tmp/rr/roborev" "$tmp/rr/not-roborev"
+under() { # name args... -> hook exit status, run beneath "$tmp/rr/<name> args..."
+  local name="$1"; shift; rm -f "$tmp/calls"
+  printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/$name" "$@" >/dev/null 2>"$tmp/err"
+}
+under roborev daemon run; expect "under the roborev daemon: stops quietly without checking" "0 skipped" "$? $(called)"
+expect "under the roborev daemon: says nothing" "" "$(cat "$tmp/err")"
 run '{}'; expect "outside roborev the same failing change still sends the agent back" 2 $?
-mv "$tmp/rr/roborev" "$tmp/rr/not-roborev"; rm -f "$tmp/calls"
-printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/not-roborev" roborev >/dev/null 2>&1
-expect "an ancestor merely mentioning roborev in its arguments still checks" "2 checked" "$? $(called)"
+under roborev refine; expect "under a roborev command other than the daemon: still checks" "2 checked" "$? $(called)"
+under not-roborev roborev daemon; expect "an ancestor merely naming roborev in its arguments: still checks" "2 checked" "$? $(called)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"
