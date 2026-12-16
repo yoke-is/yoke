@@ -49,6 +49,47 @@ describe("a card's chat button", () => {
   });
 });
 
+describe("a card's Secret link button", () => {
+  it.each(["task", "epic"] as const)("shares only the selected %s from beside its chat button", async (kind) => {
+    const bead = { ...beads[0], issue_type: kind };
+    const neighbor = { ...bead, id: "demo-2", description: "Another card's details." };
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [bead, neighbor];
+      if (cmd === "bead_show") return { bead, comments: [{ author: "Person", text: "A separate comment.", created_at: null }] };
+      throw new Error(cmd);
+    });
+    const share = vi.fn();
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), refer: vi.fn(),
+      secretLink: (read: () => unknown) => {
+        const button = document.createElement("button");
+        button.setAttribute("aria-label", "Secret link");
+        button.addEventListener("click", () => share(read()));
+        return button;
+      },
+    });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.anything()));
+    await openBead(bead.id);
+    await vi.waitFor(() => expect(el.querySelector('.drawer-head button[aria-label="Secret link"]')).not.toBeNull());
+    const head = el.querySelector(".drawer-head")!;
+    const link = head.querySelector<HTMLButtonElement>('button[aria-label="Secret link"]')!;
+    expect(link.nextElementSibling).toBe(head.querySelector("button.refer"));
+    link.click();
+    expect(share).toHaveBeenCalledExactlyOnceWith({ kind, id: bead.id, title: bead.title, text: bead.description });
+  });
+
+  it("does not offer the publisher on a guest's card", async () => {
+    const secretLink = vi.fn(() => document.createElement("button"));
+    const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), refer: vi.fn(), secretLink,
+    });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer-head .refer")).not.toBeNull();
+    expect(secretLink).not.toHaveBeenCalled();
+  });
+});
+
 describe("the host's card panel and moves", () => {
   afterEach(() => document.body.replaceChildren());
 
