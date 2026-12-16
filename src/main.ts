@@ -274,6 +274,12 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+// File drops belong to the controls that accept them. Elsewhere they must not navigate the window.
+function preventFileNavigation(event: DragEvent) {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}
+document.addEventListener("dragover", preventFileNavigation);
+document.addEventListener("drop", preventFileNavigation);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
