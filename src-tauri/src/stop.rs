@@ -1280,6 +1280,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_attach_command",
     "room_view",
     "room_links",
+    "room_invites",
     "app_mode",
     "choose_host",
     "setup_status",
