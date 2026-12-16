@@ -79,7 +79,7 @@ describe("readAloudSwitch", () => {
     app.state.role = "host";
   });
 
-  it("is off by default, turns on with a press, and stays on in the next window", async () => {
+  it("is off by default and retires the legacy saved on-state in the next window", async () => {
     const { toggle } = await load();
     expect(toggle().getAttribute("aria-label")).toBe("Read aloud");
     expect(toggle().title).toBe("Read new replies aloud (uses credits)");
@@ -88,7 +88,7 @@ describe("readAloudSwitch", () => {
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
     const next = await load();
-    expect(next.toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(next.toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
   it("does not send the first new reply for synthesis when a saved switch starts with zero credits", async () => {
@@ -506,5 +506,21 @@ it("reads new replies in Speak by default and keeps muted word playback metered 
   const muted = app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").at(-1)?.[1];
   expect(muted).toMatchObject({ muted: true });
   expect(cmds().filter(cmd => cmd === "tts_charge")).toHaveLength(1);
+  playback.setSpeakMode(false);
+});
+
+it("does not restore a hidden legacy read-aloud switch", async () => {
+  saved.clear(); saved.set("yoke.readAloud", "1"); document.body.replaceChildren(); status = ON;
+  expect((await load()).readAloudOn()).toBe(false);
+});
+it("Escape blocks later automatic replies until Speak is selected again", async () => {
+  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
+  const mod = await load(), playback = await import("../speech/playback");
+  playback.setSpeakMode(true);
+  mod.readNewReply("p:first", Date.now() + 1, "p:first#0", () => body("First reply.")); await flush();
+  expect(spoken()).toHaveLength(1);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  mod.readNewReply("p:second", Date.now() + 2, "p:second#0", () => body("Second reply.")); await flush();
+  expect(spoken()).toHaveLength(1);
   playback.setSpeakMode(false);
 });

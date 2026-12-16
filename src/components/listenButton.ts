@@ -14,7 +14,7 @@ import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
-import { updateSpeechOutput } from "../speech/playback";
+import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -22,6 +22,7 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
+onRepliesMuted(muted => player?.setMuted(muted));
 const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
@@ -181,7 +182,7 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0 });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: speakModeActive() && repliesMuted() });
       })
       .finally(() => pending.delete(key));
   });

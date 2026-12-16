@@ -47,6 +47,7 @@ export function setSpeakMode(active: boolean, source: object = DEFAULT_SOURCE) {
   const next = speakSources.size > 0;
   if (before !== next) for (const fn of [...modeListeners]) fn(next);
 }
+export const speakModeActive = () => speakSources.size > 0;
 export function onSpeakMode(fn: (active: boolean) => void): () => void {
   modeListeners.add(fn); fn(speakSources.size > 0); return () => void modeListeners.delete(fn);
 }
