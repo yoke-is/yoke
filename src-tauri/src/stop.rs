@@ -1153,6 +1153,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "has_beads",
     "kitchens_overview",
     "team_offer",
+    "claude_pointer_offer",
+    // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
+    "point_claude_md",
     "last_project_action",
     "team_shared_choice",
     "undo_project_action",
