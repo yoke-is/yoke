@@ -1426,8 +1426,8 @@ mockIPC(async (cmd, args) => {
       if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
-        // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        // An Owner or Collaborator guest's steer goes through the host's app, which refuses anyone else.
+        if (guestIn(a.id) && !["owner", "collaborator"].includes(params.get("access") ?? "")) throw { kind: "invalid", message: "Only an Owner or Collaborator who has been let in can steer an agent." };
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);

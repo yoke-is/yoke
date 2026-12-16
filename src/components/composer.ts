@@ -225,7 +225,7 @@ function withRef(id: string | undefined, text: string): string {
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
-  const canSteer = roleIn(p.id) === "host" || (guest && state.joined?.access === "owner");
+  const canSteer = roleIn(p.id) === "host" || (guest && (state.joined?.access === "owner" || state.joined?.access === "collaborator"));
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));

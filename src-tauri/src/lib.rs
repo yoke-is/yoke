@@ -2301,7 +2301,8 @@ fn send_mode(g: &guest::Guest, id: &str, to: &str) -> Result<guest::Mode, &'stat
 
 const STEER_ONE_AGENT: &str = "Steer goes to one agent: start the message with its @name.";
 
-/// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
+/// Why a steer can't go, if it can't: only the host or a guest steers (the host's app checks
+/// the guest's role), and only one agent, with no
 /// quoted context (a steer is typed as one line into that agent's session).
 fn steer_refusal(
     mode: guest::Mode,
@@ -2312,10 +2313,10 @@ fn steer_refusal(
     if !steer {
         return None;
     }
-    // A guest's steer goes to the host's app, which lets an admitted Owner's through.
+    // A guest's steer goes to the host's app, which lets an admitted Owner's or Collaborator's through.
     if mode == guest::Mode::Fresh {
         return Some(
-            "Only an Owner can steer an agent. Your message can go to the Concierge instead.",
+            "Only an Owner or Collaborator can steer an agent. Your message can go to the Concierge instead.",
         );
     }
     if cook.is_none_or(|c| c == "sous") {
@@ -6831,7 +6832,7 @@ mod tests {
         );
         assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
             .unwrap()
-            .starts_with("Only an Owner can steer"));
+            .starts_with("Only an Owner or Collaborator can steer"));
         assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
         // A guest's steer to no agent stops here, before it could become a queued message.
         assert_eq!(
