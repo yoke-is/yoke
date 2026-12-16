@@ -574,6 +574,20 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Backlog sweeps weren't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.backlog_sweep = enabled;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(enabled)
+    }
+
     pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -4964,6 +4978,24 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn backlog_sweep_defaults_off_and_only_changes_after_a_successful_save() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().backlog_sweep);
+        assert!(bridge.set_backlog_sweep(true).unwrap());
+        assert!(bridge.config().backlog_sweep);
+        assert!(bridge.store().load_config().unwrap().backlog_sweep);
+        assert!(!bridge.set_backlog_sweep(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().backlog_sweep);
+
+        let file = bridge.store().dir().join("config.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(bridge.set_backlog_sweep(true).is_err());
+        assert!(!bridge.config().backlog_sweep);
     }
 
     #[test]
