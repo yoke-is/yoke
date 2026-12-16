@@ -80,7 +80,7 @@ describe("room list", () => {
     await flush();
     expect(call).not.toHaveBeenCalledWith("room_delete", expect.anything());
     expect(el.textContent).toContain(
-      "Stop sharing for good? Guests are disconnected and its links stop working.",
+      "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
     );
     buttons(el, "Cancel")[0].click();
     await flush();

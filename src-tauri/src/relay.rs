@@ -232,6 +232,17 @@ pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> 
     .map(drop)
 }
 
+/// Tell a room the signed-in guest left it, so a host who hadn't admitted them yet stops
+/// waiting on them. A member already admitted stays until the host removes them.
+pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+    agent()
+        .post(&format!("{base}/api/rooms/{room}/leave"))
+        .set("Authorization", &bearer(token)?)
+        .call()
+        .map(drop)
+        .map_err(why)
+}
+
 /// The close code of every socket in a room its host deleted: final, never reconnected.
 pub const CLOSE_DELETED: u16 = 4005;
 

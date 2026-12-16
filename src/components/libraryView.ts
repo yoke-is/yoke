@@ -5,7 +5,7 @@ import "../library.css";
 import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
@@ -581,8 +581,9 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
     // Open and Download act on the host's Mac (host-only commands): a guest previews instead.
-    i.file && state.role === "host" ? iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon") : null,
-    i.file && state.role === "host" ? iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon") : null,
+    // Each redraws the Library; the keys hand focus to the new buttons.
+    i.file && state.role === "host" ? focusKeyed(iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon"), `library-open:${i.id}`) : null,
+    i.file && state.role === "host" ? focusKeyed(iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon"), `library-download:${i.id}`) : null,
     rights().edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
     rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove") : null,
   );
@@ -632,7 +633,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url
     ? button(i.title, () => openLink(i.url!), "lib-name link")
     : i.file && state.role === "host"
-      ? button(i.title, () => void openItem(p, i), "lib-name link")
+      ? focusKeyed(button(i.title, () => void openItem(p, i), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
   const e = shelf(p.id).editing;

@@ -65,7 +65,7 @@ export function roomListSection(call: Call): HTMLElement {
       await call("room_delete", { room: r.room });
       rooms = rooms.filter((x) => x.room !== r.room);
       const what = r.name ? r.name : "that project";
-      status = `Stopped sharing ${what}. Its guests were disconnected and its links no longer work.`;
+      status = `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
     } catch (e) {
       status = `Couldn't stop sharing: ${message(e)}`;
     }
@@ -97,7 +97,7 @@ export function roomListSection(call: Call): HTMLElement {
           h(
             "span",
             { class: "help" },
-            "Stop sharing for good? Guests are disconnected and its links stop working.",
+            "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
           button("Stop sharing", () => void remove(r), "danger"),
           button("Cancel", () => {
