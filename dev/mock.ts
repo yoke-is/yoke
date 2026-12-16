@@ -271,6 +271,8 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Project id → the outside sessions connected to it. */
+const sessionMembers = new Map<string, { name: string; by: string; at: number }[]>();
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
@@ -1293,6 +1295,17 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "session_members":
+    case "session_connect":
+    case "session_disconnect": {
+      const { id, name = "" } = args as { id: string; name?: string };
+      const list = sessionMembers.get(id) ?? [];
+      const same = (s: { name: string }) => s.name.toLowerCase() === name.toLowerCase();
+      if (cmd === "session_connect" && list.some(same)) throw { kind: "invalid", message: `${name} is already used or reserved here: choose another name.` };
+      if (cmd === "session_connect") sessionMembers.set(id, [...list, { name, by: "Me", at: Date.now() }]);
+      if (cmd === "session_disconnect") sessionMembers.set(id, list.filter((s) => !same(s)));
+      return sessionMembers.get(id) ?? [];
+    }
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
