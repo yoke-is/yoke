@@ -3169,7 +3169,7 @@ pub(crate) mod tests {
             seq: Some(seq),
             from: Some(from.into()),
             kind: "send".into(),
-            body: Some(guest_body(&h.key, "r1", id, &body)),
+            body: Some(guest_body(&h.key, &h.room.room, id, &body)),
             ..Frame::default()
         }
     }
@@ -4569,14 +4569,14 @@ pub(crate) mod tests {
     }
 
     /// A room whose id reads in a link, for invites that are opened again.
-    fn linked_room(dir: &Path) -> HostRoom {
+    pub(crate) fn linked_room(dir: &Path) -> HostRoom {
         let mut h = host_room(dir);
         h.room.room = "0123456789abcdef0123456789abcdef".into();
         h
     }
 
     /// `member`'s ask for the room key under `token`, as the relay passes it on, and its secret.
-    fn key_ask(
+    pub(crate) fn key_ask(
         h: &HostRoom,
         seq: u64,
         member: &str,
