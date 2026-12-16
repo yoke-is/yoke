@@ -166,6 +166,9 @@ pub enum Event {
         /// The id the recipient's kitchen gave this message's ticket, when it gave one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// The message this recipient's send belongs to when the host addressed several agents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
     },
     /// One reply file's text, for message `id`.
     Reply {
@@ -856,12 +859,7 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        let label = if to.chief.trim().is_empty() {
-            to.name.clone()
-        } else {
-            to.chief.clone()
-        };
-        self.send_ticket(bridge, thread, to, None, label, text, context, author)
+        self.send_ticket(bridge, thread, to, None, text, context, author, None)
     }
 
     /// Ticket `cook` in `to`'s kitchen as the host, and record the message in
@@ -891,20 +889,31 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        crate::agents::check_cook(cook)?;
-        let here = bridge.status(to)?;
-        if !here
-            .agents
-            .iter()
-            .any(|a| a.name == cook && a.role != "sous")
-        {
-            return Err(BridgeError::Refused(format!(
-                "{cook} isn't an agent in {} any more.",
-                to.name
-            )));
-        }
-        let label = cook_label(bridge, to, cook)?;
-        self.send_ticket(bridge, thread, to, Some(cook), label, text, context, author)
+        self.send_ticket(bridge, thread, to, Some(cook), text, context, author, None)
+    }
+
+    /// Send one recipient's ticket for a host message addressed to several agents.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_grouped(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        group_id: String,
+    ) -> Result<Event> {
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            cook,
+            text,
+            context,
+            &bridge.host_author(),
+            Some(group_id),
+        )
     }
 
     /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
@@ -1073,11 +1082,30 @@ impl Threads {
         thread: &str,
         to: &Project,
         cook: Option<&str>,
-        label: String,
         text: &str,
         context: Option<&str>,
         author: &Author,
+        group_id: Option<String>,
     ) -> Result<Event> {
+        let label = if let Some(cook) = cook {
+            crate::agents::check_cook(cook)?;
+            let here = bridge.status(to)?;
+            if !here
+                .agents
+                .iter()
+                .any(|a| a.name == cook && a.role != "sous")
+            {
+                return Err(BridgeError::Refused(format!(
+                    "{cook} isn't an agent in {} any more.",
+                    to.name
+                )));
+            }
+            cook_label(bridge, to, cook)?
+        } else if to.chief.trim().is_empty() {
+            to.name.clone()
+        } else {
+            to.chief.clone()
+        };
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let id = crate::store::new_id();
         let mut ticket = None;
@@ -1120,6 +1148,7 @@ impl Threads {
                 ..author.clone()
             },
             ticket,
+            group_id,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
@@ -2008,6 +2037,7 @@ mod tests {
     fn sent(id: &str, at: u64) -> Event {
         Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -2129,6 +2159,7 @@ mod tests {
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
         let e = Event::Sent {
             ticket: None,
+            group_id: None,
             id: "A".into(),
             at: 1,
             text: "hi".into(),
@@ -2146,6 +2177,23 @@ mod tests {
             .contains("context"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
+    }
+
+    #[test]
+    fn the_group_id_survives_thread_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        let grouped: Event = serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "A", "at": 1, "to": "P", "label": "AD",
+            "text": "@AD @Builder check this", "group_id": "chat-group",
+        }))
+        .unwrap();
+        threads.append("P", &[grouped, sent("B", 2)]).unwrap();
+        let history = Threads::new(dir.path()).load("P").unwrap();
+        let grouped = serde_json::to_value(&history[0]).unwrap();
+        let standalone = serde_json::to_value(&history[1]).unwrap();
+        assert_eq!(grouped["group_id"], "chat-group");
+        assert!(standalone.get("group_id").is_none());
     }
 
     #[test]
@@ -2221,6 +2269,64 @@ mod tests {
             };
             assert_eq!(author.role, Role::Host);
         }
+    }
+
+    #[test]
+    fn grouped_sends_keep_each_recipients_ticket_and_cancel_only_one() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"builder","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let ask = |cook| {
+            t.send_grouped(
+                &rig.bridge,
+                &p.id,
+                &p,
+                cook,
+                "@AD @builder check this",
+                None,
+                "chat-group".into(),
+            )
+            .unwrap()
+        };
+        let a = ask(None);
+        let b = ask(Some("builder"));
+        let (
+            Event::Sent {
+                id: first,
+                cook: None,
+                group_id: Some(first_group),
+                ..
+            },
+            Event::Sent {
+                id: second,
+                cook: Some(cook),
+                group_id: Some(second_group),
+                ..
+            },
+        ) = (&a, &b)
+        else {
+            panic!("expected two grouped messages, one to the Concierge and one to a cook");
+        };
+        assert_eq!(first_group, "chat-group");
+        assert_eq!(first_group, second_group);
+        assert_eq!(cook, "builder");
+        assert_ne!(first, second);
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 2);
+        assert_eq!(&tickets[0][4], "sous");
+        assert_eq!(&tickets[1][4], "builder");
+        assert!(tickets[0][5].contains(&format!("~/.yoke/replies/{first}.md")));
+        assert!(tickets[1][5].contains(&format!("~/.yoke/replies/{second}.md")));
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(reopened.load(&p.id).unwrap(), vec![a.clone(), b.clone()]);
+        let after = reopened.cancel(&rig.bridge, &p.id, first).unwrap();
+        assert_eq!(
+            open_messages(&after, now_ms()),
+            vec![(second.clone(), p.id)]
+        );
     }
 
     #[test]
@@ -3462,6 +3568,7 @@ exit 5
                 },
                 Event::Sent {
                     ticket: None,
+                    group_id: None,
                     id: "01PICS".into(),
                     at: 2,
                     text: format!(
@@ -3833,6 +3940,7 @@ exit 5
         let t = Threads::new(rig.bridge.store().dir());
         let msg = |id: &str, at: u64, role: Role| Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -3888,6 +3996,7 @@ exit 5
             &p.id,
             &[Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: "Rename the relay".into(),
@@ -3927,6 +4036,7 @@ exit 5
             &p.id,
             &[Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: "01BADCOOK".into(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -3957,6 +4067,7 @@ exit 5
             &p.id,
             &[Event::Sent {
                 ticket: None,
+                group_id: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -3993,6 +4104,7 @@ exit 5
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
         let send = |id: &str, to: &str| Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.into(),
             at: now_ms(),
             text: "q".into(),

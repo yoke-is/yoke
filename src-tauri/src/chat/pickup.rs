@@ -630,6 +630,7 @@ mod tests {
                 context: None,
                 author: Author::default(),
                 ticket: Some(ticket.into()),
+                group_id: None,
             });
         }
 
@@ -745,6 +746,7 @@ mod tests {
             context: None,
             author: Author::default(),
             ticket: Some("t1".into()),
+            group_id: None,
         });
         s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
         s.look(270);
@@ -1117,6 +1119,7 @@ mod tests {
                     role: Role::Guest,
                 },
                 ticket: Some("t1".into()),
+                group_id: None,
             });
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             s.looks(270, 330);
@@ -1387,6 +1390,7 @@ mod tests {
             context: None,
             author: Author::default(),
             ticket: None,
+            group_id: None,
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
