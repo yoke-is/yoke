@@ -191,3 +191,10 @@ it("redacts text before the selection's length limit can cut a token", () => {
   const text = textUnder([{ text: "safe ".repeat(77) + token, rects: [sel] }], sel);
   expect(text).not.toContain(token.slice(0, 12));
 });
+
+it("keeps a public Chief share link in an asked-about message while hiding a key beside it", () => {
+  const link = "https://chief.bot/shared/capture/capture-dcf28to2qma2bohfsuag7XkPq";
+  const key = "ghp_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL";
+  const msg = { kind: "chat-message", project: "Yoke", id: "m1", from: "DROdio", to: "AP", text: `Read ${link} with ${key}` } as YokeContext;
+  expect(parseContextBlock(contextBlock([msg], "Project “Yoke”"))).toEqual([{ ...msg, text: `Read ${link} with [REDACTED SECRET]` }]);
+});

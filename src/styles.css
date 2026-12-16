@@ -70,6 +70,13 @@ input, select { font: inherit; color: inherit; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
 .compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }
 .compact-guest .app-bar .meta { text-overflow: ellipsis; }
+.window.compact-guest:has(> .joined-owner) { --bar-h: 92px; }
+.compact-guest > .app-bar.joined-owner { flex-wrap: wrap; align-content: center; row-gap: 0; }
+.compact-guest > .joined-owner::after { content: ""; flex-basis: 100%; height: 0; order: 2; }
+.compact-guest > .joined-owner h1 { flex: 1; max-width: none; }
+.compact-guest > .joined-owner .guest-pane-toggle { order: 1; }
+.compact-guest > .joined-owner :is(.view-toggle, .availability, .bar-acts, .stop-act) { order: 3; }
+.compact-guest > .joined-owner :is(.meta, .spacer) { display: none; }
 .guest-pane-toggle { min-height: 44px; padding-inline: 8px; border-radius: var(--radius-control); font-weight: 600; cursor: pointer; }
 .guest-pane-toggle:hover, .guest-pane-toggle[aria-expanded="true"] { background: var(--side-sel); }
 .compact-guest .chat .col { width: min(680px, 100% - 24px); }
@@ -208,7 +215,8 @@ input, select { font: inherit; color: inherit; }
 .needs-you-stepper .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
-.bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-act:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-act:disabled { color: var(--faint); }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
@@ -390,8 +398,8 @@ input, select { font: inherit; color: inherit; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
-.msg .copy, .msg .message-reply, .msg .message-secret-link, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .copy:hover, .msg .message-reply:hover, .msg .message-secret-link:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
+.msg .copy, .msg .message-reply, .msg .message-secret-link { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover, .msg .message-reply:hover, .msg .message-secret-link:hover { color: var(--ink); background: var(--side); }
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
 .secret-link-button::before { content: ""; display: block; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--secret-link-icon) center / contain no-repeat; mask: var(--secret-link-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
@@ -408,7 +416,7 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
-.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg:hover > .who .reply-keep, .msg .reply-keep:focus-visible, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg:hover .message-secret-link, .msg .message-secret-link:focus-visible { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
 .msg .msg-menu { position: relative; align-self: center; }

@@ -15,6 +15,8 @@ export interface LibraryItem {
   url?: string;
   /** The content's file name in the project's Library folder; absent for a link. */
   file?: string;
+  /** Recorded on this Mac and never changed over the room. Older items may omit it. */
+  host_added?: boolean;
   added_by: string;
   added_at: number;
 }
@@ -91,6 +93,16 @@ export function previewOf(i: LibraryItem): Preview {
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);
   return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+}
+
+/** What macOS can thumbnail locally. A stored suffix fills in a missing or generic MIME type. */
+export function localThumbnailKind(i: LibraryItem): "pdf" | "image" | null {
+  if (i.kind !== "file" || !i.file) return null;
+  if (i.mime === "application/pdf") return "pdf";
+  if (/^image\/(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp|x-ms-bmp)$/.test(i.mime)) return "image";
+  if (i.mime && i.mime !== "application/octet-stream") return null;
+  if (/\.pdf$/i.test(i.file)) return "pdf";
+  return /\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp)$/i.test(i.file) ? "image" : null;
 }
 
 export function sizeLabel(bytes: number): string {
@@ -177,9 +189,9 @@ export function focusAfterRemove(shown: string[], removed: string): string | nul
   return shown[at + 1] ?? shown[at - 1] ?? null;
 }
 
-/** A title for a reply kept in the Library: its first line of words, without Markdown's
+/** A title for a message kept in the Library: its first line of words, without Markdown's
  *  heading, quote or list marks, at most 80 characters. */
-export function replyTitle(text: string): string {
+export function replyTitle(text: string, fallback = "Agent reply"): string {
   const line =
     text
       .split("\n")
@@ -187,7 +199,7 @@ export function replyTitle(text: string): string {
       .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
       .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
       .find((l) => l) ?? "";
-  if (!line) return "Agent reply";
+  if (!line) return fallback;
   const chars = [...line];
   return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
 }

@@ -6,7 +6,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
-import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
+import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
@@ -80,7 +80,8 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; back: Back | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean }
 /** Where the reader was reading when a message they sent took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
@@ -174,12 +175,13 @@ export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
+  const pendingRestore = s.restore;
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
   // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
   // is kept by the message at the top of the view rather than by a distance from the top. A
   // reader at the very top stays there, to see the notice and project details above the turns.
-  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
@@ -252,28 +254,40 @@ export function chatView(p: Project): HTMLElement {
     }, SHOWN_MS);
   }
   if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
-  queueMicrotask(() => {
+  // Selection can redraw a reattached thread before its scroll is restored. Use the
+  // final draw's elements and keep the reader's place from before the first redraw.
+  s.restore = {
+    anchor,
+    target: target?.dataset.msg ?? pendingRestore?.target ?? null,
+    refocus: refocus || !!pendingRestore?.refocus,
+  };
+  if (!pendingRestore) queueMicrotask(() => {
+    const restore = s.restore;
+    const fromBottom = s.fromBottom;
+    s.restore = null;
+    s.fromBottom = null;
     s.anchor = null;
-    if (target) {
-      target.scrollIntoView({ block: "center" });
+    if (!restore || !s.el.isConnected) return;
+    const destination = restore.target === null ? null : msg(restore.target);
+    if (destination) {
+      destination.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.win.atBottom = false;
       s.pinned = null;
-    } else if (s.fromBottom !== null) {
-      s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+    } else if (fromBottom !== null) {
+      s.el.scrollTop = s.el.scrollHeight - fromBottom;
       s.pinned = null;
-      keepFromBottom(s.el, s.fromBottom);
+      keepFromBottom(s.el, fromBottom);
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
-      if (anchor) holdAnchor(s.el, anchor);
+      if (restore.anchor) holdAnchor(s.el, restore.anchor);
       s.top = s.el.scrollTop;
-      s.anchor = anchor;
+      s.anchor = restore.anchor;
       s.pinned = null;
     }
-    s.fromBottom = null;
     // The button that had focus is gone: put the keyboard on the oldest message instead.
-    const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+    const first = restore.refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
     if (first) {
       first.tabIndex = -1;
       first.focus({ preventScroll: true });
@@ -428,7 +442,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
-  const tools = () => [copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text))];
+  const copyText = () => withImages(p.id, text);
+  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
@@ -561,7 +576,8 @@ function earlier(s: Scroller) {
 
 function rememberScroll(s: Scroller, beforeLayoutChange = false) {
   const el = s.el;
-  if (!el.isConnected) return;
+  // Until the queued restore runs, a reattached box can report its reset position.
+  if (s.restore || !el.isConnected) return;
   const top = el.scrollTop;
   if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
   const height = el.clientHeight;
@@ -577,8 +593,9 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, back: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null, restore: null, back: null };
     el.addEventListener("scroll", () => {
+      if (made.restore) return;
       // The reader moved, so the place kept for them is gone; a redraw reads a new one.
       if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
       rememberScroll(made);
@@ -675,12 +692,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
     const copySent = () => withImages(p.id, t.text);
-    const shareSent = messageSecretLink(p, t.id, authorName(t.author), () => {
+    const sentText = () => {
       if (!files) return body;
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
       return [body, ...names].filter(Boolean).join("\n\n");
-    });
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, shareSent)];
+    };
+    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+      share: messageSecretLink(p, t.id, authorName(t.author), sentText),
+      addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+    })];
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -732,8 +752,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         reviewBadge(r.text),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display)),
-        keepReplyButton(p.id, replyKey, () => copyableReply(r.text))),
+        ...replyActions(replyKey, copyReply, replies, {
+          share: messageSecretLink(p, replyKey, who, () => display),
+          addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+        })),
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );

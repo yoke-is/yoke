@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), lastBuildView: () => "board", render: vi.fn(), setView: vi.fn() }));
-vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
+vi.mock("../chat", () => ({ sendMessage: vi.fn(), threadTurns: vi.fn(() => []) }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
-import { discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
+vi.mock("./shippingStats", () => ({ shippingSection: () => null, reloadShipping: vi.fn() }));
+import { conciergeReply, discoveryView, deployView, knightwatchSection, NOTE_POLL_MS } from "./deployView";
 import { call, render, setView } from "../app";
-import { sendMessage } from "../chat";
+import { sendMessage, threadTurns } from "../chat";
+import type { Turn } from "../thread";
 import { sitePreview } from "./sitePreview";
 import type { Project } from "../logic";
 const project = { id: "search", name: "Search" } as Project;
@@ -17,7 +19,7 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("Candidate");
  expect(view.textContent).toContain("previous inspection");
  expect(view.textContent).toContain("Checks unavailable");
- expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
+ expect(view.querySelector(".deploy-note-body")?.textContent).toBe("Run the internal release playbook.");
  expect(view.querySelector("h2")?.textContent).toBe("How the Search project ships");
  expect(view.textContent).toContain("Check run: Vercel preview");
  expect(view.querySelector(".deploy-document")).toBeNull();
@@ -176,10 +178,10 @@ it("shows the Concierge's note in the tab once it is written, without a Refresh"
   deployView(p).querySelector<HTMLButtonElement>(".deploy-document")!.click();
   await vi.waitFor(()=>expect(setView).toHaveBeenCalledWith("chat"));
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
-  expect(deployView(p).querySelector("pre")).toBeNull();
+  expect(deployView(p).querySelector(".deploy-note-body")).toBeNull();
   vi.mocked(call).mockResolvedValue({...empty,instructions:"Ships through the release workflow.",needs_instructions:false});
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS);
-  expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through the release workflow.");
+  expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow.");
   const reads = vi.mocked(call).mock.calls.length;
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
   expect(vi.mocked(call).mock.calls.length).toBe(reads);
@@ -199,7 +201,7 @@ it("lets the person write the note, and shows it after saving", async () => {
  box.value = "  Ships through https://github.com/hooli/search/actions/workflows/release.yml  ";
  box.dispatchEvent(new Event("input"));
  deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
- await vi.waitFor(()=>expect(deployView(p).querySelector("pre")?.textContent).toBe("Ships through https://github.com/hooli/search/actions/workflows/release.yml"));
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through https://github.com/hooli/search/actions/workflows/release.yml"));
  expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-by-hand",text:"Ships through https://github.com/hooli/search/actions/workflows/release.yml"});
 });
 it("says why a typed note couldn't be saved, and keeps it", async () => {
@@ -231,4 +233,119 @@ it("stops looking for the note when everything is stopped", async () => {
   await vi.advanceTimersByTimeAsync(NOTE_POLL_MS * 3);
   expect(vi.mocked(call).mock.calls.length).toBe(reads);
  } finally { stop.state = was; vi.useRealTimers(); }
+});
+const note = (text: string) => ({repository:null,methods:[],instructions:text,warnings:[],needs_instructions:false});
+const asked = (over: Partial<Turn> = {}): Turn => ({ id:"m1", at:1, to:"search", label:"Concierge", answered:true, author:{role:"host",name:""} as Turn["author"],
+ text:"", replies:[{key:"r1",at:2,isFinal:true,text:"It ships through [the release workflow](https://github.com/hooli/search/actions/workflows/release.yml)."}], ...over });
+it("shows the Concierge's final reply to the documentation request, with links that open in the browser", async () => {
+ const request = vi.mocked(sendMessage).mockResolvedValue(false);
+ discoveryView(project,{loading:false,sending:false,sent:false,value:{repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true}},vi.fn()).querySelector<HTMLButtonElement>(".deploy-document")!.click();
+ const text = request.mock.calls[0][1] as string;
+ const reply = { ...asked({ text }), replies:[{key:"p",at:2,isFinal:false,text:"Looking at the workflows"}, ...asked().replies] };
+ vi.mocked(threadTurns).mockReturnValue([reply, asked({ id:"m2", text:"Something else", replies:[{key:"x",at:3,isFinal:true,text:"Not this"}] })]);
+ const view = discoveryView(project,{loading:false,sending:false,sent:false,value:{repository:null,methods:[],instructions:null,warnings:[],needs_instructions:true}},vi.fn());
+ const section = view.querySelector<HTMLElement>(".deploy-reply")!;
+ expect(section.textContent).toContain("It ships through the release workflow.");
+ expect(section.textContent).not.toContain("Looking at");
+ const link = section.querySelector<HTMLElement>("a[data-href]")!;
+ expect(link.dataset.href).toBe("https://github.com/hooli/search/actions/workflows/release.yml");
+ vi.mocked(call).mockResolvedValue(null);
+ link.click();
+ expect(call).toHaveBeenCalledWith("open_url",{url:"https://github.com/hooli/search/actions/workflows/release.yml"});
+ // Another project's request, a cancelled one, one to a cook and one not answered yet show nothing.
+ for (const t of [asked({text,to:"other"}), asked({text,cancelled:true}), asked({text,cook:"sam"}), asked({text,replies:[]})]) expect(conciergeReply([t],"search")).toBeNull();
+ vi.mocked(threadTurns).mockReturnValue([]);
+});
+it("shows the saved note's links working", () => {
+ const view = discoveryView(project,{loading:false,sending:false,sent:false,value:note("Ships via https://github.com/hooli/search/releases\n")},vi.fn());
+ expect(view.querySelector<HTMLElement>(".deploy-note-body a[data-href]")?.dataset.href).toBe("https://github.com/hooli/search/releases");
+});
+it("edits a saved note in place of the one shown, and Undo puts the old one back", async () => {
+ const p = {...project,id:"note-edit"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  const x = a as {text:string; previous?:string};
+  if (cmd === "deploy_note_save") { file = x.text ? `${x.text}\n` : null; return null; }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-edit")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-edit")!.click();
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ expect(box.value).toBe("Ships by hand");
+ box.value = "Ships through the release workflow"; box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow"));
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-edit",text:"Ships through the release workflow",previous:"Ships by hand\n"});
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-undo")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships by hand"));
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-edit",text:"Ships by hand\n",previous:"Ships through the release workflow\n"});
+ expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
+});
+it("clears a saved note, and Undo writes it again", async () => {
+ const p = {...project,id:"note-clear"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  const x = a as {text:string};
+  if (cmd === "deploy_note_save") { file = x.text.trim() ? `${x.text.trim()}\n` : null; return null; }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-clear")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-clear")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")).toBeNull());
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-clear",text:"",previous:"Ships by hand\n"});
+ expect(deployView(p).querySelector(".deploy-note-undone")?.textContent).toContain("cleared");
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-undo")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships by hand"));
+ expect(call).toHaveBeenCalledWith("deploy_note_save",{id:"note-clear",text:"Ships by hand\n"});
+});
+it("says why an edit wasn't saved and keeps what was typed", async () => {
+ const p = {...project,id:"note-moved"};
+ vi.mocked(call).mockImplementation(async (cmd: string) => { if (cmd === "deploy_note_save") throw { message: "The deployment note changed since it was shown here, so it was left as it is. Refresh to see it." }; return note("Old\n"); });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-edit")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-edit")!.click();
+ const box = deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!;
+ box.value = "New"; box.dispatchEvent(new Event("input"));
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-save")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector("[role=alert]")?.textContent).toContain("changed since"));
+ expect(deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!.value).toBe("New");
+ expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
+});
+it("drops Undo once the note is no longer the one the person's change left", async () => {
+ const p = {...project,id:"note-moved-on"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  const x = a as {text:string};
+  if (cmd === "deploy_note_save") { file = x.text.trim() ? `${x.text.trim()}\n` : null; return null; }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-clear")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-clear")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undo")).not.toBeNull());
+ // The Concierge writes a note afterwards: Undo would replace it, so it goes.
+ file = "Ships through the release workflow\n";
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow"));
+ expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
+ expect(deployView(p).textContent).not.toContain("Deployment note saved.");
+});
+it("says why Undo of a clear didn't go through", async () => {
+ const p = {...project,id:"note-undo-fails"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  if (cmd === "deploy_note_save") {
+   if (file === null) throw { message: "Couldn't write .yoke/deploy.md in the project folder." };
+   file = (a as {text:string}).text ? file : null; return null;
+  }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-clear")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-clear")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undo")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-undo")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undone")?.parentElement?.querySelector("[role=alert]")?.textContent).toContain("Couldn't write"));
 });

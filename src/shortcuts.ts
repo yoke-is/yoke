@@ -3,7 +3,8 @@ import { select, selectedProject, setMode, setView, render, state, type Mode } f
 import type { View } from "./context";
 import { h } from "./dom";
 import { isRemoteAgent } from "./logic";
-import { guestHere } from "./role";
+import { admittedOwner, canAddProject, guestHere } from "./role";
+import { browserGuest } from "./platform";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
@@ -26,7 +27,7 @@ function sidebarIds(): string[] {
 
 function show(view: View): boolean {
   const p = selectedProject();
-  if (!p || (guestHere() && (view === "memory" || view === "deploy"))) return false;
+  if (!p || (guestHere() && (view === "memory" || (view === "deploy" && !admittedOwner(p.id))))) return false;
   if (state.mode.kind !== "view") state.mode = { kind: "view" };
   setView(view);
   return true;
@@ -63,7 +64,8 @@ function replacePalette(): true {
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
-  if (!p || guestHere() || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (!p || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  if (guestHere() && (kind !== "invite" || browserGuest || !admittedOwner(p.id))) return false;
   openDialog(kind, p.id);
   return true;
 }
@@ -81,7 +83,11 @@ const ACTIONS: Record<string, () => boolean> = {
   memory: () => show("memory"),
   deploy: () => show("deploy"),
   "message-box": focusComposer,
-  "new-project": () => host({ kind: "add" }),
+  "new-project": () => {
+    if (!canAddProject()) return false;
+    setMode({ kind: "add" });
+    return true;
+  },
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
   // The visible Speak mute control owns this shortcut.
