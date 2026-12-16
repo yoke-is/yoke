@@ -1349,7 +1349,16 @@ class Board {
    *  agent; the task moves once someone is Responsible for it. */
   private startRow(b: Bead): Node {
     const asked = this.starting.has(b.id);
-    if (asked && !this.room) return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it.");
+    if (asked && !this.room) {
+      // The ask may go unanswered: asking again stays one press away.
+      const again = h("button", { type: "button", class: "ask-again" }, "Ask again");
+      again.addEventListener("click", async () => {
+        again.disabled = true;
+        if (!(await this.tell(assignTicket(b)))) this.toast("Couldn't ask the Concierge to assign an agent.");
+        else this.toast("Asked the Concierge again.");
+      });
+      return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
+    }
     const why = this.room ? "Only the host can start this task." : "";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why;

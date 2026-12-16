@@ -287,7 +287,6 @@ fn mentions(text: &str, me: &str) -> bool {
     })
 }
 
-/// The board column a card in `status` sits in, so a move can be undone.
 /// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
 /// progress with nobody Responsible goes back to Backlog (In progress would be refused).
 fn undo_column(card: &crate::beads::Bead) -> &str {
@@ -297,6 +296,7 @@ fn undo_column(card: &crate::beads::Bead) -> &str {
     column_of(&card.status)
 }
 
+/// The board column a card in `status` sits in, so a move can be undone.
 fn column_of(status: &str) -> &str {
     COLUMNS
         .iter()
