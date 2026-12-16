@@ -184,6 +184,25 @@ it('asks again from the heartbeat when a guest the relay let in hears the host b
     await vi.waitFor(() => expect(wire.filter(f => f.type === 'send')).toHaveLength(2));
   } finally { g.stop(); vi.useRealTimers(); }
 });
+it("signals a stale browser, without an unhandled rejection, when the heartbeat's ask can't be saved", async () => {
+  const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const wire: any[] = []; let now = 1000, stale = 0;
+  const socket = { send: (text: string) => wire.push(JSON.parse(text)), close: () => {}, onopen: null, onmessage: null, onclose: null } as unknown as WebSocket;
+  const g = new GuestRoom(store, 'A', { room: wrapped.room, relay, key: '', key_token: wrapped.token, key_ask: wrapped.secret, name: 'A', member: wrapped.member }, { fetch, token: async () => 'test', socket: () => socket, persist: async () => {}, changed: () => {}, stale: () => { stale++; }, now: () => now });
+  const unhandled: unknown[] = []; const note = (e: unknown) => unhandled.push(e);
+  process.on('unhandledRejection', note);
+  try {
+    await store.write('A', g.record); await g.connect();
+    await g.onFrame({ type: 'hello', host: 'h', member: wrapped.member, admitted: true, access: 'collaborator' });
+    await store.signOut('A'); now += 2 * 60 * 60 * 1000;
+    socket.onmessage!({ data: JSON.stringify({ type: 'presence', from: 'h', body: 'p1.v2.x', seq: 9 }) } as MessageEvent);
+    await vi.advanceTimersByTimeAsync(20000);
+    await vi.waitFor(() => expect(stale).toBe(1));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(unhandled).toEqual([]);
+  } finally { process.off('unhandledRejection', note); g.stop(); vi.useRealTimers(); }
+});
 it('keeps the usual close handling when the socket went before the key was saved', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const sockets: WebSocket[] = [];
