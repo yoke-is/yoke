@@ -550,7 +550,7 @@ export const SCENES = {
     query: 'asks&agentactivity',
     steps: [
       { text: 'Inbox counts what waits for you in every project. Click it to see the list.', at: '.inbox-badge' },
-      { text: 'Click an item to open that message in its chat. Questions stay until you answer them.', at: 'main.inbox .inbox-item .inbox-text' },
+      { text: 'Click an item to open that message in its chat.', at: 'main.inbox .inbox-item .inbox-text' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 960, height: 540 });
@@ -655,7 +655,7 @@ export const SCENES = {
     alt: 'A task nobody is Responsible for, with Start now',
     steps: [
       { text: 'Pick who is Responsible, and the task can go In progress.', at: '.drawer .assignee-pick' },
-      { text: 'Or press Start now, and the Concierge assigns an agent.', at: '.drawer .start-task' },
+      { text: 'Or press Start now to ask the Concierge to assign an agent.', at: '.drawer .start-task' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
@@ -684,7 +684,7 @@ export const SCENES = {
     alt: 'A note in the chat that an agent hasn’t picked up a message',
     query: 'notpickedup',
     steps: [
-      { text: 'After 5 minutes, the chat says the agent hasn’t picked up your message, and why.', at: '[data-release-frame] p' },
+      { text: 'After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.', at: '[data-release-frame] p' },
       { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .agent-needs-label' },
     ],
     run: async ({ page }) => {
@@ -708,6 +708,35 @@ export const SCENES = {
       await line.waitFor();
       await line.scrollIntoViewIfNeeded();
       return { selector: await frame(line), pad: 120 };
+    },
+  },
+  people: {
+    alt: 'The People page: everyone in your projects, what they can do, and their agents',
+    query: 'people=1',
+    steps: [
+      { text: 'Each person is listed with what they can do in each project.', at: 'main.directory .dir-roles li' },
+      { text: 'Their agents are under them. Click one to open it in its project.', at: 'main.directory .dir-agent-name' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'People', exact: true }).click();
+      await page.locator('main.directory .dir-person').nth(1).waitFor();
+      return { selector: 'main.directory', pad: 0 };
+    },
+  },
+  'library-edit': {
+    alt: 'A Library item open for editing',
+    query: 'library=demo',
+    steps: [
+      { text: 'Press an item’s pencil to rename it, or to change a text item’s words.', at: 'main.library .lib-item.editing .lib-title' },
+      { text: 'Save it. Undo puts back what was there before.', at: 'main.library .lib-item.editing .lib-btn.primary' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).click();
+      const text = page.locator('main.library .lib-item[data-kind=text]').first();
+      await text.waitFor();
+      await text.getByRole('button', { name: /^Edit / }).click();
+      await page.locator('main.library .lib-item.editing textarea:enabled').waitFor();
+      return { selector: 'main.library', pad: 0 };
     },
   },
   'google-voice': {
