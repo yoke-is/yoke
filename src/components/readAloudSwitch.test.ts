@@ -91,11 +91,11 @@ describe("readAloudSwitch", () => {
     expect(next.toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("does not send the first new reply for synthesis when a saved switch starts with zero credits", async () => {
-    saved.set("yoke.readAloud", "1");
+  it("does not send the first new reply for synthesis when Speak starts with zero credits", async () => {
     status = { ...ON, active: false, balance_units: 0 };
     const { toggle, readNewReply } = await load(true);
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    (await import("../speech/playback")).setSpeakMode(true);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
 
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
     await flush();
@@ -107,9 +107,10 @@ describe("readAloudSwitch", () => {
   });
 
   it("reads a new reply if credits have been added since the cached zero balance", async () => {
-    saved.set("yoke.readAloud", "1");
     status = { ...ON, active: false, balance_units: 0 };
     const { toggle, readNewReply } = await load();
+    const playback = await import("../speech/playback");
+    playback.setSpeakMode(true);
     status = ON;
 
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
@@ -117,13 +118,13 @@ describe("readAloudSwitch", () => {
 
     expect(spoken().map(({ text }) => text)).toEqual(["First reply."]);
     expect(cmds().filter((cmd) => cmd === "ai_status")).toHaveLength(2);
-    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
   });
 
   it("asks the meter to authorize playback when the balance recheck fails", async () => {
-    saved.set("yoke.readAloud", "1");
     status = { ...ON, active: false, balance_units: 0 };
     const { readNewReply } = await load();
+    (await import("../speech/playback")).setSpeakMode(true);
     status = new Error("offline");
 
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First reply."));
@@ -133,10 +134,11 @@ describe("readAloudSwitch", () => {
     expect(spoken().map(({ text }) => text)).toEqual(["First reply."]);
   });
 
-  it.each(["Stop", "a route change", "turning Read aloud off"])("does not start a reply after %s during the balance recheck", async (action) => {
-    saved.set("yoke.readAloud", "1");
+  it.each(["Stop", "a route change", "leaving Speak"])("does not start a reply after %s during the balance recheck", async (action) => {
     status = { ...ON, active: false, balance_units: 0 };
-    const { chatHidden, toggle, readNewReply } = await load(true);
+    const { chatHidden, readNewReply } = await load(true);
+    const playback = await import("../speech/playback");
+    playback.setSpeakMode(true);
     const { stopped } = await import("../stopSignal");
     let finishCheck!: (value: typeof ON) => void;
     status = new Promise<typeof ON>((resolve) => { finishCheck = resolve; });
@@ -146,7 +148,7 @@ describe("readAloudSwitch", () => {
     expect(cmds().filter((cmd) => cmd === "ai_status")).toHaveLength(2);
     if (action === "Stop") stopped();
     else if (action === "a route change") chatHidden();
-    else toggle().click();
+    else playback.setSpeakMode(false);
     finishCheck(ON);
     await flush();
 

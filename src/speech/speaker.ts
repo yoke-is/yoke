@@ -23,6 +23,8 @@ export interface Speaker {
   speak(u: Utterance, on: SpeakHandlers): void;
   /** Stop at once; the stopped utterance reports nothing more. */
   stop(): void;
+  /** Return true when the current playback was muted in place. */
+  setMuted?(muted: boolean): boolean;
 }
 
 /** `stopped`: everything is stopped, so the charge was refused with what Resume would allow. */
