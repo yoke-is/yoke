@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
+import { markdown } from "../components/markdownView";
 import { prepareSpeech, spokenRange, type SpokenParagraph } from "./prepare";
 
 /** A reply element built from HTML, shaped the way chat renders Markdown. */
@@ -168,11 +169,27 @@ describe("prepareSpeech", () => {
   it("reads link words naming another site than the link opens as 'a link'", () => {
     const [p] = prepareSpeech(reply(`<p><a data-href="https://other.org/x">example.com</a>, <a data-href="https://gist.github.com/x">github.com</a>, <a data-href="mailto:a@b.co">example.com/x</a></p>`));
     expect(p.text).toBe("a link, link to github.com, link to example.com");
+    const [q] = prepareSpeech(reply(`<p><a data-href="https://other.org">myapp.vercel.app/?code=1234</a></p>`));
+    expect(q.text).toBe("a link");
   });
 
-  it("ends an address at a closing quote", () => {
-    const [p] = prepareSpeech(reply("<p>Try 'a.com/x','b.com/y', ‘c.com/x’,‘d.com/y’ and myapp.vercel.app/#/x.</p>"));
-    expect(p.text).toBe("Try 'link to a.com','link to b.com', ‘link to c.com’,‘link to d.com’ and link to myapp.vercel.app.");
+  it("never reads the part of an address that chat leaves out of its link", () => {
+    for (const text of [
+      "Reset at example.com/Zoë’s/reset?token=abc now.",
+      "Reset at https://example.com/Zoë’s/reset?token=abc now.",
+      "Reset at `example.com/teachers’/reset?token=abc` now.",
+    ]) {
+      const el = reply("");
+      el.append(...markdown(text));
+      const [p] = prepareSpeech(el);
+      expect(p.text, text).toBe("Reset at link to example.com now.");
+      expect(p.naturalText ?? p.text, text).not.toContain("token");
+    }
+  });
+
+  it("reads an address with an apostrophe in its path as its site, leaving a closing quote", () => {
+    const [p] = prepareSpeech(reply("<p>Try 'a.com/x', ‘c.com/teachers’/reset?code=1234’ and myapp.vercel.app/#/x.</p>"));
+    expect(p.text).toBe("Try 'link to a.com', ‘link to c.com’ and link to myapp.vercel.app.");
     const [q] = prepareSpeech(reply("<p>Reset at example.com/Zoë's/reset?token=abc and example.com/Zoë’s/reset?token=abc now.</p>"));
     expect(q.text).toBe("Reset at link to example.com and link to example.com now.");
     const [r] = prepareSpeech(reply("<p>Reset at example.com/Zoe\u0308's/reset?token=abc now.</p>"));

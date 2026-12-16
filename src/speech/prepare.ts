@@ -40,11 +40,14 @@ const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:${LABEL})+(?:${D
 // "install.so#L3") stays a word.
 const HOSTED = String.raw`(?:(?:${LABEL}){2,}[a-z]{2,}|${LABEL}(?:app|so|run|info|to))${PORT}(?=\/[\p{L}\p{N}_@~%-]|\/?#\/|\/?[?#][\w.\[\]-]+=)`;
 // A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
-// continue a name, path or email. An apostrophe between letters (/O'Connor?code=1) is part of it.
-const URL_CHARS = String.raw`(?:[^\s<>"'‘’\x60]|(?<=[\p{L}\p{M}\p{N}_])['’](?=[\p{L}\p{M}\p{N}_]))+`;
+// continue a name, path or email. It runs to the next space, apostrophes included
+// (/O'Connor?code=1), so no part of a path or query is left to be read.
+const URL_CHARS = String.raw`[^\s<>"\x60]+`;
 const URL_RUN = new RegExp(String.raw`https?:\/\/${URL_CHARS}|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})${URL_CHARS}`, "giu");
+// Sentence punctuation and closing quotes after an address, which are read as written.
+const URL_TRAIL = /[.,;:!?'’)\]}]+$/;
 // Link words that are themselves an address: a URL with a scheme, or a schemeless address.
-const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|${HOST}(?:[/?#]\S*)?)$`, "iu");
+const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|(?:${HOST}|${HOSTED})(?:[/?#]\S*)?)$`, "iu");
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -78,6 +81,10 @@ function textSpan(el: Element): Stand | null {
 class Reader {
   blocks: Block[] = [];
   private cur: Block = { text: "", src: [] };
+  /** Set right after a link read as its site: chat ends a link at some characters an address
+   *  can hold (example.com/Zoë’s/reset?token=1 links only up to "Zoë"), so the text glued to
+   *  it is the rest of that address and is never read. */
+  private glued = false;
 
   private push(ch: string, src: Source) {
     if (/\s/.test(ch)) {
@@ -117,8 +124,13 @@ class Reader {
   text(node: Text) {
     const s = node.data;
     let at = 0;
+    if (this.glued) {
+      this.glued = false;
+      at = (/^[^\s<>"\x60]+/.exec(s)?.[0] ?? "").replace(URL_TRAIL, "").length;
+    }
     for (const m of s.matchAll(URL_RUN)) {
-      const url = m[0].replace(/[.,;:!?'’)\]}]+$/, "");
+      if (m.index < at) continue;
+      const url = m[0].replace(URL_TRAIL, "");
       const start = m.index;
       for (; at < start; at++) this.push(s[at], { node, offset: at });
       const name = host(/^https?:\/\//i.test(url) ? url : `https://${url}`);
@@ -142,10 +154,12 @@ class Reader {
     // "a link": neither host is right.
     const same = !target || (!!name && (target === name || target.endsWith(`.${name}`)));
     this.say(name && same ? `link to ${name}` : "a link", span);
+    this.glued = true;
     return true;
   }
 
   element(el: Element) {
+    this.glued = false;
     if (skipped(el)) return;
     if (el.tagName === "A" && this.address(el)) return;
     if (el.tagName === "PRE") {
