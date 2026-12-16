@@ -42,6 +42,10 @@ it("shares the selected chat row in toolbar order without including neighboring 
     },
     { type: "posted", id: "post", at: 5, file: "post.md", text: "Selected announcement" },
     { type: "sent", id: "file", at: 6, to: project.id, label: "Concierge", text: "Attached:\n- /private/notes.pdf" },
+    { type: "sent", id: "group-first", at: 7, to: project.id, label: "Ash", cook: "ash", group_id: "check", text: "Check the release" },
+    { type: "sent", id: "group-second", at: 7, to: project.id, label: "Cedar", cook: "cedar", group_id: "check", text: "Check the release" },
+    { type: "reply", id: "group-first", at: 8, file: "ash.md", seq: null, is_final: true, text: "Build passed" },
+    { type: "reply", id: "group-second", at: 9, file: "cedar.md", seq: null, is_final: true, text: "Tests passed" },
   ];
   chat.threads.set(project.id, events);
 
@@ -53,6 +57,8 @@ it("shares the selected chat row in toolbar order without including neighboring 
 
   available = true;
   const view = chatView(project);
+  expect(view.querySelectorAll('[data-msg="group-first"]').length).toBe(1);
+  expect(view.querySelector('[data-msg="group-second"]')).toBeNull();
   expect(open).not.toHaveBeenCalled();
   for (const [id, title, text] of [
     ["ask", "Message from Owner", "Selected question\n\n[Attachment: shot.png]"],
@@ -61,6 +67,9 @@ it("shares the selected chat row in toolbar order without including neighboring 
     ["other", "Message from Sam", "Invited person's message"],
     ["post#0", "Message from Concierge", "Selected announcement"],
     ["file", "Message from Owner", "[Attachment: notes.pdf]"],
+    ["group-first", "Message from Owner", "Check the release"],
+    ["group-first#0", "Message from Ash", "Build passed"],
+    ["group-second#0", "Message from Cedar", "Tests passed"],
   ]) {
     const share = view.querySelector<HTMLButtonElement>(`[data-msg="${id}"] ${shareSelector}`)!;
     const reply = share.previousElementSibling!;
@@ -70,12 +79,12 @@ it("shares the selected chat row in toolbar order without including neighboring 
     share.click();
     expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, text }, share);
   }
-  expect(open).toHaveBeenCalledTimes(6);
+  expect(open).toHaveBeenCalledTimes(9);
 
   const keptShare = view.querySelector<HTMLButtonElement>(shareSelector)!;
   app.state.joined.room = project.id;
   keptShare.click();
-  expect(open).toHaveBeenCalledTimes(6);
+  expect(open).toHaveBeenCalledTimes(9);
   const joinedView = chatView(project);
   expect(joinedView.querySelector('[data-msg="ask#1"] button[aria-label="Copy message"]')).not.toBeNull();
   expect(joinedView.querySelector(shareSelector)).toBeNull();
@@ -83,6 +92,6 @@ it("shares the selected chat row in toolbar order without including neighboring 
   app.state.joined.room = "room";
   app.state.role = "guest";
   keptShare.click();
-  expect(open).toHaveBeenCalledTimes(6);
+  expect(open).toHaveBeenCalledTimes(9);
   expect(chatView(project).querySelector(shareSelector)).toBeNull();
 });
