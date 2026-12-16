@@ -147,3 +147,10 @@ it("names a mention from someone invited with no name as an invited person", () 
   const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["DROdio"], { p: { k: "", n: -1 } });
   expect(inbox.mentions.map((i) => i.who)).toEqual(["Invited person"]);
 });
+
+it("names a mention from the project's owner with no name as its Owner, never Host", () => {
+  const sam = { id: "m-1", name: "Sam", role: "guest" as const };
+  const ev: ChatEvent[] = [{ type: "sent", id: "n2", at: 10, text: "@Sam look", to: "p", label: "AD", author: { name: "", role: "host" } }];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), sam, ["Sam"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => i.who)).toEqual(["Owner"]);
+});
