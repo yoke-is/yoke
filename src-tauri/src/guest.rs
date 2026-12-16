@@ -3148,6 +3148,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let viewer = role(RoomRole::Viewer);
         h.admit("m1", &sous, &viewer).1.unwrap();
+        crate::store::keep_test_project(&d.path().join("host"), "P");
         let lib = Library::of(&d.path().join("host"), "P").unwrap();
         let kept = lib
             .add(
