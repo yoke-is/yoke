@@ -269,6 +269,7 @@ impl Speech {
         if inner.natural_generation != generation || inner.natural_abort.is_some() {
             return None;
         }
+        // one-shot: one synthesis request, aborted when playback stops
         let task = tauri::async_runtime::spawn(work);
         let abort = task.inner().abort_handle();
         inner.natural_abort = Some(Box::new(move || abort.abort()));
