@@ -62,6 +62,13 @@ it("Responsible offers people, then the project's agents", async () => {
   expect(resp()!.closest("label")!.textContent).toContain("Responsible");
 });
 
+it("uses a pill shape on the native Responsible picker when an agent is selected", async () => {
+  const { resp } = await setup(false, false, undefined, undefined, "fern");
+  expect(resp()!.value).toBe("fern");
+  expect(resp()!.matches("select.task-agent-pick")).toBe(true);
+  expect(resp()!.matches(".task-agent")).toBe(false);
+});
+
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {
   const { acc, call, el } = await setup();
   acc()!.value = "Ana";

@@ -59,6 +59,7 @@ describe("whose agent has a card", () => {
     expect(el.querySelector(".drawer .task-assignee")?.textContent).toContain("DROdio");
     expect(rows).toContainEqual(["Agent", "Builder"]);
     expect(dl.querySelector(".task-agent")?.getAttribute("title")).toBe("Builder · DROdio's agent");
+    expect(dl.querySelector(".task-agent")?.getAttribute("aria-label")).toBe("Builder · DROdio's agent");
     await openBead("demo-4");
     expect([...el.querySelectorAll(".drawer dt")].map((d) => d.textContent)).not.toContain("Agent");
   });

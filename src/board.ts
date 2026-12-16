@@ -526,7 +526,7 @@ class Board {
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
     const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
-    pick.classList.toggle("task-agent", !!worker || agents.includes(current));
+    pick.classList.toggle("task-agent-pick", !!worker || agents.includes(current));
     if (worker) pick.title = workerLine([worker]);
     focusKeyed(pick, `assignee-pick:${b.id}`);
     pick.value = current;
@@ -1637,7 +1637,7 @@ class Board {
       return h("span", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
-      return h("span", { class: "task-agent", title: worker ? workerLine([worker]) : b.assignee }, b.assignee);
+      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
     }
     if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
@@ -1722,8 +1722,7 @@ class Board {
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           otherWorkers.length ? h("dt", {}, otherWorkers.length === 1 ? "Agent" : "Agents") : null,
-          otherWorkers.length ? h("dd", { class: "worker" }, ...otherWorkers.map((w) =>
-            h("span", { class: "task-agent", title: workerLine([w]) }, w.agent))) : null,
+          otherWorkers.length ? h("dd", { class: "worker" }, ...otherWorkers.map((w) => taskAgent(w))) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
@@ -2272,6 +2271,12 @@ window.addEventListener("focus", () => current?.refresh());
 
 function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
+}
+
+function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
+  const details = workerLine([{ ...worker, agent: name }]);
+  return h("span", { class: "task-agent", role: "group", "aria-label": details, title: details },
+    h("span", { "aria-hidden": "true" }, name));
 }
 
 
