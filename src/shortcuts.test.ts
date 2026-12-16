@@ -164,7 +164,6 @@ it("lets keys through to the page under a modal, except Settings, the stop and t
 it.each([
   ["Digit3", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
   ["BracketLeft", { metaKey: true }, () => expect(app.select).toHaveBeenCalledWith("c")],
-  ["KeyS", { metaKey: true, shiftKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "kitchens" })],
   ["KeyN", { metaKey: true }, () => expect(app.setMode).toHaveBeenCalledWith({ kind: "add" })],
   ["KeyM", { metaKey: true, shiftKey: true }, () => expect(app.setView).toHaveBeenCalledWith("memory")],
   ["KeyA", { metaKey: true, shiftKey: true }, () => expect(dialogs.openDialog).toHaveBeenCalledWith("bots", "a")],

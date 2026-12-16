@@ -3355,6 +3355,7 @@ mod tests {
 
     fn sent(id: &str, text: &str, author: Author) -> Event {
         Event::Sent {
+            ticket: None,
             id: id.into(),
             at: 1,
             text: text.into(),
