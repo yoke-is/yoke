@@ -554,6 +554,33 @@ describe("agents panel", () => {
     vi.unstubAllGlobals();
   });
 
+  it("offers Keep on an idle agent that automatic staffing added, with no countdown, and Auto-retire once kept", async () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    const { autoRetire } = await import("../agents");
+    autoRetire.kept.clear();
+    autoRetire.staffed = new Set(["p:rev", "p:app"]);
+    autoRetire.idleSince.set("p:rev", { since: Date.now() - 60_000, seen: Date.now() });
+    try {
+      let el = await panel();
+      expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Instructions", "Reset instructions", "Retire"]);
+      // A staffed agent at work has nothing to keep it from yet.
+      expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
+      await pick("rev", "Keep");
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
+      el = await panel();
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Retire"]);
+      await pick("rev", "Auto-retire");
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
+      expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");
+    } finally {
+      autoRetire.staffed = undefined;
+      autoRetire.kept.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("draws the ring gray, with no dot, shrinking as time runs out to an 8% floor, and gone at zero", async () => {
     const { countdownRing } = await import("./agentsPanel");
     const len = (share: number) => Number(countdownRing(share).querySelector(".arc")!.getAttribute("stroke-dasharray")!.split(" ")[0]);
