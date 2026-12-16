@@ -45,7 +45,7 @@ describe("the task page's audit log", () => {
   const made = (after: string) => ({ at: Date.parse("2026-12-16T06:00:00Z"), by: "DROdio", before: null, after });
   const audit = () => document.querySelector<HTMLDetailsElement>(".drawer .task-audit")!;
   const title = () => audit().querySelector("summary")!.textContent;
-  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn()) {
+  async function openTask(comments: ReturnType<typeof c>[], history: () => Promise<unknown[]>, show = vi.fn(), room = false) {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [{ ...hostTask }];
       if (cmd === "bead_show") return { bead: { ...hostTask }, comments };
@@ -53,7 +53,7 @@ describe("the task page's audit log", () => {
       if (cmd === "accountable_history") return history();
       return null;
     });
-    document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, false, undefined, undefined, { mentions: () => [], show }));
+    document.body.append(boardView({ id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } }, call as never, room, undefined, undefined, { mentions: () => [], show }));
     await openBead(hostTask.id);
     return call;
   }
@@ -85,6 +85,15 @@ describe("the task page's audit log", () => {
     expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("pull_request");
     audit().querySelector<HTMLButtonElement>(".msg-pill")!.click();
     expect(show).toHaveBeenCalledWith(id);
+  });
+
+  it("isn't on a guest's page, which never asks for the changes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const call = await openTask([c("finch", "Log: Tests pass.")], async () => [made("Ana")], undefined, true);
+    await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+    expect(document.querySelector(".drawer")!.textContent).toContain("Comments stay on the host's Mac.");
+    expect(audit()).toBeNull();
+    expect(call.mock.calls.map(([cmd]) => cmd)).not.toContain("accountable_history");
   });
 
   it("is left alone by a poll that finds nothing new", async () => {
