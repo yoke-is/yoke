@@ -3106,10 +3106,52 @@ case "$host" in
     if [ -f {root}/key-error ]; then echo 'Host key verification failed.' >&2; exit 255; fi ;;
   *) echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255 ;;
 esac
-HOME={root} exec /bin/sh -s
+HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
         fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    /// The mDNS rig's stand-in host finds the rig's own runtimes even when the outer login
+    /// shell is zsh and an installed `kitchen` comes first on PATH, as on a cook's Mac.
+    #[test]
+    fn mdns_rig_host_ignores_the_outer_path() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let rig = mdns_rig();
+        let d = rig.dir.path();
+        fs::write(d.join("alias-works"), "").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let trap = outside.path().join("kitchen");
+        let hit = outside.path().join("hit");
+        fs::write(
+            &trap,
+            format!("#!/bin/sh\ntouch {}\n", sh_quote(hit.to_str().unwrap())),
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(d.join("ssh"))
+            .args(["--", "box"])
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", outside.path().display()),
+            )
+            .env("SHELL", "/bin/zsh")
+            .env_remove("ZDOTDIR")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(login_script("kitchen status").as_bytes())
+            .unwrap();
+        child.wait().unwrap();
+        assert!(!hit.exists(), "the installed kitchen ran");
+        assert!(fs::read_to_string(d.join("kitchen.log")).is_ok_and(|l| l.contains("status")));
     }
 
     pub(crate) fn ssh_calls(rig: &Rig) -> Vec<Vec<String>> {
