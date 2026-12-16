@@ -546,6 +546,7 @@ function scroller(id: string): Scroller {
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
+      made.anchor = null;
       made.win.atBottom = false;
       made.top = el.scrollTop;
     });
