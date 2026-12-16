@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
-import type { Project, UiError } from "./logic";
+import { isUnreachable, type Project, type UiError } from "./logic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -127,11 +127,13 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render(SOON);
-  } catch {
+  } catch (e) {
     heldBeads.delete(projectId);
     noted.delete(projectId);
     const where = state.projects.find((p) => p.id === projectId);
-    if (where) forgetList(where);
+    // bd only slow or out of reach: what it last listed is still the Board's best start.
+    const transient = !!e && typeof e === "object" && "kind" in e && isUnreachable(e as UiError);
+    if (where && !transient) forgetList(where);
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
     // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
