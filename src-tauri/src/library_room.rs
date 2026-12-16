@@ -3,9 +3,8 @@
 //! own member record and answers. Each message is a JSON header line, then the item's bytes
 //! if it carries any, base64'd and cut into parts that each fit one relay frame. The parts are
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
-//! passes a guest's parts only to the host and never stores presence. Host answers still go to
-//! admitted members online, who share the room key. A guest checks the sealed recipient of each
-//! answer before using it.
+//! passes a guest's parts only to the host. It delivers each host reply only to its admitted
+//! requester as transient presence. A guest also checks the sealed recipient before using it.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -16,6 +15,8 @@ use std::time::{Duration, Instant};
 
 /// The relay frame type the parts travel as.
 pub const KIND: &str = "presence";
+/// The host submits a separate type so an old relay cannot broadcast a reply without its target.
+pub const REPLY_KIND: &str = "library-reply";
 /// Every Library part's id starts with this. The relay uses it to route guest parts to the host.
 pub const PREFIX: &str = "lib-";
 /// Base64 characters in one part: with its JSON around it, well under a frame's plaintext.
@@ -115,6 +116,9 @@ pub struct Part {
     /// Who should receive the answer. Older guests omit it from their asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient: Option<String>,
+    /// Older hosts reject this field before acting on an ask that needs a private reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_reply: Option<bool>,
     pub part: u32,
     pub parts: u32,
     pub data: String,
@@ -205,16 +209,30 @@ pub fn seal_ask(
     seal_parts(key, Sender::Guest, room, req, ask, payload, Some(member))
 }
 
-/// Seals an answer to the authenticated asker. Older guests only understand the original part.
+/// Uses one authenticated member for both private delivery and the sealed recipient.
 pub fn seal_reply(
     key: &RoomKey,
     room: &str,
     req: &str,
-    recipient: Option<&str>,
+    member: &str,
+    addressed: bool,
     reply: &Reply,
     payload: &[u8],
 ) -> Result<Vec<Frame>, String> {
-    seal_parts(key, Sender::Host, room, req, reply, payload, recipient)
+    let mut frames = seal_parts(
+        key,
+        Sender::Host,
+        room,
+        req,
+        reply,
+        payload,
+        addressed.then_some(member),
+    )?;
+    for frame in &mut frames {
+        frame.kind = REPLY_KIND.into();
+        frame.to = Some(member.into());
+    }
+    Ok(frames)
 }
 
 fn seal_parts(
@@ -249,6 +267,8 @@ fn seal_parts(
             let p = Part {
                 req: req.into(),
                 recipient: recipient.map(str::to_owned),
+                private_reply: (matches!(sender, Sender::Guest) && recipient.is_some())
+                    .then_some(true),
                 part: i as u32,
                 parts,
                 data: d.into(),
@@ -464,10 +484,11 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal_reply(&key, "r1", &new_req(), Some("m1"), &header, &bytes).unwrap();
+        let frames = seal_reply(&key, "r1", &new_req(), "m1", true, &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
-            assert_eq!(f.kind, "presence");
+            assert_eq!(f.kind, REPLY_KIND);
+            assert_eq!(f.to.as_deref(), Some("m1"));
             // The relay refuses a body over 256 KB.
             assert!(f.body.as_ref().unwrap().len() < 256 * 1024);
             assert!(is_library(f.body.as_ref().unwrap()));
@@ -486,7 +507,8 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Reply>(&h).unwrap(), header);
         assert_eq!(payload, bytes);
 
-        let legacy = seal_reply(&key, "r1", "q1", None, &header, &[]).unwrap();
+        let legacy = seal_reply(&key, "r1", "q1", "m1", false, &header, &[]).unwrap();
+        assert_eq!(legacy[0].to.as_deref(), Some("m1"));
         assert!(parts_of(&key, Sender::Host, &legacy)[0].recipient.is_none());
     }
 
@@ -503,6 +525,7 @@ mod tests {
         let p = Part {
             req: "q2".into(),
             recipient: None,
+            private_reply: None,
             part: 0,
             parts: 1,
             data: "AAAA".into(),
