@@ -380,11 +380,10 @@ mod tests {
                     });
                 }
             });
-            assert_eq!(
-                saved_instructions(dir.path()).unwrap().len(),
-                2,
-                "round {round}"
-            );
+            let saved = saved_instructions(dir.path()).unwrap();
+            for level in [Autonomy::Yolo, Autonomy::Senior] {
+                assert_eq!(saved[&level], format!("{level:?} {round}"), "round {round}");
+            }
             fs::remove_file(dir.path().join(INSTRUCTIONS)).unwrap();
         }
     }

@@ -230,13 +230,15 @@ export function settingsView(call: Call): HTMLElement {
   // Unsaved edits per level, so moving the slider away and back keeps them.
   let instructionDrafts: InstructionDrafts = {};
   const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
+  // The shown level's instructions as loaded; none when they couldn't be read.
+  const shownSaved = () => data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
   const drawInstructions = () => {
     const profile = shownLevel(), levels = data?.autonomy_instructions ?? [];
-    const saved = levels.find(l => l.level === profile.code);
+    const saved = shownSaved();
     levelInstructionsLabel.textContent = `Agent instructions at ${profile.name}`;
     levelInstructions.setAttribute("aria-label", `Agent instructions at ${profile.name}`);
     levelInstructions.value = shownInstructions(levels, instructionDrafts, profile.code);
-    levelInstructions.disabled = !saved;
+    levelInstructions.disabled = risksSaving || !saved;
     useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
     levelInstructionsNote.textContent = data?.autonomy_instructions_error
       ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds; it follows a changed threshold once you save. It opens every message to an agent while this level is saved; edit it to use your own.");
@@ -275,7 +277,8 @@ export function settingsView(call: Call): HTMLElement {
   for (const input of [mergeThreshold, actionThreshold, automaticDeploys]) input.addEventListener("change", updateAutonomy);
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
-    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys, levelInstructions]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
