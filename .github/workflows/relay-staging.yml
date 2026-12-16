@@ -63,3 +63,16 @@ jobs:
       - if: steps.token.outputs.ready == 'true'
         name: Staging answers after the deploy
         run: curl -fsS --retry 6 --retry-all-errors --retry-delay 5 https://relay-staging.yoke.is/api/health
+      - if: steps.token.outputs.ready == 'true'
+        name: Staging Room storage answers after the deploy
+        run: |
+          body=$(mktemp)
+          trap 'rm -f "$body"' EXIT
+          # The Room reads storage before returning no_room for this unused ID.
+          status=$(curl -sS --connect-timeout 5 --max-time 10 -o "$body" -w '%{http_code}' \
+            https://relay-staging.yoke.is/api/rooms/00000000000000000000000000000000/members)
+          if [ "$status" != 404 ] || ! jq -e '.error == "no_room"' "$body" >/dev/null; then
+            echo "::error title=Staging Room storage check failed::Expected 404 no_room, got HTTP $status."
+            exit 1
+          fi
+          echo "Staging Room storage returned 404 no_room."
