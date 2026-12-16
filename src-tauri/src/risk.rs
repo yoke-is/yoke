@@ -369,6 +369,27 @@ mod tests {
     }
 
     #[test]
+    fn saves_of_different_levels_at_once_keep_both() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..20 {
+            std::thread::scope(|s| {
+                for level in [Autonomy::Yolo, Autonomy::Senior] {
+                    let dir = dir.path();
+                    s.spawn(move || {
+                        save_instructions(dir, level, &format!("{level:?} {round}")).unwrap()
+                    });
+                }
+            });
+            assert_eq!(
+                saved_instructions(dir.path()).unwrap().len(),
+                2,
+                "round {round}"
+            );
+            fs::remove_file(dir.path().join(INSTRUCTIONS)).unwrap();
+        }
+    }
+
+    #[test]
     fn each_levels_instructions_are_saved_shown_and_sent_on_their_own() {
         let dir = tempfile::tempdir().unwrap();
         let yolo = Definitions {
