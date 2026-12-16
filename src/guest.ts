@@ -22,6 +22,7 @@ import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from ".
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
+import { inviteRoom } from "./invitePath";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -74,12 +75,14 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  // The room id's first 8 characters: enough to match a room, and the log's redaction keeps them,
-  // where it hides the whole 32-character id as a key. The fragment, with the key, secret or token, never goes.
-  const room = /\/join\/([0-9a-fA-F]{8})/.exec(link)?.[1] ?? "?";
-  const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
+  const [head] = link.trim().split("#", 1);
+  const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
+  const room = inviteRoom(path.replace(/\/+$/, ""))?.toLowerCase();
+  // Eight characters identify the room in logs without being redacted as a key.
+  const prefix = room?.slice(0, 8) ?? "?";
+  const log = (what: string) => void call("log_ui", { line: `invite link for room ${prefix}: ${what}` }).catch(() => {});
   const joined = state.role === "fresh" ? undefined : state.joined?.room;
-  if (joined && link.includes(`/join/${joined}`)) {
+  if (joined && room === joined.toLowerCase()) {
     log("already joined, so opened the project");
     return select(joined);
   }
