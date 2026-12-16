@@ -99,6 +99,17 @@ describe("a message sent to several agents", () => {
     expect(after.querySelector('[aria-label="Cancel message to Build"]')).not.toBeNull();
   });
 
+  it("marks only the addressed occurrence when code splits the same handle into two text runs", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "touch`readme`@yoke and then @yoke";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".msg.me .bubble .mention")].map((n) => n.textContent)).toEqual(["@yoke"]);
+  });
+
   it("distinguishes cancellation controls for recipients that share a display name", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");

@@ -8,7 +8,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -284,7 +284,7 @@ function mentionSource(text: string): string {
   let fence: string | undefined;
   const prose = text.split("\n").map((line) => {
     if (fence) {
-      if (line.trimStart().startsWith(fence)) fence = undefined;
+      if (closesCodeFence(line, fence)) fence = undefined;
       return mask(line);
     }
     fence = codeFenceMarker(line);
