@@ -903,7 +903,7 @@ impl Threads {
         };
         let label = cook_label(bridge, to, cook)?;
         let line = steer_line(bridge, thread, to, author, text);
-        if line != text
+        if line != text.trim()
             && line.trim().chars().count() > crate::agents::MAX_LINE
             && text.trim().chars().count() <= crate::agents::MAX_LINE
         {
@@ -1624,9 +1624,6 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
-/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
-/// Lines below the question, such as an input box and a footer, can take several. Output that
-/// only mentions y/n also matches: refusing a steer is the safe side of that mistake.
 /// A steer's line as typed into an agent on this Mac: the person's words, then each Library
 /// item they name, in brief, from the Library of `thread`'s project. An agent on another Mac,
 /// and an Owner guest's steer, get the words as written, as a queued message does.
@@ -1646,6 +1643,9 @@ fn steer_line(
     }
 }
 
+/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+/// Lines below the question, such as an input box and a footer, can take several. Output that
+/// only mentions y/n also matches: refusing a steer is the safe side of that mistake.
 fn yes_no_question(lines: &[String]) -> bool {
     static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
@@ -2060,6 +2060,17 @@ mod tests {
             if host != crate::store::LOCAL {
                 continue;
             }
+            // An Owner guest's steer goes as written, as a guest's queued message does.
+            let guest = Author {
+                role: Role::Guest,
+                name: "Sam".into(),
+                ..Author::default()
+            };
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest)
+                .unwrap();
+            let calls = rig.calls();
+            let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
+            assert_eq!(typed.last().unwrap(), &text);
             // Spelled out, a steer that no longer fits one line is refused, typing nothing.
             let long = add(&"x".repeat(150));
             let text = format!("lib-{} lib-{} lib-{}", item.id, long.id, long.id);
@@ -2074,6 +2085,11 @@ mod tests {
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
                 before
             );
+            // Words already too long for a line get type_line's own refusal, not the Library's.
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &"z".repeat(501))
+                .unwrap_err();
+            assert!(e.to_string().contains("Type one line"), "{e}");
         }
     }
 
