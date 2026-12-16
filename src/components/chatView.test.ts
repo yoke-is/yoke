@@ -90,6 +90,29 @@ describe("a sent message's attachments", () => {
     expect(view.querySelector("button.attach-caption")).toBeNull();
     expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
   });
+
+  it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    const redraw = async () => {
+      root.replaceChildren(chatView(p as never));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await redraw();
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    await redraw();
+    expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
+    const other = document.body.appendChild(document.createElement("button"));
+    other.focus();
+    await redraw();
+    expect(document.activeElement).toBe(other);
+    root.remove();
+    other.remove();
+  });
 });
 
 describe("the user's own message bubble", () => {

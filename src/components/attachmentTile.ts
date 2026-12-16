@@ -70,12 +70,31 @@ export function useReveal(r: Reveal) {
   reveal = r;
 }
 
+/** Which file name had focus (its message and path) when a redraw replaced it. */
+let focused: string | null = null;
+
+/** A redraw builds a message's file names anew: the one that had focus gets it back. Focus that
+ *  moved elsewhere, or a click away that left `link` in place, forgets it. */
+function keepFocus(link: HTMLElement, key: string) {
+  link.addEventListener("focus", () => { focused = key; });
+  link.addEventListener("blur", (e) => {
+    if ((e as FocusEvent).relatedTarget) focused = null;
+    else queueMicrotask(() => { if (link.isConnected) focused = null; });
+  });
+  if (focused !== key) return;
+  queueMicrotask(() => {
+    const now = document.activeElement;
+    if (link.isConnected && (!now || now === document.body)) link.focus({ preventScroll: true });
+  });
+}
+
 /** A picture's file name under its thumbnail: for the host, a link that shows the file in
  *  Finder; for a guest, or a file with no path, just the name. */
-function caption(f: SentFile, host: boolean): HTMLElement {
+function caption(f: SentFile, host: boolean, msg?: string): HTMLElement {
   const path = f.path;
   if (!host || !path) return h("span", { class: "attach-caption", title: f.name }, f.name);
   const link = h("button", { type: "button", class: "attach-caption link", title: `Show ${f.name} in Finder` }, f.name) as HTMLButtonElement;
+  if (msg) keepFocus(link, `${msg}\n${path}`);
   link.addEventListener("click", () => {
     reveal(path).catch((e: Partial<UiError>) => {
       // Stop's refusal and "not on this Mac" are written for the person; anything else isn't.
@@ -87,14 +106,15 @@ function caption(f: SentFile, host: boolean): HTMLElement {
 
 /** What a sent message carries: a thumbnail for each picture kept of a file, with its file name
  *  under it, and a named chip for any other file. `host`: this window is the host's, whose Mac
- *  the files are on. Never a file's path: only its name shows. */
-export function sentAttachmentStrip(files: SentFile[], host = false): HTMLElement {
+ *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
+ *  file's path: only its name shows. */
+export function sentAttachmentStrip(files: SentFile[], host = false, msg?: string): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
     ...files.map((f) =>
       f.picture
-        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host))
+        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host, msg))
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name)),
     ),
   );
