@@ -58,16 +58,14 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   }
   const nowSec = Math.floor(now / 1000);
   const paused = pauseBanner(accounts, pausedCooks(), nowSec, held);
-  const usage = paused ? null : limitBanner(accounts, nowSec, switchAt, Boolean(stop.state?.stopped));
+  const usage = limitBanner(accounts, nowSec, switchAt, Boolean(stop.state?.stopped));
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
   const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
   announce(paused ?? usage, moved);
-  if (usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
-  if (!paused) {
-    expanded = false;
-    return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
-  }
+  if (!usage) expanded = false;
+  if (!paused && usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
+  if (!paused) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   return h(
     "div",
@@ -94,10 +92,10 @@ function usageDetails(b: UsageLimitBanner): HTMLElement[] {
   const details = h("div", { id: "limit-details", class: `limit-details ${tone}` },
     h("div", { class: "limit-copy" },
       h("div", { class: "limit-reading" }, h("strong", {}, b.text), reading ? h("span", {}, reading) : null),
-      h("div", { class: "limit-plan" },
+      b.plan && b.action ? h("div", { class: "limit-plan" },
         h("span", {}, h("strong", {}, "What Yoke will do"), ` · ${b.plan}`),
         h("span", {}, h("strong", {}, "What you can do"), ` · ${b.action}`),
-      ),
+      ) : null,
     ),
     settings,
   );

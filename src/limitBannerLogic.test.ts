@@ -81,7 +81,7 @@ describe("limitBanner", () => {
 
   it("doesn't claim room it can't see, and ignores other kinds and signed-out accounts", () => {
     const unread = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", null)], NOW)!;
-    expect(unread.plan).toContain("Its usage is unknown.");
+    expect(unread.plan).toBe("Try “Spare” for eligible idle agents. Its usage is unknown.");
     expect(unread.room).toBeUndefined();
     const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
     const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
@@ -94,7 +94,10 @@ describe("limitBanner", () => {
     expect(limitBanner(accounts, NOW, 85)!.plan).toBe("Move eligible agents to “Work” as they become idle.");
     expect(limitBanner(accounts, NOW, 95)!.plan).toBe("At 95%, move eligible agents to “Work” as they become idle.");
     expect(limitBanner(accounts, NOW, 0)!.plan).toBe("Move eligible agents to “Work” if they pause on a limit.");
-    expect(limitBanner(accounts, NOW, null)).toMatchObject({ plan: "Yoke checks the saved hand-off setting.", action: "Nothing." });
+    const unknown = limitBanner(accounts, NOW, null)!;
+    expect(unknown.plan).toBeUndefined();
+    expect(unknown.action).toBeUndefined();
+    expect(announcement(unknown)).toBe(unknown.text);
     expect(limitBanner(accounts, NOW, 90, true)!.plan).toBe("Wait until Yoke resumes.");
   });
 
@@ -112,6 +115,9 @@ describe("limitBanner", () => {
       plan: "Keep Claude agents on their current accounts." });
     expect(b.text).toBe("Codex account “Codex Pro” is at 96% of its 5-hour limit. Claude account “Main” is at 91% of its 5-hour limit.");
     expect(b.reset).toBeUndefined();
+    const spare = acct("w", "Work", [["5h", 26]]);
+    expect(limitBanner([codex, claude, spare], NOW)).toMatchObject({ level: "danger", count: "2 of 3 accounts near limit",
+      room: "1 Claude account has room", plan: "Move eligible Claude agents to “Work” as they become idle.", action: "Nothing." });
   });
 
   it("picks the account closest to its limit and ignores windows that have reset", () => {

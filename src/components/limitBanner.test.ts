@@ -31,6 +31,7 @@ describe("limitBar", () => {
     expect(chip(bar).getAttribute("aria-expanded")).toBe("false");
     expect(chip(bar).getAttribute("aria-controls")).toBe(details(bar).id);
     expect(details(bar).hidden).toBe(true);
+    expect(details(bar).querySelector(".limit-plan")).toBeNull();
     expect(live().getAttribute("aria-live")).toBe("assertive");
     state.role = "guest";
     expect(limitBar(NOW * 1000)).toBeNull();
@@ -56,6 +57,7 @@ describe("limitBar", () => {
 
   it("opens the details, preserves focus on redraws, and opens Accounts", () => {
     state.role = "host";
+    setLimitSwitchAt(90);
     setLimitAccounts([main]);
     const root = document.body.appendChild(document.createElement("div"));
     const draw = () => keepingFocus(() => {
@@ -90,9 +92,11 @@ describe("limitBar", () => {
       draw();
       expect(chip(root).getAttribute("aria-expanded")).toBe("true");
 
+      state.status.set("p", { agents: [{ state: "paused", paused: "rate_limit: usage reached" }] });
       setLimitAccounts([reading(79)]);
       draw();
       setLimitAccounts([main]);
+      state.status.clear();
       draw();
       expect(details(root).hidden).toBe(true);
     } finally {

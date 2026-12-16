@@ -17,8 +17,8 @@ export interface UsageLimitBanner extends LimitBanner {
   count: string;
   reset?: string;
   room?: string;
-  plan: string;
-  action: string;
+  plan?: string;
+  action?: string;
 }
 
 /** Use at which the banner turns blue, yellow and red. */
@@ -68,10 +68,11 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const count = signedIn.length === 1 ? "1 account near limit" : `${near.length} of ${signedIn.length} accounts near limit`;
   // Only show one countdown when it belongs to the whole reading. Monthly spend has no known reset.
   const reset = !mixed && Number.isFinite(w.resets_at) ? `Resets in ${span(w.resets_at - nowSec)}` : undefined;
+  // The chip keeps the highest severity even when the actionable hand-off advice is for Claude.
   const banner = { level: top.level, text, count, reset };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
   if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts.", action: "Nothing." };
-  if (switchAt === null) return { ...banner, plan: "Yoke checks the saved hand-off setting.", action: "Nothing." };
+  if (switchAt === null) return banner;
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
   // after they pause on a limit.
