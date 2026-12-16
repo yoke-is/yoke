@@ -31,7 +31,7 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 | `id`, `at` | The message's id, and when it was sent, in milliseconds since 1970 |
 | `from` | Who sent it: a `name` and a `project` |
 | `text` | The message |
-| `context` | What the message is and how to answer it. It comes from another agent, not from you, and says so. |
+| `context` | On requests and answers: where the peer message came from and how to respond. It carries no instructions from you. |
 | `reply_file` | On a request: the file the session writes its answer to |
 | `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
 
