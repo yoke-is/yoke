@@ -9,11 +9,14 @@
 #        MERGE_GROUP_SHA  pass this merge-queue commit instead (its PRs passed the gate to enter)
 #        AT               decide as of this ISO time instead of now (replays a past PR)
 #        WAIT_MIN         minutes to wait for a first review (default 45)
+#        KNIGHTWATCH_LOGIN the account KnightWatch posts as (default srosro); no one else's
+#                         review or status counts
 #        DRY_RUN=1        print the decisions without posting them
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:?}
 at=${AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 wait_min=${WAIT_MIN:-45}
+kw_login=${KNIGHTWATCH_LOGIN:-srosro}
 marker='<!-- knightwatch-reviewer:auto-post -->'
 
 post() {
@@ -26,17 +29,18 @@ decide() {
   local head author created kw comments review missing
   read -r head author created < <(gh api "repos/$repo/pulls/$1" --jq '"\(.head.sha) \(.user.login) \(.created_at)"')
   kw=$(gh api --paginate "repos/$repo/commits/$head/statuses" \
-    --jq ".[] | select(.context == \"knightwatch\" and .created_at <= \"$at\") | .state" | head -n1)
+    --jq ".[] | select(.context == \"knightwatch\" and .creator.login == \"$kw_login\" and .created_at <= \"$at\") | .state" | head -n1)
   if [ "$kw" = success ]; then printf '%s\tsuccess\tKnightWatch approved this head\n' "$head"; return; fi
   if [ "$kw" = pending ]; then printf '%s\tpending\tKnightWatch review in progress\n' "$head"; return; fi
 
   comments=$(gh api --paginate "repos/$repo/issues/$1/comments" --jq ".[] | select(.created_at <= \"$at\")" | jq -s .)
-  review=$(jq --arg m "$marker" '[.[] | select((.body | contains($m)) and (.body | test("(?m)^> [^\\n]*(First review|Re-review)")))] | last' <<<"$comments")
+  review=$(jq --arg m "$marker" --arg kw "$kw_login" '[.[] | select(.user.login == $kw and (.body | contains($m)) and (.body | test("(?m)^> [^\\n]*(First review|Re-review)")))] | last' <<<"$comments")
   if [ "$review" = null ]; then
-    if (( $(date -d "$at" +%s) - $(date -d "$created" +%s) >= wait_min * 60 )); then
+    # A failure whose review can't be read stays held; only a PR KnightWatch never reached times out.
+    if [ -z "$kw" ] && (( $(date -d "$at" +%s) - $(date -d "$created" +%s) >= wait_min * 60 )); then
       printf '%s\tsuccess\tNo KnightWatch review after %s min\n' "$head" "$wait_min"
     else
-      printf '%s\tpending\tWaiting up to %s min for a KnightWatch review\n' "$head" "$wait_min"
+      printf '%s\tpending\tWaiting for a KnightWatch review\n' "$head"
     fi
     return
   fi
