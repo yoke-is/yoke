@@ -39,6 +39,9 @@ pub enum LocalUser {
 
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// Sign out when the Keychain won't let go of the saved sign-in.
+pub const SIGN_OUT_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -441,9 +444,14 @@ impl Auth {
     }
 
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
+    /// While the Keychain keeps the saved sign-in, the session stays as it is: it is still there.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         let revoked = self.revoke();
-        self.forget()?;
+        if self.vault.clear().is_err() {
+            return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
+        }
+        self.access = None;
+        self.person = None;
         revoked
     }
 
@@ -1435,6 +1443,35 @@ mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.sign_out(),
+            Err(AuthError::Account(SIGN_OUT_KEPT.into()))
+        );
+        // The saved sign-in is still in the Keychain, so the window keeps showing who it is.
+        assert!(vault.get().unwrap().is_some());
+        assert_eq!(auth.person(), Ok(Some(who)));
     }
 
     #[test]
