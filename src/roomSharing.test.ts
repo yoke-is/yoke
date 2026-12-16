@@ -279,19 +279,29 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
   find("Email invite")!.click();
-  const sent = () => document.querySelector(".share-email [role=status]")?.textContent;
+  const sent = () => document.querySelector(".share-sent")?.textContent;
   const invited = () => [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
   await vi.waitFor(() => expect(sent()).toBe("Mail opened for ada@example.com"));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
-  expect(invited()).toEqual([["ada@example.com", "Owner", "Invited"]]);
+  expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""]]);
   // It stays: through redraws and the next sharing action, which clears the dialog's note.
   app.render();
   find("Email invite")!.click();
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
   find("Email invite")!.click();
   await vi.waitFor(() => expect(sent()).toBe("Mail opened for bo@example.com"));
-  expect(invited()).toEqual([["ada@example.com", "Owner", "Invited"], ["bo@example.com", "Owner", "Invited"]]);
+  expect(invited()).toEqual([["ada@example.com", "Owner", "Mail opened", ""], ["bo@example.com", "Owner", "Mail opened", ""]]);
   expect(document.querySelector(".room-note")).toBeNull();
+  // The same address again, in other letters and another role, replaces its row.
+  pick.value = "viewer";
+  pick.dispatchEvent(new Event("change"));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "Ada@Example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(sent()).toBe("Mail opened for Ada@Example.com"));
+  expect(invited()).toEqual([["bo@example.com", "Owner", "Mail opened", ""], ["Ada@Example.com", "Viewer", "Mail opened", ""]]);
+  // Forget takes a row away.
+  document.querySelector<HTMLButtonElement>("button[aria-label='Forget bo@example.com']")!.click();
+  expect(invited()).toEqual([["Ada@Example.com", "Viewer", "Mail opened", ""]]);
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
@@ -310,7 +320,7 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
   box().value = "ada@example.com";
   box().dispatchEvent(new Event("input"));
   find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".share-email [role=status]")?.textContent).toBe("Mail opened for ada@example.com"));
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
   expect(box().value).toBe("");
 });
 

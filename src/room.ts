@@ -12,7 +12,7 @@ import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
-import { Check, Copy, Link, Mail, Users } from "lucide";
+import { Check, Copy, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -347,7 +347,8 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
       void runSignedIn(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
-        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email !== email), { email, role }]);
+        const same = email.toLowerCase();
+        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), { email, role }]);
       }),
     );
   });
@@ -357,7 +358,10 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
 /** The last email invite opened in the mail app, which stays until the next one. */
 function emailSent(p: Project): HTMLElement | null {
   const last = emailed.get(p.id)?.at(-1);
-  return last ? h("span", { class: "share-copied share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`) : null;
+  if (!last) return null;
+  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`);
+  sent.title = "Whoever opens the link first can join: send it only to them.";
+  return sent;
 }
 
 function rolePicker(p: Project): HTMLSelectElement {
@@ -502,7 +506,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
               { class: "share-person invited" },
               h("span", { class: "share-person-name" }, x.email),
               h("span", { class: "share-person-role" }, roleLabel(x.role)),
-              h("span", { class: "share-person-role" }, "Invited"),
+              h("span", { class: "share-person-role" }, "Mail opened"),
+              iconButton(X, `Forget ${x.email}`, () => (emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x)), render()), "share-forget"),
             ),
           ),
         )
