@@ -15,7 +15,7 @@ const events: ChatEvent[] = [
   { type: "posted", id: "p1", at: 40, file: "g", text: ask("Deploy to production now?") },
   { type: "agent_chat", id: "a1", at: 50, from: { name: "fern", project: "p" }, to: { name: "DROdio", project: "p" }, text: "Done, and @drodio the logs are in." },
 ];
-const after = (i: number) => ({ p: { k: eventKey(events[i]), n: i + 1 } });
+const after = (i: number) => ({ p: { k: eventKey(events[i]), n: i } });
 
 describe("inboxOf", () => {
   it("lists questions waiting on you, mentions of you and replies in your threads after the cursor, newest first", () => {
@@ -40,7 +40,7 @@ describe("inboxOf", () => {
   });
 
   it("a cursor on a line since gone from the thread falls back to how long the thread was, so what came after still shows", () => {
-    // The host looked while an unsaved bot line was last; after a restart it's gone, and a reply came.
+    // The cursor's line stood where the reply now is; the reply still shows.
     const now: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 99, file: "z", seq: null, is_final: true, text: "Here it is." }];
     const inbox = inboxOf([project("p")], new Map([["p", now]]), HOST, ["DROdio"], { p: { k: "bot|gone|bot|1", n: events.length } });
     expect(inbox.replies.map((i) => i.text)).toEqual(["Here it is."]);
@@ -101,6 +101,6 @@ describe("mentions", () => {
 });
 
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
-  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 7 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6 }, r: { k: "", n: 0 } });
   expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
 });

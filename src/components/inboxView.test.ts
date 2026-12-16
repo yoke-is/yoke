@@ -11,7 +11,7 @@ const app = vi.hoisted(() => ({
 }));
 vi.mock("../app", () => app);
 const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
-vi.mock("../chat", () => ({ chat, writableAgents: () => new Set<string>() }));
+vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
 const showInChat = vi.hoisted(() => vi.fn());
 vi.mock("./chatView", () => ({ showInChat }));
 
@@ -70,5 +70,31 @@ it("looking at a project's chat marks it read up to its newest message; another 
   expect(readCursors(HOST).p).toEqual({ k: "sent|s1", n: 1 });
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 3 });
+  expect(readCursors(HOST).p).toEqual({ k: "posted|q1", n: 2 });
+});
+
+it("Mark all read never moves a cursor back over an older copy of a thread", async () => {
+  // q has an unread reply, so the button is live; p is drawn from an older copy than its cursor.
+  app.state.projects = [...app.state.projects, { id: "q", name: "Site", chief: "AD", kitchen: { host: "local" } }];
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "posted|q1", n: 2 }, q: { k: "sent|s1", n: 0 } } }));
+  chat.threads = new Map([["p", events.slice(0, 2)], ["q", events.slice(0, 2)]]);
+  const { inboxView } = await import("./inboxView");
+  const { readCursors } = await import("../inboxRead");
+  const el = inboxView();
+  const mark = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
+  expect(mark.disabled).toBe(false);
+  mark.click();
+  expect(readCursors(HOST)).toEqual({ p: { k: "posted|q1", n: 2 }, q: { k: "reply|s1|f", n: 1 } });
+  app.state.projects = app.state.projects.slice(0, 1);
+});
+
+it("the inbox reads the backend's saved copy, not lines only shown on screen", async () => {
+  const shownOnly: ChatEvent = { type: "bot", id: "b1", at: 40, alias: "x", role: "bot", from: "x", text: "@DROdio shown, never saved" };
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 0 } } }));
+  const chatMod = await import("../chat");
+  const spy = vi.spyOn(chatMod, "savedThread").mockImplementation(() => events);
+  chat.threads = new Map([["p", [...events, shownOnly]]]);
+  const { currentInbox } = await import("./inboxView");
+  expect(currentInbox().mentions).toEqual([]);
+  spy.mockRestore();
 });
