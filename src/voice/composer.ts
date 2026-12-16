@@ -220,7 +220,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       autosize();
     }
     text.classList.toggle("vc-hush", !!v.interim);
-    hintEl.textContent = bar.hint ?? "";
+    hintEl.replaceChildren(...(bar.sendNow ? [Object.assign(el("kbd", "kbd-pill", { "aria-label": "Return" }), { textContent: "↩" }), " to send now"] : [bar.hint ?? ""]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
@@ -279,6 +279,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     if (!disabled) controller.sendNow();
+  });
+  root.addEventListener("keydown", (e) => {
+    if (!modeBtns.includes(e.target as HTMLButtonElement) || e.key !== "Enter" || e.shiftKey || e.isComposing || e.defaultPrevented || disabled || !controller.view().countdown) return;
+    e.preventDefault();
+    controller.sendNow();
   });
   sendBtn.addEventListener("click", () => controller.sendNow());
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
