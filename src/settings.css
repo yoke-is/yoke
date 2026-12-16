@@ -1,7 +1,12 @@
 .settings { max-width: 940px; display: flex; flex-direction: column; gap: 8px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
-.settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 180px); overflow-y: auto; padding: 6px 0; }
-.settings .settings-nav button { border: 0; background: none; padding: 6px 10px; text-align: left; color: var(--ink-2); }
+/* Every section stays listed down to the smallest window (520 px tall): the box ends 12 px above the
+   window's bottom, and rows get denser in a short window. */
+.settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 0; max-height: calc(100vh - 104px); overflow-y: auto; padding: 6px 0; }
+.settings .settings-nav button { border: 0; background: none; padding: 4px 10px; line-height: 1.3; text-align: left; color: var(--ink-2); }
+@media (max-height: 760px) {
+  .settings .settings-nav button { padding: 1px 10px; font-size: 12px; line-height: 1.25; }
+}
 .settings .settings-nav button:hover { background: var(--side); }
 .settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); font-weight: 600; }
 .settings-content { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
