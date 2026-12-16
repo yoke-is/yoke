@@ -15,25 +15,29 @@ try {
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
   const nav = page.locator('nav.settings-nav');
   // Integrations add their sections as they load: measure once the list matches them.
-  await page.waitForFunction(() => {
-    const listed = document.querySelectorAll('nav.settings-nav button').length;
-    return listed > 0 && listed === document.querySelectorAll('.settings-content > section:not([hidden]) > h2').length;
-  });
+  const SECTIONS = '.settings-content > section:not([hidden]) > h2';
+  await page
+    .waitForFunction((sel) => {
+      const listed = document.querySelectorAll('nav.settings-nav button').length;
+      return listed > 0 && listed === document.querySelectorAll(sel).length;
+    }, SECTIONS, { timeout: 10_000 })
+    .catch(() => assert.fail('the section list never matched the sections on the page'));
   const seen = [];
   const failures = [];
   // The window's smallest size (tauri.conf.json minWidth and minHeight) up to a large one.
-  for (const [width, height] of [[760, 520], [760, 600], [1024, 760], [1280, 820], [1440, 1000]]) {
+  // 739 and 741 sit either side of where rows get denser.
+  for (const [width, height] of [[760, 520], [760, 600], [1024, 739], [1024, 741], [1024, 760], [1280, 820], [1440, 1000]]) {
     await page.setViewportSize({ width, height });
-    const fit = await page.evaluate(() => {
+    const fit = await page.evaluate((sel) => {
       const nav = document.querySelector('nav.settings-nav');
       const box = nav.getBoundingClientRect();
-      const headings = [...document.querySelectorAll('.settings-content > section:not([hidden]) > h2')].map((h) => h.textContent);
+      const headings = [...document.querySelectorAll(sel)].map((h) => h.textContent);
       const buttons = [...nav.querySelectorAll('button')].map((b) => {
         const r = b.getBoundingClientRect();
         return { label: b.textContent, inNav: r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5, inWindow: r.bottom <= innerHeight + 0.5 };
       });
       return { headings, buttons, scrolls: nav.scrollHeight > nav.clientHeight + 1 };
-    });
+    }, SECTIONS);
     const labels = fit.buttons.map((b) => b.label);
     const hidden = fit.buttons.filter((b) => !b.inNav || !b.inWindow).map((b) => b.label);
     if (labels.join('|') !== fit.headings.join('|')) failures.push(`${width}x${height}: entries ${labels} for sections ${fit.headings}`);
