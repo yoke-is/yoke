@@ -312,6 +312,26 @@ pub trait Sous {
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    /// The host's name and its Accountable picks (bead id → person), sent with the beads so
+    /// guests see who is Accountable; None when they can't be read.
+    fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+        None
+    }
+    /// The host's name, as people see it in the room.
+    fn host_name(&self) -> String {
+        String::new()
+    }
+    /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
+    /// against `people`. The picks after it.
+    fn set_accountable(
+        &self,
+        _bead: &str,
+        _name: &str,
+        _by: &str,
+        _people: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        Err("The host's Yoke can't change who is Accountable".into())
+    }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
     fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
@@ -395,6 +415,12 @@ pub enum OwnerAsk {
         cook: String,
         text: String,
     },
+    /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
+    /// Collaborator's, unlike the rest; setting the same name twice changes nothing.
+    Accountable {
+        bead: String,
+        name: String,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -416,6 +442,8 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
+    /// The host's Accountable picks (bead id → person) after the change.
+    Accountable(BTreeMap<String, String>),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -436,6 +464,14 @@ pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
+/// Why the host turns down an Accountable change from anyone but an admitted Owner or Collaborator.
+pub const ACCOUNTABLE_ROLE: &str =
+    "Only an Owner or Collaborator the host has let in can change who is Accountable";
+/// Why the host turns down an Accountable change for a task not in its task list.
+pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
+/// Why the host turns down an Accountable change while it holds no task list (none read yet,
+/// or the last read failed).
+pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
     "The host is approving messages from invited people first, so a steer can't go. Send it as a message instead";
@@ -851,13 +887,18 @@ impl HostRoom {
             let error = ASK_MISSED.to_string();
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
-        let owner = |h: &HostRoom| {
-            h.member(member)
-                .is_some_and(|m| m.admitted && m.role == RoomRole::Owner)
+        let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
+        // Who is Accountable is a Collaborator's to change too; every other ask is an Owner's.
+        let allowed = |h: &HostRoom| {
+            h.member(member).is_some_and(|m| {
+                m.admitted
+                    && (m.role == RoomRole::Owner
+                        || (accountable && m.role == RoomRole::Collaborator))
+            })
         };
-        // An Owner as far as the host knows is checked with the relay's word as of now, in
-        // case they were made less since; anyone else is refused without asking it.
-        let checked = if owner(self) || self.member(member).is_none() {
+        // Someone allowed as far as the host knows is checked with the relay's word as of now,
+        // in case they were made less since; anyone else is refused without asking it.
+        let checked = if allowed(self) || self.member(member).is_none() {
             self.refresh(members).inspect_err(|e| {
                 eprintln!("yoke: checking an Owner's role with the relay: {e}");
             })
@@ -867,8 +908,14 @@ impl HostRoom {
         let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
-        } else if !owner(self) {
-            let why = if steer { OWNERS_STEER } else { OWNERS_ONLY };
+        } else if !allowed(self) {
+            let why = if accountable {
+                ACCOUNTABLE_ROLE
+            } else if steer {
+                OWNERS_STEER
+            } else {
+                OWNERS_ONLY
+            };
             (Vec::new(), Err(why.to_string()))
         } else {
             match &a.ask {
@@ -928,6 +975,27 @@ impl HostRoom {
                         Vec::new(),
                         sous.steer(cook, text, &author)
                             .map(|e| Answer::Steered(Box::new(e))),
+                    )
+                }
+                // The host's own record of who is in the room says who may be Accountable, and
+                // the change is made and logged under the asker's name, never a name they sent.
+                // Only a task from the host's own last list: the pick is kept on the host's Mac.
+                OwnerAsk::Accountable { .. } if self.beads.is_none() => {
+                    (Vec::new(), Err(NO_TASKS_YET.into()))
+                }
+                OwnerAsk::Accountable { bead, .. }
+                    if !self.beads.as_ref().is_some_and(|b| b.contains(bead)) =>
+                {
+                    (Vec::new(), Err(NOT_A_TASK.into()))
+                }
+                OwnerAsk::Accountable { bead, name } => {
+                    let by = self.member(member).map_or("", |m| m.name.as_str());
+                    let host = sous.host_name();
+                    let people = crate::accountable::people(&host, &self.room.members);
+                    (
+                        Vec::new(),
+                        sous.set_accountable(bead, name, by, &people)
+                            .map(Answer::Accountable),
                     )
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
@@ -1864,9 +1932,38 @@ impl HostRoom {
 
     /// A `beads` or `agents` snapshot, if it changed since the last one sent.
     pub fn snapshot(&mut self, kind: &str, value: &serde_json::Value) -> Option<Frame> {
+        self.snapshot_with(kind, value, None)
+    }
+
+    /// As `snapshot`; the beads carry `accountable`, the host's name and picks, when given:
+    /// `{host, people, chosen}`, `people` being who may be Accountable by the host's record.
+    fn snapshot_with(
+        &mut self,
+        kind: &str,
+        value: &serde_json::Value,
+        accountable: Option<&(String, BTreeMap<String, String>)>,
+    ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
-            fitted = fit_beads(value);
+            // Who is Accountable shares the frame with the beads: its room is kept first, and
+            // only the picks for beads that fit go.
+            let ids = bead_ids(value);
+            let extra = accountable.map(|(host, chosen)| {
+                let people = crate::accountable::people(host, &self.room.members);
+                let chosen: BTreeMap<_, _> =
+                    chosen.iter().filter(|(b, _)| ids.contains(*b)).collect();
+                serde_json::json!({ "host": host, "people": people, "chosen": chosen })
+            });
+            let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
+            let mut v = fit_beads_within(value, reserve);
+            if let Some(mut a) = extra {
+                let kept = bead_ids(&v["beads"]);
+                if let Some(chosen) = a["chosen"].as_object_mut() {
+                    chosen.retain(|b, _| kept.contains(b));
+                }
+                v["accountable"] = a;
+            }
+            fitted = v;
             &fitted
         } else {
             value
@@ -1896,7 +1993,7 @@ impl HostRoom {
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
             }
-            out.extend(self.snapshot(kind, &v));
+            out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref()));
         }
         out
     }
@@ -1912,6 +2009,7 @@ impl HostRoom {
 pub struct Gathered {
     events: Option<Vec<Event>>,
     snapshots: Vec<(&'static str, serde_json::Value)>,
+    accountable: Option<(String, BTreeMap<String, String>)>,
 }
 
 impl Gathered {
@@ -1941,7 +2039,9 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
         .ok();
     let mut snaps = Vec::new();
+    let mut accountable = None;
     if snapshots {
+        accountable = sous.accountable();
         let beads = sous.beads();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
@@ -1955,6 +2055,7 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     Gathered {
         events,
         snapshots: snaps,
+        accountable,
     }
 }
 
@@ -1965,12 +2066,17 @@ pub const MAX_PLAIN: usize = 190_000;
 /// The `beads` snapshot as `{beads, omitted}`: open beads first, then closed
 /// ones, as many as fit in a frame; `omitted` counts the rest.
 pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
+    fit_beads_within(list, 0)
+}
+
+/// `fit_beads`, leaving `reserve` bytes of the frame for what goes with the beads.
+fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Value {
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
     for b in open.into_iter().chain(closed) {
         let n = b.to_string().len() + 1;
-        if size + n > MAX_PLAIN {
+        if size + n + reserve > MAX_PLAIN {
             omitted += 1;
             continue;
         }
@@ -2127,6 +2233,27 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+        let chosen = crate::accountable::list(self.bridge.store().dir(), &self.project)
+            .map_err(|e| eprintln!("yoke: room Accountable picks: {e}"))
+            .ok()?;
+        Some((self.host_name(), chosen))
+    }
+    fn host_name(&self) -> String {
+        self.bridge.host_author().name
+    }
+    fn set_accountable(
+        &self,
+        bead: &str,
+        name: &str,
+        by: &str,
+        people: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let dir = self.bridge.store().dir();
+        crate::accountable::set(dir, &self.project, bead, name, by, people)
+            .and_then(|()| crate::accountable::list(dir, &self.project))
+            .map_err(|e| e.to_string())
     }
     fn send_to(
         &self,
@@ -2390,9 +2517,33 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Set: the folder Accountable picks are kept in, for the host named "Dan".
+        pub accountable: RefCell<Option<std::path::PathBuf>>,
     }
 
     impl Sous for FakeSous {
+        fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
+            let dir = self.accountable.borrow().clone()?;
+            Some((
+                self.host_name(),
+                crate::accountable::list(&dir, "P").unwrap(),
+            ))
+        }
+        fn host_name(&self) -> String {
+            "Dan".into()
+        }
+        fn set_accountable(
+            &self,
+            bead: &str,
+            name: &str,
+            by: &str,
+            people: &[String],
+        ) -> Result<BTreeMap<String, String>, String> {
+            let dir = self.accountable.borrow().clone().ok_or("no folder")?;
+            crate::accountable::set(&dir, "P", bead, name, by, people)
+                .map_err(|e| e.to_string())?;
+            Ok(crate::accountable::list(&dir, "P").unwrap())
+        }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered
                 .borrow_mut()
@@ -3956,6 +4107,7 @@ pub(crate) mod tests {
         let mut g = Gathered {
             events: Some(events),
             snapshots: Vec::new(),
+            accountable: None,
         };
         g.shrink(0, give_up);
         g.events.unwrap()

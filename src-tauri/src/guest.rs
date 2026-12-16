@@ -603,10 +603,18 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
-        if self.j.access != crate::room::RoomRole::Owner {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let may = match ask {
+            OwnerAsk::Accountable { .. } => matches!(self.j.access, Owner | Collaborator),
+            _ => self.j.access == Owner,
+        };
+        if !may {
             return Err(match ask {
                 OwnerAsk::Steer { .. } => {
                     "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
+                }
+                OwnerAsk::Accountable { .. } => {
+                    "Only an Owner or Collaborator can change who is Accountable."
                 }
                 _ => "Only an Owner can invite or admit people.",
             }
@@ -1234,6 +1242,28 @@ impl GuestRoom {
         self.j.agents.clone()
     }
 
+    /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
+    fn note_accountable(&mut self, chosen: &std::collections::BTreeMap<String, String>) {
+        if let Some(a) = self
+            .j
+            .beads
+            .as_mut()
+            .and_then(|b| b.get_mut("accountable"))
+            .filter(|a| a.is_object())
+        {
+            a["chosen"] = serde_json::json!(chosen);
+        }
+    }
+
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
+    pub fn accountable(&self) -> Option<serde_json::Value> {
+        self.j
+            .beads
+            .as_ref()
+            .map(|b| b["accountable"].clone())
+            .filter(|a| a.is_object())
+    }
+
     pub fn has_beads(&self) -> bool {
         self.beads().as_array().is_some_and(|a| !a.is_empty())
     }
@@ -1703,6 +1733,28 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Make `name` Accountable for `bead` (empty: back to the default), done by the host's app
+    /// for this Owner or Collaborator. The host's picks after it. Setting a name is safe to
+    /// repeat, so an unanswered ask just says to try again.
+    pub fn set_accountable(
+        &self,
+        bead: &str,
+        name: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let ask = OwnerAsk::Accountable {
+            bead: bead.into(),
+            name: name.into(),
+        };
+        match self.ask_host(ask, ASK_WAIT)? {
+            Answer::Accountable(chosen) => {
+                // Shown at once, not put back by the snapshot from before the change.
+                let _ = self.with("", |r| r.note_accountable(&chosen));
+                Ok(chosen)
+            }
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -3999,6 +4051,124 @@ mod tests {
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_collaborator_changes_who_is_accountable_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        let relay = people(Collaborator, Owner);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Collaborator));
+        let mut seq = 0;
+        let set = |name: &str| OwnerAsk::Accountable {
+            bead: "demo-1".into(),
+            name: name.into(),
+        };
+        // Without a task list (none read yet, or the last read failed), it says so rather than "not a task".
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NO_TASKS_YET)))
+        );
+        h.tick(&sous, true);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        let Some(Ok(Answer::Accountable(chosen))) = g.answer(&id) else {
+            panic!("not set: {:?}", g.answer(&id));
+        };
+        assert_eq!(chosen.get("demo-1").map(String::as_str), Some("Kim"));
+        // Logged under the asker's name from the host's own list.
+        let log = std::fs::read_to_string(picks.join(crate::accountable::LOG)).unwrap();
+        assert!(log.contains(r#""by":"Sam""#), "{log}");
+        // Only the project's people can be Accountable: an agent, or a stranger, is refused.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("cl-106"), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Err(e)) if e.contains("can't be Accountable")));
+        // Only a task the host has shared: nothing else lands in its file.
+        let other = OwnerAsk::Accountable {
+            bead: "made-up-1".into(),
+            name: "Kim".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NOT_A_TASK)))
+        );
+        // A Viewer, as the host knows them, can't change it, whatever their window thinks.
+        let relay = people(Viewer, Owner);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set(""), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::ACCOUNTABLE_ROLE)))
+        );
+        assert_eq!(
+            crate::accountable::list(&picks, "P")
+                .unwrap()
+                .get("demo-1")
+                .map(String::as_str),
+            Some("Kim")
+        );
+        // A Viewer's own window doesn't send it.
+        g.hello(true, None, Some(Viewer));
+        assert!(g
+            .ask(set("Kim"))
+            .unwrap_err()
+            .contains("Owner or Collaborator"));
+    }
+
+    #[test]
+    fn the_beads_snapshot_tells_guests_who_is_accountable() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        let people = ["Dan".to_string(), "Sam".to_string()];
+        crate::accountable::set(&picks, "P", "demo-1", "Sam", "Dan", &people).unwrap();
+        // A pick for a bead that isn't sent doesn't go either.
+        crate::accountable::set(&picks, "P", "gone-9", "Sam", "Dan", &people).unwrap();
+        let mut seq = 0;
+        let frames: Vec<_> = h
+            .tick(&sous, true)
+            .into_iter()
+            .filter(|f| f.kind == "beads")
+            .collect();
+        assert_eq!(frames.len(), 1);
+        g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+        // Viewers are never among who may be Accountable.
+        assert_eq!(
+            g.accountable(),
+            Some(
+                serde_json::json!({"host": "Dan", "people": ["Dan", "Sam"], "chosen": {"demo-1": "Sam"}})
+            )
+        );
+        assert_eq!(g.beads().as_array().unwrap().len(), 1);
+        // The host's answer to a guest's change shows at once, before its next beads.
+        g.note_accountable(&[("demo-1".to_string(), "Dan".to_string())].into());
+        assert_eq!(
+            g.accountable().unwrap()["chosen"],
+            serde_json::json!({"demo-1": "Dan"})
+        );
+        // A change is sent at the next round.
+        crate::accountable::set(&picks, "P", "demo-1", "", "Dan", &people).unwrap();
+        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
     }
 
     #[test]
