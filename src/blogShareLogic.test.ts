@@ -27,6 +27,7 @@ describe("blog post rich text", () => {
   it("keeps the lines of blocks inside blocks, and turns a stray list item into a paragraph", () => {
     expect(richTextHtml(box("<blockquote><p>a</p><p>b</p></blockquote>"))).toBe("<blockquote>a<br>b</blockquote>");
     expect(richTextHtml(box("<blockquote><p>a</p>tail</blockquote>"))).toBe("<blockquote>a<br>tail</blockquote>");
+    expect(richTextHtml(box("<blockquote>\n<p>a</p>\n<p>b</p>\n<script>x</script></blockquote>"))).toBe("<blockquote>\na<br>\nb\n</blockquote>");
     expect(richTextHtml(box("<ul><li>x<ul><li>y</li></ul></li></ul><li>z</li>"))).toBe("<ul><li>x<br>y</li></ul><p>z</p>");
   });
 
