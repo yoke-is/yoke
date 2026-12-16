@@ -7,14 +7,19 @@
 //! name or a setter that isn't one of the project's people. Each change is a
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
-//! when that's a person, then the host's (worked out by the board).
+//! when that's a person, then whoever wrote the chat message it was filed
+//! from, then the host's: the board works that out for the page, and
+//! `person_for` for which of a room's members to tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
@@ -76,6 +81,42 @@ pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
+}
+
+/// Who is Accountable for `bead`, as the board works it out (`accountableFor` in
+/// src/accountableLogic.ts): its own pick, else its epic's person, else whoever created it, else
+/// whoever wrote the first chat message it cites (`author`, by message id), each only when they're
+/// one of `people`. None when no one is: it's the host's by default.
+pub fn person_for<'a>(
+    bead: &Bead,
+    by_id: &HashMap<&str, &Bead>,
+    chosen: &BTreeMap<String, String>,
+    people: &'a [String],
+    author: impl Fn(&str) -> Option<String>,
+) -> Option<&'a str> {
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    let person = |name: &str| {
+        (people.iter())
+            .find(|p| p.to_lowercase() == name.trim().to_lowercase())
+            .map(String::as_str)
+    };
+    // The task, its epic, and so on up.
+    let mut line = vec![bead];
+    while let Some(up) = (line.last()).and_then(|b| by_id.get(b.parent.as_deref()?)) {
+        if line.iter().any(|b| b.id == up.id) {
+            break;
+        }
+        line.push(up);
+    }
+    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?));
+    picked.or_else(|| {
+        line.iter().rev().find_map(|b| {
+            let mut asked = CITED.captures_iter(&b.description);
+            (b.created_by.as_deref().and_then(person))
+                .or_else(|| asked.find_map(|m| person(&author(&m[1])?)))
+        })
+    })
 }
 
 /// One change of who is Accountable for a task.
@@ -264,6 +305,21 @@ mod tests {
                 member("Dee", RoomRole::Owner, false),
             ],
         )
+    }
+
+    #[test]
+    fn who_is_accountable_is_who_the_board_says() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let of = |key: &str| shared[key].clone();
+        let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
+        let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let author = |id: &str| shared["messages"][id].as_str().map(String::from);
+        let of = |b| person_for(b, &by_id, &chosen, &people, author).unwrap_or("Dan");
+        let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
+        assert_eq!(serde_json::json!(found), shared["accountable"]);
     }
 
     #[test]

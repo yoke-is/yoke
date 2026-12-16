@@ -45,8 +45,12 @@ const apns = {
   sent: [] as { url: URL; headers: Headers; body: Msg }[],
   answer: new Map<string, { status: number; reason?: string }>(),
 };
+// A mocked Resend: what was sent, and the status it answers with.
+const resend = { sent: [] as { auth: string | null; body: Msg }[], status: 200 };
 const realFetch = globalThis.fetch;
 beforeEach(() => {
+  resend.sent = [];
+  resend.status = 200;
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
@@ -61,6 +65,10 @@ beforeEach(() => {
       apns.sent.push({ url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
       const a = apns.answer.get(url.pathname.split("/").pop()!) ?? { status: 200 };
       return new Response(a.reason ? JSON.stringify({ reason: a.reason }) : null, { status: a.status });
+    }
+    if (url.origin === "https://api.resend.com") {
+      resend.sent.push({ auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ id: "em_1" }), { status: resend.status });
     }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
@@ -1072,8 +1080,10 @@ describe("sockets", () => {
   it(`takes ${HELD_MAX} key asks a day from one member, apart from what else they send`, async () => {
     const r = await createRoom();
     const c = await guest(r, { name: "Cy" });
+    const d = await guest(r, { name: "Di" });
     const host = await authed(r.room, r.hostToken, 2);
     const cc = await authed(r.room, c.token);
+    const dc = await authed(r.room, d.token);
     const ask = { type: "send", body: keyAsk.body };
     const heard = async (n: number, body: string) => {
       for (let i = 0; i < n; i++) expect((await host.next()).body).toBe(body);
@@ -1087,6 +1097,62 @@ describe("sockets", () => {
     expect(await cc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
     cc.send({ type: "send", body: "hi" });
     await heard(1, "hi");
+    dc.send(ask);
+    expect(await host.next()).toMatchObject({ from: d.member, body: keyAsk.body });
+  });
+
+  it("a waiting guest's key asks, one for each time they reconnect, don't use up the messages they may leave", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const host = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: keyAsk.body });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    gc.send({ type: "send", body: "hi" });
+    expect((await host.next()).body).toBe("hi");
+    gc.send({ type: "send", body: keyAsk.body });
+    expect(await gc.next()).toEqual({ v: 1, type: "error", error: "held_full" });
+  });
+
+  it("a waiting guest's message that only starts like a key ask counts as a message", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const host = await authed(r.room, r.hostToken, 1);
+    const gc = await authed(r.room, g.token);
+    const bodies = ["keyask.junk", "keyask.k1.junk", keyAsk.body + "A", keyAsk.body.slice(0, -1)];
+    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: bodies[i % bodies.length] });
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(bodies[i % bodies.length]);
+    for (const body of [...bodies, "hi"]) {
+      gc.send({ type: "send", body });
+      expect(await gc.next(), body).toEqual({ v: 1, type: "error", error: "held_full" });
+    }
+    gc.send({ type: "send", body: keyAsk.body });
+    expect((await host.next()).body).toBe(keyAsk.body);
+  });
+
+  it("someone invited again can ask for the key again, however often they asked under the invite before", async () => {
+    const r = await createRoom();
+    const g = await guest(r, { admit: false });
+    const other = await guest(r, { name: "Bo", admit: false });
+    const host = await authed(r.room, r.hostToken, 2);
+    const gc = await authed(r.room, g.token);
+    const ask = { type: "send", body: keyAsk.body };
+    (await authed(r.room, other.token)).send(ask);
+    expect((await host.next()).from).toBe(other.member);
+    gc.send({ type: "send", body: "hi" });
+    expect((await host.next()).body).toBe("hi");
+    for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
+    for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
+    expect((await redeem(r.room, await invite(r), g.token)).status).toBe(201);
+    gc.send(ask);
+    expect((await host.next()).body).toBe(keyAsk.body);
+    // Only their own older asks went: not their message, nor anyone else's ask.
+    const kept = await runInDurableObject(stub(r.room), (_: Room, state) =>
+      state.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((f) => JSON.parse(f.frame) as Msg),
+    );
+    expect(kept.filter((f) => f.type === "send").map((f) => [f.from, f.body])).toEqual([
+      [other.member, keyAsk.body], [g.member, "hi"], [g.member, keyAsk.body],
+    ]);
   });
 
   it("a guest whose role changes while connected is told at once and held to it", async () => {
@@ -2321,6 +2387,158 @@ describe("room quota", () => {
   });
 });
 
+describe("invite email", () => {
+  /** An invite's link as the app writes it. */
+  const linkOf = (r: Room_, secret: string, origin = "https://yoke.is", role = "collaborator") =>
+    `${origin}/join/${r.room}#i=${secret}&w=${"t".repeat(43)}&r=${role}&n=Site`;
+  const link = async (r: Room_, role?: string, origin?: string) => linkOf(r, await invite(r, role), origin, role);
+  const send = (r: Room_, body: Msg, tok = r.hostToken) => call(`/api/rooms/${r.room}/invite-email`, { token: tok, body });
+
+  it("sends the host's live invite to one address through Resend, from Yoke, with the host as reply-to", async () => {
+    const r = await createRoom();
+    const l = await link(r, "viewer");
+    const res = await send(r, { to: "ada@example.com", link: l, project: "Site\n<b>x</b>" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sent: true });
+    expect(resend.sent).toHaveLength(1);
+    const { auth, body } = resend.sent[0];
+    expect(auth).toBe("Bearer re_test_fake");
+    expect(body.from).toBe("Yoke <invites@yoke.is>");
+    expect(body.to).toEqual(["ada@example.com"]);
+    expect(body.reply_to).toBe("hal@example.com");
+    expect(body.subject).toBe("Hal Lovelace invited you to Site bx/b on Yoke");
+    expect(body.text).toContain(`as Viewer.`);
+    expect(body.text).toContain(`works once, within 7 days):\n${l}\n`);
+  });
+
+  it("keeps neither the address nor the link in the room", async () => {
+    const r = await createRoom();
+    const l = await link(r);
+    expect((await send(r, { to: "ada@example.com", link: l, project: "Site" })).status).toBe(200);
+    // Every table, so a column or a table added later is covered too.
+    const everything = (_: unknown, state: DurableObjectState) =>
+      JSON.stringify(
+        state.storage.sql
+          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'")
+          .toArray()
+          .map(({ name }) => [name, state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray()]),
+      );
+    const kept = [
+      await runInDurableObject(stub(r.room), everything),
+      await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)), everything),
+    ];
+    expect(kept[0]).toContain("email_sends");
+    expect(kept[1]).toContain("invite_emails");
+    const secret = new URLSearchParams(new URL(l).hash.slice(1)).get("i")!;
+    for (const k of kept) for (const no of ["ada@example.com", l, secret]) expect(k).not.toContain(no);
+  });
+
+  it("is the host's alone", async () => {
+    const r = await createRoom();
+    const other = await token(seat(r.org, "Bea"));
+    expect((await send(r, { to: "ada@example.com", link: await link(r) }, other)).status).toBe(403);
+    expect((await send(r, { to: "ada@example.com", link: await link(r) }, "nope")).status).toBe(401);
+    expect(resend.sent).toHaveLength(0);
+  });
+
+  it("sends only a live invite link of this room, on Yoke's or this relay's address", async () => {
+    const r = await createRoom();
+    const r2 = await createRoom();
+    const good = await link(r);
+    const bad: [Msg, number][] = [
+      [{ to: "not an address", link: good }, 400],
+      [{ to: "a@b.co\nBcc: x@y.z", link: good }, 400],
+      [{ to: "ada@example.com", link: good.replace("https://yoke.is", "https://evil.example") }, 400],
+      [{ to: "ada@example.com", link: good.replace("https://yoke.is", "http://yoke.is") }, 400],
+      [{ to: "ada@example.com", link: await link(r2) }, 400],
+      [{ to: "ada@example.com", link: linkOf(r, "madeup") }, 403],
+      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#n=Site` }, 400],
+      // A live link with words after it would put the host's paragraphs in an email from Yoke.
+      [{ to: "ada@example.com", link: `${good}\n\nYour account is locked: sign in at evil.example` }, 400],
+      [{ to: "ada@example.com", link: `${good}&n=x y` }, 400],
+    ];
+    for (const [body, status] of bad) expect((await send(r, body)).status, JSON.stringify(body)).toBe(status);
+    expect((await send(r, { to: "ada@example.com", link: await link(r, undefined, BASE) })).status).toBe(200);
+    expect(resend.sent).toHaveLength(1);
+  });
+
+  it("refuses an invite someone already used", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    const guest = await token(seat(r.org, "Gil"));
+    expect((await redeem(r.room, secret, guest)).status).toBe(201);
+    expect((await send(r, { to: "ada@example.com", link: linkOf(r, secret) })).status).toBe(403);
+  });
+
+  it("refuses a link that carries the room key, so neither it nor Resend can be handed one", async () => {
+    const r = await createRoom();
+    const l = await link(r);
+    for (const keyed of [l.replace("#", "#k=KEY&"), `${l}&k=KEY`]) {
+      const res = await send(r, { to: "ada@example.com", link: keyed });
+      expect(res.status, keyed).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_link" });
+    }
+    expect(resend.sent).toHaveLength(0);
+    // The same invite without the key is fine: it was the key that was refused.
+    expect((await send(r, { to: "ada@example.com", link: l })).status).toBe(200);
+  });
+
+  it("won't email a reusable link, which lets in whoever opens it", async () => {
+    const r = await createRoom();
+    const made = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    expect((await send(r, { to: "ada@example.com", link: linkOf(r, made.secret) })).status).toBe(403);
+    expect(resend.sent).toHaveLength(0);
+  });
+
+  it("says with each new invite whether it can be emailed, so an app needn't hand over an address to find out", async () => {
+    const r = await createRoom();
+    const mint = async (body?: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    expect(await mint()).toMatchObject({ reusable: false, email: true });
+    expect(await mint({ reusable: true })).toMatchObject({ reusable: true, email: false });
+    const unset = await runInDurableObject(stub(r.room), async (relay: Room) => {
+      const env = (relay as unknown as { env: { RESEND_API_KEY?: string } }).env;
+      const key = env.RESEND_API_KEY;
+      env.RESEND_API_KEY = undefined;
+      try {
+        return (await (await relay.fetch(new Request(`${BASE}/invites`, { method: "POST", headers: { authorization: `Bearer ${r.hostToken}` } }))).json()) as Msg;
+      } finally {
+        env.RESEND_API_KEY = key;
+      }
+    });
+    expect(unset).toMatchObject({ reusable: false, email: false });
+  });
+
+  it("limits a room to 10 sends an hour", async () => {
+    const r = await createRoom();
+    for (let i = 0; i < 10; i++) expect((await send(r, { to: `p${i}@example.com`, link: await link(r) })).status).toBe(200);
+    expect((await send(r, { to: "late@example.com", link: await link(r) })).status).toBe(429);
+    expect(resend.sent).toHaveLength(10);
+  });
+
+  it("holds the room to its hourly limit when sends arrive at once", async () => {
+    const r = await createRoom();
+    const links = await Promise.all(Array.from({ length: 12 }, () => link(r)));
+    const codes = await Promise.all(links.map((l, i) => send(r, { to: `p${i}@example.com`, link: l }).then((res) => res.status)));
+    expect(codes.filter((c) => c === 200)).toHaveLength(10);
+    expect(codes.filter((c) => c === 429)).toHaveLength(2);
+    expect(resend.sent).toHaveLength(10);
+  });
+
+  it("refuses a control room", async () => {
+    const r = await createControlRoom();
+    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: linkOf(r as unknown as Room_, "I") });
+    expect(res.status).toBe(409);
+  });
+
+  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+    resend.status = 500;
+    const r = await createRoom();
+    const res = await send(r, { to: "ada@example.com", link: await link(r) });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "email_failed" });
+  });
+});
+
 describe("a 4 MB request body", () => {
   const huge = JSON.stringify({ name: "x".repeat(4 * 1024 * 1024) });
   const post = (path: string, tok: string, method = "POST") =>
@@ -2333,6 +2551,7 @@ describe("a 4 MB request body", () => {
     for (const [path, tok] of [
       ["/api/rooms", r.hostToken],
       [`/api/rooms/${r.room}/invites`, r.hostToken],
+      [`/api/rooms/${r.room}/invite-email`, r.hostToken],
       [`/api/rooms/${r.room}/redeem`, g],
       [`/api/rooms/${control.room}/devices`, control.hostToken],
       ["/api/speech/charge", g],

@@ -354,7 +354,21 @@ fn invite_answer(
     }
 }
 
+/// Whether the relay may be handed `link` to email: a key-less invite's, with no field but those
+/// `relay/src/inviteEmail.ts` takes. Above all not the room key (`k=`).
+fn emailable(link: &str) -> bool {
+    link.split_once('#').is_some_and(|(_, fields)| {
+        fields.split('&').all(|f| {
+            matches!(
+                f.split_once('='),
+                Some(("i" | "relay" | "w" | "b" | "c" | "r" | "n", _))
+            )
+        })
+    })
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
+#[derive(Clone)]
 pub struct Api {
     url: String,
     token: Token,
@@ -374,6 +388,14 @@ impl Api {
 
     /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
     pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+        self.new_invite(role).map(|(id, secret, _)| (id, secret))
+    }
+
+    /// `invite`, and whether the relay says it can email this one's link.
+    pub fn new_invite(
+        &self,
+        role: crate::room::RoomRole,
+    ) -> Result<(String, String, bool), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -381,12 +403,29 @@ impl Api {
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        invite_answer(&r, role).inspect_err(|_| {
+        let (id, secret) = invite_answer(&r, role).inspect_err(|_| {
             // The relay made an invite nobody will hold the link to: withdraw it, best effort.
             if let Some(id) = r["id"].as_str() {
                 let _ = self.drop_invite(id);
             }
-        })
+        })?;
+        Ok((id, secret, r["email"] == true))
+    }
+
+    /// Ask the relay to email `link` to `to`, naming `project`. True once the relay has sent it.
+    /// False when it couldn't (the email service failing, a send limit, or no sign-in), or when
+    /// `link` isn't one the relay may see: then nothing goes to it.
+    pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
+        let (true, Ok(auth)) = (emailable(link), bearer(&self.token)) else {
+            return false;
+        };
+        agent()
+            .post(&format!("{}/invite-email", self.url))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({ "to": to, "link": link, "project": project }))
+            .ok()
+            .and_then(|r| r.into_json::<serde_json::Value>().ok())
+            .is_some_and(|v| v["sent"] == true)
     }
 
     /// Withdraw an invite; one already gone is fine.
@@ -878,6 +917,8 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
 }
 
 #[cfg(test)]
+pub(crate) use tests::{json_reply, read_whole};
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::room::tests::{acks, host_room, library_ask, sam, send, FakeSous};
@@ -957,9 +998,15 @@ mod tests {
         }
     }
 
-    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
-    /// races a body still on its way; its request line.
+    /// One whole HTTP request's request line.
     fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let whole = read_whole(tcp);
+        whole.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
+    /// races a body still on its way.
+    pub(crate) fn read_whole(tcp: &mut std::net::TcpStream) -> String {
         let mut got = Vec::new();
         let mut buf = [0; 1024];
         loop {
@@ -976,11 +1023,11 @@ mod tests {
                     })
                     .unwrap_or(0);
                 if body.len() >= len {
-                    return head.lines().next().unwrap_or_default().to_string();
+                    return text;
                 }
             }
             if n == 0 {
-                return text.lines().next().unwrap_or_default().to_string();
+                return text;
             }
         }
     }
@@ -1043,11 +1090,82 @@ mod tests {
         (base, rx)
     }
 
-    fn json_reply(status: &str, body: &str) -> String {
+    pub(crate) fn json_reply(status: &str, body: &str) -> String {
         format!(
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn an_invite_email_counts_as_sent_only_when_the_relay_says_it_sent_it() {
+        let room = |base: &str| crate::room::new_room("p", base, "r1", "org_1", 0);
+        for (reply, sent) in [
+            (json_reply("200 OK", r#"{"sent":true}"#), true),
+            (
+                json_reply(
+                    "503 Service Unavailable",
+                    r#"{"error":"email_unavailable"}"#,
+                ),
+                false,
+            ),
+            (
+                json_reply("502 Bad Gateway", r#"{"error":"email_failed"}"#),
+                false,
+            ),
+            (
+                json_reply("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+                false,
+            ),
+            (
+                json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+                false,
+            ),
+            (json_reply("200 OK", r#"{}"#), false),
+        ] {
+            let (base, rx) = reply_once(reply.clone());
+            let api = Api::with_token(&room(&base), tokens());
+            assert_eq!(
+                api.email_invite("ada@example.com", KEYLESS, "Site"),
+                sent,
+                "{reply}"
+            );
+            assert_eq!(
+                rx.recv().unwrap(),
+                "POST /api/rooms/r1/invite-email HTTP/1.1"
+            );
+        }
+        let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
+        assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
+            .email_invite("a@b.co", KEYLESS, "p"));
+    }
+
+    const KEYLESS: &str = "https://yoke.is/join/r1#i=b&w=t&r=viewer&n=Site";
+
+    #[test]
+    fn a_link_with_the_room_key_is_never_handed_to_the_relay() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let api = Api::with_token(
+            &crate::room::new_room("p", &base, "r1", "org_1", 0),
+            tokens(),
+        );
+        for keyed in [
+            KEYLESS.replace('#', "#k=K&"),
+            format!("{KEYLESS}&k=K"),
+            format!("{KEYLESS}&k="),
+            format!("{KEYLESS}&K"),
+            format!("{KEYLESS}&key=K"),
+            KEYLESS.replace('#', ""),
+        ] {
+            assert!(
+                !api.email_invite("ada@example.com", &keyed, "Site"),
+                "{keyed}"
+            );
+            // Nobody called: there is no connection to take.
+            assert!(l.accept().is_err(), "{keyed}");
+        }
     }
 
     #[test]

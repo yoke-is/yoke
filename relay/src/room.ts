@@ -3,6 +3,20 @@ import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type Clerk
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
+import { cleanName } from "./text";
+export { cleanName };
+import {
+  LINK_ORIGINS,
+  PERSON_SENDS_PER_DAY,
+  ROOM_SENDS_PER_DAY,
+  ROOM_SENDS_PER_HOUR,
+  inviteMail,
+  isEmail,
+  linkSecret,
+  sendInviteEmail,
+  underLimits,
+  type InviteEmailEnv,
+} from "./inviteEmail";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -100,7 +114,7 @@ interface Attachment {
   closed?: true;
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
   AUTH_TIMEOUT_MS?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
@@ -343,7 +357,9 @@ export class Room extends DurableObject<RoomEnv> {
         id, await sha256(secret), expires, role, reusable ? 1 : 0, created,
       );
       await this.schedule();
-      return json({ id, secret, expires: reusable ? null : expires, role, reusable, created }, 201);
+      // So the app knows whether to ask for an email before it has handed over anyone's address.
+      const email = !reusable && !!this.env.RESEND_API_KEY;
+      return json({ id, secret, expires: reusable ? null : expires, role, reusable, created, email }, 201);
     }
     if (pathname === "/invites" && method === "GET") {
       const invites = this.sql
@@ -362,6 +378,10 @@ export class Room extends DurableObject<RoomEnv> {
           joined: r.joined,
         }));
       return json({ invites });
+    }
+    if (pathname === "/invite-email" && method === "POST") {
+      if (control) return error("control_room", 409);
+      return this.inviteEmail(request, caller.user, caller.person);
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
     if (m && method === "DELETE") {
@@ -398,6 +418,51 @@ export class Room extends DurableObject<RoomEnv> {
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
+  }
+
+  /** Email one of this room's live single-use invite links to one address, through Resend. The
+   *  address and the link are used for this send only; the room keeps when it sent, for its limits. */
+  private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
+    if (!this.env.RESEND_API_KEY) return error("email_unavailable", 503);
+    const readBody = await jsonWithin<{ to?: unknown; link?: unknown; project?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
+    const to = typeof body?.to === "string" ? body.to.trim() : "";
+    if (!isEmail(to)) return error("bad_email", 400);
+    const link = typeof body?.link === "string" ? body.link.trim() : "";
+    const origins = [...LINK_ORIGINS, new URL(request.url).origin];
+    const secret = linkSecret(link, this.meta("room")!, origins);
+    if (!secret) return error("bad_link", 400);
+    // Only a live invite of this room goes out: the relay can't be made to email other links. A
+    // reusable one needs the room key in its link, so it never goes by email.
+    const invite = this.sql
+      .exec<{ role: string }>(
+        "SELECT role FROM invites WHERE hash = ? AND reusable = 0 AND used = 0 AND expires > ?",
+        await sha256(secret),
+        Date.now(),
+      )
+      .toArray()[0];
+    if (!invite) return error("invite_used_or_unknown", 403);
+    const now = Date.now();
+    const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
+    if (!sends) return error("rate_limited", 429);
+    // Counted before the next await, so requests running at once can't all pass the room's limits.
+    this.setMeta("email_sends", JSON.stringify([...sends, now]));
+    if (!(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY))) {
+      const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
+      const at = mine.lastIndexOf(now);
+      if (at >= 0) mine.splice(at, 1);
+      this.setMeta("email_sends", JSON.stringify(mine));
+      return error("rate_limited", 429);
+    }
+    const mail = inviteMail({
+      inviter: person.name,
+      project: typeof body?.project === "string" ? body.project : "",
+      role: invite.role,
+      link,
+    });
+    const sent = await sendInviteEmail(this.env, { to, replyTo: person.email, ...mail });
+    return sent.ok ? json({ sent: true }) : error(sent.error, sent.status);
   }
 
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
@@ -451,7 +516,15 @@ export class Room extends DurableObject<RoomEnv> {
       ? this.sql.exec("SELECT 1 FROM invites WHERE id = ?", invite.id).toArray().length
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
-    if (!reusable) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
+    if (!reusable) {
+      this.sql.exec("DELETE FROM removed WHERE id = ?", member);
+      // They ask for the room key anew under this invite, so what they asked under one before is void,
+      // and doesn't count against the new ask.
+      this.sql.exec(
+        "DELETE FROM frames WHERE yjs = 0 AND json_extract(frame, '$.from') = ? AND json_extract(frame, '$.body') GLOB 'keyask.*'",
+        member,
+      );
+    }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
@@ -717,15 +790,18 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
-      // Key asks count only against each other: someone who wrote a lot today can still join again.
+      // Key asks and messages each have their own count: someone who wrote a lot today can still join
+      // again, and the asks a waiting guest's reconnects send don't use up their messages. KEY_ASK sorts
+      // the stored ones too, so every frame is in one count. One character past an ask's 97 is enough
+      // to tell.
       const held = this.sql
-        .exec<{ n: number }>(
-          "SELECT count(*) AS n FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ? AND json_extract(frame, '$.body') LIKE ?",
+        .exec<{ body: string }>(
+          "SELECT substr(json_extract(frame, '$.body'), 1, 98) AS body FROM frames WHERE json_extract(frame, '$.from') = ? AND ts >= ?",
           att.member,
           Date.now() - BACKLOG_MS,
-          keyAsk ? "keyask.%" : "%",
         )
-        .one().n;
+        .toArray()
+        .filter((f) => KEY_ASK.test(f.body) === keyAsk).length;
       if (held >= HELD_MAX) return this.reject(ws, "held_full");
     }
 
@@ -828,13 +904,3 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }
 
-/** A device name fit to show: one line, no brackets, at most 40 characters. */
-export function cleanName(s: string): string {
-  return s
-    .replace(/[\r\n\t]+/g, " ")
-    .replace(/[\p{C}[\]<>{}]/gu, "")
-    .replace(/ +/g, " ")
-    .trim()
-    .slice(0, 40)
-    .trim();
-}
