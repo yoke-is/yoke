@@ -1,8 +1,8 @@
 //! Read-aloud on Mac voices (cargo feature `voice`): AVSpeechSynthesizer behind the `tts_*`
 //! commands. An opted-in natural-voice request uses the signed-in relay.
 //!
-//! Local speech emits `tts_word` {id, start, len} with
-//! UTF-16 offsets into the spoken text, `tts_done` {id} and `tts_error` {id, message}. One
+//! Local speech emits `tts_word` {id, start, len} with UTF-16 offsets into the spoken text,
+//! `tts_level` {id, level} with pre-mute PCM RMS, `tts_done` {id}, and `tts_error` {id, message}. One
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
 
@@ -13,11 +13,14 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+mod output;
 
 #[cfg(any(target_os = "macos", test))]
 mod natural;
 
 pub const WORD_EVENT: &str = "tts_word";
+pub const LEVEL_EVENT: &str = "tts_level";
 pub const DONE_EVENT: &str = "tts_done";
 pub const ERROR_EVENT: &str = "tts_error";
 
@@ -101,8 +104,11 @@ pub fn av_rate(multiplier: f64) -> f32 {
 }
 
 /// What a synthesizer reports for one utterance.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SynthEvent {
+    Level {
+        level: f32,
+    },
     /// A UTF-16 range of the utterance's text about to be spoken.
     Word {
         start: usize,
@@ -131,9 +137,13 @@ pub trait Synth: Send + Sync {
 }
 
 /// What the UI receives.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum TtsEvent {
+    Level {
+        id: String,
+        level: f32,
+    },
     Word {
         id: String,
         start: usize,
@@ -152,6 +162,7 @@ impl TtsEvent {
     pub fn name(&self) -> &'static str {
         match self {
             TtsEvent::Word { .. } => WORD_EVENT,
+            TtsEvent::Level { .. } => LEVEL_EVENT,
             TtsEvent::Done { .. } => DONE_EVENT,
             TtsEvent::Error { .. } => ERROR_EVENT,
         }
@@ -456,6 +467,15 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
         return;
     };
     let out = match ev {
+        SynthEvent::Level { level } => {
+            if !level.is_finite() {
+                return;
+            }
+            TtsEvent::Level {
+                id: cur.id.clone(),
+                level: level.clamp(0.0, 1.0),
+            }
+        }
         SynthEvent::Word { start, len } => {
             let end = start.saturating_add(len).min(cur.text_len);
             let start = start.max(cur.spoken_to);
@@ -476,7 +496,7 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
         },
     };
     let emit = Arc::clone(&cur.emit);
-    if !matches!(out, TtsEvent::Word { .. }) {
+    if matches!(out, TtsEvent::Done { .. } | TtsEvent::Error { .. }) {
         // The final paragraph's end, or any failure, ends the playback and spends its charge.
         if cur.ends_playback || matches!(out, TtsEvent::Error { .. }) {
             inner.playing = None;
@@ -874,6 +894,38 @@ mod tests {
         assert_eq!(*stub.volumes.lock().unwrap(), vec![0.0]);
         stub.sink(0)(SynthEvent::Word { start: 0, len: 5 });
         assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 5)]);
+    }
+
+    #[test]
+    fn measured_levels_keep_the_utterance_live_and_old_levels_are_ignored() {
+        let (speech, stub, seen, emit) = setup();
+        speech.record_charge("r1");
+        speech.speak(req("u1", "Hello", "r1"), true, emit).unwrap();
+        let sink = stub.sink(0);
+        sink(SynthEvent::Level { level: 0.25 });
+        sink(SynthEvent::Word { start: 0, len: 5 });
+        sink(SynthEvent::Level { level: f32::NAN });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                TtsEvent::Level {
+                    id: "u1".into(),
+                    level: 0.25
+                },
+                word("u1", 0, 5)
+            ]
+        );
+        speech.stop();
+        sink(SynthEvent::Level { level: 0.8 });
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert_eq!(
+            TtsEvent::Level {
+                id: "u1".into(),
+                level: 0.5
+            }
+            .name(),
+            "tts_level"
+        );
     }
 
     #[test]

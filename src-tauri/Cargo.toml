@@ -116,6 +116,8 @@ objc2-avf-audio = { version = "0.3", optional = true, default-features = false, 
     "block2",
     "AVSpeechSynthesis",
     "AVAudioBuffer",
+    "AVAudioFormat",
+    "AVAudioTypes",
 ] }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
     "std",

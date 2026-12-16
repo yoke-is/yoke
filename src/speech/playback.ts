@@ -11,7 +11,7 @@ const DEFAULT_SOURCE = {};
 const MUTE_KEY = "yoke.voice.replyMuted";
 let muted = false;
 try { muted = globalThis.localStorage?.getItem(MUTE_KEY) === "1"; } catch { /* Storage can be unavailable. */ }
-let lastWord = "", lastReply: string | null = null;
+let lastSample = "", lastReply: string | null = null;
 function publish(next: SpeechOutput) {
   const changed = output.active !== next.active;
   output = next;
@@ -25,12 +25,11 @@ export function setSpeechPlaying(active: boolean) {
 export function updateSpeechOutput(state: PlayerState) {
   const active = state.status === "playing";
   let levels = active && state.key === lastReply ? output.levels : [];
-  if (!active || state.key !== lastReply) lastWord = "";
-  const word = state.word ? `${state.key}:${state.paragraph}:${state.word.start}:${state.word.len}` : "";
-  // The bars follow reported words, not microphone samples or invented audio amplitudes.
-  if (active && word && word !== lastWord) {
-    levels = [...levels, Math.min(1, Math.max(.15, state.word!.len / 12))].slice(-48);
-    lastWord = word;
+  if (!active || state.key !== lastReply) lastSample = "";
+  const sample = state.level ? `${state.key}:${state.level.sequence}` : "";
+  if (active && sample && sample !== lastSample && Number.isFinite(state.level!.value)) {
+    levels = [...levels, Math.max(0, Math.min(1, state.level!.value))].slice(-48);
+    lastSample = sample;
   }
   lastReply = state.key;
   publish({ active, muted: state.muted ?? false, levels });
