@@ -1,6 +1,6 @@
 // The Library commands for the mock page, kept in memory for the page's life.
 // `?library=demo` starts each project with a few items of every kind.
-import type { LibraryItem } from "../src/libraryLogic";
+import type { EditVersion, LibraryItem, UndoEdit } from "../src/libraryLogic";
 
 interface Stored {
   item: LibraryItem;
@@ -8,12 +8,20 @@ interface Stored {
 }
 const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
+const replaced = new Map<string, Stored>();
 let seq = 0;
 
 /** An id shaped like the core's ULIDs, so references to mock items work as they would. */
 const demoId = (n: number) => `01JFDEMQ${String(n).padStart(18, "0")}`;
 
 const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
+
+function checkVersion(item: LibraryItem, version: EditVersion) {
+  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)) {
+    throw { kind: "invalid", message: "This item has changed. Open it again to see the latest version." };
+  }
+}
+
 
 function demo(picture: string): Stored[] {
   const at = Date.UTC(2026, 11, 15, 17);
@@ -92,7 +100,8 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s) throw { kind: "invalid", message: "no Library item" };
-      const change = a.change as { title?: string; text?: string };
+      const change = a.change as { title?: string; text?: string; expected: EditVersion };
+      checkVersion(s.item, change.expected);
       if (change.title !== undefined) {
         if (!change.title.trim()) throw { kind: "invalid", message: "Give it a title." };
         s.item = { ...s.item, title: change.title.trim().slice(0, 200) };
@@ -100,7 +109,8 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       if (change.text !== undefined) {
         if (s.item.kind !== "text") throw { kind: "invalid", message: "Only a text item's words can be changed." };
         if (!change.text.trim()) throw { kind: "invalid", message: "A text item needs some words; remove it instead." };
-        s.item = { ...s.item, size: change.text.length, excerpt: change.text.trim().slice(0, 280) };
+        if (s.item.file) replaced.set(s.item.file, { ...s });
+        s.item = { ...s.item, file: `${s.item.id}.${++seq}.txt`, size: change.text.length, excerpt: change.text.trim().slice(0, 280) };
         s.data = b64(change.text);
       }
       return s.item;
@@ -113,6 +123,22 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       return s.item;
     }
     case "library_restore": {
+      if (a.edit) {
+        const s = shelf.find((x) => x.item.id === a.item);
+        if (!s) throw { kind: "invalid", message: "no Library item" };
+        const { before, expected } = a.edit as UndoEdit;
+        checkVersion(s.item, expected);
+        if (before.file) {
+          const old = replaced.get(before.file);
+          if (!old || old.item.id !== s.item.id) throw { kind: "invalid", message: "The earlier words aren't available any more." };
+          if (s.item.file) replaced.set(s.item.file, { ...s });
+          replaced.delete(before.file);
+          s.item = { ...s.item, file: before.file, excerpt: old.item.excerpt, size: old.item.size };
+          s.data = old.data;
+        }
+        if (before.title !== undefined) s.item = { ...s.item, title: before.title };
+        return s.item;
+      }
       const s = removed.get(String(a.item));
       if (!s) throw { kind: "invalid", message: "That item can't be brought back any more." };
       removed.delete(s.item.id);

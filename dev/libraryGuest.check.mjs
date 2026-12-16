@@ -37,6 +37,8 @@ try {
       await page.locator('.lib-status', { hasText: 'Changed Launch checklist.' }).waitFor();
       await page.locator('.lib-item', { hasText: 'Launch checklist v2' }).locator('pre', { hasText: 'Owners edit and remove' }).waitFor();
       await page.screenshot({ path: `${out}/guest-owner-edited.png` });
+      await page.locator('.lib-status', { hasText: 'Changed Launch checklist.' }).getByRole('button', { name: 'Undo' }).click();
+      await page.locator('.lib-item', { hasText: 'Launch checklist' }).locator('pre', { hasText: 'Freeze the release branch' }).waitFor();
       await page.getByRole('button', { name: 'Remove yoke.is' }).click();
       await page.locator('.lib-status', { hasText: 'Removed yoke.is.' }).getByRole('button', { name: 'Undo' }).click();
       await page.locator('.lib-item', { hasText: 'yoke.is' }).waitFor();

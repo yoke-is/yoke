@@ -84,6 +84,23 @@ pub struct Edit {
     pub title: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default)]
+    pub expected: EditVersion,
+}
+
+/// Only fields the edit changes take part in its comparison.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EditVersion {
+    pub title: Option<String>,
+    pub file: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UndoEdit {
+    pub before: EditVersion,
+    pub expected: EditVersion,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -165,8 +182,7 @@ impl Library {
         Ok(read_json(&self.index_path())?.unwrap_or_default())
     }
 
-    /// Writes the index after deleting the files of items removed, and of words replaced, longer
-    /// ago than [`KEEP_REMOVED_MS`].
+    /// Writes the index, then deletes files removed or replaced longer ago than [`KEEP_REMOVED_MS`].
     fn write(&self, mut index: Index, now: u64) -> io::Result<()> {
         let old = |at: u64| now.saturating_sub(at) >= KEEP_REMOVED_MS;
         let (gone, kept): (Vec<_>, Vec<_>) = index.removed.into_iter().partition(|r| old(r.at));
@@ -587,11 +603,9 @@ impl Library {
     }
 
     /// Renames an item, and for a text item replaces its words; either can be left as it is.
-    /// The page's Undo is another edit back to what was there. The replaced words stay on disk for
-    /// [`KEEP_REMOVED_MS`], named in the log line, so they can still be found after the page is
-    /// gone. Logged under `by`'s name.
+    /// The replaced words stay on disk for [`KEEP_REMOVED_MS`] so Undo can point back to them.
     pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
-        self.edit_item(item, change, by, now, false)
+        self.edit_item(item, change, by, now, false, None)
     }
 
     pub(crate) fn edit_from_room(
@@ -601,7 +615,18 @@ impl Library {
         by: &str,
         now: u64,
     ) -> io::Result<Item> {
-        self.edit_item(item, change, by, now, true)
+        self.edit_item(item, change, by, now, true, None)
+    }
+
+    pub fn undo_edit(
+        &self,
+        item: &str,
+        edit: UndoEdit,
+        by: &str,
+        now: u64,
+        from_room: bool,
+    ) -> io::Result<Item> {
+        self.edit_item(item, Edit::default(), by, now, from_room, Some(edit))
     }
 
     fn edit_item(
@@ -611,7 +636,27 @@ impl Library {
         by: &str,
         now: u64,
         from_room: bool,
+        undo: Option<UndoEdit>,
     ) -> io::Result<Item> {
+        let (change, restore_file, op) = if let Some(UndoEdit { before, expected }) = undo {
+            if before.title.is_some() != expected.title.is_some()
+                || before.file.is_some() != expected.file.is_some()
+                || (before.title.is_none() && before.file.is_none())
+            {
+                return Err(invalid("That edit can't be undone."));
+            }
+            (
+                Edit {
+                    title: before.title,
+                    text: None,
+                    expected,
+                },
+                before.file,
+                "undo_edit",
+            )
+        } else {
+            (change, None, "edit")
+        };
         let title = match change.title {
             Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
             Some(t) => Some(clip(t.trim(), TITLE)),
@@ -635,26 +680,53 @@ impl Library {
             .position(|i| i.id == item)
             .ok_or_else(|| not_found(item))?;
         let before = index.items[at].clone();
+        let expected = change.expected;
+        if expected.title.is_some_and(|t| t != before.title)
+            || expected
+                .file
+                .is_some_and(|f| before.file.as_ref() != Some(&f))
+        {
+            return Err(invalid(
+                "This item has changed. Open it again to see the latest version.",
+            ));
+        }
+        let changes_words = change.text.is_some() || restore_file.is_some();
+        if changes_words && (before.kind != Kind::Text || before.file.is_none()) {
+            return Err(invalid("Only a text item's words can be changed."));
+        }
+        let wrote_file = change.text.is_some();
+        let words = if let Some(file) = restore_file {
+            let held = index
+                .replaced
+                .iter()
+                .position(|r| {
+                    r.item == item && r.file == file && now.saturating_sub(r.at) < KEEP_REMOVED_MS
+                })
+                .ok_or_else(|| invalid("The earlier words aren't available any more."))?;
+            let path = self
+                .file_path(&file)
+                .ok_or_else(|| invalid("The earlier words aren't available any more."))?;
+            let text = fs::read_to_string(path)?;
+            index.replaced.remove(held);
+            Some((file, text))
+        } else if let Some(text) = change.text {
+            // A new file leaves the current words in place until the index is committed.
+            let file = format!("{item}.{}.txt", crate::store::new_id());
+            write_new(&self.files().join(&file), text.as_bytes())?;
+            Some((file, text))
+        } else {
+            None
+        };
         let mut next = before.clone();
-        // New words go in a new file the index then names, so until the index is written the old
-        // words and the index still agree.
-        let mut replaced = false;
-        if let Some(text) = change.text {
-            if next.kind != Kind::Text || next.file.is_none() {
-                return Err(invalid("Only a text item's words can be changed."));
-            }
-            let name = format!("{}.{}.txt", next.id, crate::store::new_id());
-            write_new(&self.files().join(&name), text.as_bytes())?;
-            if let Some(file) = next.file.replace(name) {
+        if let Some((file, text)) = words {
+            if let Some(file) = next.file.replace(file) {
                 index.replaced.push(Replaced {
-                    item: next.id.clone(),
+                    item: item.into(),
                     file,
                     size: before.size,
                     at: now,
                 });
             }
-            replaced = true;
-            // A later local edit can be Undo restoring words from the room.
             next.inline_text &= !from_room;
             next.size = text.len() as u64;
             next.excerpt = clip(text.trim(), EXCERPT);
@@ -663,13 +735,12 @@ impl Library {
             next.title = t;
         }
         index.items[at] = next.clone();
-        if let Err(e) = self.write(index, now) {
-            if replaced {
+        if let Err(e) = self.write_change(index, now, by, op, &before) {
+            if wrote_file {
                 self.drop_file(&next);
             }
             return Err(e);
         }
-        self.log(now, by, "edit", &before);
         Ok(next)
     }
 
@@ -687,8 +758,7 @@ impl Library {
             item: gone.clone(),
             at: now,
         });
-        self.write(index, now)?;
-        self.log(now, by, "remove", &gone);
+        self.write_change(index, now, by, "remove", &gone)?;
         Ok(gone)
     }
 
@@ -703,26 +773,40 @@ impl Library {
             .ok_or_else(|| invalid("That item can't be brought back any more."))?;
         let back = index.removed.remove(at).item;
         index.items.push(back.clone());
-        self.write(index, now)?;
-        self.log(now, by, "restore", &back);
+        self.write_change(index, now, by, "restore", &back)?;
         Ok(back)
     }
 
-    /// A line in `changes.jsonl`: who changed which item, how, and its title and file before.
-    fn log(&self, at: u64, by: &str, op: &str, before: &Item) {
+    /// Record the change before committing the index. If either write fails, the index and
+    /// its files still agree, and the partial or uncommitted log entry can be removed.
+    fn write_change(
+        &self,
+        index: Index,
+        at: u64,
+        by: &str,
+        op: &str,
+        before: &Item,
+    ) -> io::Result<()> {
         use std::io::Write;
         let mut line = serde_json::json!({ "at": at, "by": by, "op": op, "item": before.id, "title": before.title });
         if let Some(f) = &before.file {
             line["file"] = f.as_str().into();
         }
-        let done = fs::OpenOptions::new()
+        let mut log = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join("changes.jsonl"))
-            .and_then(|mut f| writeln!(f, "{line}"));
-        if let Err(e) = done {
-            eprintln!("yoke: couldn't log a Library change: {e}");
+            .open(self.dir.join("changes.jsonl"))?;
+        let len = log.metadata()?.len();
+        let result = log
+            .write_all(format!("{line}\n").as_bytes())
+            .and_then(|_| log.sync_data())
+            .and_then(|_| self.write(index, at));
+        if result.is_err() {
+            if let Err(e) = log.set_len(len) {
+                eprintln!("yoke: couldn't roll back a Library audit entry: {e}");
+            }
         }
+        result
     }
 }
 
@@ -1678,6 +1762,98 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
         assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+    }
+
+    #[test]
+    fn undo_reuses_retained_words_and_preserves_a_later_rename() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Meeting", "first words");
+        let edited = l
+            .edit(
+                &note.id,
+                Edit {
+                    text: Some("later words".into()),
+                    ..Edit::default()
+                },
+                "Ana",
+                2,
+            )
+            .unwrap();
+        l.edit(
+            &note.id,
+            Edit {
+                title: Some("Roadmap".into()),
+                ..Edit::default()
+            },
+            "Rae",
+            3,
+        )
+        .unwrap();
+        let undo = UndoEdit {
+            before: EditVersion {
+                title: None,
+                file: note.file.clone(),
+            },
+            expected: EditVersion {
+                title: None,
+                file: edited.file,
+            },
+        };
+        let back = l.undo_edit(&note.id, undo.clone(), "Ana", 4, true).unwrap();
+        assert_eq!(back.title, "Roadmap");
+        assert_eq!(back.file, note.file);
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"first words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 2);
+        assert!(l.undo_edit(&note.id, undo, "Ana", 5, true).is_err());
+
+        let stale = Edit {
+            title: Some("Old draft".into()),
+            expected: EditVersion {
+                title: Some("Meeting".into()),
+                file: None,
+            },
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, stale, "Ana", 5).is_err());
+        assert_eq!(l.list().unwrap()[0], back);
+    }
+
+    #[test]
+    fn a_library_change_fails_without_an_audit_record() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Meeting", "first words");
+        let log = l.dir.join("changes.jsonl");
+        std::fs::create_dir(&log).unwrap();
+        let edit = Edit {
+            text: Some("later words".into()),
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, edit, "Ana", 2).is_err());
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"first words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        assert!(l.remove(&note.id, "Ana", 2).is_err());
+        assert_eq!(l.list().unwrap(), vec![note.clone()]);
+
+        std::fs::remove_dir(&log).unwrap();
+        l.remove(&note.id, "Ana", 3).unwrap();
+        std::fs::rename(&log, l.dir.join("prior.log")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert!(l.restore(&note.id, "Rae", 4).is_err());
+        assert!(l.list().unwrap().is_empty());
+        assert_eq!(l.held(4).unwrap().1, note.size);
+
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(l.dir.join("prior.log"), &log).unwrap();
+        let index = l.read().unwrap();
+        let committed_log = std::fs::read(&log).unwrap();
+        let original = l.dir.join("prior.json");
+        std::fs::rename(l.index_path(), &original).unwrap();
+        std::fs::create_dir(l.index_path()).unwrap();
+        assert!(l.write_change(index, 5, "Rae", "restore", &note).is_err());
+        assert_eq!(std::fs::read(&log).unwrap(), committed_log);
+        std::fs::remove_dir(l.index_path()).unwrap();
+        std::fs::rename(&original, l.index_path()).unwrap();
+        assert!(l.list().unwrap().is_empty());
     }
 
     #[test]

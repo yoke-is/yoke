@@ -3102,6 +3102,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
     }
@@ -3129,20 +3130,33 @@ async fn library_remove(
     .await
 }
 
-/// Undo a removal.
+/// Undo a removal or an edit.
 #[tauri::command]
 async fn library_restore(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
     id: String,
     item: String,
+    edit: Option<library::UndoEdit>,
 ) -> R<library::Item> {
     if g.mode() != guest::Mode::Host {
-        return library_change_in_room(&b, &g, id, library_room::Ask::Restore { item }, Vec::new())
-            .await;
+        return library_change_in_room(
+            &b,
+            &g,
+            id,
+            library_room::Ask::Restore { item, edit },
+            Vec::new(),
+        )
+        .await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.restore(&item, &b.host_author().name, chat::now_ms())?)
+        let lib = project_library(b, &id)?;
+        let host = b.host_author().name;
+        let now = chat::now_ms();
+        Ok(match edit {
+            Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
+            None => lib.restore(&item, &host, now)?,
+        })
     })
     .await
 }
