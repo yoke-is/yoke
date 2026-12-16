@@ -149,6 +149,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = null;
         break;
       }
+      case 'guest_members': {
+        if (args.act !== 'list') throw { kind: 'not_in_browser', message: 'Change who can join from Yoke for Mac.' };
+        const destination = commandRoom(args.id);
+        if (!destination) throw new Error('Open a project first.');
+        result = await destination.listMembers();
+        break;
+      }
       case 'chat_history': result = thread(requested); break;
       case 'chat_poll': case 'chat_outbox': result = { events: thread(requested), errors: [], agent_requests: [], cursor: null, full: true }; break;
       case 'beads_list': result = need((requested?.beads as any)?.beads, 'task list'); break;

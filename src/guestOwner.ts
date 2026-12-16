@@ -36,19 +36,18 @@ interface Sharing {
 
 const rooms = new Map<string, Sharing>();
 
-function sharing(room: string): Sharing {
-  let s = rooms.get(room);
+function sharing(key: string): Sharing {
+  let s = rooms.get(key);
   if (!s) {
     s = { role: "collaborator", people: null, note: null, busy: false, removing: null, links: null, linkNote: null };
-    rooms.set(room, s);
+    rooms.set(key, s);
   }
   return s;
 }
 
-/** Runs one ask of the host's app for `room`; what it answers lands in that room's state, even
- *  when another project is showing by then. */
-async function ask(room: string, f: (s: Sharing) => Promise<void>, about: "people" | "links" = "people") {
-  const s = sharing(room);
+/** Keep an answer with the sharing state that asked for it, even if the person has moved on. */
+async function ask(key: string, f: (s: Sharing) => Promise<void>, about: "people" | "links" = "people") {
+  const s = sharing(key);
   if (s.busy) return;
   s.busy = true;
   s.note = s.linkNote = null;
@@ -94,49 +93,61 @@ const invite = (at: At) =>
     s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the project owner admit whoever opens it.`;
   });
 
-const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
-  ask(at.room, async (s) => {
+const members = (key: string, at: At, act: "list" | "admit" | "remove", member?: string) =>
+  ask(key, async (s) => {
     s.people = await call<Member[]>("guest_members", { id: at.room, act, ...(member ? { member } : {}) });
   });
 
-/** The Owner's row in a guest's facts: a role, Copy invite link, and the people the host lists. */
-export function ownerPeople(at: At, me: string): HTMLElement {
-  const st = sharing(at.room);
+/** People the host lists for an Owner. The Mac app also offers membership controls. */
+export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
+  // Another person signed into this browser must ask for the roster themselves.
+  const key = readOnly ? JSON.stringify([at.room, me]) : at.room;
+  const st = sharing(key);
   const { people, note, busy, removing } = st;
   const host = state.joined?.host;
-  const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
-  pick.value = st.role;
-  pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
-  const copy = button("Copy invite link", () => void invite(at), "link");
-  const show = button(people ? "Check again" : "See who's here", () => void members(at, "list"), "link");
-  copy.disabled = show.disabled = busy;
+  const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
+  const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
+  show.disabled = busy;
+  const controls = h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null);
+  if (!readOnly) {
+    const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label)));
+    pick.value = st.role;
+    pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
+    const copy = button("Copy invite link", () => void invite(at), "link");
+    copy.disabled = busy;
+    controls.prepend(pick, " ", copy, " · ");
+  }
   return h(
     "div",
     { class: "room" },
-    h("div", {}, pick, " ", copy, " · ", show, busy ? " · Asking the project owner's Yoke…" : null),
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
+    controls,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
-      .map((m) =>
-        h(
+      .map((m) => {
+        const row = h(
           "div",
           {},
-          memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
-          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
-          m.admitted ? null : button(`Admit ${m.name}`, () => void members(at, "admit", m.id), "link"),
-          m.admitted ? null : " · ",
+          memberAvatar(initials(m.name), m.name, photo(m.photo), null),
+          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"}`,
+        );
+        if (readOnly) return row;
+        row.append(" · ");
+        if (!m.admitted) row.append(button(`Admit ${m.name}`, () => void members(key, at, "admit", m.id), "link"), " · ");
+        row.append(
           removing === m.id
             ? h(
                 "span",
                 {},
                 `Remove ${m.name}? They'd need a new invite to come back. `,
-                button(`Remove ${m.name}`, () => ((st.removing = null), void members(at, "remove", m.id)), "link"),
+                button(`Remove ${m.name}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
                 " · ",
                 button("Keep", () => ((st.removing = null), render()), "link"),
               )
             : button("Remove…", () => ((st.removing = m.id), render()), "link"),
-        ),
-      ),
+        );
+        return row;
+      }),
     note ? h("div", { class: "room-note" }, note) : null,
   );
 }

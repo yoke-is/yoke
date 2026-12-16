@@ -2,6 +2,64 @@ import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
+import { encode, open, parseKey, seal } from './seal';
+
+async function rosterBridge(access: string, admitted: boolean, send = vi.fn()) {
+  const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'owner';
+  const key = new Uint8Array(32).fill(7), host = 'fixture-host';
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: person, name: 'Owner', signedIn: true });
+  await store.write(person, { room, relay, key: encode(key), name: 'Owner', member: 'me' });
+  const socket = { send, close: vi.fn(), readyState: 1 } as unknown as WebSocket;
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket,
+    persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => person, relay, [relay]);
+  await bridge.invoke('guest_open', { room });
+  const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
+  frame({ type: 'hello', host, member: 'me', admitted, access });
+  await vi.waitFor(async () => expect(await bridge.invoke('guest_view')).toMatchObject({ admitted, access }));
+  return { bridge, store, person, room, key, host, frame, send };
+}
+
+it('lists an admitted browser Owner’s roster through the host’s sealed reply', async () => {
+  const f = await rosterBridge('owner', true);
+  const members = [{ id: 'guest-1', name: 'Margo', admitted: true, role: 'viewer' }];
+  let replyKey: string | undefined;
+  f.send.mockImplementation(text => {
+    const sent = JSON.parse(text);
+    expect(sent).toMatchObject({ v: 1, type: 'send' });
+    const { id, plain } = open(f.key, 'guest', 'send', f.room, sent.body);
+    const request = JSON.parse(new TextDecoder().decode(plain));
+    expect(request.ask).toEqual({ do: 'members' });
+    expect(request.reply).not.toBe(encode(f.key));
+    const privateKey = parseKey(request.reply);
+    expect(privateKey).not.toBeNull();
+    replyKey = request.reply;
+    const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+    const reply = seal(privateKey!, 'host', 'answer', f.room, id, bytes({ members }));
+    f.frame({ type: 'ack', from: f.host, seq: 1, body: seal(f.key, 'host', 'ack', f.room, id,
+      bytes({ id, ack: { status: 'answered', reply } })) });
+  });
+  try {
+    await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' })).resolves.toEqual(members);
+    expect(f.send).toHaveBeenCalledOnce();
+    expect(JSON.stringify(await f.store.rooms(f.person))).not.toContain(replyKey!);
+    expect((await f.store.rooms(f.person))[0].outbox).toBeUndefined();
+    await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'remove', member: 'guest-1' })).rejects.toMatchObject({ kind: 'not_in_browser' });
+    expect(f.send).toHaveBeenCalledOnce();
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
+it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
+  'refuses a browser roster request from %s (admitted: %s)', async (access, admitted) => {
+    const f = await rosterBridge(access, admitted);
+    try {
+      await expect(f.bridge.invoke('guest_members', { id: f.room, act: 'list' }))
+        .rejects.toThrow(admitted ? 'Only an Owner' : 'Wait for the host');
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { f.bridge.dispose(); f.store.db.close(); }
+  },
+);
+
 it('returns shared UI command shapes and hides rooms after an account switch', async () => {
   const store = await BrowserStore.open(new IDBFactory()); let sub = 'A';
   await store.signIn({ sub, name: sub, signedIn: true });
