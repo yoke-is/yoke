@@ -38,8 +38,22 @@ it("a member is found by ID, or by a current or earlier name only one admitted m
   expect(memberForIdentity(members, "Dee", "d")).toBeUndefined();
   expect(memberForIdentity(members, "ana", undefined, { a: ["Ana"] })?.id).toBe("a");
   expect(memberForIdentity(members, "Sam")).toBeUndefined();
-  // Someone else was called Anika before: the name no longer says who.
-  expect(memberForIdentity(members, "Anika", undefined, { b: ["Anika"] })).toBeUndefined();
+  // A name is whoever has it now, though someone else had it before.
+  expect(memberForIdentity(members, "Anika", undefined, { b: ["Anika"] })?.id).toBe("a");
+  // An earlier name two people have had says neither.
+  expect(memberForIdentity(members, "Ana", undefined, { a: ["Ana"], b: ["Ana"] })).toBeUndefined();
+});
+
+it("someone new who takes a name another member gave up is the one a pick of it means", () => {
+  const members = [
+    { id: "m1", name: "Samuel", admitted: true, role: "collaborator" },
+    { id: "m3", name: "Sam", admitted: true, role: "collaborator" },
+  ];
+  const task = { id: "t", created_by: "Sam" };
+  const of = (chosen: Record<string, string>) =>
+    accountableFor(task, new Map([["t", task]]), chosen, ["Dan", "Samuel", "Sam"], "Dan", undefined, { members, priorNames: { m1: ["Sam"] } });
+  expect(of({ t: "Sam" })).toEqual({ id: "m3", name: "Sam", from: "chosen" });
+  expect(of({})).toEqual({ id: "m3", name: "Sam", from: "creator" });
 });
 
 it("a Viewer sharing a name doesn't keep the one who may be Accountable from being found", () => {

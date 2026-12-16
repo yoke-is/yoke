@@ -90,31 +90,39 @@ fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-/// Only fall back to a name for an older record that has no member id.
+/// Only fall back to a name for an older record that has no member id. A name means whoever has it
+/// now; an earlier name counts only while no one has it and only one person has had it.
 pub fn member_for_identity<'a>(
     members: impl IntoIterator<Item = &'a Member>,
     prior_names: &MemberNames,
     name: &str,
     id: Option<&str>,
 ) -> Option<&'a Member> {
-    let mut members = members.into_iter();
+    let members: Vec<_> = members.into_iter().filter(|m| m.admitted).collect();
     if let Some(id) = id.filter(|id| !id.is_empty()) {
-        return members.find(|m| m.admitted && m.id == id);
+        return members.into_iter().find(|m| m.id == id);
     }
     let name = name_key(name);
     if name.is_empty() {
         return None;
     }
-    let used = |names: &[String]| names.iter().any(|n| name_key(n) == name);
-    let mut matches = members.filter(|m| {
-        m.admitted && (name_key(&m.name) == name || prior_names.get(&m.id).is_some_and(|n| used(n)))
-    });
-    let person = matches.next()?;
-    (matches.next().is_none()
-        && !prior_names
-            .iter()
-            .any(|(id, names)| id != &person.id && used(names)))
-    .then_some(person)
+    let one = |mut found: Vec<&'a Member>| (found.len() == 1).then(|| found.remove(0));
+    let now: Vec<_> = members
+        .iter()
+        .copied()
+        .filter(|m| name_key(&m.name) == name)
+        .collect();
+    if !now.is_empty() {
+        return one(now);
+    }
+    let had: Vec<_> = (prior_names.iter())
+        .filter(|(_, names)| names.iter().any(|n| name_key(n) == name))
+        .collect();
+    let person = one(members
+        .into_iter()
+        .filter(|m| had.iter().any(|(id, _)| **id == m.id))
+        .collect())?;
+    (had.len() == 1).then_some(person)
 }
 
 /// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
@@ -431,6 +439,36 @@ mod tests {
         let of = |chosen| person_for(&bead, &by_id, &chosen, "Dan", &members, &none, |_| None);
         assert!(of(pick("sam")).is_none());
         assert_eq!(of(pick("Zoe")).map(|m| m.id.as_str()), Some("ben"));
+    }
+
+    #[test]
+    fn someone_new_who_takes_a_name_another_member_gave_up_is_the_one_it_means() {
+        let samuel = Member {
+            id: "m1".into(),
+            ..member("Samuel", RoomRole::Collaborator, true)
+        };
+        let sam = Member {
+            id: "m3".into(),
+            ..member("Sam", RoomRole::Collaborator, true)
+        };
+        let members = [samuel, sam];
+        let earlier = MemberNames::from([("m1".to_string(), vec!["Sam".to_string()])]);
+        let bead: Bead =
+            serde_json::from_value(serde_json::json!({"id": "t", "created_by": "Sam"})).unwrap();
+        let by_id = HashMap::from([("t", &bead)]);
+        let of = |chosen: &BTreeMap<String, String>| {
+            person_for(&bead, &by_id, chosen, "Dan", &members, &earlier, |_| None)
+                .map(|m| m.id.as_str())
+        };
+        assert_eq!(
+            of(&BTreeMap::from([("t".into(), "Sam".into())])),
+            Some("m3")
+        );
+        assert_eq!(of(&BTreeMap::new()), Some("m3"));
+        // A name only an earlier one is still theirs.
+        let both = MemberNames::from([("m1".to_string(), vec!["Samwise".to_string()])]);
+        let had = member_for_identity(&members, &both, "samwise", None);
+        assert_eq!(had.map(|m| m.id.as_str()), Some("m1"));
     }
 
     #[test]
