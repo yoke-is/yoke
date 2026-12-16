@@ -112,9 +112,11 @@ describe("a message's referenced image", () => {
 
   it("says it couldn't load when the thread no longer has it", async () => {
     call.mockRejectedValue({ kind: "not_found", message: "That image is no longer in this thread." });
-    const shown = messageImage(REF, "shot");
+    const missing = vi.fn();
+    const shown = messageImage(REF, "shot", undefined, 1, missing);
     near();
     await tick();
+    expect(missing).toHaveBeenCalledOnce();
     const button = shown.querySelector<HTMLButtonElement>(".message-image")!;
     expect(button.classList.contains("missing") && button.disabled).toBe(true);
     expect(shown.querySelector("img")!.alt).toBe("shot (couldn't load)");
