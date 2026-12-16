@@ -326,18 +326,30 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
-/** Email invites opened in the mail app, per project, newest last; the relay keeps no addresses. */
-type Emailed = { email: string; role: RoomRole };
+/** Email invites sent this session, per project, newest last: emailed by Yoke or opened in the
+ *  mail app, each with its invite's id. The addresses are kept only here, not on the Mac or the relay. */
+type Emailed = { email: string; role: RoomRole; how: "emailed" | "mail_app"; invite: string };
+const sentLabel = (x: Emailed) => (x.how === "emailed" ? "Emailed" : "Mail opened");
 const emailed = new Map<string, Emailed[]>();
-/** The invite whose Mail opened line shows, per project, until the next one or until it is forgotten. */
+/** The invite whose Emailed or Mail opened line shows, per project, until the next one or until it is withdrawn. */
 const lastEmailed = new Map<string, Emailed>();
-function forgetEmailed(p: Project, x: Emailed) {
-  emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
-  if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
-  render();
+
+/** Stop an emailed invite's link from working, and take its row away. It doesn't remove whoever
+ *  already used it, so say that. */
+function withdrawEmailed(p: Project, x: Emailed) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      const used = await call<boolean>("room_link_revoke", { id: p.id, link: x.invite });
+      emailed.set(p.id, (emailed.get(p.id) ?? []).filter((y) => y !== x));
+      if (lastEmailed.get(p.id) === x) lastEmailed.delete(p.id);
+      const invite = `The ${roleLabel(x.role)} invite to ${x.email}`;
+      notes.set(p.id, used ? `${invite} was already used. To take out whoever used it, use Remove under People.` : `${invite} no longer works.`);
+    }),
+  );
 }
 
-/** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
+/** An address box and Email invite: Yoke emails the invite, or else it opens as a new message in
+ *  the host's own mail app. */
 function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   const key = `${p.id}\n${bead ?? ""}`;
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
@@ -357,11 +369,11 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
-        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
+        const went = await call<Pick<Emailed, "how" | "invite">>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         emailDrafts.delete(key);
-        const same = email.toLowerCase();
-        const sent = { email, role };
-        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), sent]);
+        const sent = { email, role, ...went };
+        // A second invite to the same address gets its own row: the first one's link still works.
+        emailed.set(p.id, [...(emailed.get(p.id) ?? []), sent]);
         lastEmailed.set(p.id, sent);
       }),
     );
@@ -369,12 +381,12 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
   return form;
 }
 
-/** The last email invite opened in the mail app, which stays until the next one. */
+/** The last email invite, emailed or opened in the mail app, which stays until the next one. */
 function emailSent(p: Project): HTMLElement | null {
   const last = lastEmailed.get(p.id);
   if (!last) return null;
-  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`);
-  sent.title = "Whoever opens the link first can join: send it only to them.";
+  const sent = h("span", { class: "share-sent", role: "status" }, icon(Check, 14), `${last.how === "emailed" ? "Emailed to" : "Mail opened for"} ${last.email}`);
+  sent.title = last.how === "emailed" ? "Whoever opens the link first can join." : "Whoever opens the link first can join: send it only to them.";
   return sent;
 }
 
@@ -521,8 +533,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               { class: "share-person invited" },
               h("span", { class: "share-person-name" }, x.email),
               h("span", { class: "share-person-role" }, roleLabel(x.role)),
-              h("span", { class: "share-person-role" }, "Mail opened"),
-              iconButton(X, `Forget ${x.email}`, () => forgetEmailed(p, x), "share-forget"),
+              h("span", { class: "share-person-role" }, sentLabel(x)),
+              iconButton(X, `Withdraw the ${roleLabel(x.role)} invite to ${x.email}`, () => withdrawEmailed(p, x), "share-withdraw"),
             ),
           ),
         )

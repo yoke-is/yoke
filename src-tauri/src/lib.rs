@@ -4180,9 +4180,10 @@ async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Ve
     .await
 }
 
-/// Revoke one of the project room's secret links: nobody else joins through it.
+/// Revoke one of the project room's secret links, or withdraw an invite to it: nobody else joins
+/// through it. True for an invite someone had already used: this doesn't take them out.
 #[tauri::command]
-async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool> {
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
@@ -4196,41 +4197,65 @@ fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     }
 }
 
-/// Email a single-use invite for `role` to `email`: a new message opens in the host's own mail
-/// app, addressed and filled in, for them to send. Nothing goes to the relay but the invite.
+/// How an email invite went out, and the invite's id, for `room_link_revoke` to withdraw it by.
+#[derive(Serialize)]
+struct InviteOut {
+    /// `emailed` by Yoke's relay, or left to the host in a `mail_app` message.
+    how: &'static str,
+    invite: String,
+}
+
+/// Email a single-use invite for `role` to `email`. Yoke's relay sends it when it can; otherwise a
+/// new message opens in the host's own mail app, addressed and filled in, for them to send.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn room_invite_email(
     r: RoomsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     email: String,
     bead: Option<String>,
     canvas: Option<String>,
     role: Option<String>,
-) -> R<()> {
+) -> R<InviteOut> {
     let email = email.trim().to_string();
     if !links::is_email(&email) {
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
-    let shown = name.clone();
-    let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), canvas.as_deref(), role, Some(&shown))
+    let stop = Arc::clone(&s);
+    let made = on_rooms(r, move |r| {
+        let stopped = || stop.is_stopped();
+        let made = r.invite_by_email(
+            &id,
+            &email,
+            bead.as_deref(),
+            canvas.as_deref(),
+            role,
+            &name,
+            stopped,
+        )?;
+        if !made.sent {
+            r.mail_or_withdraw(&id, &made.id, || {
+                // Stopped while the invite was being made: the mail app doesn't open either.
+                if stopped() {
+                    return Err("Everything is stopped.".into());
+                }
+                let (subject, body) = room::invite_mail(&name, role, &made.link);
+                links::open_mail(&email, &subject, &body).map_err(|_| {
+                    "Couldn't open your mail app. Use Copy invite link instead.".into()
+                })
+            })?;
+        }
+        Ok(made)
     })
-    .await?;
-    let (subject, body) = room::invite_mail(&name, role, &link);
-    // one-shot: hands one message to the mail app
-    tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
-        .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })?
-        // The invite stays recorded, so Close room withdraws it; its link was never shown.
-        .map_err(|_| UiError {
-            kind: "failed".into(),
-            message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
-        })
+    .await
+    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))?;
+    Ok(InviteOut {
+        how: if made.sent { "emailed" } else { "mail_app" },
+        invite: made.id,
+    })
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
