@@ -194,9 +194,9 @@ describe("an invite link Yoke was opened with", () => {
       logged.push(...app.call.mock.calls.filter((c) => c[0] === "log_ui").map((c) => c[1].line));
     }
     expect(logged).toEqual([
-      `invite link for room ${room}: put in the Join form`,
-      `invite link for room ${room}: refused, this Yoke hosts projects`,
-      `invite link for room ${room}: refused, this Yoke is already a guest`,
+      "invite link for room 01234567: put in the Join form",
+      "invite link for room 01234567: refused, this Yoke hosts projects",
+      "invite link for room 01234567: refused, this Yoke is already a guest",
     ]);
   });
 
