@@ -23,15 +23,17 @@ function nameKey(name: string | null | undefined): string {
   return (name ?? "").trim().toLowerCase();
 }
 
-/** Resolve a current member. Legacy names must identify exactly one person. */
+/** Resolve a current member. A name from an older record must identify exactly one person. */
 export function memberForIdentity(members: readonly Member[], name: string | null | undefined, id?: string, priorNames: MemberNames = {}): Member | undefined {
   if (id) return members.find((m) => m.admitted && m.id === id);
   const key = nameKey(name);
   if (!key) return undefined;
-  const previously = (names: readonly string[] | undefined) => names?.some((n) => nameKey(n) === key);
-  const matches = members.filter((m) => m.admitted && (nameKey(m.name) === key || (m.id && previously(priorNames[m.id]))));
-  if (matches.length !== 1 || Object.entries(priorNames).some(([id, names]) => id !== matches[0].id && previously(names))) return undefined;
-  return matches[0];
+  const admitted = members.filter((m) => m.admitted);
+  // A name means whoever has it now; an earlier name only while no one has it and one person had it.
+  const now = admitted.filter((m) => nameKey(m.name) === key);
+  if (now.length) return now.length === 1 ? now[0] : undefined;
+  const had = Object.entries(priorNames).filter(([, names]) => names.some((n) => nameKey(n) === key)).map(([id]) => id);
+  return had.length === 1 ? admitted.find((m) => m.id === had[0]) : undefined;
 }
 
 /** The host, then each admitted Owner or Collaborator: those who may be Accountable. */
