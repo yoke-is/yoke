@@ -19,6 +19,6 @@ it("renders PR references in both people's messages and agent replies with proje
   const view = chatView(p);
   await vi.waitFor(() => expect(view.querySelectorAll('.pr-pill[data-state="open"]')).toHaveLength(3));
   expect(view.querySelector('code .pr-pill')).toBeNull();
-  expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: null, number: 326 });
-  expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: "yoke-site", number: 58 });
+  expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: null, number: 326, destinationOnly: true });
+  expect(app.call).toHaveBeenCalledWith("pull_request", { id: "p", repo: "yoke-site", number: 58, destinationOnly: true });
 });

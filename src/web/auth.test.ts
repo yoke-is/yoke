@@ -300,3 +300,9 @@ describe("commands", () => {
     expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
   });
 });
+
+it('keeps sign-in successful when userinfo cannot be read', async () => {
+  const c = clerk();
+  const s = setup({ fetch: (async (url, init) => String(url).endsWith('/oauth/userinfo') ? new Response('', { status: 503 }) : c.fetch(String(url), init)) as typeof fetch });
+  expect(await signIn(s)).toMatchObject({ user_id: 'user_1', name: 'another person' });
+});

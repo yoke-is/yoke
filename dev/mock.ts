@@ -29,6 +29,7 @@ const params = new URLSearchParams(location.search);
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
+const previewAccess = new Map<string, string>();
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting.
@@ -269,6 +270,10 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
+const accountable = new Map<string, string>();
+/** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
+const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -549,6 +554,20 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
   for (const e of events) record(project, e);
 }
 
+// `?notpickedup`: Yoke's notes on a message and an agent's request that nobody has picked up.
+if (params.has("notpickedup") && !thread(seed[0].id).some((e) => e.id === "01NOTPICKEDUP")) {
+  const project = seed[0].id;
+  const at = Date.now() - 6 * 60_000;
+  const note = (about: string, to: string, text: string): ChatEvent => ({ type: "agent_chat", id: `not-picked-up-${about}`, at: at + 5 * 60_000, from: { name: "Yoke", project }, to: { name: to, project }, reply_to: about, is_final: false, text: `<!-- yoke:needs-answer -->\n${text}` });
+  const events: ChatEvent[] = [
+    { type: "agent_chat", id: "01NOTPICKEDUPASK", at, from: { name: "AD", project }, to: { name: "AP", project: seed[1].id }, text: "@AP Review the relay change before it merges", file: "ask.md", request_hash: "mock-request" },
+    { type: "sent", id: "01NOTPICKEDUP", at, to: project, label: "AD", text: "Fix the login page, then list what changed" },
+    note("01NOTPICKEDUPASK", "AD", "Can't tell whether AP picked up AD's request “@AP Review the relay change before it me…”. Check AP's live screen."),
+    note("01NOTPICKEDUP", "you", "Not picked up: AD is paused, so it isn't working on your message “Fix the login page, then list what chang…”. Check AD's live screen."),
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?lifecycle`: source-backed history survives after the short-lived agent is gone.
 if (params.has("lifecycle") && !thread(seed[0].id).some((e) => e.id === "01SOURCESTART")) {
   const project = seed[0].id;
@@ -646,6 +665,13 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01PRS", at, text: "Review PR #326, yoke-site#58 and yoke-is/yoke#327.", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
+}
+
+// `?arci`: a reply that addresses people with all four ARCI letters.
+if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01ARCI", at, text: "Who has the voice composer?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -956,7 +982,8 @@ mockIPC(async (cmd, args) => {
     case "pull_request": {
       const number = Number(a.number);
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
-      return { repo, url: `https://github.com/${repo}/pull/${number}`, state: number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed" };
+      const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
@@ -1231,11 +1258,29 @@ mockIPC(async (cmd, args) => {
     }
     case "host_name":
       return "Me";
+    case "arci_lists":
+      return Object.fromEntries(arciLists);
+    case "arci_list_set": {
+      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
+      return "Me";
+    }
+    case "accountable_list":
+      return Object.fromEntries(accountable);
+    case "accountable_set": {
+      const name = String((args as { name?: string }).name ?? "").trim();
+      if (name) accountable.set(a.bead, name);
+      else accountable.delete(a.bead);
+      return "Me";
+    }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
+      // As the backend does: a task nobody is Responsible for can't go In progress.
+      if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
+        throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
@@ -1652,10 +1697,13 @@ mockIPC(async (cmd, args) => {
     case "autoscale_kept":
       return null;
     case "autoscale_state":
-      return { enabled: localStorage.getItem("yoke-mock-autoscale") === "true", note: "", last: null, pending: null, managed: [] };
-    case "autoscale_set":
-      localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
-      return { enabled: !!a.enabled, note: "", last: null, pending: null, managed: [] };
+    case "autoscale_set": {
+      if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
+      const enabled = localStorage.getItem("yoke-mock-autoscale") === "true";
+      // As the backend: staffing that is on but paused by Stop says so.
+      const note = enabled && mockStop.stopped ? "Automatic staffing is on, paused while everything is stopped." : "";
+      return { enabled, note, last: null, pending: null, managed: [] };
+    }
     case "autoscale_undo":
       localStorage.setItem("yoke-mock-autoscale", "false");
       return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
@@ -1863,6 +1911,8 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
+    case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
+    case "site_preview_open": return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
@@ -1875,7 +1925,7 @@ mockIPC(async (cmd, args) => {
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
+      return { local: true, access: previewAccess.get(String(a.id)) ?? "permissioned", site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {

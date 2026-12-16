@@ -43,7 +43,7 @@ describe("the board's layout", () => {
   const kids = [
     { ...beads[0], id: "e-1.1", parent: "e-1", status: "closed" },
     { ...beads[0], id: "e-1.2", parent: "e-1", status: "closed" },
-    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress" },
+    { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress", assignee: "eng1" },
   ];
 
   it("stacks the epics in a column left of the status lanes, and an epic filters them", async () => {
@@ -290,7 +290,7 @@ describe("epic rank", () => {
     failOn = "e-a=2";
     pick("e-b", 0);
     pick("e-c", 0);
-    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change e-a"));
+    await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't change epic-a"));
     await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-c", "#3 e-b"]));
     expect(log).toEqual(["e-b=1", "e-a=1", "e-b=3"]);
     expect(store.map((b) => `${b.id}=${b.rank}`)).toEqual(["e-a=1", "e-b=3", "e-c=2"]);

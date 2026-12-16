@@ -1,11 +1,13 @@
 pub mod account_launch;
 pub mod account_signin;
+pub mod accountable;
 pub mod accounts;
 pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
 pub mod applog;
+pub mod arci_lists;
 pub mod asks;
 pub mod attention;
 pub mod auth;
@@ -118,6 +120,8 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_take_down",
     "site_roll_back",
+    "site_access_set",
+    "site_preview_open",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -190,6 +194,10 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "accountable_list",
+    "accountable_set",
+    "arci_lists",
+    "arci_list_set",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -257,6 +265,8 @@ const HOST_ONLY: &[&str] = &[
     // Opening or downloading a Library file acts on the host's Mac; taking items out of a
     // project's Library, and Undo, are the host's too.
     "library_open",
+    // Reads a file the host attached, on the host's Mac.
+    "library_add_attachment",
     "library_download",
     "library_remove",
     "library_restore",
@@ -1082,6 +1092,7 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
 /// has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
+    access: Option<String>,
     local: bool,
     site: Option<String>,
     live: Option<String>,
@@ -1117,6 +1128,9 @@ async fn site_deploy_state(
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
         Ok(SiteState {
+            access: (local && !stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten(),
             local,
             site,
             live: live.as_ref().and_then(|e| e.url.clone()),
@@ -1144,12 +1158,13 @@ async fn site_deploy(
                 reason: "Deploy works for projects on this Mac for now.".into(),
             }
         } else {
-            site_deploy::deploy_at(
+            site_deploy::deploy_for_room_at(
                 &relay::base(),
                 &relay::clerk_token(),
                 &id,
                 std::path::Path::new(&p.folder),
                 &|| stop.is_stopped(),
+                deploy_room(b.store(), &id)?.as_deref(),
             )
         };
         let who = site_deploy::Who {
@@ -1355,6 +1370,62 @@ async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Ent
             &outcome,
             limit_move::now_secs(),
         ))
+    })
+    .await
+}
+
+fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
+    let saved = room::HostRoom::load(store.dir(), id).map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Couldn't read the project's sharing room.".into(),
+    })?;
+    match saved {
+        Some(h) if h.room.relay != relay::base() => Err(UiError {
+            kind: "failed".into(),
+            message: "This project's sharing uses another relay.".into(),
+        }),
+        Some(h) if !h.is_closed() => Ok(Some(h.room.room)),
+        _ => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<()> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let fail = |message: String| UiError {
+            kind: "failed".into(),
+            message,
+        };
+        if project.kitchen.host != "local" {
+            return Err(fail("Change access from the project's Mac.".into()));
+        }
+        let token = relay::clerk_token();
+        let before = site_deploy::set_access_at(
+            &relay::base(),
+            &token,
+            &id,
+            &access,
+            deploy_room(b.store(), &id)?.as_deref(),
+        )
+        .map_err(fail)?;
+        site_deploy::log_access(b.store(), &id, &before, &access, deployer()).map_err(fail)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let fail = || UiError {
+            kind: "failed".into(),
+            message: "Couldn't open the preview. Sign in and try again.".into(),
+        };
+        let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
+        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
+            .map_err(|_| fail())?;
+        links::open(&url).map_err(|_| fail())
     })
     .await
 }
@@ -1959,6 +2030,7 @@ async fn pull_request(
     id: Option<String>,
     repo: Option<String>,
     number: u64,
+    destination_only: Option<bool>,
 ) -> R<pull_requests::PullRequest> {
     blocking(&b, move |b| {
         Ok(pull_requests::read(
@@ -1966,6 +2038,7 @@ async fn pull_request(
             id.as_deref(),
             repo.as_deref(),
             number,
+            destination_only.unwrap_or_default(),
         )?)
     })
     .await
@@ -2035,6 +2108,66 @@ async fn bead_write(
         let actor = b.host_author().name;
         beads::write(b, &b.store().get_project(&id)?, &bead, &write, &actor)?;
         Ok(actor)
+    })
+    .await
+}
+
+/// Bead id → the person chosen as Accountable for it; tasks not listed use the default.
+#[tauri::command]
+async fn accountable_list(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, String>> {
+    blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+}
+
+/// Make `name` Accountable for `bead` as the host (empty: back to the default);
+/// refused unless it names the host or an admitted Owner or Collaborator.
+#[tauri::command]
+async fn accountable_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    bead: String,
+    name: String,
+) -> R<String> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let people = accountable::people(&host, &members);
+        accountable::set(b.store().dir(), &id, &bead, &name, &host, &people)?;
+        Ok(host)
+    })
+    .await
+}
+
+/// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
+#[tauri::command]
+async fn arci_lists(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, arci_lists::Lists>> {
+    blocking(&b, move |b| Ok(arci_lists::list(b.store().dir(), &id)?)).await
+}
+
+/// Replace `bead`'s Consulted or Informed list (`list`) with `names`, as the host.
+#[tauri::command]
+async fn arci_list_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    bead: String,
+    list: String,
+    names: Vec<String>,
+) -> R<String> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let people = accountable::people(&host, &members);
+        arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
+        Ok(host)
     })
     .await
 }
@@ -2206,10 +2339,15 @@ struct SparkleView {
 async fn autoscale_state(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.state().map_err(|e| BridgeError::Failed(e).into())
+    let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let state = r.state().map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(
+            state,
+            autoscale::pause(s.is_stopped(), b.store().dir()),
+        ))
     })
     .await
 }
@@ -2229,11 +2367,16 @@ async fn autoscale_kept(
 async fn autoscale_set(
     b: State<'_, Bridge>,
     r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
     enabled: bool,
 ) -> R<autoscale::State> {
-    let r = Arc::clone(r.inner());
-    blocking(&b, move |_| {
-        r.set(enabled).map_err(|e| BridgeError::Failed(e).into())
+    let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let state = r.set(enabled).map_err(BridgeError::Failed)?;
+        Ok(autoscale::shown(
+            state,
+            autoscale::pause(s.is_stopped(), b.store().dir()),
+        ))
     })
     .await
 }
@@ -2875,6 +3018,33 @@ async fn library_content(
         .await;
     }
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
+}
+
+/// Keep a file attached to message `msg` in project `id`'s thread in the project's Library,
+/// under the host's name. Only a file that message lists, in a message the host sent, in a
+/// project on this Mac (`library::attached_in`).
+#[tauri::command]
+async fn library_add_attachment(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+    msg: String,
+    path: String,
+) -> R<library::Item> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        // A project on another Mac names files there; this reads only this Mac's.
+        if b.store().get_project(&id)?.kitchen.host != store::LOCAL {
+            return Err(BridgeError::Invalid(
+                "That file is on the project's own Mac. Add it from the Library page there.".into(),
+            )
+            .into());
+        }
+        let library = project_library(b, &id)?;
+        let by = b.host_author().name;
+        Ok(library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?)
+    })
+    .await
 }
 
 /// Open an item's saved file in its default app on this Mac.
@@ -4667,6 +4837,8 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             deploy_inspect,
             site_deploy_state,
+            site_access_set,
+            site_preview_open,
             site_deploy,
             site_take_down,
             site_roll_back,
@@ -4733,6 +4905,10 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            accountable_list,
+            accountable_set,
+            arci_lists,
+            arci_list_set,
             host_name,
             canvas_load,
             canvas_stamp,
@@ -4782,6 +4958,7 @@ pub fn run() {
             library_add,
             library_content,
             library_open,
+            library_add_attachment,
             library_download,
             library_remove,
             library_restore,

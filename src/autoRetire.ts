@@ -75,8 +75,8 @@ export function retiresIn(s: AutoRetire, project: string, cook: string, now: num
 /** Time left before an auto-retire as the agents list shows it: "1.9" hrs, then "36" min in the
  *  last hour, then "36" sec in the last minute. Rounded down, except seconds round up so it never
  *  says 0 early. */
-export function retireCount(ms: number): { n: string; unit: "hrs" | "min" | "sec" } {
-  if (ms >= 3600_000) return { n: (Math.floor(ms / 360_000) / 10).toFixed(1), unit: "hrs" };
+export function retireCount(ms: number): { n: string; unit: "h" | "min" | "sec" } {
+  if (ms >= 3600_000) return { n: (Math.floor(ms / 360_000) / 10).toFixed(1), unit: "h" };
   if (ms >= 60_000) return { n: String(Math.floor(ms / 60_000)), unit: "min" };
   return { n: String(Math.max(1, Math.ceil(ms / 1000))), unit: "sec" };
 }

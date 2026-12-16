@@ -59,7 +59,7 @@ export function closesOnEscape(panel: HTMLElement, onClose: () => void): void {
 /** Close the newest open side panel; false when none is open. The app's one Escape handler
  *  (shortcuts.ts) calls this after dialogs, menus and fields have had the key. */
 export function closeSidePanel(): boolean {
-  const panel = [...document.querySelectorAll<HTMLElement>("[data-closes-on-escape]")].filter((el) => closers.has(el)).at(-1);
+  const panel = [...document.querySelectorAll<HTMLElement>("[data-closes-on-escape]")].filter((el) => !el.closest("[inert]") && closers.has(el)).at(-1);
   if (!panel) return false;
   closers.get(panel)!();
   return true;

@@ -2,7 +2,7 @@
 // Yoke isn't in front. Pure tracking first; the wiring to the window and the backend after.
 
 import { listen } from "@tauri-apps/api/event";
-import { call, select, setMode, setView, state } from "./app";
+import { call, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
 import { authorName, isMine, isRoomConversation, needsAnswer, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
@@ -117,6 +117,13 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge });
   if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
+}
+
+/** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
+ *  the background, a notice in the window while it's in front. */
+export function tellAboutTask(thread: string, title: string, body: string) {
+  if (inFront()) showNotice(`${title}: ${body}`);
+  else void call("notify", { thread, title, body }).catch(() => {});
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */

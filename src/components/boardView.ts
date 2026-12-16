@@ -33,6 +33,13 @@ function workers(p: Project) {
   return workersOf(list, (a) => agentName(p, a, agents.aliases[p.id]), (a) => taskBead(a, tickets, known, claims));
 }
 
+/** The project's agents by the names the agents panel shows. */
+function roster(p: Project): string[] {
+  const st = state.status.get(p.id);
+  const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  return list.map((a) => agentName(p, a, agents.aliases[p.id]));
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
@@ -44,7 +51,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation);
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
