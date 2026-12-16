@@ -6,7 +6,7 @@ import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
 import { pageDeployAccess } from "./pageDeploy";
 import { prPill, prText } from "./prPill";
-import { prReferences } from "../prReferenceLogic";
+import { prReferences, saysPr } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
@@ -24,7 +24,7 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
-    const context = /\b(?:PRs?|pull requests?)\b/i.test(prose(xs));
+    const context = saysPr(prose(xs));
     return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context)));
   };
   let images = 0;
