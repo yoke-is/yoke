@@ -85,6 +85,8 @@ let drewAt = -Infinity;
 /** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
  *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
+  // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
   if (when === SOON) {
     if (soonFrame || soonTimer) return;
     const nextFrame = () => {

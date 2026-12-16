@@ -8,12 +8,6 @@
   background: #fafaf8;
 }
 
-.memory .mem-head { display: flex; align-items: center; gap: 12px; padding: 12px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
-.memory .mem-filter { display: flex; border: 1px solid var(--rule); border-radius: var(--radius-control); overflow: hidden; }
-.memory .mem-filter button { padding: 4px 12px; color: var(--muted); }
-.memory .mem-filter button + button { border-left: 1px solid var(--rule); }
-.memory .mem-filter button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
-.memory .mem-kind-filter { padding: 4px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 .memory .mem-by { margin-left: auto; color: var(--muted); font-size: 12px; text-decoration: none; }
 .memory .mem-by:hover { color: var(--ink); text-decoration: underline; }
 

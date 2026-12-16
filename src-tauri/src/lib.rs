@@ -1,6 +1,7 @@
 pub mod account_launch;
 pub mod account_signin;
 pub mod accounts;
+pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
@@ -145,6 +146,7 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_cursor",
     // Attaching reads the host's files and screen.
     "chat_attach",
+    "pdf_pages",
     "screenshot_access",
     "screenshot_request_access",
     "screenshot_take",
@@ -203,6 +205,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_models",
     "agent_move_paused",
     "agent_last_move",
     "agent_move_back",
@@ -553,6 +556,45 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             s.stop("menu");
         }
     });
+}
+
+fn bring_forward<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// ⌘⇧2 from any app: the window takes a screenshot into the message box on screen. While
+/// stopped, or without Screen Recording, Yoke comes forward to say why it can't. A key macOS
+/// refuses (another app holds it) leaves the composer's own screenshot button.
+fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
+    use tauri::{Emitter, Manager};
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let s = Arc::clone(stop);
+    let key = app
+        .global_shortcut()
+        .on_shortcut(capture::ANYWHERE_KEY, move |app, _, e| {
+            if e.state != ShortcutState::Pressed {
+                return;
+            }
+            // A guest's window attaches nothing.
+            let guest = app.try_state::<Arc<guest::Guest>>();
+            if guest.is_some_and(|g| g.mode() == guest::Mode::Guest) {
+                return;
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            if capture::forward_first(s.is_stopped(), capture::screen_access()) {
+                bring_forward(&window);
+            }
+            if let Err(e) = window.emit(capture::ANYWHERE_EVENT, ()) {
+                eprintln!("couldn't start a screenshot from ⌘⇧2: {e}");
+            }
+        });
+    if let Err(e) = key {
+        eprintln!("capture: macOS refused ⌘⇧2 ({e}); the screenshot button still works");
+    }
 }
 
 /// While stopped, nothing new starts; reading, settings and Resume still work.
@@ -994,6 +1036,9 @@ async fn remove_project(
         }
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
+        }
+        if let Err(e) = agent_models::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't forget the removed project's model choices: {e}");
         }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
@@ -3698,6 +3743,7 @@ async fn agent_move_back(
 
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn agent_hire(
     b: State<'_, Bridge>,
     id: String,
@@ -3705,8 +3751,11 @@ async fn agent_hire(
     folder: String,
     backend: String,
     account: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
+        let profile = agent_models::profile(&backend, &agent_models::Choice { model, effort })?;
         let hire = agents::hire(
             b,
             &b.store().get_project(&id)?,
@@ -3714,9 +3763,13 @@ async fn agent_hire(
             &folder,
             &backend,
             account.as_deref(),
+            &profile,
         )?;
         // The cook is hired either way: a failed owner write mustn't say it wasn't.
         if hire == agents::Hire::Hired {
+            if let Err(e) = agent_models::remember(b.store(), &id, &backend, &profile) {
+                eprintln!("yoke: couldn't remember {name}'s model: {e}");
+            }
             if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
                 eprintln!("yoke: couldn't record {name}'s owner: {e}");
             }
@@ -3730,6 +3783,15 @@ async fn agent_hire(
             }
         }
         Ok(hire)
+    })
+    .await
+}
+
+/// The models and efforts Add agent offers for `backend`, and the project's last choice.
+#[tauri::command]
+async fn agent_models(b: State<'_, Bridge>, id: String, backend: String) -> R<agent_models::Offer> {
+    blocking(&b, move |b| {
+        Ok(agent_models::offer(b.store(), &id, &backend)?)
     })
     .await
 }
@@ -3834,6 +3896,24 @@ async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<captur
     .await
 }
 
+/// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
+#[tauri::command]
+async fn pdf_pages(
+    b: State<'_, Bridge>,
+    path: String,
+    from: u32,
+    count: u32,
+) -> R<capture::PdfPages> {
+    blocking(&b, move |_| {
+        Ok(capture::pdf_pages(
+            std::path::Path::new(&path),
+            from,
+            count,
+        )?)
+    })
+    .await
+}
+
 /// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
 #[tauri::command]
 fn screenshot_access() -> &'static str {
@@ -3851,16 +3931,21 @@ async fn screenshot_request_access() -> &'static str {
 
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
 /// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
+/// A window in front steps aside first, so the region can be in any app, and Yoke comes
+/// forward again with the picture.
 #[tauri::command]
-async fn screenshot_take() -> R<Option<String>> {
+async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
+    let stepped_aside = window.is_focused().unwrap_or(false) && window.hide().is_ok();
+    let back = capture::Comeback::new(stepped_aside, || bring_forward(&window));
     // one-shot: takes one screenshot
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
         .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })??;
-    match shot {
+        .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())));
+    drop(back);
+    if !stepped_aside && capture::forward_unless_cancelled(&shot) {
+        bring_forward(&window);
+    }
+    match shot? {
         capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
         capture::Shot::Cancelled => Ok(None),
         capture::Shot::Blank => Err(UiError {
@@ -4208,6 +4293,7 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            capture_anywhere_key(app, &stop);
             match unblocker::Controller::new(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
@@ -4447,6 +4533,7 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_models,
             agent_move_paused,
             agent_last_move,
             agent_move_back,
@@ -4500,6 +4587,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             chat_attach,
+            pdf_pages,
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
@@ -4982,6 +5070,25 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_no_screenshot_is_taken_but_screen_recording_can_still_be_set_up() {
+        let e = super::stopped_refusal(true, "screenshot_take").unwrap();
+        // The window shows a refusal of this kind as its message alone.
+        assert_eq!(e.kind, "stopped");
+        assert_eq!(
+            e.message,
+            "Everything is stopped. Resume to take a screenshot."
+        );
+        assert!(super::stopped_refusal(false, "screenshot_take").is_none());
+        for cmd in [
+            "screenshot_access",
+            "screenshot_open_settings",
+            "chat_attach",
+        ] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
     }
 
     #[test]
