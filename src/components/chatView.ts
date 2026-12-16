@@ -317,7 +317,8 @@ function scroller(id: string): Scroller {
       if (el.scrollTop === made.pinned) return;
       made.top = el.scrollTop;
       const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-      made.win.atBottom = fromEnd < 40;
+      // Only a reader at the end follows new turns; one any way up keeps their place on a redraw.
+      made.win.atBottom = fromEnd <= AT_END_PX;
       // Still exactly at the end (the thread shrank and the browser moved the view): keep
       // following. A reader who scrolled up at all stops following, however little.
       made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
