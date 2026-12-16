@@ -99,9 +99,15 @@ it("stays asked when bd marks the task in progress with still nobody on it", asy
   call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, ...(marked ? { status: "in_progress" } : {}) }]) : original(cmd, args)) as never);
   start().click();
   await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+  const polls = () => call.mock.calls.filter(([cmd]) => cmd === "beads_list").length;
+  const before = polls();
   marked = true;
   // A poll (every 4 s) brings the in-progress status with nobody assigned.
-  await new Promise((r) => setTimeout(r, 4500));
+  await vi.waitFor(() => expect(polls()).toBeGreaterThan(before), { timeout: 6000 });
+  await new Promise((r) => setTimeout(r, 0));
   expect(el.textContent).toContain("Asked the Concierge to assign an agent");
   expect(start()).toBeNull();
+  // Asking again stays one press away.
+  el.querySelector<HTMLButtonElement>(".drawer button.ask-again")!.click();
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(2));
 }, 10_000);
