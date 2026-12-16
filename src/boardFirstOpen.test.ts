@@ -42,3 +42,15 @@ it("a guest's read, or one that failed, isn't offered to the Board", async () =>
   await loadBeadIds(project.id);
   expect(boardView(project as never, waiting as never).textContent).toContain("Loading tasks…");
 });
+
+it("a chat read that timed out keeps the list it last read for the Board", async () => {
+  const { loadBeadIds } = await import("./chat");
+  const { boardView } = await import("./board");
+  app.call.mockResolvedValue([task("demo-1", "Read before bd slowed")]);
+  await loadBeadIds(project.id);
+  app.call.mockRejectedValue({ kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 120s" });
+  await loadBeadIds(project.id);
+  const el = boardView(project as never, waiting as never);
+  expect(el.textContent).toContain("Read before bd slowed");
+  expect(el.textContent).not.toContain("Loading tasks…");
+});

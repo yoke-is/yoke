@@ -129,9 +129,11 @@ export function chatView(p: Project): HTMLElement {
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
-  const target = jump?.project === p.id ? msg(jump.key) : null;
+  // A bare message id also finds a message drawn as its first reply (`<id>#0`): an agent's posted
+  // message, which a msg- pill names by its id alone.
+  const target = jump?.project === p.id ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(`${jump.key}#0`)) : null;
   if (target) {
-    shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };
+    shown = { project: p.id, key: target.dataset.msg!, until: Date.now() + SHOWN_MS };
     jump = null;
     const was = shown;
     setTimeout(() => {

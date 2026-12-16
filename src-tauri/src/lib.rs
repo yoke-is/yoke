@@ -9,6 +9,7 @@ pub mod applog;
 pub mod asks;
 pub mod attention;
 pub mod auth;
+mod autoscale;
 pub mod beads;
 pub mod bots;
 pub mod bridge;
@@ -134,6 +135,10 @@ const HOST_ONLY: &[&str] = &[
     "presence_destinations",
     "presence_retry",
     "capacity_estimate",
+    "autoscale_state",
+    "autoscale_set",
+    "autoscale_kept",
+    "autoscale_undo",
     "set_allocation",
     "set_risk_levels",
     "set_autonomy_instructions",
@@ -2193,6 +2198,64 @@ struct SparkleView {
     /// Ticked projects whose agents' conversations may go too.
     agent_projects: Vec<String>,
     has_key: bool,
+}
+
+#[tauri::command]
+async fn autoscale_state(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+) -> R<autoscale::State> {
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |_| {
+        r.state().map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+#[tauri::command]
+async fn autoscale_kept(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    kept: std::collections::BTreeSet<String>,
+) -> R<()> {
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |_| {
+        r.keep(kept).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+#[tauri::command]
+async fn autoscale_set(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    enabled: bool,
+) -> R<autoscale::State> {
+    let r = Arc::clone(r.inner());
+    blocking(&b, move |_| {
+        r.set(enabled).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+#[tauri::command]
+async fn autoscale_undo(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<autoscale::Runner>>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: State<'_, Arc<guest::Guest>>,
+) -> R<autoscale::State> {
+    let (r, s, g) = (
+        Arc::clone(r.inner()),
+        Arc::clone(s.inner()),
+        Arc::clone(g.inner()),
+    );
+    blocking(&b, move |b| {
+        let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+        r.undo(
+            &autoscale::Live { b, paused: &paused },
+            limit_move::now_secs(),
+        )
+        .map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4365,6 +4428,27 @@ pub fn run() {
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
     // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let autoscaler = Arc::new(autoscale::Runner::new(bridge.store().dir()));
+    let autoscale_watch = {
+        let (b, s, g, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            Arc::clone(&guest),
+            Arc::clone(&autoscaler),
+        );
+        presence::PresenceLoop::new(autoscale::EVERY, move || {
+            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            if let Err(e) = r.tick(
+                &autoscale::Live {
+                    b: &b,
+                    paused: &paused,
+                },
+                limit_move::now_secs(),
+            ) {
+                applog::write(&format!("Automatic staffing: {e}"));
+            }
+        })
+    };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
@@ -4434,12 +4518,19 @@ pub fn run() {
                 _ => return,
             };
             let json = presence::for_agents(&snap);
-            let hosts = projects.iter().map(|p| p.kitchen.host.as_str());
-            let now = std::time::Instant::now();
+            let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
-            let outcomes = copies.publish(&json, hosts, now, go, |h, j| b.publish_presence(h, j));
-            // Logged once until that Mac's error changes or it is written again, not every retry.
+            let outcomes = copies.publish(
+                &json,
+                hosts.iter().copied(),
+                std::time::Instant::now,
+                go,
+                |h, j| b.publish_presence(h, j),
+            );
+            // Logged once until that Mac's error changes, it is written again or it leaves the
+            // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+            logged.retain(|h, _| hosts.contains(&h.as_str()));
             for (host, outcome) in outcomes {
                 match outcome {
                     Ok(()) => {
@@ -4476,6 +4567,7 @@ pub fn run() {
         }
     });
     let builder = tauri::Builder::default()
+        .manage(autoscaler)
         .manage(previews)
         .register_uri_scheme_protocol("yoke-preview", |context, request| {
             use tauri::Manager;
@@ -4551,6 +4643,8 @@ pub fn run() {
             }
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
+            autoscale_watch.start();
             stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
             knightwatch_loop.start();
@@ -4677,6 +4771,10 @@ pub fn run() {
             open_in_app,
             get_settings,
             capacity_estimate,
+            autoscale_state,
+            autoscale_set,
+            autoscale_kept,
+            autoscale_undo,
             set_allocation,
             ai_status,
             set_ai_enabled,

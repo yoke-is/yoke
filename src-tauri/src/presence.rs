@@ -782,14 +782,15 @@ pub struct AgentCopies {
 }
 
 impl AgentCopies {
-    /// Writes `json` to each host whose file doesn't already hold it, and answers how each write
-    /// went. A host that failed is left alone for `AGENT_RETRY`, then tried after the others, so
-    /// it never holds them up. Nothing more is tried once `go` says no (global Stop).
+    /// Writes `json` to each host whose file doesn't already hold it, or last got it
+    /// `AGENT_REFRESH` ago, and answers how each write went. A host that failed is left alone for
+    /// `AGENT_RETRY` from when its write gave up, then tried after the others, so it never holds
+    /// them up. Nothing more is tried once `go` says no (global Stop).
     pub fn publish<'a>(
         &self,
         json: &str,
         hosts: impl IntoIterator<Item = &'a str>,
-        now: std::time::Instant,
+        clock: impl Fn() -> std::time::Instant,
         go: impl Fn() -> bool,
         write: impl Fn(&str, &str) -> Result<()>,
     ) -> Vec<(String, Result<()>)> {
@@ -798,6 +799,7 @@ impl AgentCopies {
         let hosts: std::collections::BTreeSet<&str> = hosts.into_iter().collect();
         written.retain(|h, _| hosts.contains(h.as_str()));
         failed.retain(|h, _| hosts.contains(h.as_str()));
+        let now = clock();
         let mut due: Vec<&str> = hosts
             .into_iter()
             .filter(|h| {
@@ -824,7 +826,7 @@ impl AgentCopies {
                     written.insert(host.to_string(), (json.to_string(), now));
                 }
                 Err(_) => {
-                    failed.insert(host.to_string(), now);
+                    failed.insert(host.to_string(), clock());
                 }
             }
             outcomes.push((host.to_string(), outcome));
@@ -951,12 +953,12 @@ mod tests {
         let here = for_agents(&snap);
         assert_eq!(
             copies
-                .publish(&here, ["local", "imac"], t0, go, write)
+                .publish(&here, ["local", "imac"], || t0, go, write)
                 .len(),
             2
         );
         assert!(copies
-            .publish(&here, ["imac", "local"], t0, go, write)
+            .publish(&here, ["imac", "local"], || t0, go, write)
             .is_empty());
         assert_eq!(
             writes.lock().unwrap().len(),
@@ -967,7 +969,7 @@ mod tests {
         snap.automatic = true;
         let away = for_agents(&snap);
         assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
-        copies.publish(&away, ["local", "imac"], t0, go, write);
+        copies.publish(&away, ["local", "imac"], || t0, go, write);
         let w = writes.lock().unwrap().clone();
         assert_eq!(
             w[2..],
@@ -977,15 +979,19 @@ mod tests {
             ]
         );
         // A Mac that leaves the projects and comes back is written again.
-        copies.publish(&away, ["local"], t0, go, write);
-        copies.publish(&away, ["local", "imac"], t0, go, write);
+        copies.publish(&away, ["local"], || t0, go, write);
+        copies.publish(&away, ["local", "imac"], || t0, go, write);
         assert_eq!(writes.lock().unwrap().last().unwrap().0, "imac");
         assert_eq!(writes.lock().unwrap().len(), 5);
         // An unchanged file is written again now and then, in case it was removed.
+        let early = t0 + AGENT_REFRESH - std::time::Duration::from_millis(1);
+        assert!(copies
+            .publish(&away, ["local", "imac"], || early, go, write)
+            .is_empty());
         let later = t0 + AGENT_REFRESH;
         assert_eq!(
             copies
-                .publish(&away, ["local", "imac"], later, go, write)
+                .publish(&away, ["local", "imac"], || later, go, write)
                 .len(),
             2
         );
@@ -1003,30 +1009,34 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_that_cant_be_written_waits_and_then_goes_after_the_others() {
+    fn a_mac_that_cant_be_written_waits_from_when_it_gave_up_and_then_goes_after_the_others() {
         let copies = AgentCopies::default();
+        let t0 = std::time::Instant::now();
+        let clock = std::cell::Cell::new(t0);
         let tries = Mutex::new(Vec::new());
+        // Each write to the asleep Mac takes 8 seconds to give up.
         let write = |h: &str, _: &str| {
             tries.lock().unwrap().push(h.to_string());
             if h == "asleep" {
+                clock.set(clock.get() + std::time::Duration::from_secs(8));
                 Err(BridgeError::Failed("ssh: timed out".into()))
             } else {
                 Ok(())
             }
         };
+        let now = || clock.get();
         let go = || true;
-        let t0 = std::time::Instant::now();
         let hosts = ["asleep", "local"];
         assert_eq!(
-            failures(copies.publish("a", hosts, t0, go, write)),
+            failures(copies.publish("a", hosts, now, go, write)),
             ["asleep"]
         );
-        let half = t0 + AGENT_RETRY / 2;
-        assert!(failures(copies.publish("b", hosts, half, go, write)).is_empty());
+        clock.set(t0 + AGENT_RETRY);
+        assert!(failures(copies.publish("b", hosts, now, go, write)).is_empty());
         assert_eq!(*tries.lock().unwrap(), ["asleep", "local", "local"]);
-        // After the wait it is tried again, but only after the Macs that answer.
-        let t1 = t0 + AGENT_RETRY;
-        let outcomes = copies.publish("c", ["asleep", "local", "mini"], t1, go, write);
+        // Its wait counts from when it gave up, not from when the tick began.
+        clock.set(t0 + std::time::Duration::from_secs(8) + AGENT_RETRY);
+        let outcomes = copies.publish("c", ["asleep", "local", "mini"], now, go, write);
         let order: Vec<_> = outcomes.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(order, ["local", "mini", "asleep"]);
     }
@@ -1041,12 +1051,12 @@ mod tests {
         };
         let go = || *tries.lock().unwrap() < 1;
         let t0 = std::time::Instant::now();
-        let outcomes = copies.publish("a", ["a", "b", "c"], t0, go, write);
+        let outcomes = copies.publish("a", ["a", "b", "c"], || t0, go, write);
         assert_eq!(outcomes.len(), 1);
         // The Macs Stop cut off are written on the next tick after Resume.
         assert_eq!(
             copies
-                .publish("a", ["a", "b", "c"], t0, || true, write)
+                .publish("a", ["a", "b", "c"], || t0, || true, write)
                 .len(),
             2
         );
