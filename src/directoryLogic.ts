@@ -95,7 +95,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   // The host's entry is theirs alone, and a Mac account's never merges with a person's: someone
   // else by the same name gets an entry of their own.
   const person = (name: string, you = false, mac: string | null = null): Person => {
-    let p = people.find((q) => q.you === you && q.mac === mac && same(q.name, name));
+    let p = people.find((q) => q.you === you && (q.mac === null || mac === null ? q.mac === mac : same(q.mac, mac)) && same(q.name, name));
     if (!p) people.push((p = { name: name.trim(), you, mac, roles: [], agents: [] }));
     return p;
   };

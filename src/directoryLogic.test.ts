@@ -107,7 +107,7 @@ describe("directory", () => {
 
   it("a Mac's account is keyed by its Mac, not its project: two projects on one Mac share it, same-named projects on two Macs don't", () => {
     const on = (id: string, name: string, mac: string) => ({ id, name, local: false, remote: false, mac, members: [], agents: [{ name: `${id}-a`, role: "eng", state: "idle", owner: { name: "drodio", this_mac: true } }] });
-    const people = directory("H", "u1", [on("a", "Yoke", "imac"), on("b", "Site", "imac"), on("c", "Yoke", "mini")]);
+    const people = directory("H", "u1", [on("a", "Yoke", "imac"), on("b", "Site", "iMac"), on("c", "Yoke", "mini")]);
     expect(people.slice(1).map((p) => [p.mac, p.agents.map((a) => a.name)])).toEqual([["imac", ["a-a", "b-a"]], ["mini", ["c-a"]]]);
   });
 
