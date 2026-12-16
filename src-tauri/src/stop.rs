@@ -1069,6 +1069,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("memory_read", "update Memory"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
+    ("tts_natural", "read a reply aloud"),
     ("tts_preview", "preview a voice"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
@@ -1108,6 +1109,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",
+    "tts_natural_preference",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.

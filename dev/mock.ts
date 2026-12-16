@@ -777,6 +777,14 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
       stopAll();
       if (localStorage.getItem("yoke-mock-ai") === "off") throw { kind: "ai_off", message: "AI Enabled is off on this Mac." };
       return null;
+    case "tts_natural_preference": {
+      const key = "yoke-mock-natural-voice";
+      if (typeof a.on === "boolean") localStorage.setItem(key, a.on ? "on" : "off");
+      return localStorage.getItem(key) === "on";
+    }
+    case "tts_natural":
+      return (window as Window & { __naturalSpeech?: (text: string) => unknown })
+        .__naturalSpeech?.(String(a.text)) ?? { status: "fallback" };
     case "tts_voices":
       return [
         { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
