@@ -274,6 +274,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const response = bar.tone === "responding";
+    level.toggleAttribute("data-unmeasured", response && output.levels.length === 0);
     const heights = response
       ? [...Array(Math.max(0, LEVEL_HISTORY - output.levels.length)).fill(0), ...output.levels].map(height => ({ height, speech: height > 0 }))
       : barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);

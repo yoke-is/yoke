@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const SYNTHESIS_END_GRACE: Duration = Duration::from_millis(250);
+
 #[derive(Clone)]
 pub struct Output {
     state: Arc<Mutex<Render>>,
@@ -20,6 +22,13 @@ struct Word {
     len: usize,
 }
 
+enum InputEnd {
+    Synthesizing,
+    Draining,
+    QuietSince(Instant),
+    Finished,
+}
+
 struct Render {
     samples: VecDeque<f32>,
     words: VecDeque<Word>,
@@ -27,7 +36,7 @@ struct Render {
     bytes_per_frame: usize,
     consumed: usize,
     fraction: f64,
-    ended: bool,
+    input_end: InputEnd,
     done: bool,
     gain: f32,
     square: f64,
@@ -43,11 +52,24 @@ impl Render {
             bytes_per_frame: 0,
             consumed: 0,
             fraction: 0.0,
-            ended: false,
+            input_end: InputEnd::Synthesizing,
             done: false,
             gain,
             square: 0.0,
             count: 0,
+        }
+    }
+
+    fn finish_if_due(&mut self, now: Instant) {
+        if !self.samples.is_empty() {
+            return;
+        }
+        match self.input_end {
+            InputEnd::Draining => self.input_end = InputEnd::QuietSince(now),
+            InputEnd::QuietSince(since) if now >= since + SYNTHESIS_END_GRACE => {
+                self.input_end = InputEnd::Finished;
+            }
+            _ => {}
         }
     }
 
@@ -61,7 +83,7 @@ impl Render {
             self.consumed += skip;
             self.fraction -= skip as f64;
         }
-        if self.ended && self.samples.is_empty() {
+        if matches!(self.input_end, InputEnd::Finished) && self.samples.is_empty() {
             if self.count > 0 {
                 events.push(SynthEvent::Level {
                     level: (self.square / self.count as f64).sqrt() as f32,
@@ -130,7 +152,17 @@ impl Output {
         self.stopped.store(true, Ordering::Release);
     }
     pub fn finish(&self) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .input_end = InputEnd::Finished;
+    }
+    pub fn synthesis_finished(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Prefer the final PCM buffer. A delegate notice can reach us before queued buffers.
+        if matches!(state.input_end, InputEnd::Synthesizing) {
+            state.input_end = InputEnd::Draining;
+        }
     }
     pub fn word(&self, byte: usize, start: usize, len: usize) {
         if !self.stopped.load(Ordering::Acquire) {
@@ -141,20 +173,24 @@ impl Output {
                 .push_back(Word { byte, start, len });
         }
     }
-    pub fn push(&self, samples: Vec<f32>, rate: f64, bytes_per_frame: usize) {
+    pub fn push(&self, mut samples: Vec<f32>, rate: f64, bytes_per_frame: usize) {
         if self.stopped.load(Ordering::Acquire) || !rate.is_finite() || rate <= 0.0 {
             return;
+        }
+        for s in &mut samples {
+            *s = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.source_rate = rate;
         state.bytes_per_frame = bytes_per_frame;
-        state.samples.extend(samples.into_iter().map(|s| {
-            if s.is_finite() {
-                s.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            }
-        }));
+        if matches!(state.input_end, InputEnd::QuietSince(_)) {
+            state.input_end = InputEnd::Draining;
+        }
+        state.samples.extend(samples);
     }
 
     fn run(self, sink: Sink) {
@@ -218,6 +254,7 @@ impl Output {
         let rate = config.sample_rate.0;
         let channels = config.channels as usize;
         let errors = events.clone();
+        let mut raised = Vec::with_capacity(4);
         device
             .build_output_stream(
                 config,
@@ -227,9 +264,10 @@ impl Output {
                         .playback
                         .duration_since(&stamp.callback)
                         .unwrap_or_default();
-                    let began = Instant::now() + latency;
+                    let now = Instant::now();
+                    let began = now + latency;
                     let mut render = state.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut raised = Vec::new();
+                    render.finish_if_due(now);
                     for (index, frame) in data.chunks_mut(channels).enumerate() {
                         let value = if stopped.load(Ordering::Acquire) {
                             0.0
@@ -268,7 +306,7 @@ mod tests {
             start: 4,
             len: 3,
         });
-        r.ended = true;
+        r.input_end = InputEnd::Finished;
         let mut events = Vec::new();
         let samples = (0..41).map(|_| r.sample(1000, &mut events)).collect();
         (samples, events)
@@ -319,7 +357,7 @@ mod tests {
             start: 5,
             len: 4,
         });
-        r.ended = true;
+        r.input_end = InputEnd::Finished;
         let mut events = Vec::new();
         for _ in 0..20 {
             r.sample(1000, &mut events);
@@ -334,6 +372,59 @@ mod tests {
         for _ in 0..10 {
             r.sample(1000, &mut events);
         }
+        assert!(matches!(events.last(), Some(SynthEvent::Done)));
+    }
+
+    #[test]
+    fn a_synthesis_delegate_notice_does_not_end_on_an_empty_buffer_gap() {
+        let output = Output {
+            state: Arc::new(Mutex::new(Render::new(1.0))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let read = |events: &mut Vec<_>| output.state.lock().unwrap().sample(1000, events);
+        let mut events = Vec::new();
+        output.push(vec![0.25], 1000.0, 4);
+        assert_eq!(read(&mut events), 0.25);
+
+        output.synthesis_finished();
+        assert_eq!(read(&mut events), 0.0);
+        assert!(!events.iter().any(|event| matches!(event, SynthEvent::Done)));
+
+        output.push(vec![0.75], 1000.0, 4);
+        output.finish();
+        assert_eq!(read(&mut events), 0.75);
+        read(&mut events);
+        assert!(matches!(events.last(), Some(SynthEvent::Done)));
+    }
+
+    #[test]
+    fn late_pcm_extends_the_fallback_and_drains_if_the_final_buffer_never_arrives() {
+        let output = Output {
+            state: Arc::new(Mutex::new(Render::new(1.0))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        output.push(vec![0.25], 1000.0, 4);
+        output.synthesis_finished();
+        let drained_at = Instant::now() + SYNTHESIS_END_GRACE * 2;
+        let mut events = Vec::new();
+        {
+            let mut render = output.state.lock().unwrap();
+            render.finish_if_due(drained_at);
+            assert_eq!(render.sample(1000, &mut events), 0.25);
+            render.finish_if_due(drained_at);
+            assert_eq!(render.sample(1000, &mut events), 0.0);
+            assert!(!events.iter().any(|event| matches!(event, SynthEvent::Done)));
+        }
+
+        output.push(vec![0.5], 1000.0, 4);
+        let mut render = output.state.lock().unwrap();
+        assert_eq!(render.sample(1000, &mut events), 0.5);
+        let late_drained_at = drained_at + SYNTHESIS_END_GRACE;
+        render.finish_if_due(late_drained_at);
+        render.sample(1000, &mut events);
+        assert!(!events.iter().any(|event| matches!(event, SynthEvent::Done)));
+        render.finish_if_due(late_drained_at + SYNTHESIS_END_GRACE);
+        render.sample(1000, &mut events);
         assert!(matches!(events.last(), Some(SynthEvent::Done)));
     }
 }

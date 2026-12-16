@@ -114,10 +114,9 @@ mod mac {
             &muted,
         );
 
-        let muted = wait_done(&start(&synth, None, 0.0));
         ok &= check(
             "muted_word_events_match_audible",
-            muted == expected(),
+            words(&muted) == expected(),
             &muted,
         );
 

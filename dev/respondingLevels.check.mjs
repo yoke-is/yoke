@@ -33,13 +33,16 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       // RMS from the fixed sentence in the silent native speech probe, before mute gain.
       const measured = [.001253, .015654, .098757, .138389, .165922, .202365, .232613, .227344, .226416, .245995];
       let sample = 0;
-      const timer = setInterval(() => {
+      const startLevels = () => setInterval(() => {
         const id = window.__tts.filter(x => x[0] === 'tts_speak').at(-1)?.[1]?.id;
         if (id) void emitNative('tts_level', { id, level: measured[sample++ % measured.length] });
       }, 20);
       onSpeechOutput(state => { window.measuredOutput = state; });
-      window.measuredFixture = { player: shared(), calls, timer };
+      window.measuredFixture = { player: shared(), calls, startLevels };
     });
+    await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding');
+    assert(await page.locator('.vc-level').isHidden(), 'A voice without measured samples has no waveform');
+    await page.evaluate(() => { window.measuredFixture.timer = window.measuredFixture.startLevels(); });
     await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding' && window.measuredOutput.levels.includes(.232613));
     assert(await page.locator('.vc-level i.on').count() > 1);
     await page.screenshot({ path: join(out, `measured-responding-${name}.png`) });
