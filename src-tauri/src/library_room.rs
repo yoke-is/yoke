@@ -109,19 +109,17 @@ pub enum Reply {
 impl Reply {
     /// The reply as a guest receives it: without whether an item is still the host's own
     /// ([`crate::library::Item::host_added`]), which only the host's agents use.
-    pub fn for_guests(self) -> Self {
-        let local = |mut item: crate::library::Item| {
-            item.host_added = false;
-            item
-        };
-        match self {
-            Reply::Items { items } => Reply::Items {
-                items: items.into_iter().map(local).collect(),
-            },
-            Reply::Added { item } => Reply::Added { item: local(item) },
-            Reply::Changed { item } => Reply::Changed { item: local(item) },
-            other => other,
+    pub fn for_guests(mut self) -> Self {
+        match &mut self {
+            Reply::Items { items } => {
+                for item in items {
+                    item.host_added = false;
+                }
+            }
+            Reply::Added { item } | Reply::Changed { item } => item.host_added = false,
+            _ => {}
         }
+        self
     }
 }
 

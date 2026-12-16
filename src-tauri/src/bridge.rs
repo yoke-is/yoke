@@ -1500,12 +1500,11 @@ impl KitchenBridge {
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
         }
-        // Only a sous on this Mac can read the Library's files; another Mac's gets items when named.
+        // Only agents on this Mac can read the Library's files; another Mac's get items when named.
         if project.kitchen.host == LOCAL {
             scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
                 .ok()
-                .and_then(|l| l.agents_index())
-                .map(|p| p.display().to_string());
+                .and_then(|l| l.agents_brief());
         }
         scope
     }
@@ -4071,14 +4070,15 @@ esac
                         1,
                     )
                     .unwrap();
-                let index = library.agents_index().unwrap().display().to_string();
+                let listed = library.agents_brief().unwrap();
                 let body = send();
                 let pointed = host == LOCAL && role != Role::Guest;
                 assert_eq!(
-                    body.contains(&format!("\"{index}\" lists")),
+                    body.contains(&listed),
                     pointed,
                     "{host} {agent} {role:?}: {body}"
                 );
+                assert!(!body.contains("guest.example"), "{host} {agent} {role:?}");
             }
         }
     }
