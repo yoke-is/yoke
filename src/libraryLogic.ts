@@ -19,6 +19,9 @@ export interface LibraryItem {
   added_at: number;
 }
 
+export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file">;
+export type UndoEdit = { before: EditVersion; expected: EditVersion };
+
 export type Density = "compact" | "normal" | "expanded";
 export const DENSITIES: { key: Density; label: string }[] = [
   { key: "compact", label: "Compact" },
@@ -132,11 +135,11 @@ export function recordingTitle(at: Date): string {
 }
 
 /** What someone may do in a project's Library: the host everything; a guest as their role
- *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
- *  The host's app checks the role again on every guest add. */
-export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
-  if (role === "host") return { add: true, remove: true };
-  return { add: access === "owner" || access === "collaborator", remove: false };
+ *  allows: Owners add, edit and remove; Collaborators only add; Viewers only look.
+ *  The host's app checks the role again on every guest add, edit and removal. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
+  if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
+  return { add: access === "collaborator", edit: false, remove: false };
 }
 
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
@@ -160,4 +163,28 @@ export function replyTitle(text: string): string {
   if (!line) return "Agent reply";
   const chars = [...line];
   return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
+}
+
+/** Where the editor's read of a text item's words stands. */
+export type WordsRead = "loading" | { saved: string } | { failed: string };
+
+/** What the editor decides from: the item it edits, which read it waits for, and what came back. */
+export interface EditState {
+  id: string;
+  /** The read started when this editor opened; a text item only. */
+  read?: number;
+  words?: WordsRead;
+  saving: boolean;
+}
+
+/** Whether read `read` of item `id` still answers the open editor: not closed, reopened or answered. */
+export function readAnswers(e: EditState | undefined, id: string, read: number): boolean {
+  return !!e && e.id === id && e.read === read && e.words === "loading";
+}
+
+/** Whether Save can be pressed: never while saving, and for a text item only once its words are read. */
+export function canSaveEdit(e: EditState): boolean {
+  if (e.saving) return false;
+  if (e.read === undefined) return true;
+  return typeof e.words === "object" && "saved" in e.words;
 }
