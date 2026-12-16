@@ -66,55 +66,74 @@ pub fn point(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
                 "This project's folder already has a CLAUDE.md, so Yoke left it as it is.".into(),
             ))
         }
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            eprintln!("yoke: writing {}: {e}", claude.display());
+            return Err(couldnt("write"));
+        }
     };
     if let Err(e) = f.write_all(POINTER.as_bytes()) {
         drop(f);
-        remove_if_pointer(&claude);
+        eprintln!("yoke: writing {}: {e}", claude.display());
+        // Created just now, so whatever part was written is Yoke's own to take back.
+        let _ = fs::remove_file(&claude);
+        return Err(couldnt("write"));
+    }
+    let a = ProjectAction {
+        id: crate::store::new_id(),
+        at: crate::chat::now_ms(),
+        project: p.id.clone(),
+        kind: ActionKind::ClaudePointer,
+        summary: format!(
+            "Wrote {} with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.",
+            claude.display()
+        ),
+        before: None,
+        after: p.kitchen.clone(),
+        file: Some(claude.display().to_string()),
+        undone: false,
+        dismissed: false,
+    };
+    // Unlogged, the file would have no Undo: take it back out.
+    if let Err(e) = b.store().log_action(&a) {
+        if is_pointer(&claude) {
+            let _ = fs::remove_file(&claude);
+        }
         return Err(e.into());
     }
-    let summary = format!(
-        "Wrote {} with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.",
-        claude.display()
-    );
-    let logged = crate::team::log(
-        b,
-        &p.id,
-        ActionKind::ClaudePointer,
-        summary,
-        None,
-        p.kitchen.clone(),
-    );
-    // Unlogged, the file would have no Undo: take it back out.
-    if logged.is_err() {
-        remove_if_pointer(&claude);
-    }
-    logged
+    Ok(a)
 }
 
-fn remove_if_pointer(claude: &Path) {
-    if fs::read_to_string(claude).is_ok_and(|t| t == POINTER) {
-        if let Err(e) = fs::remove_file(claude) {
-            eprintln!("yoke: removing {}: {e}", claude.display());
-        }
-    }
+fn couldnt(what: &str) -> BridgeError {
+    BridgeError::Invalid(format!(
+        "Yoke couldn't {what} CLAUDE.md in this project's folder. Check that the folder is there and you can change it."
+    ))
 }
 
-/// Undo a logged pointer: delete project `p`'s CLAUDE.md while it still holds just `@AGENTS.md`.
-/// One already gone counts as undone.
-pub fn undo(p: &Project) -> Result<()> {
-    let Some((_, claude)) = files(p) else {
+/// Whether `claude` holds just the pointer line.
+fn is_pointer(claude: &Path) -> bool {
+    fs::read_to_string(claude).is_ok_and(|t| t.trim_end() == POINTER.trim_end())
+}
+
+/// Undo logged pointer `a`: delete the CLAUDE.md it wrote while that still holds just
+/// `@AGENTS.md`. One already gone counts as undone.
+pub fn undo(a: &ProjectAction) -> Result<()> {
+    let Some(claude) = a.file.as_deref().map(Path::new) else {
         return Err(BridgeError::Invalid("there's nothing to undo".into()));
     };
-    match fs::read_to_string(&claude) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-        Ok(t) if t.trim_end() == POINTER.trim_end() => Ok(fs::remove_file(&claude)?),
-        Ok(_) => Err(BridgeError::Invalid(
-            "CLAUDE.md has changed since Yoke wrote it, so Yoke won't delete it. Edit or delete it yourself."
-                .into(),
-        )),
+    match fs::symlink_metadata(claude) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        _ if !is_pointer(claude) => {
+            return Err(BridgeError::Invalid(
+                "CLAUDE.md has changed since Yoke wrote it, so Yoke won't delete it. Edit or delete it yourself."
+                    .into(),
+            ))
+        }
+        _ => {}
     }
+    fs::remove_file(claude).map_err(|e| {
+        eprintln!("yoke: deleting {}: {e}", claude.display());
+        couldnt("delete")
+    })
 }
 
 #[cfg(test)]
@@ -234,5 +253,71 @@ mod tests {
         fs::create_dir(rig.bridge.store().dir().join("project-actions.json")).unwrap();
         assert!(point(&rig.bridge, "yoke").is_err());
         assert!(!claude(&folder).exists());
+    }
+
+    #[test]
+    fn an_earlier_undo_comes_back_once_the_pointer_is_undone_or_closed() {
+        let (rig, folder) = rig();
+        let added = crate::team::log(
+            &rig.bridge,
+            "yoke",
+            ActionKind::Added,
+            "Added Yoke".into(),
+            None,
+            project(LOCAL, folder.path()).kitchen,
+        )
+        .unwrap();
+        let a = point(&rig.bridge, "yoke").unwrap();
+        let latest = || crate::team::last_undoable(&rig.bridge, "yoke").unwrap();
+        assert_eq!(
+            latest(),
+            Some(a.clone()),
+            "the pointer holds the slot while open"
+        );
+        crate::team::undo(&rig.bridge, &a.id).unwrap();
+        assert_eq!(latest(), Some(added.clone()));
+
+        let again = point(&rig.bridge, "yoke").unwrap();
+        crate::team::dismiss(&rig.bridge, &again.id).unwrap();
+        assert_eq!(latest(), Some(added));
+    }
+
+    #[test]
+    fn point_refuses_another_mac_and_a_folder_without_agents_md() {
+        let (rig, folder) = rig();
+        let elsewhere = project("imac", folder.path());
+        rig.bridge.store().save_projects(&[elsewhere]).unwrap();
+        assert!(point(&rig.bridge, "yoke")
+            .unwrap_err()
+            .to_string()
+            .contains("on this Mac"));
+        fs::remove_file(folder.path().join("AGENTS.md")).unwrap();
+        rig.bridge
+            .store()
+            .save_projects(&[project(LOCAL, folder.path())])
+            .unwrap();
+        assert!(point(&rig.bridge, "yoke")
+            .unwrap_err()
+            .to_string()
+            .contains("no AGENTS.md"));
+        assert!(!claude(&folder).exists());
+    }
+
+    #[test]
+    fn undo_deletes_the_file_it_wrote_even_after_the_project_moved() {
+        let (rig, folder) = rig();
+        let a = point(&rig.bridge, "yoke").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("CLAUDE.md"), POINTER).unwrap();
+        rig.bridge
+            .store()
+            .save_projects(&[project(LOCAL, other.path())])
+            .unwrap();
+        crate::team::undo(&rig.bridge, &a.id).unwrap();
+        assert!(!claude(&folder).exists());
+        assert!(
+            other.path().join("CLAUDE.md").exists(),
+            "not the one it wrote"
+        );
     }
 }
