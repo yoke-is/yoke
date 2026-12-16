@@ -1334,6 +1334,9 @@ struct SiteState {
     can_roll_back: bool,
     /// With the project's own preview: its named products that are up.
     products: Vec<site_deploy::Listed>,
+    /// With the project's own preview: its previews the relay has up that this Mac never logged
+    /// (`site_deploy::unlisted`).
+    unlisted: Vec<site_deploy::Hosted>,
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
@@ -1389,6 +1392,11 @@ async fn site_deploy_state(
             } else {
                 Vec::new()
             },
+            unlisted: (local && id == p.id && !stop.is_stopped())
+                .then(|| site_deploy::hosted_at(&relay::base(), &relay::clerk_token()))
+                .flatten()
+                .map(|hosted| site_deploy::unlisted(b.store(), &id, hosted))
+                .unwrap_or_default(),
         })
     })
     .await

@@ -911,6 +911,28 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
       expect(await charges()).toHaveLength(3);
     });
 
+    it("lists only the caller's own previews that are up, by id, address and billing", async () => {
+      const list = async (auth: string | null = bearer, method = "GET") => worker.fetch(new Request("https://relay.test/api/deploys", { method, headers: auth === null ? {} : { authorization: `Bearer ${auth}` } }), settings);
+      expect(await (await list()).json()).toEqual({ previews: [] });
+      for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
+      // Someone else's preview of the same project id is theirs alone.
+      const other = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject("user_other").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      expect((await call("POST", own, site(), other)).status).toBe(200);
+      const answer = await (await list()).json<{ previews: { id: string; url: string; state: string; paid_until: number; price_credits: number }[] }>();
+      expect(answer.previews.map((p) => [p.id, p.url, p.state, p.price_credits])).toEqual([
+        [own, `https://${await scriptName(subject, own)}.yoke-acct.workers.dev`, "live", DEPLOY_CREDITS_PER_MONTH],
+        [docs, `https://${await scriptName(subject, docs)}.yoke-acct.workers.dev`, "live", DEPLOY_CREDITS_PER_MONTH],
+      ]);
+      expect(answer.previews.every((p) => p.paid_until > Date.now())).toBe(true);
+      expect((await call("DELETE", docs)).status).toBe(200);
+      expect((await (await list()).json<{ previews: { id: string }[] }>()).previews.map((p) => p.id)).toEqual([own]);
+      expect((await list(null)).status).toBe(401);
+      expect((await list(bearer, "POST")).status).toBe(405);
+    });
+
     it("switches access and rolls back one without touching the other, and a block takes both down", async () => {
       for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
       expect((await call("PUT", `${docs}/access`, { access: "public" })).status).toBe(200);
