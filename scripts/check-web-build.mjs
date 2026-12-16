@@ -20,6 +20,9 @@ const references = new Set([
   "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg",
   "https://man.openbsd.org/ssh-keygen",
   "https://sparkle.ai",
+  "https://www.facebook.com/",
+  "https://www.linkedin.com/feed/?shareActive=true",
+  "https://x.com/intent/tweet",
   // Error messages, credits and help links retained by bundled dependencies.
   "http://bellard.org/jslinux/",
   "http://docs.excalidraw.com/docs/@excalidraw/excalidraw/faq#turning-off-aggresive-block-fingerprinting-in-brave-browser",
