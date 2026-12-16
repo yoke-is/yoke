@@ -140,6 +140,11 @@ describe("prepareSpeech", () => {
     expect(p.text).toBe("Open link to localhost, link to 192.168.1.5 and url=link to example.com. See prepare.ts#L32, README.md#setup and Node.js/Deno.");
   });
 
+  it("reads a hosting address with a path as its host", () => {
+    const [p] = prepareSpeech(reply("<p>Reset at myapp.vercel.app/reset?token=abc or notion.so/page?pvs=4, not install.so#L3.</p>"));
+    expect(p.text).toBe("Reset at link to myapp.vercel.app or link to notion.so, not install.so#L3.");
+  });
+
   it("reads an uppercase HTTPS address in plain text as its host", () => {
     const [p] = prepareSpeech(reply("<p>Open HTTPS://Example.com/private?code=1234 today.</p>"));
     expect(p.text).toBe("Open link to example.com today.");
