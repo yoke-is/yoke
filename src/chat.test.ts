@@ -178,6 +178,29 @@ describe("sendMessage", () => {
     expect(sent).toEqual([["hp", "👍"]]);
     app.call.mockReset();
   });
+
+  it("sends a guest's @agent to that agent in the room's project, and anything else to its Concierge", async () => {
+    const { sendMessage } = await import("./chat");
+    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "AD" };
+    const other = { id: "ot", name: "Other", folder: "/o", kitchen: { host: "local", name: "o" }, chief: "BE" };
+    const agents = { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] };
+    const sent: unknown[] = [];
+    Object.assign(app.state, { role: "guest", status: new Map([["rm", agents]]), projects: [room, other] });
+    app.call.mockImplementation(async (cmd: string, a?: { to: string; text: string; cook?: string }) => {
+      if (cmd === "chat_send") sent.push([a!.to, a!.text, a!.cook ?? null]);
+      return null;
+    });
+    for (const text of ["@app make it blue", "make it blue", "@BE hi", "@grok hi", "thanks @app"]) await sendMessage(room as never, text);
+    expect(sent).toEqual([
+      ["rm", "@app make it blue", "app"],
+      ["rm", "make it blue", null],
+      ["rm", "@BE hi", null],
+      ["rm", "@grok hi", null],
+      ["rm", "thanks @app", null],
+    ]);
+    app.call.mockReset();
+    Object.assign(app.state, { role: "host" });
+  });
 });
 
 describe("reply review status", () => {

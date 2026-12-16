@@ -5,7 +5,7 @@ export interface RoomRecord {
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
   outbox?: Pending[]; admitted?: boolean; access?: string;
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; ack?: { status: string; error?: string; message?: string } }
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; ack?: { status: string; error?: string; message?: string } }
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 export class BrowserStore {
   constructor(readonly db: IDBDatabase) {}
