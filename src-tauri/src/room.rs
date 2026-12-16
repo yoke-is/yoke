@@ -1182,7 +1182,8 @@ impl HostRoom {
                 .iter()
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
-            Ask::Add { .. } => payload.len() as u64,
+            Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
+            Ask::Remove { .. } | Ask::Restore { .. } => 0,
         };
         if !self
             .library_budget
@@ -1192,6 +1193,18 @@ impl HostRoom {
         {
             return Err(crate::library_room::TOO_MUCH.into());
         }
+        // After the charge, so a refused ask still costs what checking it does.
+        if ask.owners_only() {
+            self.confirm_role(
+                member,
+                members,
+                |r| r == RoomRole::Owner,
+                crate::library_room::OWNERS_EDIT,
+            )?;
+        }
+        let by = self
+            .member(member)
+            .map_or_else(|| member.to_string(), |m| m.name.clone());
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
@@ -1209,28 +1222,14 @@ impl HostRoom {
                 mime,
                 url,
             } => {
-                let may = |h: &HostRoom| {
-                    h.member(member).is_some_and(|m| {
-                        m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator)
-                    })
-                };
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
-                // Checked with the relay's word as of now, in case they were made a Viewer since.
-                self.refresh(members).map_err(|e| {
-                    eprintln!("yoke: checking a guest's role with the relay: {e}");
-                    ROLE_UNCHECKED.to_string()
-                })?;
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
-                let held = lib.list().map_err(|e| e.to_string())?;
-                crate::library_room::room_for_guest_add(&held, payload.len())?;
-                let by = self
-                    .member(member)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_default();
+                self.confirm_role(
+                    member,
+                    members,
+                    |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
+                    VIEWER_ONLY,
+                )?;
+                let (held, kept) = lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                crate::library_room::room_for_guest_add(&held, kept, payload.len())?;
                 let mut new = NewItem {
                     kind: Some(kind),
                     title,
@@ -1252,11 +1251,83 @@ impl HostRoom {
                     }
                 }
                 let item = lib
-                    .add(new, &by, crate::chat::now_ms())
+                    .add_from_room(new, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
+            Ask::Edit {
+                item,
+                title,
+                words,
+                expected,
+            } => {
+                let text = if words {
+                    Some(
+                        String::from_utf8(payload)
+                            .map_err(|_| "That text isn't readable.".to_string())?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(t) = &text {
+                    // New words count against the cap guests' adds keep under, all of them: the
+                    // old words stay on disk a day for Undo.
+                    let (held, kept) =
+                        lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                    crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
+                }
+                let change = crate::library::Edit {
+                    title,
+                    text,
+                    expected,
+                };
+                let item = lib
+                    .edit_from_room(&item, change, &by, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Remove { item } => {
+                let item = lib
+                    .remove(&item, &by, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Restore { item, edit } => {
+                let now = crate::chat::now_ms();
+                let item = match edit {
+                    Some(edit) => lib.undo_edit(&item, edit, &by, now, true),
+                    None => lib.restore(&item, &by, now),
+                }
+                .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
         }
+    }
+
+    /// Whether `member` may ask for something only some roles may: by the host's own record
+    /// (admitted, a role `allowed` takes), then by the relay's word as of now, in case the
+    /// host changed their role since, then by the record again. Refused with `refusal`.
+    fn confirm_role(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+        allowed: fn(RoomRole) -> bool,
+        refusal: &str,
+    ) -> Result<(), String> {
+        let may = |m: &Member| m.admitted && allowed(m.role);
+        if !self.member(member).is_some_and(may) {
+            return Err(refusal.into());
+        }
+        let roster = members.list().map_err(|e| {
+            eprintln!("yoke: checking a guest's role with the relay: {e}");
+            ROLE_UNCHECKED.to_string()
+        })?;
+        let confirmed = roster.iter().find(|m| m.id == member).is_some_and(may);
+        self.merge(roster);
+        if !confirmed || !self.member(member).is_some_and(may) {
+            return Err(refusal.into());
+        }
+        Ok(())
     }
 
     /// A guest's cursor: kept for the window and passed on to every guest, named
@@ -2965,6 +3036,104 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    #[test]
+    fn a_cached_owner_must_be_admitted_on_the_current_relay_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        h.room.members[0].role = RoomRole::Owner;
+        let is_owner = |role| role == RoomRole::Owner;
+        let current = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+        }]);
+        assert_eq!(
+            h.confirm_role("m1", &current, is_owner, "Only Owners"),
+            Err("Only Owners".into())
+        );
+    }
+
+    #[test]
+    fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let lib = Library::of(dir.path(), &h.room.project).unwrap();
+        let host = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    title: "Host note".into(),
+                    text: Some("Host meeting minutes".into()),
+                    ..NewItem::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        let refer = |id: &str| lib.with_refs(&format!("Read lib-{id}"));
+        assert!(refer(&host.id).contains("Host meeting minutes"));
+
+        let (Reply::Added { item: shared }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Add {
+                    kind: Kind::Text,
+                    title: "Room note".into(),
+                    mime: String::new(),
+                    url: None,
+                },
+                b"Collaborator meeting minutes".to_vec(),
+                &sam(),
+            )
+            .unwrap()
+        else {
+            panic!("expected a Library item");
+        };
+        let assert_path = |item: &crate::library::Item, words: &str| {
+            let prompt = refer(&item.id);
+            assert!(prompt.contains(item.file.as_deref().unwrap()), "{prompt}");
+            assert!(!prompt.contains(words), "{prompt}");
+        };
+        assert_path(&shared, "Collaborator meeting minutes");
+
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        h.room.members[0].role = RoomRole::Owner;
+        let (Reply::Changed { item: edited }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Edit {
+                    item: host.id,
+                    title: None,
+                    words: true,
+                    expected: Default::default(),
+                },
+                b"Owner meeting minutes".to_vec(),
+                &owner,
+            )
+            .unwrap()
+        else {
+            panic!("expected an edited Library item");
+        };
+        assert_path(&edited, "Owner meeting minutes");
+        let resaved = lib
+            .edit(
+                &edited.id,
+                crate::library::Edit {
+                    title: None,
+                    text: Some("Owner meeting minutes".into()),
+                    ..Default::default()
+                },
+                "AD",
+                crate::chat::now_ms(),
+            )
+            .unwrap();
+        assert_path(&resaved, "Owner meeting minutes");
     }
 
     #[test]
