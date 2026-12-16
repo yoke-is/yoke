@@ -86,7 +86,8 @@ class Reader {
   private cur: Block = { text: "", src: [] };
   /** Set right after a link read as its site: chat ends a link at some characters an address
    *  can hold (example.com/Zoë’s/reset?token=1 links only up to "Zoë"), so the text glued to
-   *  it is the rest of that address and is never read. */
+   *  it, up to GLUED's stops or the end of the link's element, is the rest of that address and
+   *  is never read. */
   private glued = false;
 
   private push(ch: string, src: Source) {
