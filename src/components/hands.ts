@@ -39,6 +39,7 @@ export async function refreshHands(force = false) {
     if (open || changed || (pendingCount() > 0 && loadedDay !== day)) render();
     loadedDay = day;
   }
+  if (requestedAt !== version) return;
   if (!refreshing && connectionsRunning() && state.role === "host") {
     refreshing = true;
     const scanVersion = version;
@@ -65,7 +66,7 @@ async function setDone(item: HandsItem) {
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     snapshot = next; error = next.problem ?? "";
   } catch { error = "That change wasn't saved. Try again."; }
-  saving = false; drawn = "";
+  version++; saving = false; drawn = "";
   render();
   queueMicrotask(() => shown?.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
 }
