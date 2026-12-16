@@ -368,7 +368,7 @@ pub fn save_note_script(folder: &str, text: &str) -> Result<String, String> {
     let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{text}\n"));
     // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
     Ok(format!(
-        "cd {} || exit 4; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {{ printf %s {} | base64 -D 2>/dev/null || printf %s {} | base64 -d; }} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] || exit 3",
+        "cd {} || exit 4; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {{ printf %s {} | base64 -D 2>/dev/null || printf %s {} | base64 -d; }} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] && exit 0; if [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; exit 4",
         sh_quote(folder),
         sh_quote(&b64),
         sh_quote(&b64)
@@ -388,6 +388,8 @@ pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Resul
         })?;
     match out.code {
         Some(0) => Ok(()),
+        // ssh's own code for a host it couldn't reach.
+        Some(255) => Err("Couldn't reach the Mac that holds this project. Check its connection, then try again.".into()),
         Some(3) => Err("This project already has .yoke/deploy.md, or its .yoke folder is a link. Refresh to see it.".into()),
         _ => Err("Couldn't write .yoke/deploy.md in the project folder. Check that the folder is there and has room, then try again.".into()),
     }
