@@ -57,6 +57,51 @@ describe("limitBar", () => {
     expect(live().textContent).toBe("");
   });
 
+  it.each([
+    {
+      when: "with a signed-in Claude spare",
+      spareSignedIn: true,
+      count: "2 of 4 accounts near limit",
+      room: "1 Claude account has room",
+      plan: "Move eligible Claude agents to Work one at a time.",
+      action: "Nothing.",
+    },
+    {
+      when: "with only a Codex spare signed in",
+      spareSignedIn: false,
+      count: "2 of 3 accounts near limit",
+      room: "No other Claude account has room",
+      plan: "Keep Claude agents on their current accounts.",
+      action: "Add another Claude account.",
+    },
+  ])("shows the higher warning and Claude hand-off advice $when", ({ spareSignedIn, count, room, plan, action }) => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    setLimitAccounts([
+      reading(91),
+      { ...reading(96), id: "codex-pro", provider: "codex", label: "Codex Pro" },
+      { ...reading(2), id: "codex-spare", provider: "codex", label: "Codex Spare" },
+      { ...work, logged_in: spareSignedIn },
+    ]);
+    try {
+      const button = chip(limitBar(NOW * 1000)!);
+      expect(button.classList.contains("limit-danger")).toBe(true);
+      expect(button.textContent).toBe(count);
+      button.click();
+
+      const panel = details(limitBar(NOW * 1000)!);
+      expect(panel.hidden).toBe(false);
+      expect(panel.textContent).toContain(room);
+      expect(panel.textContent).toContain(plan);
+      expect(panel.textContent).toContain(action);
+      expect(panel.textContent).toContain("Codex account “Codex Pro” is at 96% of its 5-hour limit.");
+      expect(panel.textContent).toContain("Main is at 91% of its 5-hour limit.");
+    } finally {
+      setLimitAccounts([]);
+      limitBar(NOW * 1000);
+    }
+  });
+
   it("opens the details, preserves focus on redraws, and opens Accounts", () => {
     state.role = "host";
     setLimitSwitchAt(90);
