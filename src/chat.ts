@@ -26,7 +26,7 @@ export const chat = {
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
   threads: new Map<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
-  /** Why a message's replies couldn't be checked on the last poll, by message id. */
+  /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
   sendError: new Map<string, string>(),
   bots: NO_BOTS as BotSettings,
@@ -570,7 +570,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     let errorsChanged = beforeNotice !== state.notice;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
-      const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));
+      const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
