@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -54,9 +54,6 @@ const previews = new Map<string, HTMLElement>();
 let focused: { project: string; item: string; scrolled: boolean } | null = null;
 let memoryAvailability: { project: string; allowed: boolean } | null = null;
 const memoryAllowed = (p: Project) => state.role === "host" && memoryAvailability?.project === p.id && memoryAvailability.allowed;
-const textFile = (name: string) => /\.(txt|md)$/i.test(name);
-const canMakeMemories = (item: LibraryItem) => item.kind === "text" || (item.kind === "file" && textFile(item.file ?? ""));
-const MEMORY_CHARS = 8_000;
 const MEMORY_DISCLOSURE = "Yoke sends the selected text to Sparkle, which keeps the text it receives. Finding memories uses Yoke credits.";
 
 let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
@@ -146,11 +143,12 @@ function checkMemoryAvailability(p: Project) {
   }, () => {});
 }
 
-async function makeMemories(p: Project, item: LibraryItem) {
+async function makeMemories(p: Project, item: LibraryItem, justAdded = false) {
   const s = shelf(p.id);
   if (state.role !== "host" || !item.file || s.finding.has(item.id)) return;
+  const added = justAdded ? `Added ${item.title} to the Library. ` : "";
   if (!connectionsRunning()) {
-    s.error = connectionPauseReason("finding memories");
+    s.error = added + connectionPauseReason("finding memories");
     render();
     return;
   }
@@ -163,7 +161,8 @@ async function makeMemories(p: Project, item: LibraryItem) {
     const count = await call<number>("library_make_memories", { id: p.id, item: item.id, expectedFile: item.file });
     s.found = { title: item.title, count };
   } catch (e) {
-    s.error = `Couldn't find memories in ${item.title}. ${(e as UiError).message}`;
+    const failure = justAdded ? `${added}Finding memories failed.` : `Couldn't find memories in ${item.title}.`;
+    s.error = `${failure} ${(e as UiError).message}`;
     // Re-read the source version before the host confirms another attempt.
     void load(p);
   } finally {
@@ -401,8 +400,8 @@ async function addPaste(p: Project, find = false) {
     render();
     return;
   }
-  if (find && [...text.trim()].length > MEMORY_CHARS) {
-    shelf(p.id).error = "Choose up to 8,000 characters to find memories. You can add the full text to the Library.";
+  if (find && !isMemoryText(text)) {
+    shelf(p.id).error = "Choose up to 8,000 characters of plain text to find memories. You can add the full text to the Library.";
     render();
     return;
   }
@@ -412,7 +411,7 @@ async function addPaste(p: Project, find = false) {
     f.pasteTitle.value = "";
     shelf(p.id).adder = null;
     render();
-    if (find) void makeMemories(p, added);
+    if (find) void makeMemories(p, added, true);
   }
 }
 
@@ -420,10 +419,10 @@ async function addMemoryFile(p: Project, file: File) {
   const s = shelf(p.id);
   let bytes: Uint8Array;
   try {
-    if (!textFile(file.name) || file.size > MEMORY_CHARS * 4) throw new Error();
+    if (!isMemoryTextFile(file.name, file.size)) throw new Error();
     bytes = new Uint8Array(await file.arrayBuffer());
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
-    if (!text || [...text].length > MEMORY_CHARS || text.includes("\0")) throw new Error();
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (!isMemoryText(text)) throw new Error();
   } catch {
     s.error = "Choose a .txt or .md file with up to 8,000 characters of UTF-8 text.";
     render();
@@ -431,7 +430,7 @@ async function addMemoryFile(p: Project, file: File) {
   }
   s.adder = null;
   const added = await add(p, file.name, { kind: "file", title: file.name, mime: file.type, data: toBase64(bytes) });
-  if (added) await makeMemories(p, added);
+  if (added) await makeMemories(p, added, true);
 }
 
 async function addUrl(p: Project) {
@@ -696,7 +695,7 @@ async function copyRef(p: Project, i: LibraryItem) {
 
 function memoryAction(p: Project, i: LibraryItem): HTMLButtonElement | null {
   const s = shelf(p.id);
-  const find = memoryAllowed(p) && canMakeMemories(i) ? iconButton(MemoryIcon, `Find memories in ${i.title}`, () => {
+  const find = memoryAllowed(p) && isMemorySource(i) ? iconButton(MemoryIcon, `Find memories in ${i.title}`, () => {
     s.memoryItem = i;
     render();
     document.querySelector<HTMLButtonElement>(".lib-memory-confirm .primary")?.focus();

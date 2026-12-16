@@ -16,6 +16,7 @@ import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, concierge
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
+import { isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
@@ -937,19 +938,19 @@ mockIPC(async (cmd, args) => {
     if (cmd === "library_make_memories") {
       if (!available()) throw { kind: "invalid", message: "Turn on AI and Memory for this project." };
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to find memories." };
-      const items = libraryMock("library_list", a, opts) as { id: string; kind: string; file?: string }[];
+      const items = libraryMock("library_list", a, opts) as LibraryItem[];
       const item = items.find((i) => i.id === a.item);
-      if (!item || (item.kind !== "text" && !(item.kind === "file" && /\.(txt|md)$/i.test(item.file ?? "")))) {
+      if (!item || !isMemorySource(item)) {
         throw { kind: "invalid", message: "Choose a pasted note or a .txt or .md file." };
       }
       if (a.expectedFile !== item.file) throw { kind: "invalid", message: "This item changed. Open it again to use its latest text." };
       const { data } = libraryMock("library_content", a, opts) as { data: string };
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0))).trim();
-      if (!text || [...text].length > 8_000) throw { kind: "invalid", message: "Choose text with up to 8,000 characters." };
-      const id = `library-moment-${item.id}`;
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      if (!isMemoryText(text)) throw { kind: "invalid", message: "Choose plain text with up to 8,000 characters." };
+      const id = `library-moment-${item.id}-${item.file}`;
       const found = libraryFinds.get(a.id) ?? [];
       if (!found.some((moment) => moment.id === id)) {
-        found.push({ id, kind: "memory", title: null, text: text.split("\n")[0], speaker: { key: "person:AD", name: "AD" }, at: Date.now(), turn_ids: [], library_item: item.id });
+        found.push({ id, kind: "memory", title: null, text: text.trim().split("\n")[0], speaker: { key: "person:AD", name: "AD" }, at: Date.now(), turn_ids: [], library_item: item.id });
         libraryFinds.set(a.id, found);
       }
       return 1;

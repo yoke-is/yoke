@@ -33,7 +33,7 @@ pub enum Event {
     Moment(RawMoment),
     /// The conversation is over (`requested`, `idle`, `plan_limit`, …); its moments are all out.
     Ended {
-        reason: String,
+        reason: Option<String>,
     },
     /// Sparkle no longer has some events after the point asked for; what it still has follows.
     Reset,
@@ -184,7 +184,13 @@ impl Live {
                 last = Some(i.clone());
             }
             let Some(body) = frame.body() else { continue };
-            if seen.contains(&body.id) {
+            if body.kind == "stream.reset" {
+                // This is a stream notice, not a conversation event with a JSON id.
+                on(Event::Reset);
+                continue;
+            }
+            let Some(event_id) = body.id else { continue };
+            if seen.contains(&event_id) {
                 continue;
             }
             match body.kind.as_str() {
@@ -193,7 +199,7 @@ impl Live {
                     let Ok(m) = serde_json::from_value::<RawMoment>(body.data) else {
                         continue;
                     };
-                    seen.insert(body.id);
+                    seen.insert(event_id);
                     on(Event::Moment(m));
                 }
                 "conversation.ended" => {
@@ -201,15 +207,10 @@ impl Live {
                         .data
                         .get("reason")
                         .and_then(|r| r.as_str())
-                        .unwrap_or("requested")
-                        .to_string();
-                    seen.insert(body.id);
+                        .map(str::to_owned);
+                    seen.insert(event_id);
                     on(Event::Ended { reason });
                     return Ok(Stopped::Ended);
-                }
-                "stream.reset" => {
-                    seen.insert(body.id);
-                    on(Event::Reset);
                 }
                 _ => {}
             }
@@ -255,7 +256,7 @@ struct Frame {
 /// An event's JSON body, as Sparkle sends it.
 #[derive(Deserialize)]
 struct Body {
-    id: String,
+    id: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -576,7 +577,7 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
-        assert!(matches!(&got[1], Event::Ended { reason } if reason == "idle"));
+        assert!(matches!(&got[1], Event::Ended { reason } if reason.as_deref() == Some("idle")));
         let log = log.lock().unwrap();
         assert_eq!(log[0].line, "GET /conversations/cnv_1/stream HTTP/1.1");
         assert_eq!(log[0].header("Accept"), Some(SSE));
@@ -590,7 +591,7 @@ mod tests {
             moment_event("evt_1", "mom_1", "m1")
         );
         let again = format!(
-            "id: evt_r\ndata: {{\"id\":\"evt_r\",\"type\":\"stream.reset\",\"data\":{{}}}}\n\nid: evt_1\ndata: {}\n\nid: evt_3\ndata: {}\n\n",
+            "id: evt_r\nevent: stream.reset\ndata: {{\"type\":\"stream.reset\"}}\n\nid: evt_1\ndata: {}\n\nid: evt_3\ndata: {}\n\n",
             moment_event("evt_1", "mom_1", "m1"),
             moment_event("evt_3", "mom_3", "m3"),
         );

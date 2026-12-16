@@ -3434,20 +3434,17 @@ async fn library_make_memories(
             }
             Ok(())
         };
-        if let Some(count) =
-            sparkle::library_result(&dir, &id, &item).map_err(BridgeError::Invalid)?
-        {
-            check().map_err(BridgeError::Invalid)?;
-            return Ok(count);
-        }
         let text = lib.memory_text(&item, &expected_file)?;
         let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
             .map_err(BridgeError::Invalid)?;
         let seconds =
-            if sparkle::library_needs_upload(&dir, &id, &item).map_err(BridgeError::Invalid)? {
-                input.seconds()
-            } else {
-                1
+            match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
+                sparkle::LibraryProgress::Upload => input.seconds(),
+                sparkle::LibraryProgress::Collect => 1,
+                sparkle::LibraryProgress::Complete(count) => {
+                    check().map_err(BridgeError::Invalid)?;
+                    return Ok(count);
+                }
             };
         check().map_err(BridgeError::Invalid)?;
         let enabled = || check().is_ok();

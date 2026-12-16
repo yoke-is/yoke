@@ -57,22 +57,29 @@ try {
   await detailLink.click();
   await library.locator('.lib-item.lib-focus', { hasText: 'Release schedule' }).waitFor();
 
-  const draft = library.locator('.lib-item', { hasText: 'Private draft' });
-  const draftId = await draft.getAttribute('data-item');
-  await draft.getByRole('button', { name: 'Find memories in Private draft' }).click();
+  const schedule = library.locator('.lib-item', { hasText: 'Release schedule' });
+  const scheduleId = await schedule.getAttribute('data-item');
+  const find = schedule.getByRole('button', { name: 'Find memories in Release schedule' });
+  const confirm = library.getByRole('group', { name: 'Find memories in Release schedule' }).getByRole('button', { name: 'Find memories', exact: true });
+  const revised = 'The release branch freezes on Wednesday.';
+  await find.click();
   // Another device might edit the item while the host is reading the disclosure.
-  await page.evaluate(async (id) => {
+  await page.evaluate(async ({ id, text }) => {
     const app = await import('/src/app.ts');
     const items = await app.call('library_list', { id: app.state.selected });
     const { file } = items.find((item) => item.id === id);
-    await app.call('library_edit', { id: app.state.selected, item: id, change: { text: 'A newer draft', expected: { file } } });
-  }, draftId);
-  await library.getByRole('group', { name: 'Find memories in Private draft' }).getByRole('button', { name: 'Find memories', exact: true }).click();
+    await app.call('library_edit', { id: app.state.selected, item: id, change: { text, expected: { file } } });
+  }, { id: scheduleId, text: revised });
+  await confirm.click();
   await library.getByRole('alert').filter({ hasText: 'This item changed.' }).waitFor();
-  await draft.getByText('A newer draft', { exact: true }).waitFor();
+  await schedule.getByText(revised, { exact: true }).waitFor();
+  await find.click();
+  await confirm.click();
+  await result.getByRole('button', { name: 'Open Memory' }).click();
+  await timeline.locator('.mem-row', { hasText: revised }).getByRole('button', { name: 'Open Release schedule in the Library' }).waitFor();
 
   assert.deepEqual(errors, []);
-  console.log('Library upload, Sparkle mock, source link, and changed source: OK');
+  console.log('Library upload, Sparkle mock, source link, and re-confirmed edit: OK');
 } finally {
   await browser.close();
 }
