@@ -1378,10 +1378,13 @@ mockIPC(async (cmd, args) => {
     case "accountable_set": {
       const name = String((args as { name?: string }).name ?? "").trim();
       const before = accountable.get(a.bead) ?? null;
+      const expect = (args as { expect?: string }).expect;
+      if (expect !== undefined && expect.toLowerCase() !== (before ?? "").toLowerCase())
+        throw { kind: "invalid", message: `Someone changed who is Accountable since: it's ${before ?? "the default"} now` };
       if (name) accountable.set(a.bead, name);
       else accountable.delete(a.bead);
       if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
-      return "Me";
+      return { changed: before !== (name || null), before: before ?? "" };
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
