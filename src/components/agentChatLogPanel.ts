@@ -132,16 +132,17 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   l.earlier ??= button("", () => earlier(l), "link agent-log-earlier");
   l.earlier.textContent = earlierLabel(l.win, hidden);
   // The button that had focus is about to go: the line that takes its place gets the keyboard.
-  const last = drewAllAfterPress(l.win, hidden) ? l.earlier.previousElementSibling : null;
+  const above = drewAllAfterPress(l.win, hidden) ? (l.earlier.previousElementSibling as HTMLElement | null)?.dataset.msg : undefined;
   l.list.replaceChildren(...(lines.length
     ? [...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows, fresh)), ...(hidden > 0 ? [l.earlier] : [])]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   rereadPrPills(l.list);
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
   queueMicrotask(() => {
-    const line = l.win.atBottom || !l.place ? null : l.list.querySelector(`:scope > [data-msg="${CSS.escape(l.place.id)}"]`);
+    const find = (id: string) => l.list.querySelector(`:scope > [data-msg="${CSS.escape(id)}"]`);
+    const line = l.win.atBottom || !l.place ? null : find(l.place.id);
     l.list.scrollTop = line ? l.list.scrollTop + below(line, l.list) - l.place!.below : 0;
-    if (last) (last.nextElementSibling ?? l.list).querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
+    if (above) (find(above)?.nextElementSibling ?? l.list).querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
   });
   return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: Monitor, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list));
 }

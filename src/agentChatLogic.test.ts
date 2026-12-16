@@ -32,6 +32,7 @@ describe("log rows", () => {
   });
   it("shortens a pull request's address to its name, whatever part of the page it points at", () => {
     expect(row("Look at https://github.com/team/app/pull/12#issuecomment-99, then (https://github.com/team/site/pull/3/files).").text).toBe("Look at team/app#12, then (team/site#3).");
+    expect(row("Merged https://github.com/team/app/pull/12. Next: the docs").text).toBe("Merged team/app#12. Next: the docs");
     expect(row("See https://github.com/team/app/issues/12").text).toBe("See https://github.com/team/app/issues/12");
   });
   it("cuts a long text between words, so no number is cut into another", () => {

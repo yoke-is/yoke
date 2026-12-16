@@ -288,15 +288,15 @@ function settled(t: Turn): boolean {
  *  way to them in a narrow log. A pill for what `lead` or an earlier pill already names would only
  *  take the text's room, so it stays text. */
 function rowText(runs: Child[], lead: Element | null): Child[] {
-  const name = (el: Element | null) => el?.querySelector(".pill-id, .pr-label")?.textContent?.replace(/^PR\s*/i, "");
-  const seen = new Set([name(lead)]);
+  const label = (el: Element | null) => el?.querySelector(".pill-id, .pr-label")?.textContent ?? "";
+  const name = (said: string) => said.replace(/^PR\s*/i, "");
+  const seen = new Set([name(label(lead))]);
   return runs.map((run) => {
-    const said = run instanceof Element ? name(run) : undefined;
-    if (run instanceof Element && (said === undefined || !seen.has(said))) {
-      seen.add(said);
-      return run;
-    }
-    return h("span", {}, said ?? run);
+    if (!(run instanceof Element)) return h("span", {}, run);
+    const said = label(run);
+    if (said && seen.has(name(said))) return h("span", {}, said);
+    seen.add(name(said));
+    return run;
   });
 }
 

@@ -2,6 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { prPill, prText, rereadPrPills } from "./prPill";
 import { markdown } from "./markdownView";
+import { observeStop } from "../stopSignal";
 const app = vi.hoisted(() => ({ call: vi.fn(async () => null), state: { role: "host" } }));
 vi.mock("../app", () => app);
 const ref = { kind: "pr" as const, text: "PR #326", repo: null, number: 326 };
@@ -131,6 +132,7 @@ it("refreshes an expired state instead of retaining it indefinitely", async () =
   } finally { clock.mockRestore(); }
 });
 it("reads the pills a list keeps again after a minute, except merged ones, which can't change", async () => {
+  observeStop(false);
   const states: Record<number, string> = { 41: "open", 42: "merged" };
   const invoke = vi.fn(async (_: string, args?: Record<string, unknown>) => ({ repo: "team/app", url: `https://github.com/team/app/pull/${args!.number}`, state: states[args!.number as number] }));
   const [open, merged] = [41, 42].map(number => prPill({ ...ref, repo: "team/app", number }, "p", invoke as never));
@@ -148,12 +150,15 @@ it("reads the pills a list keeps again after a minute, except merged ones, which
   const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_001);
   try {
     const mark = open.querySelector("svg")!.innerHTML;
-    // Nobody can see a hidden window, so it reads nothing.
+    // Nobody can see a hidden window, and a stopped app is refused, so neither asks.
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    rereadPrPills(list);
+    hidden.mockRestore();
+    observeStop(true);
     rereadPrPills(list);
     await new Promise(r => setTimeout(r));
     expect(invoke).toHaveBeenCalledTimes(2);
-    hidden.mockRestore();
+    observeStop(false);
     rereadPrPills(list);
     await vi.waitFor(() => expect(open.dataset.state).toBe("closed"));
     expect(open.querySelector("svg")!.innerHTML).not.toBe(mark);

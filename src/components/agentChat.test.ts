@@ -298,6 +298,24 @@ it("draws earlier lines under the others on request, and keeps the reader's plac
   vi.restoreAllMocks();
 });
 
+it("gives the keyboard to the line that takes Show earlier's place, also under one that waits on the viewer", async () => {
+  const { chat } = await import("../chat");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const log = await openLog("long3");
+  const lines = longLog(log.LOG_PAGE + 2);
+  // The oldest line of the first page, which is drawn anew each time.
+  lines[2] = { ...lines[2], from: { name: "AP", project: "remote" }, to: { name: "AD", project: "long3" }, text: `${NEEDS_ANSWER_MARKER}\nMay I restart it?` };
+  chat.threads.set("long3", lines);
+  const draw = () => document.body.replaceChildren(log.agentChatLogPanel({ ...p, id: "long3" } as never)!);
+  draw();
+  const earlier = document.querySelector<HTMLButtonElement>(".agent-log-earlier")!;
+  expect(earlier.previousElementSibling?.className).toContain("agent-needs-you");
+  earlier.click();
+  draw();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(document.querySelector('[data-msg="L1"] > summary'));
+});
+
 it("names the Macs of a real cross-Mac exchange from its projects, and none for a same-Mac one", async () => {
   const { chat } = await import("../chat");
   const agentChatLogPanel = await logPanel();
@@ -352,10 +370,16 @@ async function ticketLine() {
 }
 
 it("gives a ticket's line its task's pill in place of the word Ticket, and names each thing in a pill once", async () => {
-  const { row } = await ticketLine();
+  const { chat, line, draw, row } = await ticketLine();
   expect(row().querySelector(".agent-activity-label")).toBeNull();
   expect([...row().querySelectorAll(".pill-id, .pr-label")].map((n) => n.textContent)).toEqual(["task-7k2", "team/app#12"]);
   expect(row().querySelector(".agent-chat-preview")?.textContent).toMatch(/^Review team\/app#12 .* for task-7k2, then merge team\/app#12$/);
+  // The second time it is the message's own words.
+  chat.threads.set("p", [line, { ...line, id: "t2", at: 2, text: "Check PR #12, then merge PR #12" }]);
+  draw();
+  const again = document.querySelector('[data-msg="t2"] .agent-chat-preview')!;
+  expect(again.querySelectorAll(".pr-pill")).toHaveLength(1);
+  expect(again.textContent).toMatch(/then merge PR #12$/);
 });
 
 it("opens what a pill in a line names, and the line only from the rest of it", async () => {
@@ -401,6 +425,7 @@ it("keeps a line's pills when another line arrives, and draws them again when wh
 });
 
 it("reads an open log's pull requests again after a minute, as they change without this app", async () => {
+  (await import("../stopSignal")).observeStop(false);
   const { draw } = await ticketLine();
   const reads = () => app.call.mock.calls.filter(([cmd]: unknown[]) => cmd === "pull_request").length;
   await vi.waitFor(() => expect(document.querySelector(".pr-pill")?.textContent).toContain("state unavailable"));
