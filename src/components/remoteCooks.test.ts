@@ -83,6 +83,9 @@ it("a remote cook is closed by default like a local one: its mark, name and role
 
 it("the host renames a remote cook in Yoke, kept by its Mac's project", async () => {
   app.call.mockImplementation(async (cmd: unknown) => cmd === "agent_brief" ? brief : cmd === "beads_list" ? beads : cmd === "set_agent_alias" ? { projects: { [remote.id]: { "ph-1": "Builder" } } } : null);
+  // Like a local agent, it renames from its open row; closed, its whole pill opens it.
+  const { setOpen } = await import("../agentOpen");
+  setOpen(remote.id, "ph-1", true);
   const el = await view();
   document.body.append(el);
   el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] button.name')!.click();

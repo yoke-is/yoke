@@ -70,7 +70,7 @@ it("a refused change puts the one before back and says why", async () => {
   const { acc, el } = await setup(true);
   acc()!.value = "Ana";
   acc()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Accountable for demo-1: nope"));
+  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Accountable for task-1: nope"));
   expect(acc()!.value).toBe("");
 });
 

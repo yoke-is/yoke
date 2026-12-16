@@ -61,9 +61,13 @@ describe("agents panel", () => {
       chat.beadIds.set("p", new Set(["yoke-131"]));
       let el = await panel();
       const app1 = row(el, "app");
-      const caret = app1.querySelector<HTMLElement>(".who > .caret")!;
+      const caret = app1.querySelector<HTMLElement>(".who .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
       expect(caret.getAttribute("aria-label")).toBe("Details for app");
+      // Closed, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
+      expect(caret.classList).toContain("agent-pill");
+      expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
+      expect(app1.querySelector("button.name, .pencil")).toBeNull();
       // Closed: nothing below the name, and only the role beside it, without the model...
       expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
       expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
@@ -77,6 +81,10 @@ describe("agents panel", () => {
       expect(JSON.parse(saved.get("yoke.agents-open")!)).toEqual(["p:app"]);
       el = await panel();
       expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      // Open, the same pill holds two buttons: the mark and arrow close it, the name renames.
+      const pill = row(el, "app").querySelector(".who .agent-pill")!;
+      expect(pill.tagName).toBe("SPAN");
+      expect([pill.querySelector(".caret .kind") !== null, pill.querySelector("button.name")?.getAttribute("title")]).toEqual([true, "Rename"]);
       // Open, the role and the model kitchen started it with sit beside the name.
       expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
       expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
@@ -92,6 +100,9 @@ describe("agents panel", () => {
       // No lines between agents, open or closed.
       const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
       expect(css).toMatch(/^\.agent \{[^}]*border-bottom: none/m);
+      expect(css).toMatch(/\.agent \.agent-pill \{[^}]*background: /);
+      // The closed pill is a .caret too: the pill's rule comes after .caret's so its padding wins.
+      expect(css.indexOf(".agent .agent-pill {")).toBeGreaterThan(css.indexOf(".agent .caret {"));
     } finally {
       rows.allOpen = true;
       vi.unstubAllGlobals();
@@ -416,7 +427,9 @@ describe("agents panel", () => {
     for (const name of ["Concierge", "app", "rev"]) expect(row(el, name).querySelector("button.name svg.pencil")).toBeTruthy();
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).toMatch(/\.agent button\.name \.pencil \{[^}]*opacity: 0/);
-    expect(css).toContain(".agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }");
+    // The pencil shows over the name itself, never for hovering elsewhere on the row.
+    expect(css).toContain(".agent button.name:is(:hover, :focus-visible) .pencil { opacity: 1; }");
+    expect(css).not.toContain(".agent:hover button.name");
     // Nothing appears over the name on hover: no hover layer, no Rename in its place.
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
@@ -495,7 +508,7 @@ describe("agents panel", () => {
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).not.toMatch(/padding-bottom/);
-    expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 2;/);
+    expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 1 \/ 3;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
@@ -659,8 +672,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
-    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click(agentsPanel(p as never).querySelector(".remote-group [role=menuitem][aria-label='Add to Projects list']"));
+    click(agentsPanel(ph as never).querySelector(".remote-switch button"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
@@ -675,10 +687,9 @@ describe("remote agents", () => {
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
       ["Rename", "Change its name in Yoke"],
-      ["Add to Projects list", "List it with your projects"],
       ["Forget", "Remove it from Yoke; imac keeps it"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Add to Projects list", "Forget"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget"]);
   });
 
   it("forgets a remote agent from its Remote row, after asking", async () => {
