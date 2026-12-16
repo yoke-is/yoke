@@ -47,6 +47,9 @@ pub struct Frame {
     pub member: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A relay `member` frame: where the member's photo is, when they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
     /// A relay `member` frame's role for the new member, from the invite they redeemed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RoomRole>,
@@ -103,6 +106,9 @@ impl RoomRole {
 pub struct Member {
     pub id: String,
     pub name: String,
+    /// Where their photo is, when they have one, as the relay last said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
     /// Set only by the host's own Admit (D13), whatever the relay says.
     #[serde(default)]
     pub admitted: bool,
@@ -670,7 +676,7 @@ impl HostRoom {
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
-                    self.joined(id, name, role);
+                    self.joined(id, name, f.photo.clone(), role);
                     if f.admitted == Some(true) && self.link_admits(role) {
                         self.admitted_now(id, sous).0
                     } else {
@@ -1472,7 +1478,7 @@ impl HostRoom {
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
         for m in list {
-            self.joined(&m.id, &m.name, m.role);
+            self.joined(&m.id, &m.name, m.photo, m.role);
         }
         self.persist();
     }
@@ -1553,8 +1559,9 @@ impl HostRoom {
         }
     }
 
-    /// A member the relay reports, unadmitted until the host admits them.
-    fn joined(&mut self, id: &str, name: &str, role: RoomRole) {
+    /// A member the relay reports, unadmitted until the host admits them. Reported again, they
+    /// keep their place under the name, photo and role the relay now gives.
+    fn joined(&mut self, id: &str, name: &str, photo: Option<String>, role: RoomRole) {
         if self.room.revoked.iter().any(|r| r == id) {
             return;
         }
@@ -1562,6 +1569,7 @@ impl HostRoom {
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => {
                 x.name = name;
+                x.photo = photo;
                 // More power than the host admitted them with: a link meant for someone
                 // else, perhaps. They wait for Admit again.
                 if role.rank() > x.role.rank() {
@@ -1572,6 +1580,7 @@ impl HostRoom {
             None => self.room.members.push(Member {
                 id: id.into(),
                 name,
+                photo,
                 admitted: false,
                 role,
             }),
@@ -2565,6 +2574,7 @@ pub(crate) mod tests {
                 name: "Sam".into(),
                 admitted: true,
                 role,
+                ..Default::default()
             }]
         };
         h.merge(listed(RoomRole::Viewer));
@@ -3609,6 +3619,47 @@ pub(crate) mod tests {
         let old: Member =
             serde_json::from_str(r#"{"id":"m1","name":"Sam","admitted":true}"#).unwrap();
         assert_eq!(old.role, RoomRole::Collaborator);
+    }
+
+    #[test]
+    fn a_members_photo_follows_what_the_relay_last_said_and_is_kept_with_the_room() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let told = |h: &mut HostRoom, seq: u64, photo: &str| {
+            let frame: Frame = serde_json::from_str(&format!(
+                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"m1","name":"SAM","role":"collaborator"{photo}}}"#
+            ))
+            .unwrap();
+            h.on_frame(frame, &sous, &FakeMembers(vec![]));
+            let m = h.room.members[0].clone();
+            assert_eq!((m.name.as_str(), m.admitted), ("SAM", true));
+            m.photo
+        };
+        let ada = Some("https://img.clerk.com/a".to_string());
+        let seq = h.room.last_seq;
+        assert_eq!(
+            told(&mut h, seq + 1, r#","photo":"https://img.clerk.com/a""#),
+            ada
+        );
+        let saved = std::fs::read_to_string(path(d.path(), "P")).unwrap();
+        assert!(saved.contains("https://img.clerk.com/a"));
+        assert_eq!(told(&mut h, seq + 2, ""), None, "a removed photo is gone");
+        // The relay's list, read after each connect, says the same.
+        let listed = |photo: &str| -> Vec<Member> {
+            serde_json::from_str(&format!(
+                r#"[{{"id":"m1","name":"Sam","email":"s@example.com","photo":{photo}}}]"#
+            ))
+            .unwrap()
+        };
+        h.merge(listed(r#""https://img.clerk.com/a""#));
+        assert_eq!(h.room.members[0].photo, ada);
+        h.merge(listed("null"));
+        assert_eq!(h.room.members[0].photo, None);
+        // A room or a host's answer from before photos reads as having none.
+        let old: Member = serde_json::from_str(r#"{"id":"m1","name":"Sam"}"#).unwrap();
+        assert_eq!(old.photo, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("photo"));
     }
 
     #[test]

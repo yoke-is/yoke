@@ -2420,6 +2420,7 @@ mod tests {
             name: "Sam".into(),
             admitted: true,
             role: r,
+            ..Default::default()
         }])
     }
 

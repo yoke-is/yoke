@@ -135,6 +135,7 @@ mod tests {
             name: name.into(),
             admitted,
             role,
+            ..Default::default()
         }
     }
 
