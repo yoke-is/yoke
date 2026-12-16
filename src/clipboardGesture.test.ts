@@ -33,19 +33,24 @@ const isDirectWrite = (n: ts.Node): n is ts.CallExpression =>
   /^(writeText|write)$/.test(n.expression.name.text) &&
   /(^|\.)clipboard$/.test(n.expression.expression.getText());
 
-/** A call to `navigator.clipboard`, or to a wrapper named in `wrappers` (`copy(t)`, `deps.copy(t)`). */
+/** A call to `navigator.clipboard`, or to a wrapper in `wrappers`: a field one as `x.copy(t)`, a
+ *  const one as `copy(t)`, so an unrelated function that shares a field's name isn't taken for it. */
 const isClipboardWrite = (n: ts.Node, wrappers: Set<string>): n is ts.CallExpression =>
   isDirectWrite(n) ||
   (ts.isCallExpression(n) &&
-    (ts.isIdentifier(n.expression) ? wrappers.has(n.expression.text) : ts.isPropertyAccessExpression(n.expression) && wrappers.has(n.expression.name.text)));
+    (ts.isIdentifier(n.expression)
+      ? wrappers.has(n.expression.text)
+      : ts.isPropertyAccessExpression(n.expression) && wrappers.has(`.${n.expression.name.text}`)));
 
-/** Names given to an arrow function that is only a clipboard write: `copy: (t) => navigator.clipboard.writeText(t)`. */
+/** Names given to an arrow function that is only a clipboard write, a field's with a leading dot:
+ *  `copy: (t) => navigator.clipboard.writeText(t)` is `.copy`. */
 export function clipboardWrappers(source: string): string[] {
   const sf = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: string[] = [];
   const visit = (n: ts.Node) => {
     if ((ts.isPropertyAssignment(n) || ts.isVariableDeclaration(n)) && n.initializer && ts.isArrowFunction(n.initializer) && isDirectWrite(n.initializer.body)) {
-      out.push(n.name.getText());
+      const name = ts.isIdentifier(n.name) || ts.isStringLiteral(n.name) ? n.name.text : n.name.getText();
+      out.push(ts.isPropertyAssignment(n) ? `.${name}` : name);
     }
     ts.forEachChild(n, visit);
   };
@@ -139,16 +144,22 @@ describe("clipboard writes stay inside the click", () => {
 
   it("follows a wrapper that is only a clipboard write, wherever it is called", () => {
     const wrappers = new Set(clipboardWrappers(`const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };`));
-    expect([...wrappers]).toEqual(["copy"]);
+    expect([...wrappers]).toEqual([".copy"]);
     const found = lateWrites(
       `
       async function open(deps: Deps) { await deps.call("x"); await deps.copy("y"); }
+      async function snippet() { await load(); copy("text", "Copy code"); }
       async function now(deps: Deps) { await deps.copy("y"); await deps.call("x"); }
+      async function more() { await load(); put("a"); o.quoted("b"); }
       `,
       "x.ts",
-      wrappers,
+      new Set([...wrappers, ...clipboardWrappers(`const put = (t: string) => navigator.clipboard.writeText(t); const o = { "quoted": (t: string) => navigator.clipboard.writeText(t) };`)]),
     );
-    expect(found.map((f) => [f.name, f.why])).toEqual([["open", "after the await on line 2"]]);
+    expect(found.map((f) => [f.name, f.why])).toEqual([
+      ["open", "after the await on line 2"],
+      ["more", "after the await on line 5"],
+      ["more", "after the await on line 5"],
+    ]);
   });
 
   it("leaves a write that starts before any await, including one awaited itself", () => {
