@@ -1,0 +1,87 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { observeStop, stopped } from "../stopSignal";
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [
+  { id: "p", kitchen: { host: "local" } }, { id: "remote", kitchen: { host: "worker" } },
+] } }));
+const chat = vi.hoisted(() => ({ chat: { threads: new Map() }, replaceThread: vi.fn() }));
+vi.mock("../app", () => app);
+vi.mock("../chat", () => chat);
+import { deployPage, pageDeployAccess } from "./pageDeploy";
+const page = { kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing", revision: "r1" };
+const project = app.state.projects[0] as never;
+const url = "https://built.example.test/";
+const event = { type: "posted", id: "pub", file: "yoke-preview/pub.json", at: 1, text: "preview" };
+const site = { local: true, site: "dist", live: null as string | null, access: "permissioned", pack: { state: "none", price_credits: 5, paid_until: null } };
+const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>(".page-deploy-dialog button")].find(b => b.textContent === text)!;
+beforeEach(() => {
+  observeStop(false); app.call.mockReset(); app.render.mockClear(); chat.replaceThread.mockReset(); chat.chat.threads.clear();
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : cmd === "site_deploy" ? { ok: true, url } : event);
+});
+afterEach(() => { stopped(); document.body.replaceChildren(); });
+
+it("offers no publishing or automatic settings read to guests, remote projects or missing projects", () => {
+  expect(pageDeployAccess("p", true).deploy).toBeUndefined();
+  expect(pageDeployAccess("remote", false).deploy).toBeUndefined();
+  expect(pageDeployAccess("missing", false).deploy).toBeUndefined();
+  expect(pageDeployAccess("p", false).deploy).toBeTypeOf("function");
+  expect(app.call).not.toHaveBeenCalled();
+});
+
+it("shows built-file scope, membership and price before publishing, then updates the shared thread", async () => {
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Publishes dist");
+  expect(document.body.textContent).toContain("5 credits");
+  expect(document.body.textContent).toContain("only signed-in project members");
+  expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state"]);
+  button("Deploy and share").click(); await done;
+  expect(app.call).toHaveBeenCalledWith("page_preview_share", { id: "p", url, source: { id: "landing", url: page.src, title: page.alt, revision: "r1" } });
+  expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
+});
+
+it("retries only sharing after a successful upload whose share failed", async () => {
+  let attempts = 0;
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") return site;
+    if (cmd === "site_deploy") return { ok: true, url };
+    if (!attempts++) throw new Error("disk unavailable");
+    return event;
+  });
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Preview deployed, but its link wasn't shared");
+  button("Retry sharing").click(); await done;
+  expect(app.call.mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(1);
+  expect(app.call.mock.calls.filter(c => c[0] === "page_preview_share")).toHaveLength(2);
+});
+
+it.each(["public", "permissioned"])("redeploys existing %s access through the current room before sharing", async access => {
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, live: url, access } : cmd === "site_deploy" ? { ok: true, url } : event);
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.body.textContent).toContain(access === "public" ? "Public: anyone with its address" : "Only signed-in project members");
+  button("Deploy and share").click(); await done;
+  expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state", "site_deploy", "page_preview_share"]);
+});
+
+it("does not share a refused deployment or a late upload after Stop and Resume", async () => {
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : { ok: false, reason: "Build the site first." });
+  const refused = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Build the site first."));
+  expect(app.call.mock.calls.some(c => c[0] === "page_preview_share")).toBe(false);
+  button("Close").click(); await refused;
+  let finish!: (value: object) => void;
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? site : new Promise(resolve => { finish = resolve; }));
+  const late = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  stopped(); observeStop(false); finish({ ok: true, url }); await late;
+  await Promise.resolve();
+  expect(app.call.mock.calls.some(c => c[0] === "page_preview_share")).toBe(false);
+  expect(chat.replaceThread).not.toHaveBeenCalled();
+});

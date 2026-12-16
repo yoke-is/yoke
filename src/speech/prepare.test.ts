@@ -96,6 +96,73 @@ describe("prepareSpeech", () => {
     expectWordsMapToThemselves([p]);
   });
 
+  it("reads a link whose words are an address as its host, with no path or query", () => {
+    const cases: [string, string, string][] = [
+      ["https://example.com/private?code=1234", "example.com/private?code=1234", "link to example.com"],
+      ["https://Example.com/private?code=1234", "HTTPS://Example.com/private?code=1234", "link to example.com"],
+      ["https://github.com/yoke-is/yoke/pull/12", "https://github.com/yoke-is/yoke/pull/12", "link to github.com"],
+      ["https://www.yoke.is", "www.yoke.is", "link to yoke.is"],
+    ];
+    for (const [href, shown, spoken] of cases) {
+      const [p] = prepareSpeech(reply(`<p>See <a data-href="${href}">${shown}</a> now.</p>`));
+      expect(p.text, shown).toBe(`See ${spoken} now.`);
+      expect(p.naturalText ?? p.text, shown).not.toContain("code");
+      const at = p.text.indexOf("link");
+      expect(spokenRange(p, at, at + spoken.length)!.toString()).toBe(shown);
+    }
+  });
+
+  it("keeps a link's ordinary words, even next to an address", () => {
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://yoke.is/docs">the docs at yoke.is</a> and <a data-href="https://yoke.is/v1.2">v1.2</a></p>`));
+    expect(p.text).toBe("the docs at yoke.is and v1.2");
+  });
+
+  it("keeps a file name that links to its source", () => {
+    const [p] = prepareSpeech(reply(`<p>See <a data-href="https://github.com/yoke-is/yoke/blob/main/src/speech/prepare.ts">prepare.ts</a> and <a data-href="https://github.com/yoke-is/yoke#readme">README.md</a>.</p>`));
+    expect(p.text).toBe("See prepare.ts and README.md.");
+  });
+
+  it("reads a link to a site with an uncommon ending as its host when its words are that address", () => {
+    const [p] = prepareSpeech(reply(`<p><a data-href="https://yoke.app/private?code=1">yoke.app/private?code=1</a></p>`));
+    expect(p.text).toBe("link to yoke.app");
+  });
+
+  it("reads a schemeless address with a path in plain text as its host, but keeps file names", () => {
+    const el = reply(`<p>Try <span class="code-chip"><code>example.com/private?code=1234</code></span>, src/speech/prepare.ts, README.md and yoke.is.</p>`);
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("Try link to example.com, src/speech/prepare.ts, README.md and yoke.is.");
+    const at = p.text.indexOf("link");
+    expect(spokenRange(p, at, at + "link to example.com".length)!.toString()).toBe("example.com/private?code=1234");
+  });
+
+  it("reads localhost, an IP address and an address after = as their host, and keeps code references", () => {
+    const [p] = prepareSpeech(reply("<p>Open localhost:1420/dev/mock.html?token=abc, 192.168.1.5/admin?key=x and url=example.com/x?code=1. See prepare.ts#L32, README.md#setup and Node.js/Deno.</p>"));
+    expect(p.text).toBe("Open link to localhost, link to 192.168.1.5 and url=link to example.com. See prepare.ts#L32, README.md#setup and Node.js/Deno.");
+  });
+
+  it("reads a hosting address with a path as its host", () => {
+    const [p] = prepareSpeech(reply("<p>Reset at myapp.vercel.app/reset?token=abc, MyApp.Fly.Dev:8080/x, notion.so/page?pvs=4 or x.vercel.app#access_token=abc.</p>"));
+    expect(p.text).toBe("Reset at link to myapp.vercel.app, link to myapp.fly.dev, link to notion.so or link to x.vercel.app.");
+    const [q] = prepareSpeech(reply("<p>Also x.vercel.app#/reset?token=abc, x.pages.dev/_next/a?key=1, x.pages.dev/@me, notion.so#key=1 and x.vercel.app?a[]=1.</p>"));
+    expect(q.text).toBe("Also link to x.vercel.app, link to x.pages.dev, link to x.pages.dev, link to notion.so and link to x.vercel.app.");
+  });
+
+  it("keeps Yoke's data folder inside a path as words", () => {
+    const text = "It lives in ~/Library/Application Support/is.yoke.app/memory/demo.json.";
+    expect(prepareSpeech(reply(`<p>${text}</p>`))[0].text).toBe(text);
+  });
+
+  it("keeps file names with a dot or two before a question mark, suffix or anchor", () => {
+    const text = "Did it touch prepare.test.ts? (or prepare.test.ts?) Import styles.module.css?inline, vite.config.ts?raw and install.so#L3.";
+    const [p] = prepareSpeech(reply(`<p>${text}</p>`));
+    expect(p.text).toBe(text);
+  });
+
+  it("reads an uppercase HTTPS address in plain text as its host", () => {
+    const [p] = prepareSpeech(reply("<p>Open HTTPS://Example.com/private?code=1234 today.</p>"));
+    expect(p.text).toBe("Open link to example.com today.");
+  });
+
   it("reads inline code as text, without its copy button", () => {
     const el = reply(`<p>Run <span class="code-chip"><code>npm test</code><button class="code-copy">Copy</button></span> first.</p>`);
     const [p] = prepareSpeech(el);

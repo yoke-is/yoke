@@ -4,6 +4,7 @@ import { call, state } from "../app";
 import { connectionsRunning } from "../stopSignal";
 import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
+import { pageDeployAccess } from "./pageDeploy";
 import { prPill, prText } from "./prPill";
 import { prReferences } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
@@ -35,7 +36,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
-      return page ? pagePreview(page, { scope: `${scope || state.selected || "window"}:${index}`, guest: state.role !== "host", running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { url }) }) : h("p", { class: "notice" }, pageSummary(b));
+      return page ? pagePreview(page, { ...pageDeployAccess(project ?? state.selected, state.role !== "host"), scope: `${scope || state.selected || "window"}:${index}`, guest: state.role !== "host", running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { url }) }) : h("p", { class: "notice" }, pageSummary(b));
     }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
