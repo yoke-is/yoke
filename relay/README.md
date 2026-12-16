@@ -4,7 +4,8 @@ A Cloudflare Worker with one Durable Object per room. It passes sealed frames
 between the host's Yoke app and its guests, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in the invite link's fragment.
+which travels only in a reusable link's fragment, or wrapped so that only the guest
+the host admitted can open it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
 The apps authenticate the sender role (`host`, `guest`, or phone `remote`) along
@@ -101,8 +102,10 @@ Member ids are Clerk user ids. Names and emails come from Clerk, never from a
 client; the app still cleans a name before showing it. Invite secrets are
 stored as SHA-256 hashes; access tokens are not stored.
 
-Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
-page hands it to the app as `yoke://join/<room>#k=…&i=…`.
+A single-use invite's link is `https://yoke.is/join/<room>#i=<inviteSecret>&w=<token>`,
+where the token proves the guest's ask for the room key (below). A reusable link is
+`#k=<roomKey>&i=<inviteSecret>`. The page hands either to the app as
+`yoke://join/<room>#…`, with the same fragment.
 
 ## Control rooms
 
