@@ -84,7 +84,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";
-    const plan = `${move} eligible ${agent} to “${target.label}” ${condition}.`;
+    const plan = `${move} eligible ${agent} to ${target.label} ${condition}.`;
     return { ...banner, room, plan };
   }
   if (unread) {
@@ -92,7 +92,14 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
     return { ...banner, plan };
   }
-  return { ...banner, room: "No other Claude account has room", plan: `Keep ${agent} on their current accounts.`, action: "Add another Claude account." };
+  const claudeCount = signedIn.filter((account) => account.provider === "claude").length;
+  const allNear = claudeCount > 1 && near.filter(({ a }) => a.provider === "claude").length === claudeCount;
+  return {
+    ...banner,
+    room: allNear ? `All ${claudeCount} Claude accounts are near their limits` : "No other Claude account has room",
+    plan: `Keep ${agent} on their current accounts.`,
+    action: "Add another Claude account.",
+  };
 }
 
 /** What a screen reader is told: the banner without its countdown, which changes every minute and
