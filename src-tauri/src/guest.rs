@@ -5207,7 +5207,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn leaving_a_room_in_a_folder_that_also_hosts_goes_back_to_host() {
+    fn leaving_a_room_tells_the_relay_and_keeps_hosting() {
         let d = tempfile::tempdir().unwrap();
         let (_, mut room) = pair(d.path());
         let (base, t) = http_once(200, "{}");
@@ -5215,7 +5215,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let dir = d.path().join("guest");
         choose_host(&dir).unwrap();
         let g = Guest::new(dir);
-        assert_eq!(g.mode(), Mode::Guest, "the joined room outranks hosting");
+        assert_eq!(g.mode(), Mode::Host);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
@@ -5239,29 +5239,26 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn a_hosting_mac_refuses_an_invite_and_joins_nothing() {
+    fn an_invalid_invite_leaves_the_host_and_its_disk_state_alone() {
         let d = tempfile::tempdir().unwrap();
         choose_host(d.path()).unwrap();
         let g = Guest::new(d.path().to_path_buf());
         assert_eq!(g.mode(), Mode::Host);
-        // Refused before the link is read, so no relay is asked.
+        // An invalid room id is refused before asking the relay.
         let e = g.join("https://relay.test/join/room#k=key&s=secret", "Sam");
-        assert_eq!(
-            e.unwrap_err(),
-            "This Yoke hosts projects; join a project from another Mac or user."
-        );
+        assert!(e.unwrap_err().starts_with("That isn't a Yoke invite link."));
         assert_eq!(g.mode(), Mode::Host);
         assert!(g.live.lock().unwrap().is_none());
         assert!(!d.path().join(FILE).exists());
     }
 
     #[test]
-    fn a_joined_room_on_disk_makes_a_guest_even_beside_hosted_projects() {
+    fn a_host_with_an_unreadable_joined_room_still_launches_as_host() {
         let d = tempfile::tempdir().unwrap();
         choose_host(d.path()).unwrap();
         std::fs::write(d.path().join("projects.json"), "[]").unwrap();
         std::fs::write(d.path().join(FILE), "{}").unwrap();
-        assert_eq!(launch_mode(d.path()), Mode::Guest);
+        assert_eq!(launch_mode(d.path()), Mode::Host);
     }
 
     #[test]
