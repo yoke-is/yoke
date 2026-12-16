@@ -288,6 +288,15 @@ fn mentions(text: &str, me: &str) -> bool {
 }
 
 /// The board column a card in `status` sits in, so a move can be undone.
+/// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
+/// progress with nobody Responsible goes back to Backlog (In progress would be refused).
+fn undo_column(card: &crate::beads::Bead) -> &str {
+    if card.status == "in_progress" && crate::beads::start_refusal(card).is_some() {
+        return "backlog";
+    }
+    column_of(&card.status)
+}
+
 fn column_of(status: &str) -> &str {
     COLUMNS
         .iter()
@@ -690,7 +699,7 @@ impl Control {
                 let r = host.move_card(&project, &bead, &to);
                 if r.is_ok() {
                     self.note = Some(serde_json::json!({
-                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": undo_column(&card)}
                     }));
                 }
                 done(r)
@@ -3229,9 +3238,11 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["command"]["to"], "done");
         assert_eq!(lines[0]["ack"]["status"], "done");
+        // yoke-1 is in progress with nobody on it, which the Board shows in Backlog: the undo
+        // puts it back there, since a move to In progress would be refused.
         assert_eq!(
             lines[0]["undo"],
-            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "in_progress"})
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "backlog"})
         );
         assert_eq!(lines[1]["ack"]["status"], "refused");
         use std::os::unix::fs::PermissionsExt;

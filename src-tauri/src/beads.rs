@@ -499,7 +499,6 @@ pub enum Write {
     },
 }
 
-/// Apply `w` to bead `id` as `actor`.
 /// Why `bead` may not go In progress: a task needs someone Responsible for it (its
 /// assignee) first, and stays in Backlog until it has one. An epic's status comes from its
 /// tasks.
@@ -511,6 +510,7 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
     })
 }
 
+/// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
     if matches!(w, Write::Status { status } if status == "in_progress") {
