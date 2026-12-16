@@ -44,7 +44,10 @@ beforeEach(async () => {
   await loadPerson();
   await settle();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 const field = () => dialog()!.querySelector<HTMLInputElement>("input:not([type=file])")!;
@@ -135,9 +138,10 @@ describe("the photo", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/jpeg;base64,SQUARE");
     return g;
   }
-  async function choose(content: string) {
+  async function choose(content: string, size = content.length) {
     const input = dialog()!.querySelector<HTMLInputElement>("input[type=file]")!;
-    Object.defineProperty(input, "files", { configurable: true, value: [new File([content], "me.png", { type: "image/png" })] });
+    const file = Object.defineProperty(new File([content], "me.png", { type: "image/png" }), "size", { value: size });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
     input.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(dialog()!.querySelector<HTMLButtonElement>("[type=submit]")!.disabled).toBe(false));
   }
@@ -164,6 +168,17 @@ describe("the photo", () => {
     expect(shown().querySelector("img")!.getAttribute("src")).toBe("data:old");
     await save();
     expect(edits()).toEqual([]);
+  });
+
+  it("that is too large is refused before it is read", async () => {
+    opensPictures();
+    const read = vi.spyOn(FileReader.prototype, "readAsDataURL");
+    await open();
+    await choose("a picture", 50_000_001);
+    expect([alerts(), buttons()]).toEqual([["That picture is too large. Choose one under 50 MB."], ["Upload photo", "Cancel", "Save"]]);
+    expect(read).not.toHaveBeenCalled();
+    await choose("a picture", 50_000_000);
+    expect([alerts(), read.mock.calls.length]).toEqual([[], 1]);
   });
 
   it("can be removed, and a chosen one can be dropped before it is saved", async () => {
@@ -197,12 +212,21 @@ describe("the photo", () => {
     expect([edits(), dialog()]).toEqual([[["auth_set_name", { expectedUser: "user_1", name: "Ada" }]], null]);
   });
 
-  it("that couldn't be loaded is said, rather than shown as having none, and is asked for again on opening", async () => {
+  it("that couldn't be loaded is said, can still be removed, and is asked for again on opening", async () => {
     instead.auth_photo = () => { throw { kind: "account", message: "Your photo couldn't be loaded." }; };
     ownPhoto();
     await settle();
     await open();
-    expect([alerts(), buttons()]).toEqual([["Your photo couldn't be loaded."], ["Upload photo", "Cancel", "Save"]]);
+    expect([alerts(), buttons()]).toEqual([["Your photo couldn't be loaded."], ["Upload photo", "Remove photo", "Cancel", "Save"]]);
+    press("Remove photo");
+    expect([alerts(), buttons()]).toEqual([[], ["Upload photo", "Cancel", "Save"]]);
+    await save();
+    expect(edits()).toEqual([["auth_remove_photo", { expectedUser: "user_1" }]]);
+    resetProfile();
+    ownPhoto();
+    await settle();
+    await open();
+    expect(alerts()).toEqual(["Your photo couldn't be loaded."]);
     press("Cancel");
     delete instead.auth_photo;
     photo = "data:old";

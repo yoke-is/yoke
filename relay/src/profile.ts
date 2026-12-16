@@ -5,9 +5,9 @@ import type { Env } from "./index";
 const NAME_MAX = 40;
 /** Control, bidi and other characters that draw nothing, which could hide or reorder a name where
  *  others read it. The joiners and variation selectors stay: some scripts and emoji are written
- *  with them, but a name can't be made of them alone. */
+ *  with them, but each word of a name needs something to see. */
 const INVISIBLE = /(?![\u200c\u200d\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
-const VISIBLE = /[^\s\p{Default_Ignorable_Code_Point}]/u;
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 /** The app sends a small square JPEG, far under this. */
 const PHOTO_MAX_BYTES = 1024 * 1024;
 
@@ -41,9 +41,10 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
   if (method === "PATCH") {
     const sent = await request.json<{ name?: unknown } | null>().catch(() => null);
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
-    if (!VISIBLE.test(name) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
-    // Clerk has two fields where the app has one; `nameOf` joins them back with the space.
-    const [first_name, ...rest] = name.split(" ");
+    const words = name.split(" ");
+    if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
+    // Clerk has two fields where the app has one; `ask` joins them back with the space.
+    const [first_name, ...rest] = words;
     kept = await ask(env, person.user, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
   } else if (method === "PUT") {
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.

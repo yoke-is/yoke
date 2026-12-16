@@ -111,7 +111,7 @@ describe("PATCH /api/account", () => {
   });
 
   it("refuses a name that is empty, too long, not text or holds invisible characters, without asking Clerk", async () => {
-    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", 7, null, undefined, ["Ada"]]) {
+    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", "\u200d", "\u200c \ufe0f", "\u3164", "Ada\u3164", "\u2800", "\u200d Ada", "Ada \ufe0f", "\u0301", "Ada\u00ad", "\u061cAda", "🏴\u{e0067}\u{e0062}\u{e007f}", 7, null, undefined, ["Ada"]]) {
       const r = await rename(name);
       expect(r.status, JSON.stringify(name)).toBe(400);
       expect(await r.text()).toBe('{"error":"bad_name"}');
