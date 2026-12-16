@@ -231,6 +231,10 @@ pub struct Room {
     /// Secret links revoked while this room was open, newest last, at most `REVOKED_KEPT`.
     #[serde(default)]
     pub revoked_links: Vec<RevokedLink>,
+    /// The Owner guest who made each single-use invite in `invites`, by invite id; the host
+    /// made the rest.
+    #[serde(default)]
+    pub invited_by: BTreeMap<String, String>,
 }
 
 /// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it.
@@ -658,7 +662,15 @@ impl HostRoom {
     }
 
     pub fn add_invite(&mut self, id: &str) {
+        self.add_invite_by(id, None);
+    }
+
+    /// `add_invite`, made for the Owner guest `by` when it isn't the host.
+    fn add_invite_by(&mut self, id: &str, by: Option<&str>) {
         self.room.invites.push(id.into());
+        if let Some(by) = by {
+            self.room.invited_by.insert(id.into(), by.into());
+        }
         self.persist();
     }
 
@@ -953,7 +965,7 @@ impl HostRoom {
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
-                        self.add_invite(&invite);
+                        self.add_invite_by(&invite, Some(member));
                         Answer::Link(invite_link_role(invite_link(&self.room, &secret), *role))
                     }),
                 ),
@@ -1536,11 +1548,17 @@ impl HostRoom {
     /// holds (revoked elsewhere, or the room is gone) is forgotten.
     pub fn links(&mut self, links: &dyn Links) -> Result<Vec<LinkView>, String> {
         let held = links.invites()?;
-        let before = self.room.links.len();
-        self.room
-            .links
-            .retain(|l| held.iter().any(|i| i.id == l.id));
-        if self.room.links.len() != before {
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.room.links)
+            .into_iter()
+            .partition(|l| held.iter().any(|i| i.id == l.id));
+        self.room.links = kept;
+        if !gone.is_empty() {
+            // Revoked elsewhere, or the relay lost it: it stays in the history, revoked by no
+            // one this Mac knows of.
+            let now = crate::chat::now_ms();
+            for l in gone {
+                self.keep_revoked(&l, now, None);
+            }
             self.persist();
         }
         Ok(self
@@ -1577,18 +1595,23 @@ impl HostRoom {
         members.drop_invite(id)?;
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
+        self.keep_revoked(&l, crate::chat::now_ms(), by);
+        self.persist();
+        Ok(Some(l))
+    }
+
+    /// Remember a revoked link for the invite history, keeping at most `REVOKED_KEPT`.
+    fn keep_revoked(&mut self, l: &SecretLink, at: u64, by: Option<&str>) {
         self.room.revoked_links.push(RevokedLink {
             id: l.id.clone(),
             role: l.role,
             created: l.created,
             by: l.by.clone(),
-            revoked: crate::chat::now_ms(),
+            revoked: at,
             revoked_by: by.map(String::from),
         });
         let over = self.room.revoked_links.len().saturating_sub(REVOKED_KEPT);
         self.room.revoked_links.drain(..over);
-        self.persist();
-        Ok(Some(l))
     }
 
     /// Every invite this room has made, newest first: the relay's (single-use invites and
@@ -1614,6 +1637,7 @@ impl HostRoom {
                 .iter()
                 .find(|l| l.id == id)
                 .and_then(|l| l.by.as_deref())
+                .or_else(|| self.room.invited_by.get(id).map(String::as_str))
                 .map(|by| name(by).unwrap_or_else(|| FORMER_OWNER.into()))
         };
         let mut all: Vec<InviteView> = list
@@ -2359,6 +2383,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         snapshots: BTreeMap::new(),
         asking: Vec::new(),
         revoked_links: Vec::new(),
+        invited_by: BTreeMap::new(),
     }
 }
 
@@ -4188,6 +4213,54 @@ pub(crate) mod tests {
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.revoked_links.len(), 1);
         assert_eq!(saved.room.links[0].by, None);
+    }
+
+    #[test]
+    fn a_single_use_invite_an_owner_made_is_credited_to_them() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.joined("user_ana", "Ana", RoomRole::Owner);
+        h.add_invite_by("i1", Some("user_ana"));
+        h.add_invite("i2");
+        for id in ["i1", "i2"] {
+            relay.held.borrow_mut().push(RelayInvite {
+                id: id.into(),
+                joined: 0,
+                role: RoomRole::Viewer,
+                created: Some(1),
+                reusable: false,
+                expires: Some(10),
+                used: false,
+            });
+        }
+        let got = h.invite_history(&relay, 0).unwrap();
+        let by = |id: &str| got.iter().find(|v| v.id == id).unwrap().by.clone();
+        assert_eq!((by("i1").as_deref(), by("i2")), (Some("Ana"), None));
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert_eq!(
+            saved.room.invited_by.get("i1").map(String::as_str),
+            Some("user_ana")
+        );
+    }
+
+    #[test]
+    fn a_link_the_relay_dropped_stays_in_the_history_as_revoked() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link_by(RoomRole::Viewer, &relay, Some("user_ana"))
+            .unwrap();
+        relay.held.borrow_mut().clear();
+        assert!(h.links(&relay).unwrap().is_empty());
+        let got = h.invite_history(&relay, 0).unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|v| (v.id.as_str(), v.status, v.revoked_by.clone()))
+                .collect::<Vec<_>>(),
+            [("l0", InviteStatus::Revoked, None)]
+        );
+        assert_eq!(got[0].by.as_deref(), Some(FORMER_OWNER));
     }
 
     #[test]

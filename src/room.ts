@@ -166,13 +166,15 @@ async function loadLinks(p: Project) {
 /** Each project's invite history, once read: every invite made, newest first. */
 const history = new Map<string, InviteView[]>();
 const loadingHistory = new Set<string>();
+/** Projects whose history changed while a read was in flight: read again when it answers. */
+const staleHistory = new Set<string>();
 /** Why the last read of a project's invite history failed. */
 const historyErrors = new Map<string, string>();
 /** Projects whose Invite history is unfolded. */
 const historyOpen = new Set<string>();
 
 async function loadHistory(p: Project) {
-  if (loadingHistory.has(p.id)) return;
+  if (loadingHistory.has(p.id)) return void staleHistory.add(p.id);
   loadingHistory.add(p.id);
   try {
     const got = await call<InviteView[] | null>("room_invites", { id: p.id });
@@ -183,6 +185,7 @@ async function loadHistory(p: Project) {
   } finally {
     loadingHistory.delete(p.id);
   }
+  if (staleHistory.delete(p.id)) return loadHistory(p);
   render();
 }
 
@@ -205,11 +208,11 @@ function inviteHistory(p: Project): HTMLElement | null {
   const fold = h(
     "details",
     { class: "share-card share-history" },
-    h("summary", {}, icon(History), `Invite history (${all?.length ?? 0})`),
+    h("summary", {}, icon(History), error ? "Invite history: couldn't load" : `Invite history (${all?.length ?? 0})`),
     error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => (historyErrors.delete(p.id), void loadHistory(p)), "link")) : null,
     all?.length ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
   ) as HTMLDetailsElement;
-  fold.open = historyOpen.has(p.id);
+  fold.open = historyOpen.has(p.id) || (!!error && !all?.length);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
   return fold;
 }
