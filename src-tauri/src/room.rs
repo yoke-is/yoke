@@ -3153,13 +3153,12 @@ pub fn invite_link_role(link: String, role: RoomRole) -> String {
     format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
 
-/// Put the project and offered role in the invite path and keep the display name in the fragment.
+/// Put the project and offered role in the invite path. Keep the older fragment hints on legacy paths.
 pub fn invite_link_named(link: String, project: &str) -> String {
     let name = crate::chat::display_name(project);
     if name.is_empty() {
         return link;
     }
-    let encoded = crate::control::percent_encode(&name);
     let Some((head, fragment)) = link.split_once('#') else {
         return link;
     };
@@ -3172,7 +3171,12 @@ pub fn invite_link_named(link: String, project: &str) -> String {
         {
             (base, room, role)
         }
-        _ => return format!("{link}&n={encoded}"),
+        _ => return format!("{link}&n={}", crate::control::percent_encode(&name)),
+    };
+    let role = if role == "collaborator" {
+        "editor"
+    } else {
+        role
     };
     let slug = name
         .to_lowercase()
@@ -3186,7 +3190,16 @@ pub fn invite_link_named(link: String, project: &str) -> String {
     let slug = slug.trim_end_matches('-');
     let slug = if slug.is_empty() { "project" } else { slug };
     let slug = crate::control::percent_encode(slug);
-    format!("{base}/join/{slug}/{role}/{room}#{fragment}&n={encoded}")
+    let fragment = fragment
+        .split('&')
+        .filter(|field| match field.split_once('=') {
+            Some(("r" | "n", _)) => false,
+            Some(("relay", relay)) => !relay.trim_end_matches('/').eq_ignore_ascii_case(base),
+            _ => true,
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}/join/{slug}/{role}/{room}#{fragment}")
 }
 
 /// The subject and body of an invite email: the project, the role, and the link.
@@ -4534,7 +4547,7 @@ pub(crate) mod tests {
             id: "abc".into(),
             role: RoomRole::Viewer,
             url: format!(
-                "https://yoke.is/join/{}#k={key}&i=abc&r=viewer",
+                "https://yoke.is/join/{}#k={key}&i=abc&r=viewer&relay=https://yoke.is",
                 "0".repeat(32)
             ),
             created: 1,
@@ -4544,15 +4557,16 @@ pub(crate) mod tests {
         assert_eq!(
             named.url,
             format!(
-                "https://yoke.is/join/site-co/viewer/{}#k={key}&i=abc&r=viewer&n=Site%20%26%20co",
+                "https://yoke.is/join/site-co/viewer/{}#k={key}&i=abc",
                 "0".repeat(32)
             )
         );
         assert_eq!((named.id.as_str(), named.joined), ("abc", Some(2)));
         assert_eq!(view.clone().named("").url, view.url);
-        // The window adds the card after the name; the guest's app still reads the invite.
+        // The guest's app also accepts a card hint appended to the link.
         let invite = crate::guest::parse_link(&format!("{}&b=t-1", named.url), "").unwrap();
         assert_eq!((invite.key, invite.secret.as_str()), (Some(key), "abc"));
+        assert_eq!(invite.name, "site co");
     }
 
     #[test]
@@ -4561,13 +4575,15 @@ pub(crate) mod tests {
         let room = new_room("p", crate::relay::STAGING_RELAY, &room_id, "org", 0);
         let token = crate::keywrap::new_token();
         let plain = invite_link(&room, "abc", &token);
-        let with_role = invite_link_role(plain, RoomRole::Collaborator);
-        let named = invite_link_named(with_role.clone(), "Café / Arcanist");
+        let named = invite_link_named(
+            invite_link_role(plain.clone(), RoomRole::Collaborator),
+            "Café / Arcanist",
+        );
         assert_eq!(
             named,
             format!(
-                "https://yoke.is/join/caf%C3%A9-arcanist/collaborator/{room_id}#{}&n=Caf%C3%A9%20%2F%20Arcanist",
-                with_role.split_once('#').unwrap().1
+                "https://yoke.is/join/caf%C3%A9-arcanist/editor/{room_id}#{}",
+                plain.split_once('#').unwrap().1
             )
         );
         let invite = crate::guest::parse_link(&named, "").unwrap();
@@ -4575,6 +4591,7 @@ pub(crate) mod tests {
         assert_eq!(invite.relay, crate::relay::STAGING_RELAY);
         assert_eq!(invite.token.as_deref(), Some(token.as_str()));
         assert_eq!(invite.secret, "abc");
+        assert_eq!(invite.name, "café arcanist");
         assert!(invite.key.is_none());
     }
 
