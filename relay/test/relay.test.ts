@@ -1105,13 +1105,26 @@ describe("sockets", () => {
   it("someone invited again can ask for the key again, however often they asked under the invite before", async () => {
     const r = await createRoom();
     const g = await guest(r, { admit: false });
-    const host = await authed(r.room, r.hostToken, 1);
+    const other = await guest(r, { name: "Bo", admit: false });
+    const host = await authed(r.room, r.hostToken, 2);
     const gc = await authed(r.room, g.token);
-    for (let i = 0; i < HELD_MAX; i++) gc.send({ type: "send", body: keyAsk.body });
+    const ask = { type: "send", body: keyAsk.body };
+    (await authed(r.room, other.token)).send(ask);
+    expect((await host.next()).from).toBe(other.member);
+    gc.send({ type: "send", body: "hi" });
+    expect((await host.next()).body).toBe("hi");
+    for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
     expect((await redeem(r.room, await invite(r), g.token)).status).toBe(201);
-    gc.send({ type: "send", body: keyAsk.body });
+    gc.send(ask);
     expect((await host.next()).body).toBe(keyAsk.body);
+    // Only their own older asks went: not their message, nor anyone else's ask.
+    const kept = await runInDurableObject(stub(r.room), (_: Room, state) =>
+      state.storage.sql.exec<{ frame: string }>("SELECT frame FROM frames ORDER BY seq").toArray().map((f) => JSON.parse(f.frame) as Msg),
+    );
+    expect(kept.filter((f) => f.type === "send").map((f) => [f.from, f.body])).toEqual([
+      [other.member, keyAsk.body], [g.member, "hi"], [g.member, keyAsk.body],
+    ]);
   });
 
   it("a guest whose role changes while connected is told at once and held to it", async () => {
