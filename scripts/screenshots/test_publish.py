@@ -24,7 +24,8 @@ class PublishTest(unittest.TestCase):
         subprocess.run(["git", "init", "-b", "main", str(self.repo)], check=True, capture_output=True)
         hooks = root / "hooks"
         hooks.mkdir()
-        self.git("config", "core.hooksPath", str(hooks))
+        for repo in (self.repo, self.remote):
+            publisher.git(repo, "config", "--local", "core.hooksPath", str(hooks))
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
         self.git("remote", "add", "origin", str(self.remote))
