@@ -1,4 +1,5 @@
 import { pageSummary } from "./pageMediaLogic";
+import { publishedPages, withPublishedPages } from "./pagePublicationLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -149,6 +150,11 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  const publications = publishedPages(events);
+  for (const turn of out) {
+    turn.text = withPublishedPages(turn.text, publications);
+    for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
+  }
   return out;
 }
 
