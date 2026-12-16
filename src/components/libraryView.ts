@@ -867,7 +867,7 @@ export function libraryView(p: Project): HTMLElement {
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
+    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,

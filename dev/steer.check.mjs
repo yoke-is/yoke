@@ -57,7 +57,7 @@ try {
       await page.locator('.working.steered').last().waitFor();
       assert.equal(await guestBox.inputValue(), '');
     } else {
-      await page.getByText('Only the host or an Owner can steer').waitFor();
+      await page.getByText('Only an Owner can steer').waitFor();
       assert.equal(await guestBox.inputValue(), '@mock use the v2 endpoint instead');
     }
     await page.screenshot({ path: `${out}/6-guest-${access}.png` });

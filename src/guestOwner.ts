@@ -91,7 +91,7 @@ const invite = (at: At) =>
     const role = s.role;
     // The invite works once, so a refused copy shows it rather than losing it.
     await copy(call<string>("guest_invite", { name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
-    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
+    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the project owner admit whoever opens it.`;
   });
 
 const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
@@ -113,8 +113,8 @@ export function ownerPeople(at: At, me: string): HTMLElement {
   return h(
     "div",
     { class: "room" },
-    h("div", {}, pick, " ", copy, " · ", show, busy ? " · Asking the host's Yoke…" : null),
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Host`) : null,
+    h("div", {}, pick, " ", copy, " · ", show, busy ? " · Asking the project owner's Yoke…" : null),
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Owner`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) =>
@@ -153,7 +153,7 @@ const createLink = (at: At, r: RoomRole) =>
     const url = call<LinkView[]>("guest_link", { name: at.name, role: r }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
-      if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
+      if (!l) throw new Error("The project owner's Yoke didn't make the link; try again.");
       return l.url;
     });
     await copy(url);
@@ -189,7 +189,7 @@ export function ownerLinks(at: At): HTMLElement {
   return h(
     "div",
     { class: "room" },
-    h("div", {}, show, busy ? " · Asking the host's Yoke…" : null),
+    h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null),
     ...(links ? ROLE_CARDS.map(row) : []),
     linkNote ? h("div", { class: "room-note" }, linkNote) : null,
   );
