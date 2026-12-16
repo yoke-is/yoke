@@ -1851,6 +1851,7 @@ impl HostRoom {
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
+        self.room.key_asks.remove(id);
     }
 
     pub fn set_hold(&mut self, on: bool) {
@@ -4736,6 +4737,22 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
         assert!(!hands_key(&h, &frames, &one, &first));
+    }
+
+    #[test]
+    fn a_waiting_guest_who_leaves_takes_their_ask_for_the_key_along() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        let token = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        h.on_frame(ask, &sous, &sam());
+        assert!(h.room.key_asks.contains_key("m1"));
+        let left =
+            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &sam());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.key_asks.is_empty(), "nor is it kept on disk");
     }
 
     #[test]
