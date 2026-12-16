@@ -100,6 +100,7 @@
 .board-view .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--task-panel-w, max(420px, 50vw)), var(--task-panel-cap, 100%)); overflow: hidden; z-index: 3;
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
+  container: task-drawer / inline-size;
 }
 .board-view .task-panel-content { height: 100%; overflow-y: auto; padding: 14px 20px 24px; }
 .board-view .task-panel-shade { position: absolute; inset: 0; z-index: 2; background: rgba(21, 20, 15, .10); pointer-events: none; }
@@ -124,6 +125,14 @@
 @container (max-width: 340px) {
   .board-view .task-canvas-label { display: none; }
   .board-view .drawer-actions { gap: 4px; }
+}
+@container task-drawer (max-width: 320px) {
+  .board-view .drawer-head { margin-inline: -12px; gap: 4px; }
+  .board-view .drawer-head > .chip.task-id-pill { max-width: min(40%, 76px); }
+  .board-view .drawer-head .drawer-actions { gap: 2px; }
+  .board-view .drawer-head .drawer-actions button:is(.close, .refer, .secret-link-button, .task-canvas-toggle) {
+    width: 24px; height: 26px; padding: 0;
+  }
 }
 .board-view .drawer h2 { font-size: 17px; margin: 14px 0 10px; }
 .board-view .drawer-head .task-title {

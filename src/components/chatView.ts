@@ -74,9 +74,14 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
- *  the reader scrolls elsewhere or the view is put somewhere else). `grown` watches the drawn
- *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
+ *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
+ *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+/** The reader's place as the top visible message and how far its top sits from the view's top.
+ *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
+ *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
+interface Anchor { id: string; key: string; offset: number }
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -142,6 +147,10 @@ export function chatView(p: Project): HTMLElement {
   const s = scroller(p.id);
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
+  // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
+  // is kept by the message at the top of the view rather than by a distance from the top. A
+  // reader at the very top stays there, to see the notice and project details above the turns.
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
   const known = knownMentions(p, "host");
   const { groups, firstId } = groupTurns(threadTurns(p.id));
   const viewer = viewerIn(p.id);
@@ -196,6 +205,7 @@ export function chatView(p: Project): HTMLElement {
   }
   if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
   queueMicrotask(() => {
+    s.anchor = null;
     if (target) {
       target.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
@@ -208,6 +218,9 @@ export function chatView(p: Project): HTMLElement {
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
+      if (anchor) holdAnchor(s.el, anchor);
+      s.top = s.el.scrollTop;
+      s.anchor = anchor;
       s.pinned = null;
     }
     s.fromBottom = null;
@@ -423,6 +436,48 @@ function keepFromBottom(el: HTMLElement, fromBottom: number) {
   }
 }
 
+/** The first message whose bottom is below the view's top, while the thread is laid out. */
+function topVisible(el: HTMLElement): Anchor | null {
+  if (!el.isConnected || !el.clientHeight) return null;
+  const top = el.getBoundingClientRect().top;
+  for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
+    const r = m.getBoundingClientRect();
+    if (r.bottom > top) return { id: anchorId(m), key: m.dataset.msg!, offset: r.top - top };
+  }
+  return null;
+}
+
+/** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
+ *  is whole pixels, so an anchor read afresh each time would carry that rounding along. */
+function steadyAnchor(s: Scroller): Anchor | null {
+  const now = topVisible(s.el);
+  const was = s.anchor;
+  return now && was && now.id === was.id && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
+}
+
+const anchorId = (m: HTMLElement) => m.dataset.anchor ?? m.dataset.msg!;
+
+/** The anchor's message after a redraw, else whatever now has its `data-msg`. */
+function anchorIn(el: HTMLElement, anchor: Anchor): HTMLElement | null {
+  const id = CSS.escape(anchor.id);
+  return el.querySelector<HTMLElement>(`[data-anchor="${id}"], [data-msg="${id}"]:not([data-anchor])`) ?? el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(anchor.key)}"]`);
+}
+
+/** Scroll so the anchor's message sits where it was; nothing is written when it already does. */
+function holdAnchor(el: HTMLElement, anchor: Anchor) {
+  const m = anchorIn(el, anchor);
+  if (!m) return;
+  const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
+}
+
+/** Keep the anchor in place through growth after a redraw, unless the reader has scrolled since. */
+function rehold(s: Scroller) {
+  if (!s.anchor || !s.el.isConnected || Math.abs(s.el.scrollTop - s.top) >= 1) return;
+  holdAnchor(s.el, s.anchor);
+  s.top = s.el.scrollTop;
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
@@ -448,8 +503,12 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null };
-    el.addEventListener("scroll", () => rememberScroll(made));
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null };
+    el.addEventListener("scroll", () => {
+      // The reader moved, so the place kept for them is gone; a redraw reads a new one.
+      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
+      rememberScroll(made);
+    });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
@@ -457,8 +516,12 @@ function scroller(id: string): Scroller {
       made.win.atBottom = false;
       made.top = el.scrollTop;
     });
+    // WebKit can give a picture above the reader its height after the redraw put them back: put
+    // them back again as it loads, before the next frame, and on any other growth.
+    el.addEventListener("load", () => rehold(made), true);
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (!el.isConnected || made.pinned === null || !el.clientHeight) return;
+      if (!el.isConnected || !el.clientHeight) return;
+      if (made.pinned === null) return rehold(made);
       rememberScroll(made, true);
       if (made.pinned !== null) pin(made);
     });
@@ -587,7 +650,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
