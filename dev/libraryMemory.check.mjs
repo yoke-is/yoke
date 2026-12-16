@@ -37,8 +37,10 @@ try {
   const result = library.getByRole('status').filter({ hasText: 'Found 1 memory from Release schedule.' });
   await result.waitFor();
 
-  await library.getByRole('button', { name: 'Find memories in a text file' }).click();
-  await library.locator('input[type=file][accept=".txt,.md"]').setInputFiles({
+  const findInFile = library.getByRole('button', { name: 'Find memories in a file', exact: true });
+  await findInFile.click();
+  const memoryFile = library.locator('input[type=file][accept=".txt,.md,.pdf"]');
+  await memoryFile.setInputFiles({
     name: 'Runbook.md', mimeType: 'text/markdown', buffer: Buffer.from('Update the runbook before each release.'),
   });
   const fileResult = library.getByRole('status').filter({ hasText: 'Found 1 memory from Runbook.md.' });
@@ -56,6 +58,43 @@ try {
   await page.screenshot({ path: `${out}/library-memory-source.png` });
   await detailLink.click();
   await library.locator('.lib-item.lib-focus', { hasText: 'Release schedule' }).waitFor();
+
+  const pdf = {
+    name: 'Release checklist.pdf', mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4\n% Yoke mock: selectable text\n'),
+  };
+  await library.locator('input[type=file][multiple]').setInputFiles(pdf);
+  const pdfItem = library.locator('.lib-item', { hasText: pdf.name });
+  const findPdf = pdfItem.getByRole('button', { name: `Find memories in ${pdf.name}` });
+  await findPdf.click();
+  const pdfConfirmation = library.getByRole('group', { name: `Find memories in ${pdf.name}` });
+  const pdfText = 'Send the signed release checklist to the project owner.';
+  await pdfConfirmation.getByText(/selectable PDF text/i).waitFor();
+  await pdfConfirmation.getByText(/Sparkle.*Yoke credits/i).waitFor();
+  await page.screenshot({ path: `${out}/library-pdf-memory-confirm.png` });
+  await pdfConfirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await side.getByRole('button', { name: 'Memory', exact: true }).click();
+  await timeline.waitFor();
+  assert.equal(await timeline.getByText(pdfText, { exact: true }).count(), 0);
+  await side.getByRole('button', { name: 'Library', exact: true }).click();
+  await findPdf.click();
+  await pdfConfirmation.getByRole('button', { name: 'Find memories', exact: true }).click();
+  const pdfResult = library.getByRole('status').filter({ hasText: `Found 1 memory from ${pdf.name}.` });
+  await pdfResult.getByRole('button', { name: 'Open Memory' }).click();
+  const pdfSource = timeline.locator('.mem-row', { hasText: pdfText }).getByRole('button', { name: `Open ${pdf.name} in the Library` });
+  await pdfSource.waitFor();
+  await page.screenshot({ path: `${out}/library-pdf-memory-source.png` });
+  await pdfSource.click();
+  await library.locator('.lib-item.lib-focus', { hasText: pdf.name }).waitFor();
+
+  await findInFile.click();
+  await memoryFile.setInputFiles({ ...pdf, name: 'Signed checklist.PDF' });
+  await library.getByRole('status').filter({ hasText: 'Found 1 memory from Signed checklist.PDF.' }).waitFor();
+  await findInFile.click();
+  await library.getByText(/saves the selected .* file to the Library/i).waitFor();
+  await memoryFile.setInputFiles({ ...pdf, name: 'Scanned checklist.pdf', buffer: Buffer.from('%PDF-1.4\n% Yoke mock: scan\n') });
+  await library.getByRole('alert').filter({ hasText: 'Added Scanned checklist.pdf to the Library. Finding memories failed.' }).waitFor();
+  await library.locator('.lib-item', { hasText: 'Scanned checklist.pdf' }).waitFor();
 
   const schedule = library.locator('.lib-item', { hasText: 'Release schedule' });
   const scheduleId = await schedule.getAttribute('data-item');
@@ -79,7 +118,7 @@ try {
   await timeline.locator('.mem-row', { hasText: revised }).getByRole('button', { name: 'Open Release schedule in the Library' }).waitFor();
 
   assert.deepEqual(errors, []);
-  console.log('Library upload, Sparkle mock, source link, and re-confirmed edit: OK');
+  console.log('Library text and PDF uploads, explicit PDF consent, Memory source links, and re-confirmed edit: OK');
 } finally {
   await browser.close();
 }

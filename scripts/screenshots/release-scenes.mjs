@@ -81,17 +81,18 @@ export const SCENES = {
     },
   },
   'read-aloud': {
-    alt: 'The Read aloud switch, on, in the top bar',
+    alt: 'Speak reads replies by default, with mute in the listening bar',
     query: 'voice',
     steps: [
-      { text: 'Read aloud is on: each new reply is read to you as it finishes.', at: '.read-aloud-toggle' },
-      { text: 'Click it again, or press ⌘⇧R, to turn it off.', at: '.read-aloud-toggle' },
+      { text: 'Speak reads new replies aloud by default.', at: '[data-mode="speak"]' },
+      { text: 'Mute reply audio here, or press ⌘⇧R. Muted playback still uses credits.', at: '.vc-mute' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.locator('.read-aloud-toggle').click();
-      await page.locator('.read-aloud-toggle[aria-pressed="true"]').waitFor();
-      return { selector: '.read-aloud-toggle', pad: 160 };
+      await page.locator('[data-mode="speak"]').click();
+      await page.locator('.vc-mute').click();
+      await page.locator('.vc-mute[aria-pressed="true"]').waitFor();
+      return { selector: '.vc', pad: 16 };
     },
   },
   'image-feedback': {

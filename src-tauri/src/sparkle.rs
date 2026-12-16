@@ -738,7 +738,16 @@ pub fn classify_library_held(
             return Err("This item needs more credits before Memory can read it.".into());
         }
         check()?;
-        api.add(&job.conversation, &[input.turn(&job.turn)])?;
+        if let Err(message) = api.add(&job.conversation, &[input.turn(&job.turn)]) {
+            // A missing or closed conversation can't accept the turn. After an uncertain
+            // failure, keep the same turn ID so a retry won't charge for the same text twice.
+            if matches!(message.as_str(), GONE | CONVERSATION_ENDED) {
+                cache.library.remove(&input.key);
+                keep(&cache)?;
+                return Err("Sparkle closed this read. Choose Find memories to start over.".into());
+            }
+            return Err(message);
+        }
         job.stage = LibraryStage::Ending;
         checkpoint(&mut cache, &job)?;
     }
@@ -1385,6 +1394,7 @@ impl Http {
 
 /// What `Api` reports for a 404 or 410: Sparkle doesn't have what was asked for.
 pub const GONE: &str = "Sparkle couldn't find this chat's reading.";
+const CONVERSATION_ENDED: &str = "Sparkle closed this conversation.";
 
 /// A failure in words a person can act on; never the response body, which could echo the request.
 pub(crate) fn why(e: ureq::Error) -> String {
@@ -1392,6 +1402,20 @@ pub(crate) fn why(e: ureq::Error) -> String {
         ureq::Error::Status(404 | 410, _) => GONE.into(),
         ureq::Error::Status(401 | 403, _) => {
             "Sparkle refused this Memory allowance. Check your credits and try again.".into()
+        }
+        ureq::Error::Status(409, response) => {
+            #[derive(Deserialize)]
+            struct Conflict {
+                code: String,
+            }
+            let body = std::io::Read::take(response.into_reader(), 4096);
+            if serde_json::from_reader::<_, Conflict>(body)
+                .is_ok_and(|conflict| conflict.code == "conflict.conversation_ended")
+            {
+                CONVERSATION_ENDED.into()
+            } else {
+                "Sparkle answered 409.".into()
+            }
         }
         ureq::Error::Status(429, _) => {
             "Sparkle is busy for this key. Try again in a minute.".into()
@@ -1477,7 +1501,7 @@ mod tests {
         ended: Cell<usize>,
         followed: RefCell<Vec<Option<String>>>,
         replies: RefCell<VecDeque<Followed>>,
-        lost_ack: Cell<bool>,
+        send_error: Cell<Option<&'static str>>,
         seconds: Cell<u64>,
     }
 
@@ -1489,8 +1513,8 @@ mod tests {
         fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
             assert!(id.starts_with("cnv_library_"));
             self.sent.borrow_mut().extend_from_slice(turns);
-            if self.lost_ack.replace(false) {
-                return Err("lost response from Sparkle".into());
+            if let Some(error) = self.send_error.take() {
+                return Err(error.into());
             }
             Ok(())
         }
@@ -1544,6 +1568,55 @@ mod tests {
             moments,
             ..Followed::default()
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn library_pdf_uses_the_funded_text_turn_and_keeps_its_source() {
+        use crate::library::{test_pdf_with_pages, Kind, Library, NewItem};
+        use base64::Engine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::of(dir.path(), "project").unwrap();
+        let pdf = test_pdf_with_pages(&[
+            "BT /F1 12 Tf 15 30 Td (Ship on Tuesday. spk_test_exampleKey) Tj ET".into(),
+        ]);
+        let item = library
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "Private document.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(pdf)),
+                    ..Default::default()
+                },
+                "Local Person",
+                1,
+            )
+            .unwrap();
+        let text = library
+            .memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
+            .unwrap();
+        let input = LibraryInput::new(&item.id, &text, 1, "Local Person").unwrap();
+        let api = LibraryFake::default();
+        api.seconds.set(input.seconds() - 1);
+        assert!(find_library(&api, dir.path(), &input)
+            .unwrap_err()
+            .contains("more credits"));
+        assert_eq!(api.opened.get(), 0);
+        api.seconds.set(input.seconds());
+        api.replies
+            .borrow_mut()
+            .push_back(library_finished(vec![found_in_library("m1", "memory")]));
+        assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+        let sent = api.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].text, "Ship on Tuesday. [REDACTED SECRET]");
+        assert_eq!(sent[0].name, LIBRARY_SPEAKER);
+        let MemoryState::Ready { moments, .. } = cached(dir.path(), "project") else {
+            panic!("the PDF result is available to Memory");
+        };
+        assert_eq!(moments[0].library_item.as_deref(), Some(item.id.as_str()));
     }
 
     #[test]
@@ -1627,7 +1700,7 @@ mod tests {
             .contains("more credits"));
         assert_eq!(api.opened.get(), 0);
         api.seconds.set(input.seconds());
-        api.lost_ack.set(true);
+        api.send_error.set(Some("lost response from Sparkle"));
         assert_eq!(
             find_library(&api, dir.path(), &input),
             Err("lost response from Sparkle".into())
@@ -1663,6 +1736,28 @@ mod tests {
         assert!(moments
             .iter()
             .all(|m| m.library_item.as_deref() == Some("item")));
+    }
+
+    #[test]
+    fn library_replaces_a_closed_conversation_on_the_next_click() {
+        for error in [GONE, "Sparkle closed this conversation."] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = LibraryFake::default();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            api.seconds.set(input.seconds());
+            api.send_error.set(Some(error));
+
+            assert!(find_library(&api, dir.path(), &input).is_err());
+            assert_eq!(api.opened.get(), 1);
+            assert_eq!(api.sent.borrow().len(), 1);
+
+            api.replies.borrow_mut().push_back(library_finished(vec![]));
+            assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
+            assert_eq!(api.opened.get(), 2);
+            let sent = api.sent.borrow();
+            assert_eq!(sent.len(), 2);
+            assert_ne!(sent[0].id, sent[1].id);
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
-import { setSpeechPlaying } from "../speech/playback";
+import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -22,6 +22,7 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
+onRepliesMuted(muted => player?.setMuted(muted));
 const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
@@ -54,7 +55,7 @@ export function shared(): Player {
   p.bindKeys(document);
   onStop(() => p.stop());
   document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
-  p.subscribe(s => setSpeechPlaying(s.status === "playing"));
+  p.subscribe(updateSpeechOutput);
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
@@ -176,12 +177,13 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
+    const fromSpeak = speakModeActive();
     void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0 });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0, muted: fromSpeak && repliesMuted() });
       })
       .finally(() => pending.delete(key));
   });
