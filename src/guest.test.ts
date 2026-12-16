@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), state: { role: "guest", joined: null as unknown, projects: [] as unknown[], status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), select: vi.fn(), state: { role: "guest", joined: null as unknown, selected: null as string | null, projects: [] as unknown[], status: new Map(), beads: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const platform = vi.hoisted(() => ({ browser: false }));
+vi.mock("./platform", () => ({ get browserGuest() { return platform.browser; } }));
 const setup = vi.hoisted(() => ({ startSetup: vi.fn(), roleAtSetup: "", SETUP_PENDING: "yoke.setupPending" }));
 vi.mock("./setup", () => setup);
 setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.role));
@@ -257,6 +259,58 @@ describe("watching for invite links", () => {
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
     onLink({ payload: "" } as never);
     await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
+  });
+});
+
+describe("a room forgotten in another browser tab", () => {
+  it.each([
+    { active: false, selected: "next", roleAfter: "guest", selectionAfter: "next" },
+    { active: true, selected: "r", roleAfter: "fresh", selectionAfter: null },
+  ])("clears only the forgotten room when it is active: $active", async ({ selected, roleAfter, selectionAfter }) => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    const { chat } = await import("./chat");
+    const { keepList, lastList } = await import("./beadLists");
+    let forgotten!: (e: { payload: { room: string } }) => void;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-forgotten") forgotten = handler as typeof forgotten;
+      return () => {};
+    });
+    platform.browser = true;
+    const previous = { ...app.state };
+    try {
+      const oldProject = { id: "r", folder: "" };
+      const keptProject = { id: "next", folder: "" };
+      const joined = view({ room: selected });
+      Object.assign(app.state, { role: "guest", selected, joined, projects: [oldProject, keptProject], status: new Map([["r", "loading"], ["next", "loading"]]), beads: new Map([["r", true], ["next", true]]) });
+      app.call.mockReset();
+      app.call.mockResolvedValue(null);
+      chat.threads.set("r", []);
+      chat.threads.set("next", []);
+      keepList(oldProject, []);
+      keepList(keptProject, []);
+
+      await watchJoinLinks();
+      expect(forgotten).toBeDefined();
+      forgotten({ payload: { room: "r" } });
+
+      expect(app.state.projects).toEqual([keptProject]);
+      expect(app.state.role).toBe(roleAfter);
+      expect(app.state.selected).toBe(selectionAfter);
+      expect(app.state.joined).toBe(selectionAfter ? joined : null);
+      expect([...app.state.status.keys()]).toEqual(["next"]);
+      expect([...app.state.beads.keys()]).toEqual(["next"]);
+      expect(chat.threads.has("r")).toBe(false);
+      expect(chat.threads.has("next")).toBe(true);
+      expect(lastList(oldProject)).toBeUndefined();
+      expect(lastList(keptProject)).toEqual([]);
+      expect(app.call.mock.calls.map(([command]) => command)).toEqual(["take_join_link"]);
+    } finally {
+      platform.browser = false;
+      Object.assign(app.state, previous);
+      chat.threads.delete("r");
+      chat.threads.delete("next");
+    }
   });
 });
 

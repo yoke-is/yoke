@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --config vite.web.config.ts && mv -f dist-web/web.html dist-web/index.html && node scripts/check-web-build.mjs",
     "test": "vitest run",
     "test:affected": "node scripts/test-affected.mjs",
     "build:mobile": "tsc --noEmit && vite build --config vite.mobile.config.ts",
