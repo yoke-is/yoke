@@ -20,6 +20,7 @@ const bead = {
   status: 'open', issue_type: 'task', priority: 2, assignee: null, labels: [],
   parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null,
 };
+const epic = { ...bead, id: 'smoke-2', title: 'Welcome browser guests', issue_type: 'epic' };
 
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -69,7 +70,7 @@ function hostFrame(type, seq, value) {
   return { type, seq, from: 'smoke-host', body: `${id}.v2.${Buffer.concat([nonce, encrypted]).toString('base64url')}` };
 }
 
-async function mockNetwork(context) {
+async function mockNetwork(context, board = [bead, epic]) {
   const unexpected = [];
   const calls = { grants: [], redeem: 0, socket: 0 };
   const cors = {
@@ -93,6 +94,14 @@ async function mockNetwork(context) {
       });
     }
     if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: person });
+    if (url.origin === relay && url.pathname === '/sign-in') {
+      const authorize = new URL(url.searchParams.get('resume'));
+      const callback = new URL(authorize.searchParams.get('redirect_uri'));
+      assert.equal(callback.origin, origin);
+      callback.searchParams.set('code', 'smoke-code');
+      callback.searchParams.set('state', authorize.searchParams.get('state'));
+      return route.fulfill({ status: 302, headers: { location: callback.href } });
+    }
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem` && request.method() === 'POST') {
       calls.redeem++;
@@ -107,12 +116,36 @@ async function mockNetwork(context) {
       calls.socket++;
       const hello = { type: 'hello', member, host: 'smoke-host', admitted: true, access: 'viewer' };
       const event = { type: 'posted', id: 'smoke-message', at: Date.now(), file: 'welcome.md', text: 'Welcome to the project, Sam.' };
-      for (const frame of [hello, hostFrame('event', 1, event), hostFrame('beads', 2, { beads: [bead] })]) {
+      for (const frame of [hello, hostFrame('event', 1, event), hostFrame('beads', 2, { beads: board })]) {
         socket.send(JSON.stringify(frame));
       }
     });
   });
   return { unexpected, calls };
+}
+
+async function checkMissingTask(browser) {
+  // This room has no cached tasks and its board stays empty after reconnect.
+  const context = await browser.newContext();
+  try {
+    const { calls } = await mockNetwork(context, []);
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.getByLabel(/invite link/i).waitFor();
+    await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'smoke-state', verifier: 'v'.repeat(43) })));
+    await page.goto(`${origin}/oauth/callback?code=smoke-code&state=smoke-state`);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.goto(`${origin}/join/${room}#k=${key.toString('base64url')}&i=smoke-invite&r=viewer&relay=${relay}`);
+    await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
+    await page.locator('main.chat').getByText('Welcome to the project, Sam.', { exact: true }).waitFor();
+    await page.goto(`${origin}/#${new URLSearchParams({ room, kind: 'task', id: bead.id })}`);
+    await page.locator('main.board').waitFor();
+    await page.getByRole('status').getByText("This item isn't available in the project.", { exact: true }).waitFor({ timeout: 15_000 });
+    assert.equal(calls.redeem, 1, 'opening the missing task never redeems another invite');
+    console.log('A saved room with an empty board reports its shared task as unavailable.');
+  } finally {
+    await context.close();
+  }
 }
 
 async function openCanvas(page, panelAsset, styleAsset) {
@@ -190,7 +223,9 @@ try {
 
   browser = await chromium.launch({ headless: true });
   for (const [width, height] of [[1280, 800], [390, 844]]) {
-    const context = await browser.newContext({ viewport: { width, height }, isMobile: width === 390, hasTouch: width === 390 });
+    const viewport = { width, height };
+    const recordVideo = process.env.YOKE_RECORD_WEB_SHARED === '1' && width === 1280 ? { dir: out, size: viewport } : undefined;
+    const context = await browser.newContext({ viewport, isMobile: width === 390, hasTouch: width === 390, recordVideo });
     const violations = [], errors = [];
     await context.exposeBinding('recordWebShellViolation', (_, value) => { violations.push(value); });
     await context.addInitScript(() => {
@@ -227,12 +262,66 @@ try {
 
       await openCanvas(page, `/assets/${panel[0]}`, styles ? `/assets/${styles}` : null);
       await shot('canvas');
+      assert.deepEqual(network.calls, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1 });
+
+      const sharedTab = await context.newPage();
+      sharedTab.on('pageerror', error => errors.push(error.message));
+      const holdShot = async () => { if (recordVideo) await sharedTab.waitForTimeout(900); };
+      const sharedLink = (kind, id, roomId = room, query = '') =>
+        `${origin}/${query}#${new URLSearchParams({ room: roomId, kind, id })}`;
+      await sharedTab.goto(sharedLink('message', 'smoke-message#0'));
+      const signIn = sharedTab.getByRole('dialog', { name: 'Sign in' });
+      await signIn.waitFor();
+      assert.equal(new URL(sharedTab.url()).hash, '');
+      assert.equal(network.calls.socket, 1, 'the new tab must sign in before opening the saved room');
+      await holdShot();
+      await signIn.getByRole('button', { name: 'Log in' }).click();
+      await sharedTab.locator('[data-msg="smoke-message#0"].shown').getByText('Welcome to the project, Sam.').waitFor();
+      await holdShot();
+
+      await sharedTab.goto(sharedLink('task', bead.id, room, '?shared=task'));
+      await sharedTab.getByRole('complementary', { name: 'Task details' }).getByText(bead.title, { exact: true }).waitFor();
+      await holdShot();
+
+      await sharedTab.goto(sharedLink('epic', epic.id, room, '?shared=epic'));
+      await sharedTab.getByRole('complementary', { name: 'Task details' }).getByText(epic.title, { exact: true }).waitFor();
+      await holdShot();
+
+      await sharedTab.goto(sharedLink('task', bead.id, 'b'.repeat(32), '?shared=unknown-room'));
+      await sharedTab.getByText(/this browser no longer has the key to this project/i).waitFor();
+      await sharedTab.getByLabel(/invite link/i).waitFor();
+      assert.equal(await sharedTab.locator('main.board').count(), 0);
+      assert.equal(network.calls.redeem, 1, 'shared destinations never redeem an invite');
+      assert.equal(network.calls.socket, 4, 'the unowned room never opens a socket');
+      await holdShot();
+      const video = sharedTab.video();
+      await sharedTab.close();
+      if (video) {
+        await video.saveAs(`${out}/${width}x${height}-member-item-links.webm`);
+        await video.delete();
+      }
+
+      const cancelTab = await context.newPage();
+      cancelTab.on('pageerror', error => errors.push(error.message));
+      await cancelTab.addInitScript(() => {
+        if (location.pathname === '/oauth/callback') {
+          window.pendingItemAtCallback = sessionStorage.getItem('yoke.web.pendingSharedItem');
+        }
+      });
+      await cancelTab.goto(sharedLink('task', bead.id));
+      const cancelSignIn = cancelTab.getByRole('dialog', { name: 'Sign in' });
+      await cancelSignIn.getByRole('button', { name: 'Close' }).click();
+      await cancelTab.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await cancelSignIn.getByRole('button', { name: 'Log in' }).click();
+      await cancelTab.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+      assert.equal(await cancelTab.evaluate(() => window.pendingItemAtCallback), null, 'cancel drops the item from the next sign-in');
+      await cancelTab.close();
+
       assert.deepEqual(errors, [], 'uncaught page errors');
       assert.deepEqual(network.unexpected, [], 'unexpected network requests');
-      assert.deepEqual(network.calls, { grants: ['authorization_code', 'refresh_token'], redeem: 1, socket: 1 });
       const reportOnly = violations.filter(item => item.disposition === 'report' && /trusted-types/.test(item.directive));
       assert.deepEqual(violations.filter(item => !reportOnly.includes(item)), [], 'enforced or unexpected CSP violations');
-      console.log(`${width}×${height}: welcome, chat, board, canvas and Mac banner passed; 0 enforced CSP violations; ${reportOnly.length} report-only Trusted Types violations.`);
+      console.log(`${width}×${height}: welcome, chat, board, canvas, Mac banner and member item links passed; 0 enforced CSP violations; ${reportOnly.length} report-only Trusted Types violations.`);
       if (reportOnly.length) console.log(JSON.stringify(reportOnly));
     } catch (error) {
       if (violations.length) console.error('CSP violations:', JSON.stringify(violations));
@@ -242,6 +331,7 @@ try {
       await context.close();
     }
   }
+  await checkMissingTask(browser);
 } finally {
   await browser?.close();
   server.close();
