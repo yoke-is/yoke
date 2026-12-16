@@ -116,6 +116,22 @@ describe("routes", () => {
     ]);
   });
 
+  it("only routes authored prose outside code and quoted lines", () => {
+    const text = [
+      "Will @AD check the transcript?",
+      "The command was `tell @dragon to stop`.",
+      "> The log says @AP started.",
+      "```log",
+      "notify @hatch",
+      "```",
+      "A long inline code span: ``notify @AP and ` @dragon``.",
+    ].join("\n");
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("> @AP replied.\n~~~log\nnotify @hatch", yoke, all, undefined, cooks)).toEqual([
+      { kind: "kitchen", project: "Y", label: "AD" },
+    ]);
+  });
+
   it("keeps a leading Plow alias exclusive and ignores nonleading Plow aliases", () => {
     const bots = { aliases: { grok: "cht_x" }, plow_home: null };
     expect(routes("@grok ask @dragon", yoke, all, bots, cooks)).toEqual([

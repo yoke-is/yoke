@@ -19,7 +19,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { HOST, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, splitMentions, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
+import { HOST, authoredMentions, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, turns, type Author, type ChatEvent, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
@@ -300,8 +300,13 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   const explicitHelp = help && leadingMention(recipientText)?.[1].toLowerCase() === "help";
-  const impliedHelp = helpText !== text && !splitMentions(recipientText, recipientMentions(p, state.projects, projectCooks)).some((run) => run.mention);
-  if (explicitHelp || impliedHelp) return sendTo(p, p.id, helpText, context);
+  if (explicitHelp) return sendTo(p, p.id, helpText, context);
+  if (helpText !== text) {
+    const mentioned = new Set(authoredMentions(recipientText));
+    if (!recipientMentions(p, state.projects, projectCooks).some(({ handle }) => mentioned.has(handle.toLowerCase()))) {
+      return sendTo(p, p.id, helpText, context);
+    }
+  }
   const select = () => {
     const targets = routes(recipientText, p, state.projects, chat.bots, projectCooks);
     // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
