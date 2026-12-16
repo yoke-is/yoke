@@ -1,26 +1,69 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
-it("shows real access state, emits a switch without claiming it succeeded, and opens through the backend", () => {
-  const changed = vi.fn(), open = vi.fn();
-  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://ydp-one.example.workers.dev", access: "permissioned" } }, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
-  expect(view.textContent).toContain("only signed-in project members");
+/** Pick `value` in the section's Access menu, as a person does. */
+function pick(view: HTMLElement, value: string): HTMLSelectElement {
   const select = view.querySelector<HTMLSelectElement>('select[aria-label="Preview access"]')!;
-  select.value = "public"; select.dispatchEvent(new Event("change"));
-  expect(changed).toHaveBeenCalledWith("public");
-  expect(select.value).toBe("permissioned");
+  select.value = value; select.dispatchEvent(new Event("change"));
+  return select;
+}
+
+it("asks before a preview goes public, and claims nothing until it has", () => {
+  const changed = vi.fn(), open = vi.fn();
+  const s: Preview = { loading: false, busy: null, value: { local: true, site: "dist", live: "https://ydp-one.example.workers.dev", access: "permissioned" } };
+  const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed, open)!;
+  const answer = (label: string) => [...draw().querySelectorAll<HTMLButtonElement>(".ask-public button")].find((b) => b.textContent === label)!.click();
+  const view = draw();
+  expect(view.textContent).toContain("only signed-in project members");
+  expect(pick(view, "public").value).toBe("permissioned");
+  expect(changed).not.toHaveBeenCalled();
+  expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
+  answer("Cancel");
+  expect(draw().querySelector(".ask-public")).toBeNull();
+  expect(changed).not.toHaveBeenCalled();
+  pick(draw(), "public");
+  answer("Make public");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("public");
   view.querySelector<HTMLAnchorElement>(".deploy-live")!.click();
   expect(open).toHaveBeenCalledOnce();
   const publicView = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn())!;
   expect(publicView.textContent).toContain("anyone with the address");
 });
 
+it("goes back to Permissioned without asking", () => {
+  const changed = vi.fn();
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn(), null, vi.fn(), changed)!;
+  pick(view, "permissioned");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("permissioned");
+});
+
+it("calls a preview from before the sign-in gate public, and says how to change that", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "ungated" } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Public: anyone with the address can open it. Deploy again to make it Permissioned.");
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.value, select.disabled]).toEqual(["public", true]);
+});
+
+it("doesn't offer Access while the preview is paused: the relay refuses the change", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "permissioned", pack: { state: "paused", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(view.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+});
+
 it("never claims a preview is permissioned when its access could not be read", () => {
   const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null } }, vi.fn(), vi.fn())!;
   expect(view.textContent).toContain("couldn't be read");
-  expect(view.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.selectedOptions[0].textContent, select.disabled]).toEqual(["Unknown", true]);
+});
+it("says a preview is down when the relay does, though this Mac's log has it up", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null, can_roll_back: true, pack: { state: "down", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("This preview is down. Deploy again to bring it back as Permissioned.");
+  expect(view.textContent).not.toContain("couldn't be read");
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.value, select.disabled]).toEqual(["permissioned", true]);
+  expect(view.querySelector(".deploy-roll-back"), "the relay refuses it").toBeNull();
 });
 import { call, render } from "../app";
 import type { Project } from "../logic";
@@ -117,6 +160,58 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
+it("stops saying who can open a preview when the read after a change fails", async () => {
+  const p = { id: "site-unread" } as Project;
+  let offline = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy_state" && offline) throw new Error("offline");
+    return cmd === "site_deploy_state" ? { local: true, site: "dist", live: "https://ydp-5.yoke-is.workers.dev", access: "permissioned" } : null;
+  });
+  sitePreview(p);
+  const access = () => sitePreview(p)!.querySelector<HTMLSelectElement>("select")!;
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector("select")?.disabled).toBe(false));
+  const select = access();
+  select.value = "public";
+  select.dispatchEvent(new Event("change"));
+  offline = true;
+  [...sitePreview(p)!.querySelectorAll("button")].find(b => b.textContent === "Make public")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")).toBeTruthy());
+  expect(call).toHaveBeenCalledWith("site_access_set", { id: "site-unread", access: "public" });
+  expect(sitePreview(p)!.textContent).toContain("Preview access couldn't be read.");
+  expect(sitePreview(p)!.textContent).not.toContain("project members");
+  expect([access().selectedOptions[0].textContent, access().disabled]).toEqual(["Unknown", true]);
+});
+
+it("reads who can open a preview only once every change on its way is answered, or has failed", async () => {
+  const answers: { ok: (v: null) => void; fail: (e: Error) => void }[] = [];
+  vi.mocked(call).mockImplementation(() => new Promise((ok, fail) => { answers.push({ ok, fail }); }) as never);
+  const first = setAccess("site-two-changes", "public").catch(() => "failed");
+  void setAccess("site-two-changes", "permissioned");
+  const ask = vi.fn(async () => "the setting");
+  const read = readAccess("site-two-changes", ask);
+  answers[1].ok(null);
+  await new Promise(r => setTimeout(r, 0));
+  expect(ask).not.toHaveBeenCalled();
+  answers[0].fail(new Error("offline"));
+  expect([await first, await read, ask.mock.calls.length]).toEqual(["failed", "the setting", 1]);
+});
+
+it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {
+  const p = { id: `site-${state}-${fails}` } as Project;
+  const url = "https://ydp-6.yoke-is.workers.dev";
+  let deployed = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy") { deployed = true; return { at: 1, project: p.id, action: "deploy", ok: true, url }; }
+    if (deployed && fails) throw new Error("offline");
+    return { local: true, site: "dist", live: url, access: deployed ? "permissioned" : null, pack: { state: deployed ? "live" : state, paid_until: null, price_credits: 5 } };
+  });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.textContent).toContain(state === "down" ? "This preview is down." : "Preview paused."));
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.textContent).toContain(fails ? "Preview access couldn't be read." : "only signed-in project members can open it."));
+  expect(sitePreview(p)!.textContent).not.toMatch(/is down|paused/i);
+});
+
 it("shows the Deploy pack's price before the first deploy, and why a preview is paused", () => {
   const pack = { state: "none" as const, paid_until: null, price_credits: 5 };
   const fresh = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack } }, vi.fn(), vi.fn())!;

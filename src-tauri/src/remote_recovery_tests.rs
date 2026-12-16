@@ -406,11 +406,13 @@ fn different_attention_and_expiry_remain_visible() {
             name: "Yoke".into(),
             project: p.id.clone(),
             mac: None,
+            session: false,
         },
         to: AgentPeer {
             name: "AP".into(),
             project: p.id.clone(),
             mac: None,
+            session: false,
         },
         text: format!("<!-- yoke:needs-answer -->\n{action}"),
         file: None,

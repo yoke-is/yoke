@@ -198,6 +198,7 @@ impl Threads {
             },
             project: project.id.clone(),
             mac: None,
+            session: false,
         };
         let source_lifecycle = snapshot.lifecycle.is_some()
             || previous
