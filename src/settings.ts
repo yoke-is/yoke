@@ -94,6 +94,12 @@ let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -138,6 +144,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
   };
   const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
@@ -181,6 +188,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
     search.dispose();
+    focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
