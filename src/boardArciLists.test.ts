@@ -44,7 +44,8 @@ it("shows Consulted and Informed, offering people and agents not already listed"
   expect(chips("informed")).toEqual([]);
   expect([...add("consulted").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "cl-106"]);
   expect([...add("informed").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "fern", "cl-106"]);
-  expect(list("informed")!.textContent).toContain("Ana (Accountable) is always told when it's blocked or done.");
+  // Only this Mac's person is told; Ana, Accountable, isn't yet, and the row says so.
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Ana isn't told yet: Yoke tells only this Mac's person for now.");
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {

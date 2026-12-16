@@ -20,7 +20,6 @@ export interface ArciLists {
 /** Tasks (not epics) that are blocked or done in `after` and weren't in `before`. */
 export function changesBetween(before: readonly Bead[], after: readonly Bead[]): TaskChange[] {
   const was = new Map(before.map((b) => [b.id, b]));
-  const byIdBefore = new Map(before.map((b) => [b.id, b]));
   const byId = new Map(after.map((b) => [b.id, b]));
   const state = (b: Bead, all: Map<string, Bead>) => (b.status === "closed" ? "done" : columnOf(b, all) === "blocked" ? "blocked" : null);
   const out: TaskChange[] = [];
@@ -29,7 +28,7 @@ export function changesBetween(before: readonly Bead[], after: readonly Bead[]):
     const prior = was.get(b.id);
     if (!prior) continue;
     const to = state(b, byId);
-    if (!to || state(prior, byIdBefore) === to) continue;
+    if (!to || state(prior, was) === to) continue;
     out.push({ id: b.id, title: b.title, to, key: `${b.id}|${to}|${b.closed_at ?? b.updated_at ?? ""}` });
   }
   return out;
@@ -51,7 +50,29 @@ export function hostHears(
   return (lists[b.id]?.informed ?? []).some((n) => n.trim().toLowerCase() === h) ? "informed" : null;
 }
 
-/** What the host is told: "Blocked: Title" / "Done: Title", and why they hear it. */
-export function noticeFor(c: TaskChange, why: "accountable" | "informed"): { title: string; body: string } {
-  return { title: `${c.to === "blocked" ? "Blocked" : "Done"}: ${c.title}`, body: why === "accountable" ? "You're Accountable for it." : "You're on its Informed list." };
+/** What the host is told of one read's changes: "Done: Title" and why they hear it, or for several
+ *  "3 tasks changed" and each one on a line. */
+export function noticeFor(told: readonly { change: TaskChange; why: "accountable" | "informed" }[]): { title: string; body: string } | null {
+  const line = (c: TaskChange) => `${c.to === "blocked" ? "Blocked" : "Done"}: ${c.title}`;
+  if (!told.length) return null;
+  if (told.length === 1) {
+    const { change, why } = told[0];
+    return { title: line(change), body: why === "accountable" ? "You're Accountable for it." : "You're on its Informed list." };
+  }
+  return { title: `${told.length} tasks changed`, body: told.map((t) => line(t.change)).join("\n") };
+}
+
+/** Under Informed, who is really told when the task is blocked or done. Only this Mac's own person
+ *  (the host) is told for now, so anyone else who should be is named as not told yet. */
+export function informedNote(host: string, accountable: string, informed: readonly string[]): string | null {
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const hostTold = !!host.trim() && (same(accountable, host) || informed.some((n) => same(n, host)));
+  const others: string[] = [];
+  for (const n of [accountable, ...informed]) if (n.trim() && !same(n, host) && !others.some((o) => same(o, n))) others.push(n.trim());
+  const named = others.length > 2 ? `${others.slice(0, -1).join(", ")} and ${others.at(-1)}` : others.join(" and ");
+  const parts = [
+    hostTold ? "You're told here when it's blocked or done." : null,
+    others.length ? `${named} ${others.length === 1 ? "isn't" : "aren't"} told yet: Yoke tells only this Mac's person for now.` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" ") : null;
 }

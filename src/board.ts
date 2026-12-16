@@ -12,7 +12,7 @@ import { riskOf } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
-import type { ArciLists } from "./arciNotice";
+import { informedNote, type ArciLists } from "./arciNotice";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -1602,10 +1602,9 @@ class Board {
     );
   }
 
-  /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
-  /** Consulted and Informed, each a list of people and agents the host edits; the Accountable
-   *  person is told of blockers and finishes whatever the list says. A guest's board doesn't hold
-   *  the lists, so it shows neither row. */
+  /** Consulted and Informed, each a list of people and agents the host edits. Under Informed, who
+   *  is really told when it's blocked or done: for now only this Mac's own person. A guest's board
+   *  doesn't hold the lists, so it shows neither row. */
   private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
     const p = this.people;
     if (this.room || !p) return [];
@@ -1633,9 +1632,8 @@ class Board {
           if (add.value) void this.setList(b, which, [...names, add.value]);
         });
       }
-      const note = which === "informed" && accountable
-        ? h("span", { class: "muted arci-note" }, `${accountable} (Accountable) is always told when it's blocked or done.`)
-        : null;
+      const said = which === "informed" ? informedNote(p.host, accountable, names) : null;
+      const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
     return [...row("consulted", "Consulted"), ...row("informed", "Informed")];
@@ -1669,6 +1667,7 @@ class Board {
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
+  /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
   private labelChip(label: string): HTMLElement {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
