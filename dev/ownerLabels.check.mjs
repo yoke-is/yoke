@@ -46,12 +46,14 @@ try {
     const card = page.locator('.board-view .card').first();
     await card.waitFor({ timeout: 15000 });
     await card.click();
-    const pick = page.locator('.drawer select.accountable-pick');
-    if (check) await pick.waitFor({ timeout: 10000 });
+    const chip = page.locator('.drawer .accountable-label .task-people-picker .arci-person');
+    if (check) await chip.waitFor({ timeout: 10000 });
     else await page.waitForTimeout(1000);
-    await page.locator('.drawer').screenshot({ path: `${out}/guest-accountable-${tag}.png` });
+    const box = await page.locator('.drawer').boundingBox();
+    assert.ok(box, 'the guest task drawer is visible');
+    await page.screenshot({ path: `${out}/guest-accountable-${tag}.png`, clip: box });
     if (check) {
-      assert.match(await pick.locator('option').first().textContent(), /\(project owner\)$/);
+      assert.match(await chip.textContent(), /\(project owner\)$/);
       assert.deepEqual(errors, []);
     }
     await page.close();

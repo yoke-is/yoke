@@ -4,7 +4,8 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain, focusKeyed } from "./dom";
+import { focusAgain } from "./dom";
+import { restorePeopleSuggestions, taskPeoplePicker } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -510,37 +511,25 @@ class Board {
   private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
     const p = this.people;
     const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
-    const INVITE = "\u0000invite";
-    const options = (names: string[]) => names.map((name) => h("option", { value: name }, name));
-    const pick = h(
-      "select",
-      { class: "assignee-pick", "aria-label": "Responsible" },
-      h("option", { value: "" }, "Nobody"),
-      ...(agents.length || others.length
-        ? [
-            h("optgroup", { label: "People" }, ...options(people)),
-            agents.length ? h("optgroup", { label: "Agents" }, ...options(agents)) : null,
-            others.length ? h("optgroup", { label: "Other" }, ...options(others)) : null,
-          ]
-        : options(people)),
-      invite ? h("option", { value: INVITE }, "+ Invite people") : null,
-    );
-    const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
-    pick.classList.toggle("task-agent-pick", !!worker || agents.includes(current));
-    if (worker) pick.title = workerLine([worker]);
-    focusKeyed(pick, `assignee-pick:${b.id}`);
-    pick.value = current;
-    pick.disabled = this.assigning.has(b.id);
-    pick.addEventListener("change", () => {
-      if (pick.value === INVITE) {
-        pick.value = current;
-        // The board may have redrawn the picker by now: the dialog gives focus back to the new one.
-        void import("./components/dialogs").then((m) => (focusAgain(pick), m.openDialog("invite", this.project.id)));
-        return;
-      }
-      void this.assign(b, pick.value);
+    const options = (names: string[], group?: string) => names.map((name) => ({ name, group, pick: () => void this.assign(b, name) }));
+    const choices = [
+      ...options(people, agents.length || others.length ? "People" : undefined),
+      ...options(agents, "Agents"),
+      ...options(others, "Other"),
+      ...(invite ? [{ name: "+ Invite people", pick: (input: HTMLInputElement) => {
+        // The dialog returns focus to the replacement input if the drawer has redrawn.
+        void import("./components/dialogs").then((m) => (focusAgain(input), m.openDialog("invite", this.project.id)));
+      } }] : []),
+    ];
+    const current = [...people, ...agents, ...others].find((name) => name.toLowerCase() === (b.assignee ?? "").trim().toLowerCase());
+    const key = `assignee-pick:${b.id}`;
+    const pick = taskPeoplePicker({
+      key, label: "Responsible", inputClass: "assignee-pick",
+      names: current ? [current] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
+      chipTitle: worker ? workerLine([worker]) : undefined,
     });
-    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
+    if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
+    return h("div", { class: "assignee-label" }, h("label", { for: key, class: "muted" }, "Responsible"), pick);
   }
 
   /** Who is Accountable for `b`, picked among the project's people. A guest's board shows the
@@ -553,7 +542,6 @@ class Board {
     const host = sent && this.room ? sent.host : p!.host;
     const people = sent && this.room ? sent.people : accountablePeople(host, p!.members);
     const chosen = this.accountable;
-    const label = h("span", { class: "muted" }, "Accountable");
     // A guest's copy of the chat can lack the message a task was filed from, or read its author
     // differently, so a default that would come from one is left to the host's Mac, not guessed.
     let cites = false;
@@ -563,18 +551,21 @@ class Board {
     const unsure = this.room && cites;
     const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
     const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
-    const pick = h(
-      "select",
-      { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, defaultOption),
-      ...people.map((name) => h("option", { value: name }, name)),
-    );
-    pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
-    const readOnly = this.room && !sent?.canChange;
-    pick.disabled = this.accounting.has(b.id) || readOnly;
-    if (readOnly) pick.title = "Accountable: always a person. Only Owners and Collaborators can change it.";
-    pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
-    return h("label", { class: "assignee-label accountable-label" }, label, pick);
+    const selected = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase());
+    const readOnly = !!this.room && !sent?.canChange;
+    const key = `accountable-pick:${b.id}`;
+    const label = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
+    const pick = taskPeoplePicker({
+      key, label: "Accountable", inputClass: "accountable-pick",
+      names: [selected ?? defaultOption],
+      choices: people.map((name) => ({ name, pick: () => void this.makeAccountable(b, name) })),
+      // Removing a manual choice restores the inherited default.
+      remove: selected ? () => void this.makeAccountable(b, "") : undefined,
+      busy: this.accounting.has(b.id), readOnly,
+      title: readOnly ? "Accountable: always a person. Only Owners and Collaborators can change it."
+        : "Accountable: always a person. Agents can't change it.",
+    });
+    return h("div", { class: "assignee-label accountable-label" }, label, pick);
   }
 
   /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
@@ -1105,7 +1096,11 @@ class Board {
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
-    const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    const keep = field && this.el.contains(field) ? {
+      name: field.name, value: field.value,
+      start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+      suggestions: field.getAttribute("aria-expanded") === "true" ? { activeId: field.getAttribute("aria-activedescendant") } : null,
+    } : null;
     this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
@@ -1113,7 +1108,8 @@ class Board {
     if (again && keep) {
       again.value = keep.value;
       again.focus({ preventScroll: true });
-      again.setSelectionRange(keep.at, keep.at);
+      if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
+      if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
     }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer && !drawer.hidden) {
@@ -1634,7 +1630,7 @@ class Board {
       const pick = this.assigneePicker(b, worker);
       if (b.assignee || this.onCards.get(b.id)?.length) return pick;
       const start = this.startRow(b);
-      return h("span", { class: "assignee-row" }, pick, start);
+      return h("div", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
       return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
@@ -1880,13 +1876,22 @@ class Board {
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
+      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      if (which === "consulted") {
+        const key = `consulted-pick:${b.id}`;
+        const pick = taskPeoplePicker({
+          key, label: title, inputClass: "consulted-pick", names, busy,
+          choices: left.map((name) => ({ name, pick: () => void this.setList(b, which, [...names, name]) })),
+          remove: (name) => void this.setList(b, which, names.filter((n) => n !== name)),
+        });
+        return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
+      }
       const chips = names.map((n) => {
         const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
         x.disabled = busy;
         x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
         return h("span", { class: "arci-chip" }, n, x);
       });
-      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
       const add = left.length
         ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
         : null;
@@ -1896,9 +1901,7 @@ class Board {
           if (add.value) void this.setList(b, which, [...names, add.value]);
         });
       }
-      const said = which !== "informed" ? null
-        : isEpic(b) ? "Yoke tells people about tasks, not epics, for now."
-        : informedNote(p.host, guests, accountable, names);
+      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(p.host, guests, accountable, names);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
