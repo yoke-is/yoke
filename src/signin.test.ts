@@ -337,13 +337,14 @@ describe("sign-in", () => {
   });
 
   it("a Sign out that fails keeps showing the session the Mac still has, and says why", async () => {
+    const KEPT = "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
     await signInFrom(ANA, "p7");
     app.state.role = "host";
     app.showNotice.mockClear();
     // The Keychain refuses: the backend still holds Ana's session.
     const answer = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
-      if (cmd === "auth_sign_out") throw { kind: "keychain", message: "The Keychain didn't let Yoke remove the saved sign-in." };
+      if (cmd === "auth_sign_out") throw { kind: "account", message: KEPT };
       return answer(cmd, ...rest);
     });
     openMenu();
@@ -351,7 +352,16 @@ describe("sign-in", () => {
     await settle();
     expect(signedInPerson()?.user_id).toBe("user_1");
     expect(personChip()).not.toBeNull();
-    expect(app.showNotice).toHaveBeenCalledWith("Couldn't sign out: The Keychain didn't let Yoke remove the saved sign-in.");
+    expect(app.showNotice).toHaveBeenCalledWith(KEPT);
+    // Any other failure, with the session still there, gets plain words, never the raw error.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "auth", message: "sign-in failed: errSecInteractionNotAllowed" };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(app.showNotice).toHaveBeenLastCalledWith("Couldn't sign out. Try again.");
     // A failure after the session was already gone signs out quietly.
     app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
       if (cmd === "auth_sign_out") throw { kind: "network", message: "offline" };

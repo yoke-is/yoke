@@ -237,7 +237,8 @@ export async function signOut() {
   } catch (e) {
     // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
     await rereadPerson();
-    if (person) showNotice(`Couldn't sign out: ${(e as UiError).message}`);
+    // Only an account error is worded for people; anything else gets plain words.
+    if (person) showNotice((e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.");
   }
   welcomeName = null;
   render();
