@@ -1,11 +1,11 @@
 # Yoke room relay
 
 A Cloudflare Worker with one Durable Object per room. It passes sealed frames
-between the host's Yoke app and its guests, keeps a short backlog for catch-up,
+between the host's Yoke app and the people it invited, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in a reusable link's fragment, or wrapped so that only the guest
-the host admitted can open it. The two frames that hand it over, a guest's ask and
+which travels only in a reusable link's fragment, or wrapped so that only the invited person
+the host admitted can open it. The two frames that hand it over, an invited person's ask and
 the host's answer, are the only bodies not sealed with it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
@@ -93,7 +93,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
@@ -265,7 +265,7 @@ Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
 `yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
-Collaborator deletes. An Owner guest may do everything a guest can.
+Collaborator deletes. An invited Owner may do everything any invited person can.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits

@@ -2752,10 +2752,10 @@ mod tests {
             .unwrap();
         let body = &rig.calls()[0][5];
         assert!(
-            body.contains("This message is from the guest \"Sam\","),
+            body.contains("This message is from the invited person \"Sam\","),
             "{body}"
         );
-        assert!(body.contains("They are a guest in this room"), "{body}");
+        assert!(body.contains("They were invited to this project"), "{body}");
         assert!(
             matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam)
         );
