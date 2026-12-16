@@ -1020,8 +1020,11 @@ mockIPC(async (cmd, args) => {
       actions.push(act);
       return act;
     }
-    case "last_project_action":
-      return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "last_project_action": {
+      // As the app: a closed CLAUDE.md pointer gives the slot back; any other closed action keeps it.
+      const last = [...actions].reverse().find((x) => x.project === a.id && (x.kind !== "claude_pointer" || !(x.undone || x.dismissed)));
+      return last && !last.undone && !last.dismissed ? last : null;
+    }
     case "team_shared_choice": {
       const p = load().find((x) => x.id === a.id);
       const last = [...actions].reverse().find((x) => x.project === a.id);

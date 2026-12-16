@@ -524,7 +524,20 @@ pub(crate) fn log(
     before: Option<KitchenRef>,
     after: KitchenRef,
 ) -> Result<ProjectAction> {
-    let a = ProjectAction {
+    let a = action(project, kind, summary, before, after);
+    b.store().log_action(&a)?;
+    Ok(a)
+}
+
+/// A new, open action, not yet logged.
+pub(crate) fn action(
+    project: &str,
+    kind: ActionKind,
+    summary: String,
+    before: Option<KitchenRef>,
+    after: KitchenRef,
+) -> ProjectAction {
+    ProjectAction {
         id: store::new_id(),
         at: crate::chat::now_ms(),
         project: project.to_string(),
@@ -535,9 +548,7 @@ pub(crate) fn log(
         file: None,
         undone: false,
         dismissed: false,
-    };
-    b.store().log_action(&a)?;
-    Ok(a)
+    }
 }
 
 /// The project `p` shared its kitchen with, as the person knows it.
