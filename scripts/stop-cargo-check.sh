@@ -28,7 +28,7 @@ state="$( { echo "$base"; printf '%s\n' "$changed"; git diff "$base" -- src-taur
 under_roborev_daemon() {
   local pid=$PPID cmd first second third _rest
   while [ "${pid:-0}" -gt 1 ]; do
-    cmd="$(ps -o command= -p "$pid" 2>/dev/null)" || return 1
+    cmd="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || return 1
     read -r first second third _rest <<< "$cmd"
     case "${first##*/}" in bash|sh|zsh|env) first="$second"; second="$third" ;; esac
     [ "${first##*/}" = roborev ] && [ "$second" = daemon ] && return 0
