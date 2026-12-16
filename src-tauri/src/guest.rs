@@ -3847,7 +3847,7 @@ mod tests {
             bead: "demo-1".into(),
             name: name.into(),
         };
-        // Before the host's app has read its task list, it says so rather than "not a task".
+        // Without a task list (none read yet, or the last read failed), it says so rather than "not a task".
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
         assert_eq!(
             g.answer(&id),

@@ -451,8 +451,9 @@ pub const ACCOUNTABLE_ROLE: &str =
     "Only an Owner or Collaborator the host has let in can change who is Accountable";
 /// Why the host turns down an Accountable change for a task not in its task list.
 pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
-/// Why the host turns down an Accountable change before it has read its task list.
-pub const NO_TASKS_YET: &str = "The host's Yoke hasn't read its task list yet; try again";
+/// Why the host turns down an Accountable change while it holds no task list (none read yet,
+/// or the last read failed).
+pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
     "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
