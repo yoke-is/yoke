@@ -3834,6 +3834,11 @@ pub(crate) mod tests {
         h.room.key_tokens.len()
     }
 
+    /// The key token `h` keeps for the invite `id`, if any.
+    pub(crate) fn key_token(h: &HostRoom, id: &str) -> Option<String> {
+        h.room.key_tokens.get(id).cloned()
+    }
+
     pub(crate) fn sam() -> FakeMembers {
         // The relay's own `admitted` doesn't count: only the host's Admit does.
         FakeMembers(vec![Member {
