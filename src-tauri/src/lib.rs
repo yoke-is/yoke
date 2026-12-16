@@ -1290,12 +1290,15 @@ async fn remove_project(
         // unfinished close is finished at the next launch.
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
-            if let Err(e) = r.close(&id, true) {
+            if let Err(e) = r.close(&id, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             let gone = |project: &str| project == id;
-            if let Err(e) = shares.forget_projects(&gone, &relay::base(), &relay::clerk_token()) {
+            let removed = "none: the project was removed";
+            if let Err(e) =
+                shares.forget_projects(&gone, &relay::base(), &relay::clerk_token(), removed)
+            {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
@@ -4923,16 +4926,18 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
     id: String,
     act: String,
     member: Option<String>,
     msg: Option<String>,
     on: Option<bool>,
 ) -> R<Option<rooms::RoomView>> {
+    let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
-            r.close(&id, false)?;
+            r.close(&id, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {

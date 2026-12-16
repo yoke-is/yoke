@@ -334,16 +334,22 @@ impl Shares {
         let Some(projects) = projects else {
             return Ok(());
         };
-        self.forget_projects(&|id| !projects.iter().any(|p| p == id), base, token)
+        self.forget_projects(
+            &|id| !projects.iter().any(|p| p == id),
+            base,
+            token,
+            "none: the project was removed",
+        )
     }
 
-    /// Revoke on the relay every link of a project that `gone` names. Each record is kept until
-    /// its relay confirms, so a later launch finishes what this one couldn't.
+    /// Revoke on the relay every link of a project that `gone` names, logging `undo` for each.
+    /// Each record is kept until its relay confirms, so a later try finishes what this one couldn't.
     pub fn forget_projects(
         &self,
         gone: &dyn Fn(&str) -> bool,
         base: &str,
         token: &Token,
+        undo: &str,
     ) -> Result<(), String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let mut shares = self.load()?;
@@ -368,7 +374,7 @@ impl Shares {
                 Ok(()) => {
                     let revoked = shares.remove(at);
                     self.save(&shares)?;
-                    self.log(&revoked, "item_revoke", "none: the project was removed");
+                    self.log(&revoked, "item_revoke", undo);
                 }
                 Err(error) => {
                     first.get_or_insert(error);
@@ -800,10 +806,10 @@ mod tests {
         let token: Token = Arc::new(|| Ok("host-token".into()));
         let removed = |project: &str| project == PROJECT;
         assert!(store
-            .forget_projects(&removed, "https://elsewhere.test", &token)
+            .forget_projects(&removed, "https://elsewhere.test", &token, "none")
             .is_err());
         assert!(store
-            .forget_projects(&removed, &room.relay, &token)
+            .forget_projects(&removed, &room.relay, &token, "none")
             .is_err());
         let first = incoming(&requests);
         assert!(first.starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/")));
