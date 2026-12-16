@@ -862,6 +862,22 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
+        let author = bridge.host_author();
+        self.send_to_cook_as(bridge, thread, to, cook, text, context, &author)
+    }
+
+    /// `send_to_cook` from `author`, such as a guest in the project's room.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_to_cook_as(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
         if !here
@@ -869,23 +885,13 @@ impl Threads {
             .iter()
             .any(|a| a.name == cook && a.role != "sous")
         {
-            return Err(BridgeError::Invalid(format!(
+            return Err(BridgeError::Refused(format!(
                 "{cook} isn't an agent in {} any more.",
                 to.name
             )));
         }
         let label = cook_label(bridge, to, cook)?;
-        let author = bridge.host_author();
-        self.send_ticket(
-            bridge,
-            thread,
-            to,
-            Some(cook),
-            label,
-            text,
-            context,
-            &author,
-        )
+        self.send_ticket(bridge, thread, to, Some(cook), label, text, context, author)
     }
 
     /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
@@ -1077,12 +1083,15 @@ impl Threads {
                 None
             }
             // The words stay in the thread, so nobody is invited to send them a second time.
-            Err(BridgeError::Unconfirmed(detail)) => Some(Event::Posted {
-                id: crate::store::new_id(),
-                at: now_ms(),
-                file: format!("send-unconfirmed-{id}.md"),
-                text: format!("Yoke couldn't confirm that {label} got this message ({detail}). It may have arrived: check before sending it again."),
-            }),
+            Err(BridgeError::Unconfirmed(detail)) => {
+                eprintln!("yoke: message to {label} was unconfirmed: {detail}");
+                Some(Event::Posted {
+                    id: crate::store::new_id(),
+                    at: now_ms(),
+                    file: format!("send-unconfirmed-{id}.md"),
+                    text: unconfirmed_note(&label),
+                })
+            }
             Err(e) => return Err(e),
         };
         let e = Event::Sent {
@@ -1889,6 +1898,10 @@ fn cook_label(bridge: &KitchenBridge, to: &Project, cook: &str) -> Result<String
         .unwrap_or_else(|| cook.to_string()))
 }
 
+pub(crate) fn unconfirmed_note(label: &str) -> String {
+    format!("Yoke couldn't confirm that {label} got this message. It may have arrived: check before sending it again.")
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2574,10 +2587,34 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.contains("couldn't confirm") && text.contains("before sending it again")),
+                    && text.contains("couldn't confirm")
+                    && !text.contains("supervisor response uses kitchen format")
+                    && text.contains("before sending it again")),
             "{thread:?}"
         );
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn an_unconfirmed_room_send_records_a_note_without_host_diagnostics() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        t.send_with(
+            &rig.bridge,
+            &p.id,
+            &p,
+            "Please check the chart.",
+            None,
+            &Author::guest("m1", "Sam"),
+        )
+        .unwrap();
+        assert!(matches!(
+            &t.load(&p.id).unwrap()[..],
+            [Event::Sent { .. }, Event::Posted { text, .. }]
+                if text.contains("got this message. It may have arrived")
+        ));
     }
 
     #[test]

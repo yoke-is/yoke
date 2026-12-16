@@ -60,6 +60,15 @@ describe("hostHears", () => {
     expect(hostHears(task, byId, {}, { t: { consulted: ["DROdio"] } }, "DROdio", members)).toBeNull();
   });
 
+  it("agrees with the task page on a task filed from someone's chat message", () => {
+    const filed = bead({ id: "f", created_by: "cl-106", description: "From msg-01ANA." });
+    const ana = (id: string) => (id === "01ANA" ? { name: "Ana", host: false } : null);
+    const host = (id: string) => (id === "01ANA" ? { name: "", host: true } : null);
+    // Ana asked for it, so she is Accountable and the host isn't told as such.
+    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "DROdio", members, ana)).toBeNull();
+    expect(hostHears(filed, new Map([["f", filed]]), {}, {}, "DROdio", members, host)).toBe("accountable");
+  });
+
   it("with no host name, no one hears", () => {
     expect(hostHears(task, byId, {}, {}, " ", [])).toBeNull();
   });
