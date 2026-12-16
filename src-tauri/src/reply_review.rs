@@ -1157,6 +1157,37 @@ mod failure_tests {
     }
 
     #[test]
+    fn a_review_whose_late_answer_couldnt_be_read_is_kept_for_a_later_sweep() {
+        let rig = reviewer_rig();
+        let path = rig
+            .bridge
+            .store()
+            .dir()
+            .join("reply-reviews/unreachable.json");
+        let review = Review {
+            id: "unreachable".into(),
+            at: 1,
+            verdict: None,
+            sent: true,
+            retried: true,
+            project: "gone".into(),
+            swept: false,
+        };
+        store::write_json(&path, &review).unwrap();
+        aged(&path, 30);
+        let swept = sweep(&rig.bridge, std::time::SystemTime::now()).unwrap();
+        assert_eq!(
+            swept,
+            Swept {
+                removed: 0,
+                polled: 2
+            }
+        );
+        let kept: Review = store::read_json(&path).unwrap().unwrap();
+        assert!(!kept.swept, "a failed read isn't counted as a look");
+    }
+
+    #[test]
     fn past_the_cap_the_least_recently_read_settled_records_go_first() {
         let rig = reviewer_rig();
         let dir = rig.bridge.store().dir().join("reply-reviews");
@@ -1277,12 +1308,20 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
         }
         if abandoned(&review) && !review.swept && swept.polled < POLLS_PER_SWEEP {
             swept.polled += 1;
-            if let Some(verdict) = collect_late(bridge, &hash, &review) {
-                review.verdict = Some(verdict);
+            // A failed read (an unknown project, an unreachable Mac) leaves it for the next sweep.
+            if let Ok(late) = collect_late(bridge, &hash, &review) {
+                // Another poll may have stored a verdict meanwhile; never write over it.
+                let Ok(Some(mut current)) = store::read_json::<Review>(&path) else {
+                    continue;
+                };
+                if current.verdict.is_none() {
+                    current.verdict = late;
+                }
+                current.swept = true;
+                store::write_json(&path, &current)?;
+                touch_now(&path, now);
+                review = current;
             }
-            review.swept = true;
-            store::write_json(&path, &review)?;
-            touch_now(&path, now);
         }
         let read = std::fs::metadata(&path)
             .and_then(|m| m.modified())
@@ -1298,10 +1337,16 @@ pub(crate) fn sweep(bridge: &KitchenBridge, now: std::time::SystemTime) -> Resul
         if !old && i >= over {
             continue;
         }
-        // One last look, so a late answer's files don't outlive their record.
-        if abandoned(&review) && swept.polled < POLLS_PER_SWEEP {
+        // One last look, so a late answer's files don't outlive their record. Without it (no reads
+        // left this sweep, or the read failed) the record waits for a later sweep.
+        if abandoned(&review) {
+            if swept.polled >= POLLS_PER_SWEEP {
+                continue;
+            }
             swept.polled += 1;
-            collect_late(bridge, &hash, &review);
+            if collect_late(bridge, &hash, &review).is_err() {
+                continue;
+            }
         }
         std::fs::remove_file(&path)?;
         swept.removed += 1;
@@ -1315,19 +1360,19 @@ fn abandoned(review: &Review) -> bool {
 }
 
 /// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
-/// returning the verdict if one matches. Nothing goes to a thread.
-fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Option<Verdict> {
-    let project = bridge.store().get_project(&review.project).ok()?;
-    let replies = bridge.poll_replies(&project, &review.id).ok()?;
+/// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look.
+fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<Option<Verdict>> {
+    let project = bridge.store().get_project(&review.project)?;
+    let replies = bridge.poll_replies(&project, &review.id)?;
     let finals: Vec<_> = replies.iter().filter(|r| r.is_final).collect();
     let verdict = finals.iter().find_map(|r| {
         parsed(&r.text).filter(|v| v.review_id == review.id && v.candidate_hash == hash)
     });
     let files: Vec<String> = finals.iter().map(|r| r.file.clone()).collect();
     if !files.is_empty() {
-        let _ = bridge.ack_replies(&project, &review.id, &files);
+        bridge.ack_replies(&project, &review.id, &files)?;
     }
-    verdict
+    Ok(verdict)
 }
 
 fn touch_now(path: &std::path::Path, now: std::time::SystemTime) {
