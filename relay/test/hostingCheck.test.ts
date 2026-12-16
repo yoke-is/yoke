@@ -67,7 +67,7 @@ it("does not combine an old authorization decision with a newly published build"
   await room.init("org_atomic", "user_hosting_atomic", { role: "org:admin", name: "Owner", email: "" }, "project", "c".repeat(32), true);
   await runInDurableObject(room, async (_, state) => {
     state.storage.sql.exec("INSERT INTO members (id, admitted, created, role) VALUES ('user_atomic_guest', 1, ?, 'viewer')", Date.now());
-    state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked) VALUES ('user_atomic_guest', 'project:member', 'Guest', '', ?)", Date.now());
+    state.storage.sql.exec("INSERT INTO people (id, role, name, email, checked, issuer) VALUES ('user_atomic_guest', 'project:member', 'Guest', '', ?, ?)", Date.now(), env.CLERK_ISSUER);
   });
   await runInDurableObject(meter, async (_, state) => {
     await state.storage.put({ meter: { user: "user_hosting_atomic", project: "site", name, state: "live", paid_until: Date.now() + 10000, period: 1 }, guarded: true, access_room: "c".repeat(32), namespace_current: { script: old, tenant: "a".repeat(20) } });

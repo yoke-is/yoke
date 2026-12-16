@@ -84,6 +84,8 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
+import type { PageAccess } from "./components/pagePreview";
+import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -94,6 +96,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
@@ -780,8 +783,8 @@ class Board {
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
-          // Invite people, from this card: its link opens on this card.
-          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id)),
+          // Invite people, from this canvas: its link opens on this canvas of this card.
+          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
         });
         this.canvas = panel;
@@ -838,7 +841,9 @@ class Board {
           this.render();
           if (this.landingCanvas === bead) {
             this.landingCanvas = null;
-            if (got?.length) void this.openCanvas(bead, got[0]);
+            // The link's canvas only if the host lists it: the link is anyone's to edit.
+            if (got?.length) void this.openCanvas(bead, got.find((c) => c === landingCanvasId) ?? got[0]);
+            landingCanvasId = null;
           }
         });
     }
@@ -1868,14 +1873,16 @@ class Board {
 
   private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
-    return this.links.media?.(data.bead.id, sources)
+    const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+    const publications = this.links.pageAccess?.().publications ?? [];
+    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -2110,10 +2117,13 @@ let current: Board | null = null;
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
 let landingInvite = false;
+/** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
+let landingCanvasId: string | null = null;
 
-export function landOn(bead: string, invite = true) {
+export function landOn(bead: string, invite = true, canvas: string | null = null) {
   landing = bead;
   landingInvite = invite;
+  landingCanvasId = canvas;
 }
 
 let taskMoved: () => void = () => {};

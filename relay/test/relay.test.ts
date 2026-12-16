@@ -852,6 +852,19 @@ describe("membership", () => {
     expect(clerk.calls).toBe(before + 1);
   });
 
+  it("a room from before people were kept by Clerk instance asks again once, then uses the cache", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN issuer");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const before = clerk.calls;
+    for (let i = 0; i < 2; i++) (await authed(r.room, g.token)).ws.close();
+    expect(clerk.calls).toBe(before + 1);
+  });
+
   it("closes an open socket once its cached membership expires and the person has left the org", async () => {
     const r = await createRoom();
     const stay = await guest(r, { name: "Stay" });
@@ -1459,6 +1472,59 @@ describe("sockets", () => {
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
+  });
+});
+
+describe("leaving", () => {
+  it("a guest who leaves while waiting is no longer a member, and the host is told at once", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r, { admit: false });
+    const host = await authed(room, hostToken, 1);
+    const gc = await authed(room, g.token);
+    gc.send({ type: "send", body: "let me in" });
+    expect(await host.next()).toMatchObject({ type: "send", from: g.member });
+
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ from: "relay", type: "member", member: g.member, left: true });
+    expect(await gc.closed).toBe(4001);
+    const list = await call(`/api/rooms/${room}/members`, { method: "GET", token: hostToken });
+    expect(((await list.json()) as Msg).members).toEqual([]);
+    // A fresh invite lets them back in, to wait for Admit again.
+    expect((await redeem(room, await invite(r), g.token)).status).toBe(201);
+  });
+
+  it("a host that was offline gets only the leaving from the backlog, not the request or what they sent", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r, { admit: false });
+    const gc = await authed(room, g.token);
+    gc.send({ type: "send", body: "let me in" });
+    await stored(room, 2);
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    const host = await authed(room, hostToken);
+    expect(await host.next()).toMatchObject({ type: "member", member: g.member, left: true });
+    await host.quiet();
+  });
+
+  it("an admitted member's leave changes nothing on the relay", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r);
+    const host = await authed(room, hostToken, 1);
+    expect((await call(`/api/rooms/${room}/leave`, { token: g.token })).status).toBe(204);
+    await host.quiet();
+    const list = await call(`/api/rooms/${room}/members`, { method: "GET", token: hostToken });
+    expect(((await list.json()) as Msg).members.map((m: Msg) => [m.id, m.admitted])).toEqual([[g.member, true]]);
+  });
+
+  it("needs a sign-in, and someone who isn't a member has nothing to leave", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken, 1);
+    expect((await call(`/api/rooms/${r.room}/leave`)).status).toBe(401);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: await token(seat(r.org, "Eve")) })).status).toBe(204);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: r.hostToken })).status).toBe(204);
+    await host.quiet();
   });
 });
 
