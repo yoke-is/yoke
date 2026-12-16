@@ -14,10 +14,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "yoke"
 path = "src/main.rs"
 
-# Command-line checks for development. They need the `dev-tools` feature, so the app
-# bundle ships `yoke` alone: the Tauri CLI (2.13) bundles only binaries whose required
-# features are on. When the bundle is built with any other CLI version, check that
-# Yoke.app/Contents/MacOS still holds just `yoke`.
+[[bin]]
+name = "yoke-session"
+path = "src/bin/yoke-session.rs"
+
+# The Tauri CLI (2.13) bundles Cargo binaries whose required features are on.
+# Keep the development checks behind `dev-tools` so release bundles omit them.
 [[bin]]
 name = "yoke-roundtrip"
 path = "src/bin/yoke-roundtrip.rs"
