@@ -70,7 +70,9 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (!await this.member(user)) return null;
       const now = Date.now();
       const grants = (await this.ctx.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants") ?? []).filter(g => g.expires > now);
-      if (grants.length >= 100) return null;
+      const mine = grants.filter(g => g.user === user);
+      if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
+      if (grants.length >= 100) grants.shift();
       const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
       const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
       const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
@@ -124,13 +126,17 @@ export class DeployMeter extends DurableObject<MeterEnv> {
    * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. Once paid
    * the preview counts as live and its renewal is armed before the upload starts, so no upload
    * can leave a site up without one. Answers the state before, for `uploadFailed`. */
-  async beforeDeploy(user: string, project: string, name: string, now = Date.now()): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" }> {
+  async beforeDeploy(user: string, project: string, name: string, now = Date.now(), room?: string): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" | "not_project_owner" }> {
     return this.ctx.blockConcurrencyWhile(async () => {
+      if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(user, user)) return { ok: false as const, error: "not_project_owner" as const };
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
+      const previousRoom = await this.ctx.storage.get<string>("access_room");
+      if (room) await this.ctx.storage.put("access_room", room); else await this.ctx.storage.delete("access_room");
+      if (previousRoom !== room) await this.ctx.storage.delete("access_grants");
       await this.ctx.storage.setAlarm(meter.paid_until);
       return { ok: true as const, was };
     });

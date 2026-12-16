@@ -73,7 +73,7 @@ export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement
     if (state.busy || state.accessBusy || state.loading) return;
     state.accessBusy = true; state.error = undefined; render();
     try { await call("site_access_set", { id: p.id, access }); await load(p, state); }
-    catch { state.error = "Couldn't change preview access. Refresh and try again."; }
+    catch { await load(p, state); state.error = "Couldn't finish saving preview access. Check the current setting before retrying."; }
     finally { state.accessBusy = false; render(); }
   }, () => { void call("site_preview_open", { id: p.id }).catch(() => { state.error = "Couldn't open the preview. Sign in and try again."; render(); }); });
 }

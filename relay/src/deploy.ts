@@ -219,6 +219,7 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
 /** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind. */
 export async function upload(env: DeployEnv, name: string, files: File[], made: { worker: boolean } = { worker: false }): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  if (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN) throw new Error("preview access is not configured");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
   const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
   const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${account}/workers/scripts/${name}/assets-upload-session`, {
@@ -240,9 +241,9 @@ export async function upload(env: DeployEnv, name: string, files: File[], made: 
     main_module: "index.js",
     compatibility_date: COMPATIBILITY_DATE,
     bindings: [{ type: "assets", name: "ASSETS" },
-      { type: "service", name: "YOKE_ACCESS", service: env.DEPLOY_ACCESS_SERVICE ?? "yoke-relay-staging" },
+      { type: "service", name: "YOKE_ACCESS", service: env.DEPLOY_ACCESS_SERVICE },
       { type: "plain_text", name: "YOKE_PREVIEW", text: name },
-      { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: env.DEPLOY_LOGIN_ORIGIN ?? "https://relay-staging.yoke.is" }],
+      { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: env.DEPLOY_LOGIN_ORIGIN }],
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
   form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
@@ -304,7 +305,7 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   if (!target) return null;
   const version = await cf<{ resources?: { bindings?: { name: string; type: string; service?: string; text?: string }[] } }>(env, `${account}/workers/scripts/${name}/versions/${encodeURIComponent(target)}`, { method: "GET" });
   const bindings = version?.resources?.bindings ?? [];
-  if (!bindings.some(b => b.name === "YOKE_ACCESS" && b.type === "service" && b.service === (env.DEPLOY_ACCESS_SERVICE ?? "yoke-relay-staging")) || !bindings.some(b => b.name === "YOKE_PREVIEW" && b.type === "plain_text" && b.text === name)) return null;
+  if (!env.DEPLOY_ACCESS_SERVICE || !bindings.some(b => b.name === "YOKE_ACCESS" && b.type === "service" && b.service === env.DEPLOY_ACCESS_SERVICE) || !bindings.some(b => b.name === "YOKE_PREVIEW" && b.type === "plain_text" && b.text === name)) return null;
   await cf(env, path, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: target, percentage: 100 }], annotations: { "workers/message": "Rolled back from Yoke" } }),
@@ -328,6 +329,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   if (!person) return json({ error: "unauthorized" }, 401);
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
   if (action === "/grant") {
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
     const token = await (await meterFor()).issueGrant(person.user);
     return token ? json({ token, name: await scriptName(person.user, project) }, 200) : json({ error: "nothing_live" }, 404);
   }
@@ -394,7 +396,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     const meter = await meterFor();
     let paid;
     try {
-      paid = await meter.beforeDeploy(person.user, project, name);
+      paid = await meter.beforeDeploy(person.user, project, name, Date.now(), room as string | undefined);
     } catch (e) {
       if (!quota.was_live) await account.setDeployLive(project, false);
       console.error("deploy charge failed", e instanceof Error ? e.message : e);
@@ -402,9 +404,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (!paid.ok) {
       if (!quota.was_live) await account.setDeployLive(project, false);
-      return json({ error: "insufficient_credits", price_credits: DEPLOY_CREDITS_PER_MONTH }, 402);
+      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : 402);
     }
-    if (typeof room === "string" && !await meter.setAccess(person.user, await meter.access(), room)) return json({ error: "not_project_owner" }, 403);
     let url: string;
     const made = { worker: false };
     try {

@@ -197,7 +197,6 @@ export class Room extends DurableObject<RoomEnv> {
     );
   }
 
-  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
   /** Deploy membership is project-scoped even for legacy organization rooms. */
   async canViewDeploy(owner: string, user: string): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
@@ -206,6 +205,7 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user);
   }
 
+  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
   private async person(user: string): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;

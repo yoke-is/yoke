@@ -1796,9 +1796,9 @@ mockIPC(async (cmd, args) => {
       return params.has("nocapacity")
         ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
         : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
-    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
     case "site_preview_open": return null;
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
       const live = params.get("site") === "live" || params.get("site") === "paused";

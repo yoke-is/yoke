@@ -19,8 +19,9 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
       return await meter.checkAccess(token) ? reply({ ok: true }, 200) : reply({ error: "sign_in_required" }, 403);
     }
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
-    const person = await verifyToken(bearer, env) ?? await verifyPreviewSession(bearer, env, env.DEPLOY_LOGIN_ORIGIN ?? "https://relay-staging.yoke.is");
+    const person = await verifyToken(bearer, env) ?? (env.DEPLOY_LOGIN_ORIGIN ? await verifyPreviewSession(bearer, env, env.DEPLOY_LOGIN_ORIGIN) : null);
     if (!person) return reply({ error: "unauthorized" }, 401);
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return reply({ error: "rate_limited" }, 429);
     const token = await meter.issueGrant(person.user);
     return token ? reply({ token, url: await meter.previewUrl(), expires_in: GRANT_MS / 1000 }, 200) : reply({ error: "not_member" }, 403);
   } catch {
@@ -30,16 +31,17 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
 
 /** Sign-in stays on the relay's origin; hosted content receives only its own short-lived grant. */
 export function previewLogin(env: Env, name: string, open: boolean): Response {
-  const origin = env.DEPLOY_LOGIN_ORIGIN ?? "https://relay-staging.yoke.is";
+  const origin = env.DEPLOY_LOGIN_ORIGIN;
+  if (!origin) return new Response("Preview sign-in is unavailable.", { status: 503 });
   if (!open) return signInPage(env, `${origin}/preview-open/${name}`);
   const page = signInPage(env);
   if (page.status !== 200) return page;
   const issuer = new URL(env.CLERK_ISSUER!).origin;
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
   const config = JSON.stringify({ name, origin, issuer, publishable: env.CLERK_PUBLISHABLE_KEY }).replace(/</g, "\\u003c");
-  const html = `<!doctype html><meta charset="utf-8"><title>Open preview</title><p role="status">Opening your preview…</p><script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${env.CLERK_PUBLISHABLE_KEY}" src="${env.CLERK_ISSUER}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}">window.addEventListener('load', async () => { const c=${config}; try { await window.Clerk.load(); if(!window.Clerk.session) { location.replace(c.origin+'/preview/'+c.name); return; } const token=await window.Clerk.session.getToken(); const r=await fetch('/api/preview-grants/'+c.name,{method:'POST',headers:{authorization:'Bearer '+token}}); if(!r.ok) throw Error(); const grant=await r.json(); const u=new URL(grant.url); if(u.protocol!=='https:') throw Error(); u.pathname='/__yoke/access'; u.search='';u.hash='';u.searchParams.set('grant',grant.token); location.replace(u.href); } catch { document.querySelector('[role=status]').textContent='This preview is unavailable, or you are not a current project member.'; } });</script>`;
+  const html = `<!doctype html><meta charset="utf-8"><title>Open preview</title><p role="status">Opening your preview…</p><script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${env.CLERK_PUBLISHABLE_KEY}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}">window.addEventListener('load', async () => { const c=${config}; try { await window.Clerk.load(); if(!window.Clerk.session) { const key='yoke-preview-login:'+c.name; if(sessionStorage.getItem(key)) throw Error(); sessionStorage.setItem(key,'1'); location.replace(c.origin+'/preview/'+c.name); return; } sessionStorage.removeItem('yoke-preview-login:'+c.name); const token=await window.Clerk.session.getToken(); const r=await fetch('/api/preview-grants/'+c.name,{method:'POST',headers:{authorization:'Bearer '+token}}); if(!r.ok) throw Error(); const grant=await r.json(); const u=new URL(grant.url); if(u.protocol!=='https:') throw Error(); u.pathname='/__yoke/access'; u.search='';u.hash='';u.searchParams.set('grant',grant.token); location.replace(u.href); } catch { document.querySelector('[role=status]').textContent='This preview is unavailable, or you are not a current project member.'; } });</script>`;
   const headers = new Headers(page.headers);
-  headers.set("content-security-policy", `default-src 'none'; script-src 'nonce-${nonce}' ${env.CLERK_ISSUER}; connect-src 'self' ${env.CLERK_ISSUER}; worker-src blob:; frame-ancestors 'none'; base-uri 'none'`);
+  headers.set("content-security-policy", page.headers.get("content-security-policy")!.replace(/'nonce-[^']+'/g, `'nonce-${nonce}'`));
   return new Response(html, { headers });
 }
 

@@ -123,7 +123,10 @@ export default {
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
-    if (preview) return previewAccess(request, env, preview[2], preview[1] === "grants");
+    if (preview) {
+      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal") return json({ error: "not_found" }, 404);
+      return previewAccess(request, env, preview[2], preview[1] === "grants");
+    }
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
