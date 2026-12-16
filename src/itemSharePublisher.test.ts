@@ -4,12 +4,16 @@ import type { SecretShareActions, SecretShareItem, SecretShareLink } from "./com
 import { itemSharePublisher } from "./itemSharePublisher";
 
 const { state, auth, call, showDialog } = vi.hoisted(() => ({
-  state: { role: "host", mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }] },
+  state: {
+    role: "host", joined: null as { room: string } | null,
+    mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }],
+  },
   auth: { user_id: "user_first" },
   call: vi.fn(),
   showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions) => void>(),
 }));
 vi.mock("./app", () => ({ state, call, showNotice: vi.fn() }));
+vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
   signedIn: (_title: string, then: () => void) => then(),
@@ -33,6 +37,7 @@ beforeEach(() => {
   call.mockReset().mockResolvedValue(link);
   auth.user_id = "user_first";
   state.role = "host";
+  state.joined = null;
   state.selected = "project";
   document.body.replaceChildren();
 });
@@ -58,18 +63,27 @@ it("loads the selected item before opening and dispatches narrow native requests
   ]);
 });
 
-it.each(["project", "role", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {
+it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {
   const control = opener();
   let didLoad!: (link: SecretShareLink) => void;
   call.mockReturnValue(new Promise(resolve => { didLoad = resolve; }));
   itemSharePublisher.open(selected, control);
   if (changed === "project") state.selected = "other";
   if (changed === "role") state.role = "guest";
+  if (changed === "joined room") state.joined = { room: selected.project };
   if (changed === "opener") control.remove();
   if (changed === "account") auth.user_id = "user_second";
   didLoad(link);
   await Promise.resolve();
   expect(showDialog).not.toHaveBeenCalled();
+});
+
+it("does not publish from a joined room on a Mac that also hosts projects", () => {
+  state.joined = { room: selected.project };
+  const control = opener();
+  expect(itemSharePublisher.canShare(selected.project)).toBe(false);
+  itemSharePublisher.open(selected, control);
+  expect(call).not.toHaveBeenCalled();
 });
 
 it("refuses guest access and does not dispatch aborted actions", async () => {

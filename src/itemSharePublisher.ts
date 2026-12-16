@@ -1,5 +1,6 @@
 import { call, showNotice, state } from "./app";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { roleIn } from "./role";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
 type SelectedItem = {
@@ -11,7 +12,7 @@ type SelectedItem = {
 };
 
 function canShare(project: string): boolean {
-  return state.role === "host" && state.mode.kind === "view" &&
+  return roleIn(project) === "host" && state.mode.kind === "view" &&
     state.selected === project && state.projects.some(p => p.id === project);
 }
 
