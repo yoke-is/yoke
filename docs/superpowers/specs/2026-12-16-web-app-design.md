@@ -7,7 +7,7 @@ Goal: someone invited to a project opens the link, signs up, and lands in the pr
 ## 1. The invite flow (fixed by DROdio, msg-01M9Y9JYED168S24FXR501116Y)
 
 1. The host sends the invite link as today: `https://<relay>/join/<room>#k=<key>&i=<secret>[&n=<name>][&b=<bead>]`.
-2. The join page's **default button becomes "Open in browser"**. It goes to `https://app.yoke.is/join/<room>#<same fragment>&r=<relay host>`. "Open in Yoke for Mac" (`yoke://join/…`) stays as a small text link for people who already have the app. The "Download Yoke for Mac" button leaves the join page.
+2. The join page's **default button becomes "Open in browser"**. It goes to `https://app.yoke.is/join/<room>#<same fragment>`. The fragment keeps `r=` as the role hint and `relay=` as the relay origin. If `relay=` is missing or empty, the join page appends `&relay=<join page origin>`. "Open in Yoke for Mac" (`yoke://join/…`) stays as a small text link for people who already have the app. The "Download Yoke for Mac" button leaves the join page.
 3. The web app asks the person to sign in, or sign up. It uses the relay's hosted email-code page, which already creates the account when the email is new (docs/project-sharing.md, "Hosted email-code page").
 4. The web app redeems the invite and opens the project. A single-use invite waits for Admit, as on the Mac.
 5. Inside the web app, a banner reads: "Download Yoke for Mac to run your own agents in this project." Download is step two, not part of joining.
@@ -149,8 +149,8 @@ Done when: a Rust test and a vitest both pass on the same vector file (seal with
 
 ### Chunk 2: Relay: CORS, WebSocket origin, sign-in allowlist, join page
 Implements: §1 step 2, §4 allowlist, §5 Origin allowlist, §6 CORS
-Interfaces: produces CORS and preflight for the three routes and the web origins, a WebSocket `Origin` check, `resumeUrl()` accepting the app.yoke.is callbacks, and the join page's "Open in browser" primary button (with `&r=<relay host>` added to the fragment) plus an "Open in Yoke for Mac" text link. Consumed by chunks 3–5
-Done when: vitest shows a preflight from `https://app.yoke.is` answered with exactly the allowed origin, methods and headers; any other origin gets no CORS header; non-listed routes are unchanged; a socket with `Origin: https://evil.example` is refused while one with no `Origin` still connects; the sign-in allowlist accepts the two new callbacks and still refuses lookalikes (`https://app.yoke.is.evil.example`, http, other paths); the join page's CSP stays `connect-src 'none'`, its primary href carries the fragment unchanged plus `r=`, and the download button is gone. About 250 net LOC including tests.
+Interfaces: produces CORS and preflight for the three routes and the web origins, a WebSocket `Origin` check, `resumeUrl()` accepting the app.yoke.is callbacks, and the join page's "Open in browser" primary button (with `relay=` for the relay origin and `r=` for the role hint in the fragment) plus an "Open in Yoke for Mac" text link. Consumed by chunks 3–5
+Done when: vitest shows a preflight from `https://app.yoke.is` answered with exactly the allowed origin, methods and headers; any other origin gets no CORS header; non-listed routes are unchanged; a socket with `Origin: https://evil.example` is refused while one with no `Origin` still connects; the sign-in allowlist accepts the two new callbacks and still refuses lookalikes (`https://app.yoke.is.evil.example`, http, other paths); the join page's CSP stays `connect-src 'none'`, its primary href preserves the fragment and appends `relay=` with the join page's origin only if the fragment has no nonempty `relay=`, and the download button is gone. About 250 net LOC including tests.
 
 ### Chunk 3: Web sign-in (Clerk PKCE by redirect)
 Implements: D3
