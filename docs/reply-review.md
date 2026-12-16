@@ -4,8 +4,9 @@ Yoke shows ordinary chat replies and outbox posts as soon as it records them.
 The “Shown before review” badge records that a message appeared before any check.
 When a reviewer in the project's swarm is available, the check runs in the
 background. The badge stays on the original message, and any correction appears
-below. The automatic ticket adds no authority. Agent-to-agent and explicitly
-addressed Plow handoffs keep their existing routing.
+below. If no review arrives before the check expires, a quiet notice says the
+message went unreviewed. The automatic ticket adds no authority. Agent-to-agent
+and explicitly addressed Plow handoffs keep their existing routing.
 
 The reviewer receives the current user's Autonomy and risk definitions. It checks
 for unnecessary permission requests, routine administration handed to the person,

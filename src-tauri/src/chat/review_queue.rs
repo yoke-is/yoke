@@ -188,8 +188,8 @@ impl Threads {
             can_dispatch: !expired,
         };
         let verdict = match reply_review::check_in_background(bridge, self, project, candidate) {
-            Ok(Some(verdict)) => verdict,
-            _ if expired => return fs::remove_file(path).map_err(Into::into),
+            Ok(Some(verdict)) => Some(verdict),
+            _ if expired => None,
             Ok(None) => return Ok(()),
             Err(error) => return Err(error),
         };
@@ -210,7 +210,11 @@ impl Threads {
         if pending.anchor.is_current(&events)
             && !events.iter().any(|e| matches!(e, Event::Reply { file: old, .. } | Event::Posted { file: old, .. } if old == &file))
         {
-            if let Some(text) = reply_review::follow_up(bridge, &hash, &project.id, &source, &pending.text, pending.owner, verdict) {
+            let text = match verdict {
+                Some(verdict) => reply_review::follow_up(bridge, &hash, &project.id, &source, &pending.text, pending.owner, verdict),
+                None => Some("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.".into()),
+            };
+            if let Some(text) = text {
                 self.append(thread, &[pending.anchor.follow_up(&hash, text)])?;
             }
         }
