@@ -61,7 +61,6 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
-  swarms: () => host({ kind: "kitchens" }),
   back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
@@ -133,7 +132,7 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
  *  stay up for hours, so it doesn't count. */
 const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
 
-/** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
+/** Escape leaves a full-window panel (Settings, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
   // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
@@ -148,7 +147,7 @@ function closePanel(e: KeyboardEvent): boolean {
   if (escapeReport() || escapeWhatsNew() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
-  if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
+  if (!["settings", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
 }

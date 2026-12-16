@@ -22,7 +22,7 @@ describe("shortcut table", () => {
   it("covers the agreed map", () => {
     const shown = Object.fromEntries(SHORTCUTS.map((s) => [s.id, glyphs(s.accel)]));
     expect(shown).toMatchObject({
-      settings: "⌘,", swarms: "⌘⇧S", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
+      settings: "⌘,", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
       "new-project": "⌘N", chat: "⌘⇧C", board: "⌘⇧B", memory: "⌘⇧M", deploy: "⌘⇧D", "message-box": "⌘L",
       "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
     });
