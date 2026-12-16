@@ -1,6 +1,6 @@
 // The Library commands for the mock page, kept in memory for the page's life.
 // `?library=demo` starts each project with a few items of every kind.
-import type { EditVersion, LibraryItem, UndoEdit } from "../src/libraryLogic";
+import { localThumbnailKind, MAX_BYTES, type EditVersion, type LibraryItem, type UndoEdit } from "../src/libraryLogic";
 
 interface Stored {
   item: LibraryItem;
@@ -47,8 +47,27 @@ function silentWav(): string {
   return btoa(String.fromCharCode(...b));
 }
 
+/** Decode the supplied fixture and return a small PNG like the host renderer does. */
+async function imagePreview(mime: string, data: string): Promise<string | null> {
+  const picture = new Image();
+  picture.src = `data:${mime};base64,${data}`;
+  try {
+    await picture.decode();
+  } catch {
+    return null;
+  }
+  const scale = Math.min(1, 640 / Math.max(picture.naturalWidth, picture.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(picture.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(picture.naturalHeight * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
+}
+
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; guest: { name: string; access: string } | null }): unknown {
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null }): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
@@ -90,6 +109,13 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
       return { mime: s.item.mime, data: s.data };
+    }
+    case "library_preview": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (g || !s?.data || s.item.size > MAX_BYTES) return null;
+      const kind = localThumbnailKind(s.item);
+      if (kind === "pdf") return atob(s.data.slice(0, 8)).startsWith("%PDF-") ? opts.pdfPage() : null;
+      return kind === "image" ? imagePreview(s.item.mime, s.data) : null;
     }
     // The real ones open the file on the host Mac, or copy it into ~/Downloads and return its name.
     case "library_open":
