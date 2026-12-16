@@ -1436,6 +1436,16 @@ impl GuestRoom {
         self.j.agents.clone()
     }
 
+    /// The latest tasks that became blocked or done, as the host sent them with the beads
+    /// (`task_changes::Change`); null until its beads have come.
+    pub fn task_changes(&self) -> serde_json::Value {
+        match &self.j.beads {
+            None => serde_json::Value::Null,
+            Some(b) if b["changes"].is_array() => b["changes"].clone(),
+            Some(_) => serde_json::json!([]),
+        }
+    }
+
     /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
     fn note_accountable(&mut self, bead: &str, after: Option<&str>) {
         let Some(chosen) = self
@@ -4795,6 +4805,169 @@ mod tests {
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is
+    /// Accountable for the task demo-1, and Kim is on its Informed list.
+    struct Told {
+        dir: tempfile::TempDir,
+        host: HostRoom,
+        sam: GuestRoom,
+        sous: FakeSous,
+        seq: u64,
+    }
+
+    impl Told {
+        fn new() -> Told {
+            use crate::room::RoomRole::{Collaborator, Viewer};
+            let dir = tempfile::tempdir().unwrap();
+            let (mut host, sam) = pair(dir.path());
+            let sous = FakeSous::default();
+            let relay = people(Collaborator, Viewer);
+            host.refresh(&relay).unwrap();
+            host.admit("m1", &sous, &relay).1.unwrap();
+            host.admit("m2", &sous, &relay).1.unwrap();
+            let (picks, who) = (dir.path(), ["Dan".to_string(), "Sam".to_string()]);
+            let none = Default::default();
+            crate::accountable::set(picks, "P", "demo-1", "Sam", "Dan", &who, none).unwrap();
+            let kim = ["Kim".to_string()];
+            crate::arci_lists::set(picks, "P", "demo-1", "informed", &kim, "Dan", &who).unwrap();
+            *sous.picks.borrow_mut() = Some(picks.to_path_buf());
+            *sous.accountable.borrow_mut() = Some(picks.to_path_buf());
+            *sous.beads.borrow_mut() = serde_json::json!([{"id": "demo-1", "title": "Ship it"}]);
+            Told {
+                dir,
+                host,
+                sam,
+                sous,
+                seq: 0,
+            }
+        }
+
+        /// The host's app looks at the tasks, with demo-1 as `status`, and sends them if they changed.
+        fn look(&mut self, status: &str) -> Option<Frame> {
+            self.sous.beads.borrow_mut()[0]["status"] = status.into();
+            let sent = self.host.tick(&self.sous, true);
+            sent.into_iter().find(|f| f.kind == "beads")
+        }
+
+        fn restart_the_hosts_yoke(&mut self) {
+            let host = HostRoom::load(&self.dir.path().join("host"), "P");
+            self.host = host.unwrap().unwrap();
+            self.host.forget_snapshots();
+        }
+
+        /// What Sam's Yoke says changed once it has `sent`.
+        fn told(&mut self, sent: Option<Frame>) -> serde_json::Value {
+            for f in relayed(sent.into_iter().collect(), HOST, &mut self.seq) {
+                self.sam.on_frame(f, Instant::now());
+            }
+            let mut changes = self.sam.task_changes();
+            for c in changes.as_array_mut().unwrap() {
+                let at = c.as_object_mut().unwrap().remove("at");
+                assert!(at.unwrap().as_u64() > Some(0));
+            }
+            changes
+        }
+    }
+
+    fn demo_1(to: &str) -> serde_json::Value {
+        serde_json::json!([{"id": "demo-1", "title": "Ship it", "to": to, "tell": {"m1": "accountable", "m2": "informed"}}])
+    }
+
+    #[test]
+    fn guests_are_sent_the_tasks_that_became_blocked_or_done_and_whom_each_concerns() {
+        let mut t = Told::new();
+        assert!(t.sam.task_changes().is_null(), "no tasks have come yet");
+        let sent = t.look("open");
+        assert_eq!(t.told(sent), serde_json::json!([]));
+        let sent = t.look("blocked");
+        assert_eq!(t.told(sent), demo_1("blocked"));
+        assert!(t.look("blocked").is_none(), "nothing new: not sent again");
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
+    fn a_change_reaches_guests_even_when_its_task_no_longer_fits_the_frame() {
+        let mut t = Told::new();
+        // Longer than the space the others leave, so only what is kept for it lets it go.
+        let title = "x".repeat(2_000);
+        {
+            let mut tasks = t.sous.beads.borrow_mut();
+            tasks[0]["title"] = title.clone().into();
+            let other = |i| serde_json::json!({"id": format!("b-{i}"), "status": "open", "description": "y".repeat(1_000)});
+            tasks.as_array_mut().unwrap().extend((0..250).map(other));
+            // Who is Accountable for each shares the frame too, and needs room of its own.
+            let who = ["Dan".to_string(), "Sam".to_string()];
+            for i in 0..250 {
+                let id = format!("b-{i}");
+                let (dir, none) = (t.dir.path(), Default::default());
+                crate::accountable::set(dir, "P", &id, "Sam", "Dan", &who, none).unwrap();
+            }
+        }
+        t.look("open");
+        let sent = t.look("closed");
+        let mut change = demo_1("done");
+        change[0]["title"] = title.into();
+        assert_eq!(t.told(sent), change);
+        let tasks = t.sam.beads();
+        assert!(tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["id"] != "demo-1"));
+        let chosen = t.sam.accountable().unwrap()["chosen"].clone();
+        assert_eq!(
+            chosen.as_object().unwrap().len(),
+            tasks.as_array().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn a_change_seen_while_the_picks_cant_be_read_is_sent_once_they_can() {
+        let mut t = Told::new();
+        t.look("open");
+        let picks = t.sous.picks.take();
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), serde_json::json!([]));
+        *t.sous.picks.borrow_mut() = picks;
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
+    fn someone_the_host_adds_while_the_tasks_are_read_is_told() {
+        let mut t = Told::new();
+        let dir = t.dir.path().to_path_buf();
+        let informed = move |names: &[String]| {
+            let who = ["Dan".to_string()];
+            crate::arci_lists::set(&dir, "P", "demo-1", "informed", names, "Dan", &who).unwrap()
+        };
+        informed(&[]);
+        t.look("open");
+        *t.sous.meanwhile.borrow_mut() = Some(Box::new(move || informed(&["Kim".into()])));
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
+    fn a_guest_back_after_the_hosts_yoke_restarted_still_gets_the_change() {
+        let mut t = Told::new();
+        t.look("open");
+        assert!(t.look("closed").is_some(), "sent while Sam was away");
+        t.restart_the_hosts_yoke();
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
+    }
+
+    #[test]
+    fn a_change_made_while_the_hosts_yoke_was_closed_is_told_once_its_back() {
+        let mut t = Told::new();
+        t.look("open");
+        t.restart_the_hosts_yoke();
+        let sent = t.look("closed");
+        assert_eq!(t.told(sent), demo_1("done"));
     }
 
     #[test]
