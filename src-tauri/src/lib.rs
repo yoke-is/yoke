@@ -2221,6 +2221,7 @@ async fn accountable_history(
 /// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
 /// the change under their name.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
@@ -2229,11 +2230,13 @@ async fn accountable_set(
     bead: String,
     name: String,
     expect: Option<String>,
+    undo: Option<bool>,
 ) -> R<serde_json::Value> {
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&bead, &name, expect.as_deref())).map(|done| {
+            let undo = undo.unwrap_or(false);
+            from_room(g.set_accountable(&bead, &name, expect.as_deref(), undo)).map(|done| {
                 done.map_or_else(
                     || serde_json::json!({ "changed": true }),
                     accountable_answer,
