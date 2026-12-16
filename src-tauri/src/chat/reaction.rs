@@ -84,7 +84,7 @@ impl Threads {
     }
 
     /// Record an agent's outbox reaction. `known` says whether its `from` names an agent of the
-    /// project (`agent::sender`), so a chip never names someone who didn't react; an error is
+    /// project (`agent::member`), so a chip never names someone who didn't react; an error is
     /// "couldn't check", returned so the file waits for the next poll. One from anyone else,
     /// naming no message here, or with an emoji Yoke doesn't offer, is dropped: it reaches no
     /// one either way, and the file is still acked. The author is the roster name as written.

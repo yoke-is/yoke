@@ -84,9 +84,9 @@ struct Route {
     cook: String,
 }
 
-/// Whether `name` may speak as an agent of `source`: an ASCII roster name of the project's
-/// Concierge, a swarm agent, or a connected session. Ok(true) when it is a session.
-pub(super) fn sender(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<bool> {
+/// Whether `name` is an agent of `source`: an ASCII roster name of the project's Concierge, a
+/// swarm agent, or a connected session. An error is only ever "couldn't read the roster".
+pub(super) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Result<Member> {
     // These names enter the preamble as identity, so reject syntax and invisible
     // characters rather than silently rewriting a claimed sender's name.
     if name.is_empty()
@@ -95,25 +95,45 @@ pub(super) fn sender(bridge: &KitchenBridge, source: &Project, name: &str) -> Re
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
     {
-        return Err(invalid("agent sender must be a roster name"));
+        return Ok(Member::BadName);
+    }
+    if name == chief(source) {
+        return Ok(Member::Agent);
     }
     // Connected sessions are in a file here; reading the roster can mean asking another Mac. An
     // agent that shares a session's name still has its answer in the chat; the session has a copy.
-    let session = name != chief(source)
-        && crate::session_members::connected(bridge.store(), &source.id, name);
-    if name != chief(source)
-        && !session
-        && !bridge.status(source)?.agents.iter().any(|a| a.name == name)
-    {
-        return Err(invalid(
-            "agent sender is not in this project's roster or connected to it",
-        ));
+    if crate::session_members::connected(bridge.store(), &source.id, name) {
+        return Ok(Member::Session);
     }
-    Ok(session)
+    Ok(
+        if bridge.status(source)?.agents.iter().any(|a| a.name == name) {
+            Member::Agent
+        } else {
+            Member::Stranger
+        },
+    )
+}
+
+/// What `member` found a claimed sender name to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Member {
+    Agent,
+    Session,
+    BadName,
+    Stranger,
 }
 
 fn route(bridge: &KitchenBridge, source: &Project, request: &Request) -> Result<Route> {
-    let session = sender(bridge, source, &request.from)?;
+    let session = match member(bridge, source, &request.from)? {
+        Member::Agent => false,
+        Member::Session => true,
+        Member::BadName => return Err(invalid("agent sender must be a roster name")),
+        Member::Stranger => {
+            return Err(invalid(
+                "agent sender is not in this project's roster or connected to it",
+            ))
+        }
+    };
     let connected =
         |name: &str| crate::session_members::connected(bridge.store(), &source.id, name);
     let peer = |name: &str, project: &str, session: bool| AgentPeer {

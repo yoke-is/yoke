@@ -8,6 +8,7 @@ import { reactable, reactionLabel, reactionsOn, REACTIONS } from "../reactionLog
 import { sourceAt } from "../replySources";
 import { roleIn, viewerIn } from "../role";
 import { maskUrl } from "./icons";
+import { toast } from "./toast";
 
 // The icon is a CSS mask (--reaction-icon): one element per message, not an SVG.
 document.documentElement.style.setProperty("--reaction-icon", maskUrl(SmilePlus));
@@ -16,6 +17,12 @@ document.documentElement.style.setProperty("--reaction-icon", maskUrl(SmilePlus)
 function target(p: Project, anchor: string): string | null {
   const source = sourceAt(chat.threads.get(p.id) ?? [], anchor)?.source;
   return source && reactable(source) ? source : null;
+}
+
+/** React, saying so when it couldn't be saved; a toast, so it never hides a failed send's error. */
+async function reactOrSay(p: Project, target: string, emoji: string, on: boolean) {
+  const failed = await react(p, target, emoji, on);
+  if (failed) toast(failed);
 }
 
 /** Reactions are kept in the host's thread file; a room doesn't carry them yet. */
@@ -30,7 +37,7 @@ export function reactionRow(p: Project, anchor: string): HTMLElement | null {
   const mayReact = canReact(p);
   return h("div", { class: "reactions" }, ...counts.map((r) => {
     const label = reactionLabel(r);
-    const chip = button([h("span", { class: "reaction-emoji", "aria-hidden": "true" }, r.emoji), h("span", { class: "reaction-count" }, String(r.names.length))], () => void react(p, source, r.emoji, !r.mine), "reaction-chip");
+    const chip = button([h("span", { class: "reaction-emoji", "aria-hidden": "true" }, r.emoji), h("span", { class: "reaction-count" }, String(r.names.length))], () => void reactOrSay(p, source, r.emoji, !r.mine), "reaction-chip");
     chip.setAttribute("aria-label", mayReact ? `${label}. ${r.mine ? "Take back yours" : "Add yours"}` : label);
     chip.setAttribute("aria-pressed", String(r.mine));
     chip.title = label;
@@ -53,7 +60,7 @@ export function reactionAdd(p: Project, anchor: string): HTMLElement | null {
     menu.append(h("div", { class: "reaction-picker", role: "group", "aria-label": "Reactions" }, ...REACTIONS.map((emoji) => {
       const pick = button(emoji, () => {
         menu.open = false;
-        void react(p, source, emoji, !mine.has(emoji));
+        void reactOrSay(p, source, emoji, !mine.has(emoji));
       }, "reaction-pick");
       pick.setAttribute("aria-label", mine.has(emoji) ? `Take back ${emoji}` : `React ${emoji}`);
       pick.setAttribute("aria-pressed", String(mine.has(emoji)));
