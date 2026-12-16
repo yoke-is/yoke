@@ -293,7 +293,8 @@ class Board {
       this.land(beads);
       this.onBeads(beads);
       // The open card's thread: an agent answers there with `bd comment`.
-      if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
+      // Not while the card is already being read: a slower, older answer could land last.
+      if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
@@ -344,8 +345,8 @@ class Board {
     await read;
   }
 
-  /** Read an open card; a failure keeps a copy already shown and says so beside it. */
-  /** Marks `id` as being read before its first await, so a render right after says so. */
+  /** Read an open card; a failure keeps a copy already shown and says so beside it. `id` is
+   *  marked as being read before the first await, so a render right after says so. */
   private async readDetail(id: string) {
     if (this.readingDetails.has(id)) return;
     this.readingDetails.add(id);
