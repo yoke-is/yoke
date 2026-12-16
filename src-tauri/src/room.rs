@@ -1526,6 +1526,7 @@ impl HostRoom {
         });
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        let reply = reply.for_guests();
         let room = &self.room.room;
         lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
             |error| {

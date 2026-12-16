@@ -105,8 +105,11 @@ describe("the Library page at each role", () => {
     const { libraryView } = await import("./libraryView");
     const panel = libraryView(p as never);
     panel.querySelector<HTMLTextAreaElement>('.lib-paste')!.value = "meeting notes";
+    panel.querySelector<HTMLInputElement>(".lib-title")!.value = "Meeting notes";
     [...panel.querySelectorAll<HTMLButtonElement>(".lib-panel button")].find((button) => button.textContent === "Add and find memories")!.click();
     await vi.waitFor(() => expect(libraryView(p as never).querySelector('[role="alert"]')?.textContent).toContain("Added Meeting notes to the Library. Finding memories failed. Sparkle timed out."));
+    // The title the person typed is marked as theirs, so agents may see it.
+    expect(call).toHaveBeenCalledWith("library_add", { id: "p", item: { kind: "text", title: "Meeting notes", titled: true, text: "meeting notes" } });
   });
 
   it("edits a text item's title and words, and Undo puts both back", async () => {
