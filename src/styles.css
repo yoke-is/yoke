@@ -882,7 +882,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
 /* A person's photo, in place of their letters. */
 :is(.avatar, .member-avatar) > .face { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
-.facts .member-avatar { vertical-align: middle; margin: 2px 4px 2px 0; }
+:is(.facts, .agent-prompt) .member-avatar { vertical-align: middle; margin: 2px 4px 2px 0; }
 .shipped-visibility { flex: none; }
 .shipped-visibility button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 12px; }
 .shipped-visibility button:disabled { opacity: 0.55; cursor: not-allowed; }

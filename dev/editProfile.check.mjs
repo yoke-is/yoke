@@ -1,7 +1,8 @@
 // Headless check of Edit profile in the mock, in Chromium and in WebKit (the app's own engine):
 // the name and photo a person sets show in their account row, and people's photos show in the
-// project header, the Share dialog, the People page and an Owner guest's list. A phone's sideways
-// picture comes out upright, square and without the rest of its file.
+// project header, on the card of someone waiting to join, in the Share dialog, on the People page
+// and in an Owner guest's list. A phone's sideways picture comes out upright, square and without
+// the rest of its file.
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
@@ -78,7 +79,12 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await row.textContent(), 'Ddrodio');
     const header = page.locator('.app-bar .member-avatars');
     await header.waitFor();
-    if (!before) await round(header, 3);
+    const waiting = page.locator('.agent-prompt').filter({ hasText: 'Wren Ito is waiting to join' });
+    await waiting.waitFor();
+    if (!before) {
+      await round(header, 3);
+      await round(waiting, 1);
+    }
     assert.deepEqual(await header.locator('.member-avatar').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label'))), ['Sam Ortiz', 'Priya Nair', 'Bo Chen', 'Ada Lovelace', 'Kenji Sato']);
     await shot('1-window');
     await row.click();
