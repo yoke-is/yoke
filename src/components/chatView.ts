@@ -6,17 +6,17 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
-import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
-import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -60,7 +60,7 @@ import { agentVoice } from "../voices";
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
  *  the reader scrolls elsewhere or the view is put somewhere else). `grown` watches the drawn
  *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -108,15 +108,19 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => e.id);
-  if (jump?.project === p.id) wanted.push(jump.key.split("#")[0]);
-  const start = windowStart(s.win, turns.map((t) => t.id), wanted);
+  const ids = turns.map((t) => t.id);
+  if (jump?.project === p.id) showAround(s.win, ids, jump.key.split("#")[0]);
+  const start = windowStart(s.win, ids, wanted);
+  const end = windowEnd(s.win, ids);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
+  s.later ??= button("", () => { showLater(s.win, threadTurns(p.id).map((t) => t.id)); render(); }, "link chat-earlier chat-later");
+  s.later.textContent = laterLabel(s.win, ids.length - end);
   const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, turns, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -160,6 +164,20 @@ export function chatView(p: Project): HTMLElement {
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
+}
+
+/** The turns from `start` to `end`. A window that stops short of the end ends with `later`, and
+ *  below it any turn of `waiting` past the window: a question still waiting on the person is
+ *  never left undrawn. */
+function windowed(p: Project, turns: Turn[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts);
+  const wait = new Set(waiting);
+  const beyond = turns.slice(end).filter((t) => wait.has(t.id));
+  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts);
+  const from = new Set(beyond.map((t) => t.id));
+  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
+  nodes.splice(at < 0 ? nodes.length : at, 0, later);
+  return nodes;
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
@@ -320,7 +338,8 @@ function scroller(id: string): Scroller {
       made.top = el.scrollTop;
       const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
       // Only a reader at the end follows new turns; one any way up keeps their place on a redraw.
-      made.win.atBottom = fromEnd <= AT_END_PX;
+      // The end of a window that stops short of the thread's end isn't the newest message.
+      made.win.atBottom = fromEnd <= AT_END_PX && !made.win.last;
       // Still exactly at the end (the thread shrank and the browser moved the view): keep
       // following. A reader who scrolled up at all stops following, however little.
       made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
@@ -356,6 +375,10 @@ function time(at: number): string {
 
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): DocumentFragment {
   const f = document.createDocumentFragment();
+  if (t.interrupted) {
+    f.append(interruptedNote(t));
+    return f;
+  }
   const replies: ReplyThread = {
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
@@ -379,7 +402,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
       "div",
       { class: "bubble" },
       ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
-      files ? sentAttachmentStrip(files.files) : null,
+      // A guest's message names its files itself: the host's Finder never goes where a guest points it.
+      files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -436,6 +460,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name, wait === "slow" && mine));
   else if (wait === "working") f.append(working(p, t, target, mine, name));
   else if (wait === "slow") {
     f.append(
@@ -458,6 +483,63 @@ function steeredNote(p: Project, t: Turn): HTMLElement {
   return h("div", { class: "working slow steered" }, `Typed into ${t.label}'s input, but Enter didn't go through. `, look);
 }
 
+/** Whether the turn's cook is busy now, by its swarm's latest status. */
+function busy(t: Turn): boolean {
+  const st = state.status.get(t.to);
+  const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
+  return !!t.cook && all?.find((a) => a.name === t.cook)?.state === "busy";
+}
+
+/** The host's Interrupt for the turn's busy cook: a first press asks, since Escape can't be taken back. */
+function interruptControl(p: Project, t: Turn, name: string): HTMLElement | null {
+  if (state.role !== "host" || !t.cook) return null;
+  const now = interruptState(t.id);
+  if (now === "pressing") return h("span", { class: "interrupt" }, ` · Interrupting ${name}…`);
+  if (now === "confirm")
+    return h(
+      "span",
+      { class: "interrupt confirm" },
+      `Escape ends ${name}'s current turn mid-step, and the step under way is lost. `,
+      button("Interrupt", () => void interruptCook(p, t.to, t.cook!, t.id), "link"),
+      " ",
+      button("Keep working", () => askInterrupt(t.id, false), "link"),
+    );
+  return h("span", { class: "interrupt" }, " · ", withContext(button("Interrupt", () => askInterrupt(t.id, true), "link"), controlContext(`Interrupt ${name}'s current turn`, p)));
+}
+
+/** Whether the cook `t` waits on was interrupted after `t` was sent and not steered since. */
+function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
+  let stopped = false;
+  for (const e of events) {
+    if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
+    if (e.type === "interrupted") stopped = true;
+    // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.
+    else if (e.entered) stopped = false;
+  }
+  return stopped;
+}
+
+/** A message whose agent was interrupted: no answer until it's told to go on, and the way to tell it.
+ *  Only the latest such message offers it, and only while the agent is idle: busy, it's on other
+ *  work, which a "go on" would be typed into. */
+function interruptedWait(p: Project, t: Turn, name: string, slow: boolean): HTMLElement {
+  const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
+  const back = state.role === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
+  const again = slow ? withContext(button("Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
+  return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
+}
+
+/** A recorded interrupt: what Escape cost. It's history, so it offers nothing to press. */
+function interruptedNote(t: Turn): HTMLElement {
+  const who = isMine(t, chat.viewer) ? "You" : authorName(t.author);
+  return h(
+    "div",
+    { class: "working note interrupted", "data-msg": t.id },
+    `${who} interrupted ${t.label} at ${time(t.at)}. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on. Changes it had already made stay.`,
+  );
+}
+
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
@@ -466,10 +548,11 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
+    // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
@@ -485,7 +568,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
-function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null): HTMLElement {
+function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
   const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
   const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
   return h(
@@ -495,6 +578,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
     cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots,
     h("span", {}, `${lead}, `, clock),
     problem ? h("span", { class: "poll-error" }, problem) : null,
+    interrupt,
   );
 }
 

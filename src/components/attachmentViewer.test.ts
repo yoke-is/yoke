@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
-import { attachmentTile, sentAttachmentStrip } from "./attachmentTile";
+import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
 
 const page = (n: number) => `data:image/png;base64,${btoa(`page${n}`)}`;
 const flush = async () => {
@@ -133,7 +133,48 @@ describe("attachment thumbnails", () => {
       { path: "/a/shot.png", name: "shot.png", picture: page(1), pdf: false },
       { path: "/a/notes.txt", name: "notes.txt", pdf: false },
     ]);
-    expect([...strip.children].map((c) => [c.classList.contains("attach-tile"), c.textContent])).toEqual([[true, ""], [false, "notes.txt"]]);
+    expect([...strip.children].map((c) => [!!c.querySelector(".attach-tile"), c.textContent])).toEqual([[true, "shot.png"], [false, "notes.txt"]]);
     expect(strip.querySelector(".attach-kind")).toBeNull();
+  });
+
+  /** Every path-like string a person could see or hear: text, tooltips and labels. */
+  const seen = (el: HTMLElement) => [el.textContent ?? "", ...[...el.querySelectorAll("*")].flatMap((e) => ["title", "aria-label", "alt"].map((a) => e.getAttribute(a) ?? ""))].join("\n");
+  const files = () => [
+    { path: "/private/var/folders/x/Screenshot-1.png", name: "Screenshot-1.png", picture: page(1), pdf: false },
+    { path: "/private/var/folders/x/deck.pdf", name: "deck.pdf", picture: page(2), pdf: true },
+    { path: "/private/var/folders/x/notes.txt", name: "notes.txt", pdf: false },
+  ];
+
+  it("in a sent message, never show a file's path; the host's file names show the file in Finder", async () => {
+    const revealed: string[] = [];
+    useReveal(async (path) => { revealed.push(path); });
+    const strip = document.body.appendChild(sentAttachmentStrip(files(), true));
+    expect(seen(strip)).not.toContain("/private");
+    const names = [...strip.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
+    expect(names.map((b) => b.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
+    names[1].click();
+    await flush();
+    expect(revealed).toEqual(["/private/var/folders/x/deck.pdf"]);
+  });
+
+  it("show a guest the file names as plain text, with nothing to click", () => {
+    const strip = sentAttachmentStrip(files(), false);
+    expect(seen(strip)).not.toContain("/private");
+    expect(strip.querySelector("button.attach-caption")).toBeNull();
+    expect([...strip.querySelectorAll(".attach-caption")].map((c) => c.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
+  });
+
+  it("say why Finder didn't show the file: Stop's own words, else a plain line, never a raw error", async () => {
+    for (const [err, said] of [
+      [{ kind: "stopped", message: "Everything is stopped. Resume to show a file in Finder." }, "Everything is stopped. Resume to show a file in Finder."],
+      [{ kind: "refused", message: "That file isn't on this Mac" }, "That file isn't on this Mac"],
+      [{ kind: "failed", message: "open: /usr/bin/open exited 1" }, "Finder couldn't show that file."],
+    ] as const) {
+      useReveal(async () => { throw err; });
+      document.body.replaceChildren(sentAttachmentStrip(files(), true));
+      document.querySelector<HTMLButtonElement>("button.attach-caption")!.click();
+      await flush();
+      expect(document.querySelector(".toast")?.textContent).toBe(said);
+    }
   });
 });
