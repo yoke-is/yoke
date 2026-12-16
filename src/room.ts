@@ -510,8 +510,9 @@ export async function prepareInvite(p: Project) {
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined, and with the room the invites, as they are now;
     // the cards keep showing the links last read until the new read answers. Opening again is
-    // also a fresh try after a failed read, so its error goes at once.
-    if (inviteErrors.delete(p.id)) render();
+    // also a fresh try after a failed read. Its error goes without a draw here: a draw now would
+    // start a read the refresh's answer then repeats; the refresh draws when it answers.
+    inviteErrors.delete(p.id);
     void act(p, "refresh");
     return;
   }
