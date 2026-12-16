@@ -1237,6 +1237,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_signin_cancel",
     "set_auto_update",
     "set_switch_at",
+    "set_backlog_sweep",
     "app_version",
     "report_preview",
     "report_send",

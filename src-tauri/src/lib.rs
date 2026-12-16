@@ -147,6 +147,7 @@ const HOST_ONLY: &[&str] = &[
     "set_allocation",
     "set_risk_levels",
     "set_autonomy_instructions",
+    "set_backlog_sweep",
     "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -2329,6 +2330,7 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    backlog_sweep: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -2442,6 +2444,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            backlog_sweep: c.backlog_sweep,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -2613,6 +2616,11 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_backlog_sweep(b: State<'_, Bridge>, enabled: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_backlog_sweep(enabled)?)).await
 }
 
 #[tauri::command]
@@ -5087,6 +5095,7 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_backlog_sweep,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -5704,6 +5713,7 @@ mod tests {
             assert!(!guest_may(cmd), "{cmd}");
         }
         assert!(!guest_may("a_command_nobody_classified"));
+        assert!(!guest_may("set_backlog_sweep"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
