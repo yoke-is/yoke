@@ -202,6 +202,7 @@ const HOST_ONLY: &[&str] = &[
     "accountable_set",
     "arci_lists",
     "arci_list_set",
+    "accountable_history",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -2140,6 +2141,19 @@ async fn accountable_list(
     id: String,
 ) -> R<std::collections::BTreeMap<String, String>> {
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
+}
+
+/// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
+#[tauri::command]
+async fn accountable_history(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<accountable::Change>> {
+    blocking(&b, move |b| {
+        Ok(accountable::history(b.store().dir(), &id, &bead)?)
+    })
+    .await
 }
 
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
@@ -5015,6 +5029,7 @@ pub fn run() {
             accountable_set,
             arci_lists,
             arci_list_set,
+            accountable_history,
             host_name,
             canvas_load,
             canvas_stamp,

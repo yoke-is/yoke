@@ -31,7 +31,15 @@ try {
       assert.equal(await cardRisk.textContent(), 'High risk');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
       const drawer = page.locator('.drawer');
-      assert.equal(await drawer.locator('details, summary').count(), 0, 'no collapsible sections');
+      assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
+      const audit = drawer.locator('details.task-audit');
+      assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
+      assert.equal(await drawer.locator('[data-task-section]').last().getAttribute('data-task-section'), 'audit log');
+      await audit.locator('summary').click();
+      await audit.locator('.audit-list li').first().waitFor();
+      assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
+      await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${out}/${tag}audit-${width}.png` });
       const risk = drawer.locator('[data-task-section="details"] .risk-pill');
       assert.equal(await risk.textContent(), 'High risk');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
