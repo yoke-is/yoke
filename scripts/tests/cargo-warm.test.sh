@@ -36,6 +36,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LEAF");
     println!("cargo:rerun-if-changed={}/build.rs", env::var("CARGO_MANIFEST_DIR").unwrap());
     let (out, leaf) = (env::var("OUT_DIR").unwrap(), env::var("LEAF").unwrap_or_default());
+    if let Some(folder) = leaf.strip_prefix("waits in ") {
+        fs::write(format!("{folder}/building"), "").unwrap();
+        while !Path::new(folder).join("go").exists() { std::thread::sleep(std::time::Duration::from_millis(50)); }
+    }
     let kept = match leaf.as_str() {
         "outside" => Path::new(&out).ancestors().nth(5).unwrap().join("kept").display().to_string(),
         "workspace" => Path::new(&out).ancestors().nth(6).unwrap().join("kept").display().to_string(),
@@ -84,7 +88,7 @@ checkout "the first"; build "the first"
 # Cargo's build folder has no promised layout. One this script doesn't know costs speed, not
 # correctness, so a new Rust release that changes it shouldn't hold up every merge.
 if grep -q 'cargo-warm: cargo lays out' "$tmp/the first.log"; then
-  echo "skipped: $(cargo -V) lays out its build folder in a way scripts/cargo-warm.py doesn't know"; exit 0
+  echo "::warning::skipped: $(cargo -V) lays out its build folder in a way scripts/cargo-warm.py doesn't know"; exit 0
 fi
 expect "with nothing to start from, everything is compiled" "$everything" "$(compiled "the first")"
 
@@ -136,10 +140,12 @@ for LEAF in outside above written workspace; do
 done
 unset LEAF
 
-# Cargo empties a crate's fingerprint while it compiles it, so a build that was cut short leaves one empty.
+# Cargo empties a crate's fingerprint while it compiles it, so a build that was cut short leaves one
+# empty. The list of sources rustc was writing can be empty too.
 export YOKE_CARGO_WARM_DIR="$tmp/warm-cut"
-stand_in cut-cargo 'cargo "$@"; st=$?; for f in target/debug/build/leaf/*/fingerprint/lib-leaf; do [ ! -e "$f" ] || : > "$f"; done; exit $st'
+stand_in cut-cargo 'cargo "$@"; st=$?; for f in target/debug/build/leaf/*/fingerprint/lib-leaf; do [ ! -e "$f" ] || { : > "$f"; for d in "${f%/*/*}"/out/*.d; do : > "$d"; done; }; done; exit $st'
 checkout cut-a; YOKE_CARGO="$tmp/cut-cargo" build cut-a
+expect "a build that was cut short still has its whole crates kept" 1 "$(grep -c '^cargo-warm: kept ' "$tmp/cut-a.log")"
 checkout cut-b; build cut-b
 checkout cut-c; build cut-c
 expect "a half-compiled crate isn't kept, so a whole one can be" "app v0.1.0" "$(compiled cut-c)"
@@ -151,6 +157,16 @@ python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, 
 until [ -e "$tmp/locked" ]; do sleep 0.1; done
 build busy; st=$?
 expect "a folder another cargo is building in is left alone" "0 $everything" "$st $(compiled busy)"
+
+# An editor's cargo can start building as this one ends. It is a real one, so this also shows that
+# cargo holds that lock while it builds.
+export YOKE_CARGO_WARM_DIR="$tmp/warm-editor"
+stand_in editor-cargo "cargo \"\$@\"; st=\$?
+[ \"\$1\" != build ] || { LEAF='waits in $tmp' cargo build > '$tmp/editors-own.log' 2>&1 & until [ -e '$tmp/building' ]; do sleep 0.1; done; }
+exit \$st"
+checkout editor; YOKE_CARGO="$tmp/editor-cargo" build editor; st=$?
+touch "$tmp/go"
+expect "nothing is kept from a folder another cargo is building in" "0 0" "$st $(grep -c '^cargo-warm: ' "$tmp/editor.log")"
 
 export YOKE_CARGO_WARM_DIR="$tmp/warm-broken"
 checkout broken; echo 'compile_error!("no");' >> "$tmp/broken/src/main.rs"
