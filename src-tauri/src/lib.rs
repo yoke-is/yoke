@@ -1542,7 +1542,7 @@ async fn kitchen_status(
         }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
         // Which account each cook runs on only feeds Add agent's choice: never fail the status.
-        if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
+        if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
