@@ -671,13 +671,6 @@ impl HostRoom {
         if let Some(by) = by {
             self.room.invited_by.insert(id.into(), by.into());
         }
-        // Only invites the room still holds keep their maker.
-        let Room {
-            invites,
-            invited_by,
-            ..
-        } = &mut self.room;
-        invited_by.retain(|id, _| invites.contains(id));
         self.persist();
     }
 
@@ -1624,8 +1617,20 @@ impl HostRoom {
     /// Every invite this room has made, newest first: the relay's (single-use invites and
     /// secret links, with who joined through each) and the secret links revoked here.
     /// Names come from the host's own member list, as does whether each person is admitted.
-    pub fn invite_history(&self, links: &dyn Links, now: u64) -> Result<Vec<InviteView>, String> {
+    pub fn invite_history(
+        &mut self,
+        links: &dyn Links,
+        now: u64,
+    ) -> Result<Vec<InviteView>, String> {
         let list = links.history()?;
+        // A maker is kept only while the relay lists the invite: the history shows nothing else.
+        let before = self.room.invited_by.len();
+        self.room
+            .invited_by
+            .retain(|id, _| list.invites.iter().any(|i| &i.id == id));
+        if self.room.invited_by.len() != before {
+            self.persist();
+        }
         let name = |id: &str| self.member(id).map(|m| m.name.clone());
         let people = |invite: &str| -> Vec<InvitePerson> {
             list.people
@@ -4249,10 +4254,12 @@ pub(crate) mod tests {
             saved.room.invited_by.get("i1").map(String::as_str),
             Some("user_ana")
         );
-        // Once the room no longer holds it, its maker is forgotten at the next invite.
-        h.room.invites.retain(|i| i != "i1");
-        h.add_invite_by("i3", Some("user_ana"));
-        assert_eq!(h.room.invited_by.keys().collect::<Vec<_>>(), ["i3"]);
+        // Once the relay no longer lists it, its maker is forgotten.
+        relay.held.borrow_mut().retain(|i| i.id != "i1");
+        h.invite_history(&relay, 0).unwrap();
+        assert!(h.room.invited_by.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.invited_by.is_empty());
     }
 
     #[test]
