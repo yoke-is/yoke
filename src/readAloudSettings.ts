@@ -92,7 +92,8 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     if (disposed) return;
     if (a.status === "fulfilled" && !ai) ai = a.value;
     if (c.status === "fulfilled") choices = c.value ?? { voices: {}, speed: { agents: {} } };
-    if (l.status === "fulfilled") list = pickableVoices(l.value ?? []);
+    // Shared with the player, which lists the Mac's voices only once: one downloaded since works.
+    if (l.status === "fulfilled") voices.list = list = pickableVoices(l.value ?? []);
     draw();
   });
   return { element, dispose: () => { disposed = true; document.removeEventListener(AI_STATUS_EVENT, onAi); document.removeEventListener(VOICE_PREVIEW_CHANGED, onPreview); } };

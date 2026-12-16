@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAloudSection } from "./readAloudSettings";
-import { setVoicePreview } from "./voices";
+import { readAloudVoice, setVoicePreview, voices } from "./voices";
 
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), showNotice: vi.fn(), state: {} }));
 
@@ -48,6 +48,19 @@ describe("Settings > Read aloud", () => {
     document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: { enabled: false } }));
     expect(on.element.hidden).toBe(true);
     on.dispose();
+  });
+
+  it("a voice downloaded since launch, once picked here, is the one replies are read in", async () => {
+    // The player listed the Mac's voices before Daniel was there.
+    voices.list = list.slice(0, 1);
+    const s = readAloudSection(fakeCall(true));
+    await settle();
+    const voice = s.element.querySelector<HTMLSelectElement>('[aria-label="Default voice"]')!;
+    voice.value = list[1].id;
+    voice.dispatchEvent(new Event("change"));
+    await settle();
+    expect(readAloudVoice().voice).toBe(list[1].id);
+    s.dispose();
   });
 
   it("stays hidden while AI Enabled can't be read", async () => {

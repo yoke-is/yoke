@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupVoices, pickableVoices, readAloudOffered, resolveSpeed, resolveVoice, speedLabel, SPEEDS, type MacVoice, type VoiceChoices } from "./voiceLogic";
+import { groupVoices, pickableVoices, resolveSpeed, resolveVoice, speedLabel, SPEEDS, type MacVoice, type VoiceChoices } from "./voiceLogic";
 
 const v = (id: string, name: string, language: string): MacVoice => ({ id, name, language, quality: "default", gender: "unspecified" });
 const daniel = v("com.apple.voice.compact.en-GB.Daniel", "Daniel", "en-GB");
@@ -54,11 +54,5 @@ describe("voiceLogic", () => {
 
   it("offers the speeds the menu shows", () => {
     expect(SPEEDS.map(speedLabel)).toEqual(["0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"]);
-  });
-
-  it("offers read-aloud unless AI Enabled is known to be off", () => {
-    expect(readAloudOffered(null)).toBe(true);
-    expect(readAloudOffered({ enabled: true, active: false, balance_units: 0, units_per_credit: 1, problem: null })).toBe(true);
-    expect(readAloudOffered({ enabled: false, active: false, balance_units: 0, units_per_credit: 1, problem: null })).toBe(false);
   });
 });

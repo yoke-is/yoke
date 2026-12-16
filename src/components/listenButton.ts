@@ -112,6 +112,9 @@ setVoicePreview((voice, rate) => {
 });
 
 const VOICES_WAIT_MS = 2000;
+/** Settles once the saved voice and speed are loaded, so a reading's first paragraph has them; a
+ *  load that hangs costs only the voice, after VOICES_WAIT_MS. */
+export const voicesReady = () => Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
@@ -165,10 +168,7 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read before each paragraph, so it is loaded before the first;
-    // a load that hangs costs only the voice, after VOICES_WAIT_MS.
-    const voicesReady = Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
-    void Promise.all([readStatus(), voicesReady])
+    void Promise.all([readStatus(), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
