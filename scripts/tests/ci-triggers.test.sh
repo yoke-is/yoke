@@ -108,7 +108,7 @@ classify_case schedule "" true true
 # App screenshots workflow instead.
 capture_case() { # event, changed paths, want capture
   : > "$output"
-  if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
       bash -eu -c "$classify" > /dev/null && grep -qx "capture=$3" "$output"; then
     echo "ok   $1 [$2] capture=$3"
   else
