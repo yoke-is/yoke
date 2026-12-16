@@ -1686,7 +1686,7 @@ class Board {
       await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${b.id}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${beadLabel(b.id, isEpic(b))}: ${asUiError(e).message}`);
     }
     this.listing.delete(b.id);
     this.listGen++;

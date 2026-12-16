@@ -67,7 +67,7 @@ it("a refused change puts the list back and says why", async () => {
   const { add, chips, el } = await setup(false, true);
   add("consulted").value = "Ana";
   add("consulted").dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Consulted on demo-1: nope"));
+  await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Consulted on task-1: nope"));
   expect(chips("consulted")).toEqual(["fern"]);
 });
 
