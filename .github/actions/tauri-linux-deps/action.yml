@@ -19,13 +19,14 @@ runs:
     # Nothing here comes from packages.microsoft.com, so an outage there can't fail the update.
     - shell: bash
       run: |
-        sudo find /etc/apt/sources.list.d -type f -exec grep -l packages.microsoft.com {} + | xargs -r sudo rm -f
-        mkdir -p ~/apt-archives
-        # apt downloads into partial/ as its own _apt user.
+        # An image without that source is fine: grep finding nothing mustn't fail the step.
+        { sudo find /etc/apt/sources.list.d -type f -exec grep -l packages.microsoft.com {} + || true; } | xargs -r sudo rm -f
+        # apt needs the archive folder's partial/ to exist before it downloads.
         sudo mkdir -p ~/apt-archives/partial
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
-        sudo find ~/apt-archives -maxdepth 1 -name '*.deb' -exec chown "$USER" {} +
+        # Drop packages the mirror no longer offers, so a cache saved from an older one doesn't grow.
+        sudo apt-get autoclean -o Dir::Cache::Archives="$HOME/apt-archives"
         du -sh ~/apt-archives
     - if: github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
