@@ -37,7 +37,7 @@ function instanceFor(env: ClerkEnv, issuer?: string): Instance {
 }
 
 /** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
-export function secretFor(env: ClerkEnv, issuer?: string): string | undefined {
+export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
   return instanceFor(env, issuer).CLERK_SECRET_KEY;
 }
 
@@ -158,7 +158,7 @@ function refused(token: string, why: string): null {
 
 /** The user's role, name and email in the org, from Clerk's Backend API; null if not a member.
  *  `issuer` is their token's: the instance that holds both the user and the org. */
-export async function membership(settings: ClerkEnv, org: string, user: string, issuer?: string): Promise<Person | null> {
+export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
@@ -187,7 +187,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
 }
 
 /** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string, issuer?: string): Promise<Person | null> {
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
@@ -223,7 +223,7 @@ type Org = { id: string; name: string | null; created: number };
  * signed-in person can always share a project without being added to anyone's team first. Only an
  * org made for them counts: one they administer for others (a company's) is never picked.
  */
-export async function ownOrg(settings: ClerkEnv, user: string, issuer?: string): Promise<{ id: string; name: string | null }> {
+export async function ownOrg(settings: ClerkEnv, user: string, issuer: string): Promise<{ id: string; name: string | null }> {
   const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const api = env.CLERK_API_URL ?? "https://api.clerk.com";
