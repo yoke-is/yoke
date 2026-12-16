@@ -65,9 +65,9 @@ async function browserAs(browser, token) {
   return context;
 }
 
-async function signIn(page) {
+async function signIn(page, label = "Sign in to Yoke") {
   const popup = page.context().waitForEvent("page");
-  await page.getByText("Sign in to Yoke", { exact: true }).click();
+  await page.getByText(label, { exact: true }).click();
   const auth = await popup;
   await auth.getByRole("button", { name: "Continue", exact: true }).click();
   try {
@@ -77,6 +77,17 @@ async function signIn(page) {
   } catch (error) {
     throw new Error(`The local sign-in tab did not hand back a session (${auth.url()}): ` + await auth.locator("body").innerText(), { cause: error });
   }
+}
+
+async function assertDestination(page, room, item) {
+  const target = new URLSearchParams({ room, kind: item.kind, id: item.id });
+  const mac = page.getByRole("link", { name: "Open in Yoke for Mac" });
+  await mac.waitFor();
+  assert.equal(await mac.getAttribute("href"), "yoke://shared-item?" + target);
+  const web = page.getByRole("link", { name: "Open in browser" });
+  const app = await page.locator("main").getAttribute("data-web-app");
+  if (app) assert.equal(await web.getAttribute("href"), app + "/#" + target);
+  else assert.equal(await web.count(), 0, "browser handoff stays hidden while the browser app is disabled");
 }
 
 const { room } = await (await request("/api/rooms", 201, {
@@ -91,8 +102,8 @@ try {
   })).json();
   await request(`${root}/members/${member}/admit`, 204, { method: "POST", token: host });
 
-  const publicItem = { kind: "task", title: "Public fixture task", text: "One selected item. <strong>Literal text.</strong>" };
-  const privateItem = { kind: "message", title: "Members fixture message", text: "Only admitted readers see this." };
+  const publicItem = { kind: "task", id: "fixture-2.5", title: "Public fixture task", text: "One selected item. <strong>Literal text.</strong>" };
+  const privateItem = { kind: "message", id: "fixture-msg#1", title: "Members fixture message", text: "Only admitted readers see this." };
   const publicShare = await makeShare(root, "anyone", publicItem);
   const privateShare = await makeShare(root, "members", privateItem);
 
@@ -103,6 +114,7 @@ try {
   assert.equal(shell.headers()["referrer-policy"], "no-referrer");
   assert.ok(!(await shell.text()).includes(publicItem.text), "initial HTML has no decrypted item");
   await anonymous.getByText(publicItem.text, { exact: true }).waitFor();
+  assert.equal(await anonymous.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
   assert.equal(await anonymous.locator("strong").filter({ hasText: "Literal text." }).count(), 0);
   assert.equal(await anonymous.getByText(privateItem.text).count(), 0);
   assert.ok(await anonymous.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits the phone width");
@@ -121,13 +133,30 @@ try {
   assert.equal(await memberPage.getByText(privateItem.text).count(), 0);
   await signIn(memberPage);
   await memberPage.getByText(privateItem.text).waitFor();
+  await assertDestination(memberPage, room, privateItem);
   await memberPage.screenshot({ path: join(directory, "members.png") });
+
+  const publicMember = await (await browserAs(browser, browserGuest)).newPage();
+  await publicMember.goto(publicShare.url.href);
+  await signIn(publicMember, "Open in project");
+  await assertDestination(publicMember, room, updated);
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);
   await outsider.getByText("This shared item is unavailable.", { exact: false }).waitFor();
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
+  await outsider.goto(publicShare.url.href);
+  await signIn(outsider, "Open in project");
+  await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
+  await outsider.getByText(updated.text).waitFor();
+  assert.equal(await outsider.getByRole("link", { name: "Open in Yoke for Mac" }).count(), 0);
+
+  const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
+  await anonymous.reload();
+  await anonymous.getByText(older.text).waitFor();
+  assert.equal(await anonymous.getByRole("link", { name: "Open in project" }).count(), 0);
 
   await request(publicShare.path, 204, { method: "DELETE", token: host });
   await request(publicShare.path, 404);
@@ -137,7 +166,7 @@ try {
   await anonymous.screenshot({ path: join(directory, "revoked.png") });
   await request(privateShare.path, 204, { method: "DELETE", token: host });
   await request(privateShare.path, 404, { token: browserGuest });
-  console.log("PASS local relay in Chromium: one public item, latest snapshot, member sign-in, outsider refused, both links revoked.");
+  console.log("PASS local relay in Chromium: exact member destinations, public fallback, older snapshot, both links revoked.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();
