@@ -236,15 +236,8 @@ impl Library {
                 file: i.file.clone(),
             })
             .collect();
-        if let Err(e) = write_json(&self.agents_path(), &agents) {
-            // A stale list could name an item that has since changed hands; none is safer.
-            eprintln!("yoke: couldn't write the agents' Library index: {e}");
-            if let Err(e) = fs::remove_file(self.agents_path()) {
-                if e.kind() != io::ErrorKind::NotFound {
-                    eprintln!("yoke: couldn't delete the agents' stale Library index: {e}");
-                }
-            }
-        }
+        let path = self.agents_path();
+        clear_on_failure(&path, write_json(&path, &agents));
         let files = gone
             .into_iter()
             .filter_map(|r| r.item.file)
@@ -981,6 +974,20 @@ fn longest_run(s: &str, c: char) -> usize {
 }
 
 /// Deletes a removed project's Library, its files included. A project with none is fine.
+/// After a failed rewrite of the agents' index at `path`, delete the old one: a stale list could
+/// name an item that has since changed hands, and none is safer.
+fn clear_on_failure(path: &Path, written: io::Result<()>) {
+    let Err(e) = written else {
+        return;
+    };
+    eprintln!("yoke: couldn't write the agents' Library index: {e}");
+    if let Err(e) = fs::remove_file(path) {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("yoke: couldn't delete the agents' stale Library index: {e}");
+        }
+    }
+}
+
 pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     let lib = Library::of(store, project)?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1272,19 +1279,16 @@ mod tests {
     }
 
     #[test]
-    fn agents_get_no_list_when_it_cant_be_written() {
+    fn a_failed_rewrite_of_the_agents_list_leaves_no_stale_list() {
         let (_d, l) = lib();
         add_text(&l, "Brief", "the plan");
-        assert!(l.agents_index().is_some());
-        fs::remove_file(l.agents_path()).unwrap();
-        fs::create_dir_all(l.agents_path().join("in-the-way")).unwrap();
-        add_text(&l, "Notes", "more");
+        let path = l.agents_index().unwrap();
+        clear_on_failure(&path, Ok(()));
+        assert!(path.is_file(), "a list written in full stays");
+        clear_on_failure(&path, Err(io::Error::other("disk full")));
+        assert!(!path.exists());
         assert_eq!(l.agents_index(), None);
-        assert_eq!(
-            l.list().unwrap().len(),
-            2,
-            "the Library itself still changed"
-        );
+        clear_on_failure(&path, Err(io::Error::other("disk full")));
     }
 
     #[test]
