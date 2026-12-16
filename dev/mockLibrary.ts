@@ -1,6 +1,6 @@
 // The Library commands for the mock page, kept in memory for the page's life.
 // `?library=demo` starts each project with a few items of every kind.
-import type { EditVersion, LibraryItem, UndoEdit } from "../src/libraryLogic";
+import { localThumbnailKind, MAX_BYTES, type EditVersion, type LibraryItem, type UndoEdit } from "../src/libraryLogic";
 
 interface Stored {
   item: LibraryItem;
@@ -27,7 +27,7 @@ function demo(picture: string): Stored[] {
   const at = Date.UTC(2026, 11, 15, 17);
   const notes = "Launch checklist\n\n1. Freeze the release branch on Tuesday.\n2. Record the walkthrough video.\n3. Post the changelog and the Features page together.\n\nOwner: AD. Risks: the merge queue is slow before noon, so land the last PRs early.";
   return [
-    { item: { id: demoId(1), kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(1)}.png`, added_by: "AD", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: demoId(1), kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(1)}.png`, added_by: "AD", added_at: at, host_added: true }, data: picture.split(",")[1] },
     { item: { id: demoId(2), kind: "text", title: "Launch checklist", mime: "text/plain", size: notes.length, excerpt: notes.slice(0, 280), file: `${demoId(2)}.txt`, added_by: "AD", added_at: at - 3_600_000 }, data: b64(notes) },
     { item: { id: demoId(3), kind: "url", title: "yoke.is", mime: "", size: 0, excerpt: "https://yoke.is/docs", url: "https://yoke.is/docs", added_by: "AD", added_at: at - 7_200_000 } },
     { item: { id: demoId(4), kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: `${demoId(4)}.wav`, added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
@@ -47,8 +47,27 @@ function silentWav(): string {
   return btoa(String.fromCharCode(...b));
 }
 
+/** Decode the supplied fixture and return a small PNG like the host renderer does. */
+async function imagePreview(mime: string, data: string): Promise<string | null> {
+  const picture = new Image();
+  picture.src = `data:${mime};base64,${data}`;
+  try {
+    await picture.decode();
+  } catch {
+    return null;
+  }
+  const scale = Math.min(1, 640 / Math.max(picture.naturalWidth, picture.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(picture.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(picture.naturalHeight * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/png");
+}
+
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; guest: { name: string; access: string } | null }): unknown {
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null }): unknown {
   const id = String(a.id);
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
@@ -61,7 +80,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
     case "library_add": {
       const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
       const itemId = demoId(100 + ++seq);
-      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now() };
+      const base = { id: itemId, kind: n.kind, added_by: g?.name ?? "AD", added_at: Date.now(), host_added: !g };
       let s: Stored;
       if (n.kind === "url") {
         if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
@@ -82,7 +101,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
     case "library_add_attachment": {
       const name = String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now() }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
       shelf.push(s);
       return s.item;
     }
@@ -90,6 +109,13 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
       return { mime: s.item.mime, data: s.data };
+    }
+    case "library_preview": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (g || !s?.data || s.item.size > MAX_BYTES || !(s.item.host_added || a.requested === true)) return null;
+      const kind = localThumbnailKind(s.item);
+      if (kind === "pdf") return atob(s.data.slice(0, 8)).startsWith("%PDF-") ? opts.pdfPage() : null;
+      return kind === "image" ? imagePreview(s.item.mime, s.data) : null;
     }
     // The real ones open the file on the host Mac, or copy it into ~/Downloads and return its name.
     case "library_open":
