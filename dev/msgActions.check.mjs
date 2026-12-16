@@ -1,5 +1,6 @@
 // Headless check of a chat message's actions: Copy, Reply and the More menu.
 //   python3 scripts/check-ui.py -- node dev/msgActions.check.mjs OUT_DIR [before]
+// Run by hand, like the other dev/*.check.mjs; it is not part of npm test.
 // With "before", only screenshots are taken (for comparing with the code before a change).
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -29,7 +30,8 @@ try {
     await page.screenshot({ path: `${out}/${name}-toolbar.png`, clip: { x: Math.max(0, m.x - 20), y: Math.max(0, m.y - 24), width: Math.min(m.width + 40, 1280 - Math.max(0, m.x - 20)), height: m.height + 44 } });
     if (!before) {
       const kids = await who.evaluate((el) => [...el.children].map((c) => c.className));
-      const copy = kids.findIndex((c) => /\bcopy\b/.test(c) && !/message-reply/.test(c));
+      const copy = kids.findIndex((c) => c.split(' ').includes('copy'));
+      assert.notEqual(copy, -1, `${name}: has a Copy button`);
       assert.match(kids[copy + 1] ?? '', /message-reply/, `${name}: Reply sits right after Copy (${kids.join(' | ')})`);
       assert.match(kids[copy + 2] ?? '', /msg-menu/, `${name}: the ⋯ menu follows Reply`);
     }
@@ -40,7 +42,7 @@ try {
     await page.screenshot({ path: `${out}/${name}-menu.png`, clip: { x: Math.max(0, box.x - 220), y: Math.max(0, box.y - 70), width: Math.min(700, 1280 - Math.max(0, box.x - 220)), height: box.height + 110 } });
     if (!before) {
       const pill = items.locator('.message-menu-id .msg-pill');
-      const lines = await pill.evaluate((el) => { const r = el.getClientRects(); const lh = parseFloat(getComputedStyle(el).lineHeight) || 16; return el.getBoundingClientRect().height / lh; });
+      const lines = await pill.evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 16; return el.getBoundingClientRect().height / lh; });
       assert.ok(lines < 1.6, `${name}: the msg-id pill is on one line (${lines.toFixed(2)} lines)`);
       const inside = await items.evaluate((el) => { const p = el.querySelector('.message-menu-id'); return p.scrollWidth <= p.clientWidth + 1; });
       assert.ok(inside, `${name}: the id row fits the menu`);
