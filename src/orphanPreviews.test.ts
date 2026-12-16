@@ -30,7 +30,7 @@ it("asks the relay only on Check, lists previews of removed projects, and takes 
   await tick();
   const rows = () => [...el.querySelectorAll("li")];
   expect(rows().map((r) => r.querySelector("a, span")!.textContent)).toEqual(["gone--ydp-a.example.test", "Address not recorded"]);
-  expect(rows()[1]!.textContent).toContain("Paused:");
+  expect(rows()[1]!.textContent).toContain("Paused: its address shows a paused page until you take it down.");
   rows()[0]!.querySelector("a")!.click();
   expect(call).toHaveBeenCalledWith("open_url", { url: left[0]!.url });
   const down = () => rows()[0]!.querySelector<HTMLButtonElement>("button")!;
@@ -52,5 +52,5 @@ it("says so when every preview belongs to a project in Yoke", async () => {
   const el = fresh(vi.fn(async () => []) as never);
   button(el, "Check").click();
   await tick();
-  expect(el.textContent).toContain("None: every preview your account has up belongs to a project in Yoke.");
+  expect(el.textContent).toContain("None: every preview this Mac deployed that is up belongs to a project in Yoke.");
 });
