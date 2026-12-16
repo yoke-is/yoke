@@ -407,13 +407,13 @@ describe("toolbar", () => {
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
-  it("leaves Build unpressed on a guest's Library page", async () => {
+  it("gives a guest's Library page the breadcrumb, with no Build tab to look pressed", async () => {
     app.state.role = "guest";
     app.state.view = "library";
     try {
-      const { toolbar } = await import("./toolbar");
-      const tabs = [...toolbar().querySelectorAll(".view-toggle button")];
-      expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "false"]]);
+      const bar = (await import("./toolbar")).toolbar();
+      expect(bar.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe("Yoke › Library");
+      expect(bar.querySelectorAll(".view-toggle button")).toHaveLength(0);
     } finally { app.state.view = "chat"; }
   });
 
