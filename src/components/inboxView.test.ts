@@ -14,6 +14,8 @@ const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>() }));
 const showInChat = vi.hoisted(() => vi.fn());
 vi.mock("./chatView", () => ({ showInChat }));
+const logOpen = vi.hoisted(() => ({ for: null as string | null }));
+vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -97,4 +99,46 @@ it("the inbox reads the backend's saved copy, not lines only shown on screen", a
   const { currentInbox } = await import("./inboxView");
   expect(currentInbox().mentions).toEqual([]);
   spy.mockRestore();
+});
+
+
+it("a project's chat and its agents' conversation each count what came since their own cursor", async () => {
+  localStorage.clear();
+  app.state.mode = { kind: "inbox" };
+  const talk: ChatEvent[] = [
+    ...events,
+    { type: "agent_chat", id: "a1", at: 40, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Picked it up." },
+  ];
+  chat.threads = new Map([["p", talk]]);
+  const { unreadCount, hasAgentTalk } = await import("./inboxView");
+  // First sight starts at the end.
+  expect([unreadCount("p", "chat"), unreadCount("p", "agents")]).toEqual([0, 0]);
+  chat.threads = new Map([["p", [...talk,
+    { type: "posted", id: "q2", at: 50, file: "h", text: "An update" },
+    { type: "agent_chat", id: "a2", at: 51, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Thanks." },
+    { type: "agent_chat", id: "a3", at: 52, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Next one?" },
+  ]]]);
+  expect([unreadCount("p", "chat"), unreadCount("p", "agents")]).toEqual([1, 2]);
+  expect(hasAgentTalk("p")).toBe(true);
+});
+
+it("the agents' conversation is seen while its log is open, beside any view; the chat only in Chat", async () => {
+  const { unreadCount, noteInboxSeen } = await import("./inboxView");
+  const thread: ChatEvent[] = [
+    ...events,
+    { type: "agent_chat", id: "a1", at: 40, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Picked it up." },
+  ];
+  chat.threads = new Map([["p", thread]]);
+  // Both read up to the first line: the reply, the question and the agent line are unread.
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: "sent|s1", n: 0 }, "p#agents": { k: "sent|s1", n: 0 } } }));
+  expect([unreadCount("p", "chat"), unreadCount("p", "agents")]).toEqual([2, 1]);
+  app.state.mode = { kind: "view" };
+  app.state.view = "board";
+  logOpen.for = "p";
+  noteInboxSeen();
+  expect([unreadCount("p", "chat"), unreadCount("p", "agents")]).toEqual([2, 0]);
+  logOpen.for = null;
+  app.state.view = "chat";
+  noteInboxSeen();
+  expect(unreadCount("p", "chat")).toBe(0);
 });
