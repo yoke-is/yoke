@@ -4008,7 +4008,7 @@ async fn room_invite(
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, name.as_deref())
+        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
     })
     .await
 }
@@ -4065,6 +4065,7 @@ async fn room_invite_email(
     name: String,
     email: String,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
 ) -> R<()> {
     let email = email.trim().to_string();
@@ -4074,7 +4075,7 @@ async fn room_invite_email(
     let role = invite_role(role.as_deref())?;
     let shown = name.clone();
     let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, Some(&shown))
+        r.invite(&id, bead.as_deref(), canvas.as_deref(), role, Some(&shown))
     })
     .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
