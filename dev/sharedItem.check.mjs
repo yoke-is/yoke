@@ -144,8 +144,11 @@ try {
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
   await outsider.goto(privateShare.url.href);
   await signIn(outsider);
-  await outsider.getByText("This shared item is unavailable.", { exact: false }).waitFor();
+  await outsider.getByText(
+    "Switch accounts or ask the person who sent the link to admit you to the project.", { exact: true },
+  ).waitFor({ timeout: 5000 });
   assert.equal(await outsider.getByText(privateItem.text).count(), 0);
+  await outsider.screenshot({ path: join(directory, "not-member.png") });
   await outsider.goto(publicShare.url.href);
   await signIn(outsider, "Open in project");
   await outsider.getByText("Sign in with a project member account to open this item in Yoke.").waitFor();
@@ -166,7 +169,9 @@ try {
   await anonymous.screenshot({ path: join(directory, "revoked.png") });
   await request(privateShare.path, 204, { method: "DELETE", token: host });
   await request(privateShare.path, 404, { token: browserGuest });
-  console.log("PASS local relay in Chromium: exact member destinations, public fallback, older snapshot, both links revoked.");
+  await memberPage.reload();
+  await memberPage.getByText("This shared item is unavailable.", { exact: false }).waitFor();
+  console.log("PASS local relay in Chromium: exact member destinations, non-member guidance, public fallback, older snapshot, both links revoked.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

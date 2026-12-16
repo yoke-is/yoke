@@ -26,12 +26,12 @@ function linkTo(href, label, newTab = true) {
   return link;
 }
 
-function showUnavailable() {
+function showUnavailable(message = unavailable) {
   title.textContent = 'Shared item';
   content.textContent = '';
   content.hidden = true;
   actions.replaceChildren();
-  status.textContent = unavailable;
+  status.textContent = message;
 }
 
 async function readItem(key, token) {
@@ -43,6 +43,9 @@ async function readItem(key, token) {
     headers: token ? { authorization: 'Bearer ' + token } : {},
   });
   if (response.status === 401 && !token) return offerSignIn(key, true);
+  if (response.status === 403 && token && (await response.json()).error === 'not_member') {
+    return showUnavailable('Switch accounts or ask the person who sent the link to admit you to the project.');
+  }
   if (!response.ok) throw new Error();
 
   const { sealed, member } = await response.json();
