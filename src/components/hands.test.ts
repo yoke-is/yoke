@@ -61,3 +61,24 @@ it("keeps live guarded choices in the same checklist", async () => {
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("No items collected.");
 });
+
+it("rejects a stale read started while completion is being saved", async () => {
+  const hands = await import("./hands");
+  const before = { items: [{ ...item }], last_shown: hands.localDay() };
+  app.call.mockResolvedValue(structuredClone(before));
+  await hands.refreshHands(true); hands.openHands(); await Promise.resolve(); await Promise.resolve();
+  document.body.replaceChildren(hands.handsOverlay()!);
+  let finishSave!: (value: unknown) => void, finishRead!: (value: unknown) => void;
+  app.call.mockImplementation(cmd => {
+    if (cmd === "hands_set_done") return new Promise(resolve => { finishSave = resolve; });
+    if (cmd === "hands_list") return new Promise(resolve => { finishRead = resolve; });
+    return Promise.resolve(structuredClone(before));
+  });
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  const refreshing = hands.refreshHands(true);
+  finishSave({ ...before, items: [{ ...item, done: true }] });
+  await Promise.resolve(); await Promise.resolve();
+  finishRead(structuredClone(before)); await refreshing;
+  document.body.replaceChildren(hands.handsOverlay()!);
+  expect(document.querySelector("[data-hands-id] button")!.textContent).toBe("Undo");
+});
