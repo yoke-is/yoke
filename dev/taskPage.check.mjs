@@ -59,8 +59,10 @@ async function checkNarrowTaskHeader(browser) {
     const header = drawer.locator('.drawer-head');
     const id = header.getByText('task-343hi.123456.789012', { exact: true });
     await id.waitFor();
-    assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
+    if (check) assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    // The run against the base stops here, so the comparison has a 280 px before picture.
+    if (!check) return;
     assert.equal(await header.getByRole('button', { name: 'Secret link', exact: true }).count(), 1,
       'the narrow header includes the Secret link action');
     const layout = await id.evaluate(element => {
@@ -94,7 +96,7 @@ async function checkNarrowTaskHeader(browser) {
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  if (check) await checkNarrowTaskHeader(browser);
+  await checkNarrowTaskHeader(browser);
   if (check) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);
@@ -152,7 +154,7 @@ try {
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
       const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High risk');
+      assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       const titleBox = await title.boundingBox();
       const row = await drawer.locator('.task-assignee').boundingBox();
@@ -189,7 +191,7 @@ try {
     }
     await shot('task-long');
 
-    const canvasButton = header.getByRole(check ? 'button' : 'tab', { name: 'Canvas', exact: true });
+    const canvasButton = header.getByRole('button', { name: 'Canvas', exact: true });
     if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
     await canvasButton.click();
     const canvas = page.locator('.canvas-panel');
