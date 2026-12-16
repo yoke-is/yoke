@@ -516,3 +516,27 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
 });
+
+it("reads the history again when it changed during a read, and says so when it can't load", async () => {
+  let answer!: (v: unknown) => void;
+  let reads = 0;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return [];
+    if (cmd === "room_invites") {
+      if (++reads === 1) return new Promise((r) => (answer = r));
+      throw { message: "Sharing is busy right now." };
+    }
+    return null;
+  });
+  const p = project("sharing-history-stale");
+  mount(p);
+  await vi.waitFor(() => expect(reads).toBe(1));
+  // A change while the first read is out: its answer may be from before it.
+  await prepareInvite(p);
+  answer([]);
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
+  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
+  expect(document.querySelector(".share-history .room-note")?.textContent).toContain("Sharing is busy right now.");
+});
