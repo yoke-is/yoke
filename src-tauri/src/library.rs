@@ -439,6 +439,16 @@ impl Library {
     }
 }
 
+/// Deletes a removed project's Library, its files included. A project with none is fine.
+pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
+    let lib = Library::of(store, project)?;
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match fs::remove_dir_all(&lib.dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn not_found(item: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
@@ -832,6 +842,31 @@ mod tests {
         assert_eq!(c.mime, "image/png");
         assert_eq!(c.data, b64(&[137, 80, 78, 71]));
         assert!(l.content("../items").is_err());
+    }
+
+    #[test]
+    fn forgetting_a_project_deletes_its_library_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = || NewItem {
+            kind: Some(Kind::Text),
+            text: Some("notes".into()),
+            ..Default::default()
+        };
+        let gone = Library::of(dir.path(), "01GONE").unwrap();
+        let kept = Library::of(dir.path(), "01KEPT").unwrap();
+        gone.add(text(), "AD", 1).unwrap();
+        let mine = kept.add(text(), "AD", 1).unwrap();
+
+        forget_project(dir.path(), "01GONE").unwrap();
+        assert!(!dir.path().join("library/01GONE").exists());
+        assert!(gone.list().unwrap().is_empty());
+        assert_eq!(kept.list().unwrap(), [mine]);
+        // Again, or for a project that never had one: nothing to do.
+        forget_project(dir.path(), "01GONE").unwrap();
+        forget_project(dir.path(), "01NEVER").unwrap();
+        // A name that could leave library/ deletes nothing.
+        assert!(forget_project(dir.path(), "..").is_err());
+        assert!(dir.path().join("library/01KEPT").exists());
     }
 
     #[test]
