@@ -463,7 +463,9 @@ export async function react(p: Project, target: string, emoji: string, on: boole
     if (chat.sendError.get(p.id)?.startsWith(REACT_FAILED)) chat.sendError.delete(p.id);
   } catch (err) {
     saved = false;
-    chat.sendError.set(p.id, `${REACT_FAILED}: ${(err as UiError).message}`);
+    // Never over a failed send's error, which the person still has to act on.
+    const shown = chat.sendError.get(p.id);
+    if (!shown || shown.startsWith(REACT_FAILED)) chat.sendError.set(p.id, `${REACT_FAILED}: ${(err as UiError).message}`);
   }
   render();
   return saved;
