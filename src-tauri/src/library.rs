@@ -20,6 +20,8 @@ pub const MAX_URL: usize = 2048;
 /// How long a removed item can still be brought back.
 pub const KEEP_REMOVED_MS: u64 = 24 * 60 * 60 * 1000;
 const EXCERPT: usize = 280;
+/// The longest text item a message carries whole; a longer one goes as its file's path.
+pub const REF_TEXT_MAX: usize = 16 * 1024;
 const TITLE: usize = 200;
 
 /// Serializes every read-modify-write of an `items.json`, across projects.
@@ -285,6 +287,77 @@ impl Library {
         })
     }
 
+    /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
+    /// order of first mention: the item's title and kind, then a text item's text, a link's
+    /// address, or the path of a file or recording on this Mac. `text` itself is unchanged, and
+    /// comes back alone when it names no item, or when the Library can't be read (rather than
+    /// calling every item missing).
+    pub fn with_refs(&self, text: &str) -> String {
+        let ids = refs_in(text);
+        if ids.is_empty() {
+            return text.to_string();
+        }
+        let Ok(items) = self.list() else {
+            return text.to_string();
+        };
+        let mut out = format!(
+            "{}\n\nLibrary items named above, from this project's Library on this Mac:",
+            text.trim_end()
+        );
+        for id in ids {
+            out.push_str(&format!("\n- lib-{id}: "));
+            let Some(item) = items.iter().find(|i| i.id == id) else {
+                out.push_str("not in this project's Library (removed, or from another project).");
+                continue;
+            };
+            out.push_str(&format!("\"{}\", ", item.title.replace(['\n', '\r'], " ")));
+            let path = item.file.as_ref().map(|f| self.files().join(f));
+            let read_at = |p: &Option<PathBuf>| match p {
+                Some(p) => format!("Read it at {}", p.display()),
+                None => "Its file is missing.".to_string(),
+            };
+            match item.kind {
+                Kind::Url => out.push_str(&format!(
+                    "link: {}",
+                    item.url.as_deref().unwrap_or(&item.excerpt)
+                )),
+                Kind::Text => {
+                    let body = path
+                        .as_ref()
+                        .filter(|_| item.size as usize <= REF_TEXT_MAX)
+                        .and_then(|p| fs::read_to_string(p).ok());
+                    match body {
+                        Some(body) => {
+                            let fence = "`".repeat(longest_run(&body, '`').max(2) + 1);
+                            out.push_str(&format!(
+                                "pasted text. Its text, quoted:\n{fence}\n{}\n{fence}",
+                                body.trim_end_matches('\n')
+                            ));
+                        }
+                        None => out.push_str(&format!(
+                            "pasted text ({} bytes). {}",
+                            item.size,
+                            read_at(&path)
+                        )),
+                    }
+                }
+                Kind::File | Kind::Audio => out.push_str(&format!(
+                    "{} ({}, {} bytes). {}",
+                    if item.kind == Kind::Audio {
+                        "voice recording"
+                    } else {
+                        "file"
+                    },
+                    item.mime,
+                    item.size,
+                    read_at(&path)
+                )),
+            }
+        }
+        out.push('\n');
+        out
+    }
+
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
     pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -317,6 +390,32 @@ impl Library {
         self.write(index, now)?;
         Ok(back)
     }
+}
+
+/// The item ids `text` names as `lib-<id>`, once each, in order of first mention: the same
+/// references the window shows as pills (`src/libraryRefLogic.ts`).
+fn refs_in(text: &str) -> Vec<&str> {
+    static REF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = REF.get_or_init(|| regex::Regex::new("lib-([0-9A-HJKMNP-TV-Z]{26})").unwrap());
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut ids = Vec::new();
+    for m in re.captures_iter(text) {
+        let whole = m.get(0).unwrap();
+        if text[..whole.start()].chars().next_back().is_some_and(word)
+            || text[whole.end()..].chars().next().is_some_and(word)
+        {
+            continue;
+        }
+        let id = m.get(1).unwrap().as_str();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn longest_run(s: &str, c: char) -> usize {
+    s.split(|x| x != c).map(str::len).max().unwrap_or(0)
 }
 
 fn not_found(item: &str) -> io::Error {
@@ -430,6 +529,146 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn add_text(l: &Library, title: &str, text: &str) -> Item {
+        l.add(
+            NewItem {
+                kind: Some(Kind::Text),
+                title: title.into(),
+                text: Some(text.into()),
+                ..Default::default()
+            },
+            "AD",
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_message_naming_items_carries_each_ones_title_kind_and_content_or_path() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Brief", "Ship it\n```js\nx()\n```");
+        let pdf = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "spec.pdf".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(b64(b"%PDF")),
+                    ..Default::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com/a".into()),
+                    ..Default::default()
+                },
+                "AD",
+                3,
+            )
+            .unwrap();
+        let gone = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let msg = format!(
+            "Read lib-{} and lib-{}, then lib-{} (lib-{} again) and lib-{gone}.",
+            note.id, pdf.id, link.id, note.id
+        );
+        let out = l.with_refs(&msg);
+        assert!(
+            out.starts_with(&msg),
+            "the person's words go first, unchanged: {out}"
+        );
+        let extra = &out[msg.len()..];
+        assert_eq!(
+            extra.matches(&format!("- lib-{}:", note.id)).count(),
+            1,
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!("- lib-{}: \"Brief\", pasted text.", note.id)),
+            "{extra}"
+        );
+        // The text's own fence can't close the quote.
+        assert!(
+            extra.contains("````\nShip it\n```js\nx()\n```\n````"),
+            "{extra}"
+        );
+        let path = l.files().join(pdf.file.as_ref().unwrap());
+        assert!(path.is_file());
+        assert!(
+            extra.contains(&format!(
+                "- lib-{}: \"spec.pdf\", file (application/pdf, 4 bytes). Read it at {}",
+                pdf.id,
+                path.display()
+            )),
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!(
+                "- lib-{}: \"example.com\", link: https://example.com/a",
+                link.id
+            )),
+            "{extra}"
+        );
+        assert!(
+            extra.contains(&format!("- lib-{gone}: not in this project's Library")),
+            "{extra}"
+        );
+        // Order of first mention.
+        let at = |id: &str| extra.find(&format!("- lib-{id}:")).unwrap();
+        assert!(
+            at(&note.id) < at(&pdf.id) && at(&pdf.id) < at(&link.id) && at(&link.id) < at(gone)
+        );
+    }
+
+    #[test]
+    fn a_message_without_a_reference_is_left_as_written() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Brief", "x");
+        for msg in [
+            "no refs here".to_string(),
+            format!("xlib-{}", item.id),
+            format!("lib-{}x", item.id),
+            format!("lib-{}-2", item.id),
+            "lib-01arz3ndektsv4rrffq69g5fav".to_string(),
+        ] {
+            assert_eq!(l.with_refs(&msg), msg);
+        }
+        assert!(l
+            .with_refs(&format!("(lib-{}).", item.id))
+            .contains("\"Brief\""));
+    }
+
+    #[test]
+    fn an_unreadable_library_leaves_the_message_as_written() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Brief", "x");
+        fs::write(l.index_path(), "not json").unwrap();
+        let msg = format!("see lib-{}", item.id);
+        assert_eq!(l.with_refs(&msg), msg);
+    }
+
+    #[test]
+    fn a_long_text_item_is_sent_as_its_path() {
+        let (_dir, l) = lib();
+        let long = "a".repeat(REF_TEXT_MAX + 1);
+        let item = add_text(&l, "Log", &long);
+        let out = l.with_refs(&format!("see lib-{}", item.id));
+        assert!(!out.contains(&long));
+        let path = l.files().join(item.file.as_ref().unwrap());
+        assert!(
+            out.contains(&format!("Read it at {}", path.display())),
+            "{out}"
+        );
+        let short = add_text(&l, "Short", &"b".repeat(REF_TEXT_MAX));
+        assert!(l
+            .with_refs(&format!("lib-{}", short.id))
+            .contains(&"b".repeat(REF_TEXT_MAX)));
     }
 
     #[test]
