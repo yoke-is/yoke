@@ -2,6 +2,7 @@
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide";
 import { h, type Child } from "../dom";
 import { prReferences, type PrRun } from "../prReferenceLogic";
+import { connectionsRunning } from "../stopSignal";
 import { icon } from "./icons";
 import "./prPill.css";
 
@@ -58,10 +59,10 @@ function read(project: string | null, repo: string | null, number: number, invok
 
 const reads = new WeakMap<Element, () => void>();
 /** Read the state again of each pull request in `root` that can still change, for a list that keeps
- *  its pills between redraws. The cache bounds it to one read a minute each, and a window nobody
- *  can see reads none. */
+ *  its pills between redraws. The cache bounds it to one read a minute each, and nothing is read
+ *  in a window nobody can see or while everything is stopped. */
 export function rereadPrPills(root: ParentNode): void {
-  if (document.hidden) return;
+  if (document.hidden || !connectionsRunning()) return;
   for (const pill of root.querySelectorAll('.pr-pill:not([data-state="merged"])')) reads.get(pill)?.();
 }
 

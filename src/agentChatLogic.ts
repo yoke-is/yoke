@@ -73,7 +73,7 @@ const ROW_TEXT = 160;
  *  the text, and the text, without that task's id when it opens with it. A pull request's address is
  *  its short name there, and the text is cut at a space, so a number in it is whole or not there. */
 export function logRow(e: AgentChat, known: ReadonlySet<string>): { task: string | null; text: string } {
-  let text = agentPreview(e).replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)[^\s)\]>,]*/g, "$1#$2");
+  let text = agentPreview(e).replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#][^\s)\]>,]*)?/g, "$1#$2");
   let task: string | null = null;
   if (e.activity === "ticket") {
     const named = beadReferences(text, known);
