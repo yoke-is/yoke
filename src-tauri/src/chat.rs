@@ -878,7 +878,7 @@ impl Threads {
 
     /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
     /// a ticket behind its current work; recorded in `thread`. Each backend takes a line
-    /// entered while it works as input to the work under way. Only the host steers.
+    /// entered while it works as input to the work under way.
     pub fn steer_cook(
         &self,
         bridge: &KitchenBridge,
@@ -886,6 +886,20 @@ impl Threads {
         to: &Project,
         cook: &str,
         text: &str,
+    ) -> Result<Event> {
+        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author())
+    }
+
+    /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
+    /// with every one of the host's checks.
+    pub fn steer_cook_as(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        author: &Author,
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
@@ -918,7 +932,6 @@ impl Threads {
             )));
         }
         let typed = crate::agents::type_line(bridge, to, cook, text)?;
-        let author = bridge.host_author();
         let e = Event::Steered {
             id: crate::store::new_id(),
             at: now_ms(),
@@ -929,7 +942,7 @@ impl Threads {
             entered: typed.sent,
             author: Author {
                 name: display_name(&author.name),
-                ..author
+                ..author.clone()
             },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1796,6 +1809,35 @@ mod tests {
         let exported = text_only(&preview);
         assert!(!exported.contains("aGVsbG8="), "{exported}");
         assert!(exported.ends_with("After"), "{exported}");
+    }
+
+    /// markdown.ts runs the same cases (src/chatFences.test.ts): both sides must agree on which
+    /// image lines are drawn, or images after a fence go unswapped.
+    #[test]
+    fn shown_images_match_the_renderer_on_the_shared_fence_cases() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            drawn: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/chat-fences.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let shown = shown_images(&case.text);
+            for s in &shown {
+                let (alt, data) = (&case.text[s.alt.clone()], &case.text[s.data.clone()]);
+                assert_eq!(
+                    case.text[s.line.clone()].trim(),
+                    format!("![{alt}]({data})"),
+                    "{}",
+                    case.name
+                );
+            }
+            let drawn: Vec<&str> = shown.into_iter().map(|s| &case.text[s.alt]).collect();
+            assert_eq!(drawn, case.drawn, "{}", case.name);
+        }
     }
 
     #[test]

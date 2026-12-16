@@ -43,6 +43,8 @@ import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
+import { splitLibraryRefs } from "../libraryRefLogic";
+import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
 import { connectionsRunning } from "../stopSignal";
 import { aiStatusNow } from "./listenButton";
@@ -556,6 +558,12 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
+  // A guest has no Library to open, so a reference stays text for them.
+  if (state.role !== "guest") return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
+  return beadRunsOnly(p, text);
+}
+
+function beadRunsOnly(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
   return splitMemoryKeys(text, (key) => state.role !== "guest" && !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }

@@ -48,6 +48,7 @@ describe("@ a cook", () => {
     call.mockClear();
     store.clear();
     app.state.role = "host";
+    Object.assign(app.state, { joined: null });
     app.state.status = new Map([["p", status]]);
     document.body.replaceChildren();
   });
@@ -145,12 +146,17 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
-  it("lets only the host steer", async () => {
-    app.state.role = "guest";
-    const m = await load();
+  it("lets an Owner guest steer through the host, and no other guest", async () => {
+    Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
+    let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only the host can steer/);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only the host or an Owner can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    Object.assign(app.state, { joined: { access: "owner" } });
+    vi.resetModules();
+    m = await load();
+    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
@@ -242,6 +248,7 @@ describe("@ a cook", () => {
     expect(el.querySelector(".interrupted-wait button")!.textContent).toBe("Tell it to go on");
     expect(el.querySelector(".interrupted button")).toBeNull();
     app.state.role = "guest";
+    Object.assign(app.state, { joined: { member: "g", room: "r", name: "Sam", outbox: [] } });
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
     m.chat.threads.set("p", [
       { type: "sent", id: "m2", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
