@@ -117,6 +117,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
+  const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
@@ -162,7 +163,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened ? (r.role || model ? roleText([r.role, model].filter(Boolean).join(" · ")) : null) : r.role ? roleText(r.role) : null),
+    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
