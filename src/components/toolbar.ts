@@ -15,20 +15,22 @@ import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
-import { guestHere } from "../role";
+import { admittedOwner, guestHere } from "../role";
 import { browserGuest } from "../platform";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
+  const owner = !!admittedOwner(p?.id);
+  const availability = () => availabilityControl(owner);
   if (state.mode.kind === "settings") {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ), h("span", { class: "spacer" }), availabilityControl());
+    ), h("span", { class: "spacer" }), availability());
   }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
+  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availability());
   if (state.mode.kind === "inbox") return h("header", { class: "app-bar" }, h("h1", {}, "Inbox"), h("span", { class: "spacer" }), availabilityControl());
   if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
@@ -45,47 +47,48 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
-  // Deploy and the products it shipped are the host's (D9).
-  if (!guest) {
+  if (!guest || owner) {
     toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
     toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
 
+  const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
+    const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
+    b.title = unavailable ?? label;
+    b.setAttribute("aria-label", label);
+    if (unavailable) {
+      b.disabled = true;
+      b.setAttribute("aria-description", unavailable);
+    } else withShortcut(b, shortcut);
+    return withContext(b, controlContext(description, p));
+  };
+
   const bar = h(
     "header",
-    { class: "app-bar" },
+    { class: owner ? "app-bar joined-owner" : "app-bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
     toggle,
     guest ? null : memberAvatars(p),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    browserGuest ? null : availabilityControl(),
-    // Rooms and bots are the host's (D9).
-    guest
-      ? null
-      : h(
-          "span",
-          { class: "bar-acts" },
-          // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "bar-invite"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(focusKeyed(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "bar-add-agent"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
-        ),
+    availability(),
+    !guest || owner ? h("span", { class: "bar-acts" },
+      state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
+        browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
+      action(BotPlus, "Add agent", "add-agent", () => openDialog("bots", p.id), "Add an agent to this project", guest ? "The project host adds agents in Yoke for Mac." : undefined),
+    ) : null,
     browserGuest ? null : withStop(),
   );
-  for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
-    const label = action.textContent?.trim() ?? "";
-    action.title = label;
-    action.setAttribute("aria-label", label);
-  }
   return bar;
 }
 
-/** Chat or Board when Build is open, else null. A guest is always on Build: main.ts shows them Chat
- *  for any view of the host's. */
+/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */
 function buildView(): "chat" | "board" | null {
-  const view = guestHere() && state.view !== "board" ? "chat" : state.view;
-  return view === "chat" || view === "board" ? view : null;
+  const { view, selected } = state;
+  if (view === "chat" || view === "board") return view;
+  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
+  return null;
 }
 
 /** Build's own bar under the app bar: Chat | Board, then Board's counts and the needs-you stepper. */

@@ -7,7 +7,9 @@ import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
-import { isGuestIn, ownProjects } from "../role";
+import { admittedOwner, isGuestIn, ownProjects } from "../role";
+import { ownerLinks, ownerPeople } from "../guestOwner";
+import { browserGuest } from "../platform";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
@@ -46,13 +48,15 @@ function noteOpener() {
 
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
 export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+  const guest = isGuestIn(project);
+  if (guest && (kind !== "invite" || browserGuest || !admittedOwner(project))) return;
   noteOpener();
   open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
   render();
   const p = selectedProject();
-  if (kind === "invite" && p?.id === project) prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
@@ -108,7 +112,9 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
-  if (!open || !p || p.id !== open.project || (open.kind === "session" && isGuestIn(p.id))) {
+  const guest = p && isGuestIn(p.id);
+  const owner = p && !browserGuest ? admittedOwner(p.id) : null;
+  if (!open || !p || p.id !== open.project || (guest && (open.kind !== "invite" || !owner))) {
     invite = null;
     opener = null;
     return (open = null);
@@ -118,7 +124,8 @@ export function dialogOverlay(): HTMLElement | null {
       const body = h("div", {});
       invite = { open, body, el: modal(`Share the ${p.name} project`, body) };
     }
-    invite.body.replaceChildren(roomFacts(p, open.bead, open.canvas));
+    const at = { room: p.id, name: p.name };
+    invite.body.replaceChildren(...(owner ? [ownerPeople(at, owner.member), ownerLinks(at)] : [roomFacts(p, open.bead, open.canvas)]));
     return invite.el;
   }
   if (open.kind === "instructions") {

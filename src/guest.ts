@@ -11,11 +11,11 @@ import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
-import { authorName, queuedBehind, type ChatEvent } from "./thread";
+import { HOST, authorName, queuedBehind, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
-import { isGuestIn, viewerIn, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
@@ -113,8 +113,10 @@ export async function watchJoinLinks() {
 export function browserMacBanner() {
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
     "Join a project here. To run agents or host a project, use Yoke for Mac.",
-    h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac"));
+    downloadMac());
 }
+
+const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
@@ -239,6 +241,18 @@ export function welcome(start: () => void): HTMLElement {
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
+  return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
+    hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+}
+
+/** Opened from the Owner's Add project button before this copy of Yoke hosts any projects. */
+export function guestAddProject(start: () => void) {
+  return browserGuest ? h("section", { class: "add-form" },
+    h("h2", {}, "Create a project in Yoke for Mac"),
+    h("p", { class: "note" }, "Set up Yoke on your Mac to create a project of your own."), downloadMac()) : hostSetup(start, true);
+}
+
+function hostSetup(start: () => void, joined = false): HTMLElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -257,23 +271,18 @@ export function welcome(start: () => void): HTMLElement {
     }
     // The setup checklist comes first, from the window's first render as host.
     state.role = "host";
+    if (joined) {
+      state.mode = { kind: "view" };
+      chat.viewer = HOST;
+    }
     void startSetup();
     start();
   };
-  return h(
-    "main",
-    { class: "form-view welcome" },
-    img(logoUrl, "lockup", "Yoke"),
-    h(
-      "div",
-      { class: "add-form" },
-      h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
-      h("p", { class: "note" }, `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
-      hostError ? h("p", { class: "error" }, hostError) : null,
-      h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
-    ),
-    state.relayUp || invited ? joinForm(start) : null,
-  );
+  return h("div", { class: "add-form" },
+    h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
+    h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+    hostError ? h("p", { class: "error" }, hostError) : null,
+    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
@@ -412,7 +421,7 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = !browserGuest && v.access === "owner" && v.admitted && !v.removed;
+  const owner = !browserGuest && admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.
