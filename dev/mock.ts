@@ -74,6 +74,7 @@
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   one-mac             agent capacity comes from this Mac alone
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
@@ -103,7 +104,7 @@
 //   signedin            starts signed in
 //   signin=fail|noemail Add agent's account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
-//   site=live|paused|several  the local project's preview site
+//   site=live|paused|several|unlisted  the local project's preview site
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap

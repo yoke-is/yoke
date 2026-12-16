@@ -811,14 +811,17 @@ pub fn orphaned(store: &Store, projects: &[&str], hosted: Vec<Hosted>) -> Vec<Ho
 
 /// The previews a deploy or rollback from this Mac went through for.
 pub fn deployed_here(store: &Store) -> Vec<String> {
-    logged_previews(store)
-        .into_iter()
-        .filter(|id| {
-            history(store, id)
-                .iter()
-                .any(|e| matches!(e.action.as_str(), "deploy" | "roll_back"))
-        })
-        .collect()
+    let mut ids: Vec<String> = Vec::new();
+    for e in log_text(store)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .filter(|e| e.ok && matches!(e.action.as_str(), "deploy" | "roll_back"))
+    {
+        if !ids.contains(&e.project) {
+            ids.push(e.project);
+        }
+    }
+    ids
 }
 
 /// Why preview `id` can't be taken down as a removed project's: its project is in Yoke, or this
