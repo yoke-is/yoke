@@ -8,6 +8,8 @@ const NAME_MAX = 40;
  *  with them, but each word of a name needs something to see. */
 const INVISIBLE = /(?![\u200c\u200d\u180b-\u180d\u180f\ufe00-\ufe0f\u{e0100}-\u{e01ef}])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+/** Room for the longest name however it is written in JSON. */
+const NAME_MAX_BYTES = 1024;
 /** The app sends a small square JPEG, far under this. */
 const PHOTO_MAX_BYTES = 1024 * 1024;
 
@@ -20,6 +22,19 @@ interface Profile {
 const answer = (body: object, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const refuse = (error: string, status: number) => answer({ error }, status);
+
+/** The request's body, or null once it passes `max` bytes: whatever length it states, the rest is
+ *  never taken in, so no body can fill the Worker's memory. */
+async function bodyWithin(max: number, request: Request): Promise<Uint8Array | null> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of request.body ?? []) {
+    size += part.length;
+    if (size > max) return null;
+    parts.push(part);
+  }
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
 
 /**
  * The signed-in person's own name and photo: `GET` and `PATCH /api/account`, `PUT` and `DELETE
@@ -39,7 +54,8 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
 
   let kept: Profile | Response;
   if (method === "PATCH") {
-    const sent = await request.json<{ name?: unknown } | null>().catch(() => null);
+    const body = await bodyWithin(NAME_MAX_BYTES, request);
+    const sent = body && (await new Response(body).json<{ name?: unknown } | null>().catch(() => null));
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
     const words = name.split(" ");
     if (!words.every((w) => VISIBLE.test(w)) || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
@@ -47,12 +63,8 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
     const [first_name, ...rest] = words;
     kept = await ask(env, person.user, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
   } else if (method === "PUT") {
-    // Refused before the body is read, so an oversized upload never fills the Worker's memory.
-    const length = request.headers.get("content-length") ?? "";
-    if (!/^\d{1,12}$/.test(length)) return refuse("length_required", 411);
-    if (Number(length) > PHOTO_MAX_BYTES) return refuse("photo_too_large", 413);
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.length > PHOTO_MAX_BYTES) return refuse("photo_too_large", 413);
+    const bytes = await bodyWithin(PHOTO_MAX_BYTES, request);
+    if (!bytes) return refuse("photo_too_large", 413);
     if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return refuse("bad_photo", 415);
     const form = new FormData();
     form.append("file", new Blob([bytes], { type: "image/jpeg" }), "photo.jpg");

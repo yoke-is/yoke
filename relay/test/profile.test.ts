@@ -61,8 +61,7 @@ function call(method: string, path = "/api/account", body?: BodyInit, headers: R
   return worker.fetch(new Request(`https://relay.test${path}?user=user_victim`, { method, body, headers: { authorization: `Bearer ${auth}`, ...headers } }), settings);
 }
 const rename = (name: unknown) => call("PATCH", "/api/account", JSON.stringify({ name }), { "content-type": "application/json" });
-const upload = (bytes: Uint8Array = JPEG, length = String(bytes.length)) =>
-  call("PUT", "/api/account/photo", bytes, { "content-type": "image/jpeg", ...(length && { "content-length": length }) });
+const upload = (bytes: Uint8Array = JPEG) => call("PUT", "/api/account/photo", bytes, { "content-type": "image/jpeg" });
 const unphoto = () => call("DELETE", "/api/account/photo");
 
 describe("GET /api/account", () => {
@@ -174,14 +173,12 @@ describe("PUT /api/account/photo", () => {
     expect(seen).toEqual([]);
   });
 
-  it("refuses more than 1 MB, by the stated length or the real one, and a length nobody stated", async () => {
+  it("takes up to 1 MB", async () => {
     const big = new Uint8Array(1024 * 1024 + 1);
     big.set(JPEG);
-    expect((await upload(JPEG, String(big.length))).status, "stated").toBe(413);
-    expect((await upload(big, "8")).status, "real").toBe(413);
-    expect((await upload(JPEG, "")).status, "unstated").toBe(411);
+    expect((await upload(big)).status).toBe(413);
     expect(seen).toEqual([]);
-    expect((await upload(big.subarray(0, 1024 * 1024))).status, "exactly 1 MB").toBe(200);
+    expect((await upload(big.subarray(0, 1024 * 1024))).status).toBe(200);
   });
 
   it("says the photo was refused when Clerk won't take it", async () => {
@@ -191,6 +188,32 @@ describe("PUT /api/account/photo", () => {
       expect(r.status).toBe(422);
       expect(await r.text()).toBe('{"error":"photo_refused"}');
     }
+  });
+});
+
+describe("a body that is far too long", () => {
+  const PIECE = 64 * 1024;
+  it.each([
+    ["a name", "PATCH", "/api/account", new TextEncoder().encode('{"name":"Adele"}'), 1024, 400, "bad_name"],
+    ["a photo", "PUT", "/api/account/photo", JPEG, 1024 * 1024, 413, "photo_too_large"],
+  ] as const)("is refused as %s without taking in the rest of it, whatever length it states", async (_, method, path, start, most, status, error) => {
+    for (const length of ["", String(start.length)]) {
+      let read = 0;
+      // `start`, then blanks, which JSON allows: 4 MB in pieces, as a network brings them.
+      const body = new ReadableStream<Uint8Array>({
+        pull(c) {
+          const piece = new Uint8Array(PIECE).fill(0x20);
+          if (!read) piece.set(start);
+          read += PIECE;
+          c.enqueue(piece);
+          if (read === 64 * PIECE) c.close();
+        },
+      });
+      const r = await call(method, path, body, length ? { "content-length": length } : {});
+      expect([r.status, await r.json()]).toEqual([status, { error }]);
+      expect(read).toBeLessThanOrEqual(most + 3 * PIECE);
+    }
+    expect(seen).toEqual([]);
   });
 });
 
