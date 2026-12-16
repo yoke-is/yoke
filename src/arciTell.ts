@@ -12,13 +12,14 @@ const told = new Map<string, Map<string, Set<string>>>();
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[]) {
   if (state.role === "guest") return;
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
-  told.set(projectId, mine);
   // Only tasks still listed can change again; the rest are forgotten so the map stays small.
   const listed = new Set(after.map((b) => b.id));
   for (const id of mine.keys()) if (!listed.has(id)) mine.delete(id);
   const changes = changesBetween(before, after).filter((c) => !mine.get(c.id)?.has(c.key));
-  if (!changes.length) return;
   for (const c of changes) mine.set(c.id, (mine.get(c.id) ?? new Set()).add(c.key));
+  if (mine.size) told.set(projectId, mine);
+  else told.delete(projectId);
+  if (!changes.length) return;
   const [host, room, chosen, lists] = await Promise.all([
     call<string>("host_name").catch(() => ""),
     call<{ members?: Member[] } | null>("room_view", { id: projectId }).catch(() => null),

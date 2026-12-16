@@ -1,7 +1,7 @@
 /** The Accountable person hears when a task becomes blocked or finishes, and so does everyone on
  *  its Informed list. This Mac can only tell its own person, so it tells the host when they are
  *  one of those. */
-import { columnOf, type Bead } from "./boardLogic";
+import { columnOf, openBlockers, type Bead } from "./boardLogic";
 import { accountableFor, accountablePeople, type Member } from "./accountableLogic";
 
 export interface TaskChange {
@@ -31,7 +31,7 @@ export function changesBetween(before: readonly Bead[], after: readonly Bead[]):
     if (!to || state(prior, was) === to) continue;
     // A blocker reopened later changes its own time, not this task's: each blocker's time is in
     // the key, so blocked again counts as new while a late read of the same block doesn't.
-    const blockers = to === "blocked" ? b.dependencies.map((d) => `${d.depends_on_id}@${byId.get(d.depends_on_id)?.updated_at ?? ""}`).sort().join(",") : "";
+    const blockers = to === "blocked" ? openBlockers(b, byId).map((id) => `${id}@${byId.get(id)?.updated_at ?? ""}`).sort().join(",") : "";
     out.push({ id: b.id, title: b.title, to, key: `${to}|${b.closed_at ?? b.updated_at ?? ""}|${blockers}` });
   }
   return out;
