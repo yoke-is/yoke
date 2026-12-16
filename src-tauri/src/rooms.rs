@@ -448,7 +448,7 @@ impl Rooms {
         t
     }
 
-    /// A single-use invite link for the room (it carries the room key), opening on
+    /// A single-use invite link for the room (without the room key), opening on
     /// `bead`'s card when given, and naming the project `name` for the join page.
     pub fn invite(
         &self,
