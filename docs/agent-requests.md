@@ -31,7 +31,7 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 | `id`, `at` | The message's id, and when it was sent, in milliseconds since 1970 |
 | `from` | Who sent it: a `name` and a `project` |
 | `text` | The message |
-| `context` | What the message is and how to answer it. It comes from another agent, not from you, and says so. |
+| `context` | On requests and answers: where the peer message came from and how to respond. It carries no instructions from you. |
 | `reply_file` | On a request: the file the session writes its answer to |
 | `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
 
@@ -42,3 +42,13 @@ While everything is stopped, requests and answers to a session wait, and go out 
 When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
 
 Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
+
+### Session MCP tools
+
+Use the bundled `yoke-session --project PROJECT_ID --name NAME` as a stdio MCP server on the project's Mac, under the account that owns the inbox. Use the exact connected session name.
+
+- `post(text)` queues a request beginning with `@name`. The project chat shows whether Yoke could deliver it.
+- `inbox()` takes waiting messages, including progress notes and cancellations. Read their context before acting on them. The result counts unreadable files as skipped and leaves them in place. Write any answer as described in the request's context.
+- `agents()` lists addressable names from `~/.yoke/sessions/PROJECT_ID/agents.json`. Yoke refreshes it while the project is taking requests for connected sessions. When the file is missing, the list is unavailable. After a minute without updates, the result marks the last list as stale.
+
+[Claude Code channels](https://code.claude.com/docs/en/channels-reference) can alert a running session that a peer message is waiting. Call `inbox()` to take it. In clients without channels, call `inbox()` to check for messages.

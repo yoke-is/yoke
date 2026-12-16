@@ -7,14 +7,19 @@
 //! name or a setter that isn't one of the project's people. Each change is a
 //! line in `accountable.jsonl` with the name before it, so it can be undone.
 //! A task with nothing set here falls back to its epic's, then its creator's
-//! when that's a person, then the host's (worked out by the board).
+//! when that's a person, then whoever wrote the chat message it was filed
+//! from, then the host's: the board works that out for the page, and
+//! `person_for` for which of a room's members to tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::beads::Bead;
 use crate::bridge::{BridgeError, Result};
 use crate::room::{Member, RoomRole};
 use crate::store::{read_json, write_json};
@@ -59,7 +64,15 @@ pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String
         return Ok(());
     }
     for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
-        record(dir, project, bead, Some(new.into()), new.into(), true)?;
+        record(
+            dir,
+            project,
+            bead,
+            Some(new.into()),
+            new.into(),
+            true,
+            Expect::default(),
+        )?;
     }
     Ok(())
 }
@@ -68,6 +81,42 @@ pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
     Ok(saved.get(project).cloned().unwrap_or_default())
+}
+
+/// Who is Accountable for `bead`, as the board works it out (`accountableFor` in
+/// src/accountableLogic.ts): its own pick, else its epic's person, else whoever created it, else
+/// whoever wrote the first chat message it cites (`author`, by message id), each only when they're
+/// one of `people`. None when no one is: it's the host's by default.
+pub fn person_for<'a>(
+    bead: &Bead,
+    by_id: &HashMap<&str, &Bead>,
+    chosen: &BTreeMap<String, String>,
+    people: &'a [String],
+    author: impl Fn(&str) -> Option<String>,
+) -> Option<&'a str> {
+    static CITED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
+    let person = |name: &str| {
+        (people.iter())
+            .find(|p| p.to_lowercase() == name.trim().to_lowercase())
+            .map(String::as_str)
+    };
+    // The task, its epic, and so on up.
+    let mut line = vec![bead];
+    while let Some(up) = (line.last()).and_then(|b| by_id.get(b.parent.as_deref()?)) {
+        if line.iter().any(|b| b.id == up.id) {
+            break;
+        }
+        line.push(up);
+    }
+    let picked = line.iter().find_map(|b| person(chosen.get(&b.id)?));
+    picked.or_else(|| {
+        line.iter().rev().find_map(|b| {
+            let mut asked = CITED.captures_iter(&b.description);
+            (b.created_by.as_deref().and_then(person))
+                .or_else(|| asked.find_map(|m| person(&author(&m[1])?)))
+        })
+    })
 }
 
 /// One change of who is Accountable for a task.
@@ -92,7 +141,10 @@ struct Logged {
 }
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
-/// default. Both must be among `people`: an agent can neither be chosen nor choose.
+/// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
+/// choice before and after, read under the same lock: the same when nothing changed. With
+/// `expect` ("" for the default), nothing changes unless the task's choice is still that one,
+/// so a change from a stale view, or an Undo, never takes away one someone made since.
 pub fn set(
     dir: &Path,
     project: &str,
@@ -100,7 +152,8 @@ pub fn set(
     name: &str,
     by: &str,
     people: &[String],
-) -> Result<()> {
+    expect: Expect,
+) -> Result<Changed> {
     crate::beads::check_bead_id(bead)?;
     let person = |n: &str| {
         people
@@ -121,11 +174,34 @@ pub fn set(
             ))
         })?)
     };
-    record(dir, project, bead, after, by, false)
+    record(dir, project, bead, after, by, false, expect)
 }
 
+/// What a window expects of a task's choice before changing it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Expect<'a> {
+    /// Who it showed ("" for the default): a pick from a stale view changes nothing.
+    pub shown: Option<&'a str>,
+    /// How many changes the task had then, from the change being undone: an Undo changes
+    /// nothing if any change came after it, even one back to the same person.
+    pub version: Option<usize>,
+}
+
+/// A task's choice before and after a change (the same when nothing changed), and how many
+/// changes it has had since then, read under the same lock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Changed {
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub version: usize,
+}
+
+/// Why a change is refused when the task's choice isn't what the window expected. It names no
+/// one: the window reads who it is now.
+pub const CHANGED_SINCE: &str = "Someone changed who is Accountable since";
+
 /// Keep `after` as the person Accountable for `bead`, or the default when there is
-/// none, and log it as `by`'s change.
+/// none, and log it as `by`'s change, if the task is still as `expect` says.
 fn record(
     dir: &Path,
     project: &str,
@@ -133,17 +209,33 @@ fn record(
     after: Option<String>,
     by: String,
     renamed: bool,
-) -> Result<()> {
+    expect: Expect,
+) -> Result<Changed> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
     let beads = saved.entry(project.to_string()).or_default();
+    let version = history(dir, project, bead)?.len();
+    let shown_now = |shown: &str| {
+        beads
+            .get(bead)
+            .map(String::as_str)
+            .unwrap_or("")
+            .eq_ignore_ascii_case(shown.trim())
+    };
+    if expect.shown.is_some_and(|s| !shown_now(s)) || expect.version.is_some_and(|v| v != version) {
+        return Err(BridgeError::Invalid(CHANGED_SINCE.into()));
+    }
     let before = match &after {
         Some(a) => beads.insert(bead.to_string(), a.clone()),
         None => beads.remove(bead),
     };
     if before == after {
-        return Ok(());
+        return Ok(Changed {
+            before,
+            after,
+            version,
+        });
     }
     if beads.is_empty() {
         saved.remove(project);
@@ -155,8 +247,8 @@ fn record(
         change: Change {
             at: crate::chat::now_ms(),
             by,
-            before,
-            after,
+            before: before.clone(),
+            after: after.clone(),
             renamed,
         },
     })
@@ -166,7 +258,11 @@ fn record(
         .append(true)
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    Ok(Changed {
+        before,
+        after,
+        version: version + 1,
+    })
 }
 
 /// Every change of who is Accountable for `bead` in `project`, oldest first. A line that
@@ -212,6 +308,21 @@ mod tests {
     }
 
     #[test]
+    fn who_is_accountable_is_who_the_board_says() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let of = |key: &str| shared[key].clone();
+        let tasks: Vec<Bead> = serde_json::from_value(of("tasks")).unwrap();
+        let chosen = serde_json::from_value(of("chosen")).unwrap();
+        let people: Vec<String> = serde_json::from_value(of("people")).unwrap();
+        let by_id = tasks.iter().map(|b| (b.id.as_str(), b)).collect();
+        let author = |id: &str| shared["messages"][id].as_str().map(String::from);
+        let of = |b| person_for(b, &by_id, &chosen, &people, author).unwrap_or("Dan");
+        let found: BTreeMap<_, _> = tasks.iter().map(|b| (&b.id, of(b))).collect();
+        assert_eq!(serde_json::json!(found), shared["accountable"]);
+    }
+
+    #[test]
     fn only_the_host_and_admitted_owners_and_collaborators_are_people() {
         assert_eq!(people_here(), ["DROdio", "Ana", "Ben"]);
     }
@@ -220,7 +331,16 @@ mod tests {
     fn a_person_sets_it_and_each_change_is_logged_with_the_one_before() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -228,7 +348,16 @@ mod tests {
                 .map(String::as_str),
             Some("Ana")
         );
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "",
+            "Ben",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert!(list(dir.path(), "p").unwrap().is_empty());
         let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         let lines: Vec<serde_json::Value> = log
@@ -247,9 +376,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(history(dir.path(), "p", "demo-1").unwrap().is_empty());
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
-        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl).unwrap();
-        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-2",
+            "Ben",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
+        set(
+            dir.path(),
+            "q",
+            "demo-1",
+            "Ben",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         std::fs::OpenOptions::new()
             .append(true)
             .open(dir.path().join(LOG))
@@ -260,7 +416,16 @@ mod tests {
             .open(dir.path().join(LOG))
             .and_then(|mut f| writeln!(f))
             .unwrap();
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "",
+            "Ben",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         let got: Vec<_> = history(dir.path(), "p", "demo-1")
             .unwrap()
             .into_iter()
@@ -279,12 +444,39 @@ mod tests {
     fn an_agent_can_neither_be_made_accountable_nor_change_who_is() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         // An agent named as Accountable, by a person.
-        assert!(set(dir.path(), "p", "demo-1", "cl-106", "DROdio", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "cl-106",
+            "DROdio",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
         // An agent, or a Viewer, changing it.
-        assert!(set(dir.path(), "p", "demo-1", "Ben", "cl-106", &ppl).is_err());
-        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ben",
+            "cl-106",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
+        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl, Expect::default()).is_err());
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -305,8 +497,26 @@ mod tests {
     fn projects_keep_their_own_and_a_bad_bead_id_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default(),
+        )
+        .unwrap();
         assert!(list(dir.path(), "q").unwrap().is_empty());
-        assert!(set(dir.path(), "p", "--all", "Ana", "DROdio", &ppl).is_err());
+        assert!(set(
+            dir.path(),
+            "p",
+            "--all",
+            "Ana",
+            "DROdio",
+            &ppl,
+            Expect::default()
+        )
+        .is_err());
     }
 }

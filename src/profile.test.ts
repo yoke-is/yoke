@@ -294,6 +294,19 @@ describe("the photo", () => {
     await settle();
     expect(ownPhoto()).toBe("data:ben");
   });
+
+  it("is asked for again when the same person signs out and back in", async () => {
+    const { accountMenu } = await import("./components/accountMenu");
+    const asked = () => app.call.mock.calls.filter(([cmd]) => cmd === "auth_photo").length;
+    accountMenu();
+    expect(asked()).toBe(1);
+    await signOut();
+    accountMenu();
+    who = { ...ANA };
+    await loadPerson();
+    accountMenu();
+    expect(asked()).toBe(2);
+  });
 });
 
 describe("the dialog", () => {

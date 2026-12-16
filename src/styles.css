@@ -333,6 +333,7 @@ input, select { font: inherit; color: inherit; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .msg .who b { font-weight: 600; }
+.msg .who .member-avatar { align-self: center; color: var(--ink); font-size: 10px; }
 .msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
 .review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
@@ -891,8 +892,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
 .share-sent { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; color: var(--ok); font-size: 12px; font-weight: 600; }
-.share-forget { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
-.share-forget:hover { color: var(--ink); }
+.share-withdraw { display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
+.share-withdraw:hover { color: var(--ink); }
 .share-email .room-role, .share-email .room-email { box-sizing: border-box; height: 30px; padding: 0 8px; }
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

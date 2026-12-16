@@ -10,8 +10,10 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const thread = () => Object.entries(room?.record.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
     .map(([, value]) => {
-      const event = value as { type?: string; to?: string };
-      return event.type === 'sent' ? { ...event, to: room!.record.room } : event;
+      const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
+      const host = event.author?.role === 'host' ? room!.sharedHost() : null;
+      const named = host ? { ...event, author: { ...event.author, name: host.name } } : event;
+      return named.type === 'sent' ? { ...named, to: room!.record.room } : named;
     });
   const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
   async function openStored(record: GuestRoom['record'], person: string, select = true) {
@@ -82,6 +84,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'chat_poll': case 'chat_outbox': result = { events: thread(), errors: [], agent_requests: [], cursor: null, full: true }; break;
       case 'beads_list': result = (room?.record.beads as any)?.beads ?? []; break;
       case 'has_beads': result = !!(room?.record.beads as any)?.beads?.length; break;
+      // A browser shows no banners, so what changed waits until the person is at this tab. A first look shows nothing.
+      case 'room_task_changes': result = room?.record.beads && (args.first || document.hasFocus()) ? (room.record.beads as any).changes ?? [] : null; break;
       case 'kitchen_status': result = room?.record.agents ?? { agents: [] }; break;
       case 'guest_dismiss': if (room) { room.record.outbox = room.record.outbox?.filter(p => p.id !== args.msg || !['refused', 'failed'].includes(p.ack?.status ?? '')); await room.save(); emit('guest-changed'); } break;
       case 'relay_up': {

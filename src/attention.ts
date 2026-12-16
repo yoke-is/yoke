@@ -4,6 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setMode, setView, showNotice, state } from "./app";
 import { conciergeName } from "./agentLogic";
+import { toast } from "./components/toast";
 import { authorName, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
@@ -123,8 +124,11 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
 /** Something about a task the person should hear: a banner that opens `thread` while Yoke is in
  *  the background, a notice in the window while it's in front. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (inFront()) showNotice(`${title}: ${body}`);
-  else void call("notify", { thread, title, body }).catch(() => {});
+  if (!inFront()) return void call("notify", { thread, title, body }).catch(() => {});
+  showNotice(`${title}: ${body}`);
+  // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
+  // chat has it far above what's on screen, and the other pages don't have it.
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(`${title}: ${body}`);
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
