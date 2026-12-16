@@ -6,6 +6,11 @@ import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
+// Settings opens from the account's "Settings and updates" menu.
+async function openSettings(page) {
+  await page.getByRole('button', { name: 'Settings and updates' }).click();
+  await page.getByRole('menuitem', { name: /^Settings/ }).first().click();
+}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -14,7 +19,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(() => localStorage.removeItem('yoke-mock-autonomy-instructions'));
-  await page.getByRole('button', { name: 'Settings' }).first().click();
+  await openSettings(page);
   const slider = page.getByRole('slider', { name: 'How autonomous should Yoke be?' });
   await slider.waitFor();
   const text = page.locator('textarea[name="autonomy-instructions"]');
@@ -70,6 +75,15 @@ try {
   await page.getByText("Yoke's wording for this level").waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-autonomy-instructions'))), {});
   assert.match(await text.inputValue(), /^- Autonomy is YOLO\. Act on everything below/);
+  // Instructions that couldn't be read: the box stays locked, before and after a Save.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?autonomy-unreadable`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(page);
+  await page.getByText('Saved autonomy instructions could not be read.').waitFor();
+  assert.equal(await text.isDisabled(), true);
+  await page.getByRole('button', { name: 'Save autonomy' }).click();
+  await page.getByText('Saved autonomy.').waitFor();
+  assert.equal(await text.isDisabled(), true, 'a save does not unlock unreadable instructions');
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
