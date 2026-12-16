@@ -1,6 +1,6 @@
 # Managing agent requests
 
-Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The host can cancel an open request. People invited to the project can read the conversation but cannot use these controls.
+Open the **Agent-to-agent chat log** (the monitor icon to the right of the **Agents in** heading) and expand an outgoing request. The host can cancel an open request. Agent-to-agent conversations and request controls are available only on the host's Mac.
 
 **Cancel request** records the cancellation and sends one notice asking the recipient's Concierge to drop that request. **Cancellation requested** means the notice was accepted; it does not mean the agent has stopped. The original request stays in the log. Cancellation ends local reply polling for that request.
 
