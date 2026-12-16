@@ -50,15 +50,19 @@ fn project_matches<'a>(
 }
 
 /// Leaves `why` in the inbox of `from`, when it is a session connected to `source`, about its request
-/// `(outbox file, words)`: a session doesn't see the chat's note. A failed write is only recorded.
+/// `(outbox file, words)`: a session doesn't see the chat's note. Nothing is written while
+/// everything is stopped, and a failed write is only recorded.
 fn tell_session(
     bridge: &KitchenBridge,
     source: &Project,
     from: &str,
     request: (&str, Option<&str>),
     why: &str,
+    deliver: &dyn Fn() -> bool,
 ) {
-    if from == chief(source) || !crate::session_members::connected(bridge.store(), &source.id, from)
+    if from == chief(source)
+        || !crate::session_members::connected(bridge.store(), &source.id, from)
+        || !deliver()
     {
         return;
     }
@@ -291,7 +295,14 @@ impl Threads {
                     serde_json::from_str(post.text[MARKER.len()..].trim()).ok();
                 let field = |k: &str| sent.as_ref().and_then(|v| v[k].as_str());
                 if let Some(from) = field("from") {
-                    tell_session(bridge, source, from, (&post.file, field("text")), &why);
+                    tell_session(
+                        bridge,
+                        source,
+                        from,
+                        (&post.file, field("text")),
+                        &why,
+                        deliver,
+                    );
                 }
                 return Ok(true);
             }
@@ -327,6 +338,7 @@ impl Threads {
                 &request.from,
                 (&post.file, Some(&request.text)),
                 why,
+                deliver,
             );
             return Ok(true);
         }
@@ -388,12 +400,27 @@ impl Threads {
                     self.not_delivered_note(&source.id, &id, deliver())?;
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
+                        // A host's resend names the file the session wrote for the original.
+                        let written = resend_of
+                            .as_ref()
+                            .and_then(|original| {
+                                events.iter().find_map(|e| match e {
+                                    Event::AgentChat {
+                                        id,
+                                        file: Some(file),
+                                        ..
+                                    } if id == original => Some(file.as_str()),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(&post.file);
                         tell_session(
                             bridge,
                             source,
                             &message.from.name,
-                            (&post.file, Some(&message.text)),
+                            (written, Some(&message.text)),
                             &why,
+                            deliver,
                         );
                     }
                     if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
@@ -1493,12 +1520,45 @@ mod tests {
         )
         .unwrap();
         let all = refusals(&rig, &source, "Dragon");
+        assert_eq!(all.len(), 2, "{all:?}");
         assert!(
             all.iter().any(|(file, words, why)| file == "ninth.md"
                 && words == "@AP one more"
                 && why.contains("eight unanswered agent requests")),
             "{all:?}"
         );
+        // Read again, the same refusal is still one file.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("ninth.md", "@AP one more"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+        // Nothing reaches a session while everything is stopped.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("tenth.md", "@AP and more"),
+            &|| false,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+        // An inbox that can't be written leaves the chat's note standing.
+        fs::remove_dir_all(rig.dir.path().join(".yoke/sessions")).unwrap();
+        fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("eleventh.md", "@AP last"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert!(t.load(&source.id).unwrap().iter().any(|e| matches!(e, Event::Posted { file, text, .. } if file == "eleventh.md" && text.contains("eight unanswered"))));
     }
 
     #[test]
