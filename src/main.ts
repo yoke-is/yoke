@@ -1,6 +1,6 @@
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
-import { limitBar, watchLimits } from "./components/limitBanner";
+import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
@@ -150,7 +150,7 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && state.role !== "guest") main = directoryView();

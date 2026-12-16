@@ -1,4 +1,4 @@
-import { verifyToken } from "./clerk";
+import { secretFor, verifyToken } from "./clerk";
 import { CloudflareError, takeDownAll } from "./deploy";
 import type { Env } from "./index";
 
@@ -15,7 +15,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   const person = await verifyToken(bearer, env);
   if (!person) return answer("unauthorized", 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `delete-account:${person.user}` })).success) return answer("rate_limited", 429);
-  if (!env.SPARKLE_PARTNER_KEY || !env.CLERK_SECRET_KEY) return answer("account_deletion_unavailable", 503);
+  // The person's own instance: during a move between two, the one their token came from. Known
+  // before anything is deleted, so a missing key refuses the whole request.
+  const key = secretFor(env, person.issuer);
+  if (!env.SPARKLE_PARTNER_KEY || !key) return answer("account_deletion_unavailable", 503);
   let clerk: URL;
   try {
     clerk = new URL(env.CLERK_API_URL ?? "https://api.clerk.com");
@@ -49,7 +52,7 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
       method: "DELETE", redirect: "manual", signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` },
+      headers: { authorization: `Bearer ${key}` },
     });
     // Already gone counts as done: a retry after a lost response must not fail forever.
     if (!removed.ok && removed.status !== 404) {

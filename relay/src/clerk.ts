@@ -7,12 +7,51 @@ export interface ClerkEnv {
   CLERK_JWT_KEY?: string;
   CLERK_SECRET_KEY?: string;
   CLERK_API_URL?: string;
+  /**
+   * A second Clerk instance this relay also accepts, with its own app id and secret key: while
+   * apps move from one instance to another, a relay takes both sign-ins. Its users and orgs are
+   * its own, so each lookup goes to the instance the person's token came from.
+   */
+  CLERK_ALT_ISSUER?: string;
+  CLERK_ALT_AUDIENCE?: string;
+  CLERK_ALT_JWT_KEY?: string;
+  CLERK_ALT_SECRET_KEY?: string;
+}
+
+/** One Clerk instance's settings, in the shape every check and lookup below reads. */
+type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
+
+function instances(env: ClerkEnv): Instance[] {
+  const main: Instance = env;
+  if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE) return [main];
+  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
+}
+
+const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
+
+/** The instance a verified token named (its issuer), else the first. User and org ids are each
+ *  instance's own, so a lookup goes to the instance the person signed in with. */
+function instanceFor(env: ClerkEnv, issuer?: string): Instance {
+  const all = instances(env);
+  return all.find((i) => trimmed(i.CLERK_ISSUER) === trimmed(issuer)) ?? all[0];
+}
+
+/** The issuer of the instance a lookup for `issuer` asks, as its answer names it. */
+export function askedOf(env: ClerkEnv, issuer: string | undefined): string | undefined {
+  return trimmed(instanceFor(env, issuer).CLERK_ISSUER);
+}
+
+/** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
+export function secretFor(env: ClerkEnv, issuer: string): string | undefined {
+  return instanceFor(env, issuer).CLERK_SECRET_KEY;
 }
 
 export interface Person {
   role: string;
   name: string;
   email: string;
+  /** The issuer of the instance that said so. */
+  issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
 }
@@ -33,7 +72,7 @@ export async function verifyPreviewSession(token: unknown, env: ClerkEnv, origin
 
 const keys = new Map<string, Promise<CryptoKey | JWTVerifyGetKey>>();
 
-function key(env: ClerkEnv): Promise<CryptoKey | JWTVerifyGetKey> {
+function key(env: Instance): Promise<CryptoKey | JWTVerifyGetKey> {
   const id = env.CLERK_JWT_KEY ?? env.CLERK_ISSUER!;
   if (!keys.has(id)) {
     keys.set(
@@ -46,9 +85,23 @@ function key(env: ClerkEnv): Promise<CryptoKey | JWTVerifyGetKey> {
   return keys.get(id)!;
 }
 
-/** The user id and expiry (ms) of a valid Clerk OAuth access token, or null. */
-export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user: string; exp: number } | null> {
-  if (typeof token !== "string" || !token || !env.CLERK_ISSUER || !env.CLERK_AUDIENCE) return null;
+/** A valid token's user id, expiry (ms) and the issuer of the instance it came from. */
+export interface Verified { user: string; exp: number; issuer: string }
+
+/** The user id, expiry and issuer of a valid Clerk OAuth access token, or null. */
+export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<Verified | null> {
+  if (typeof token !== "string" || !token || !settings.CLERK_ISSUER || !settings.CLERK_AUDIENCE) return null;
+  // The token names its instance; it is then checked against that one's key and app id only. An
+  // issuer neither instance has goes to the first, which refuses it as before.
+  let named: unknown;
+  try {
+    named = decodeJwt(token).iss;
+  } catch {
+    // Not a JWT: jwtVerify below says so.
+  }
+  const all = instances(settings);
+  const picked = all.find((i) => typeof named === "string" && trimmed(i.CLERK_ISSUER) === trimmed(named)) ?? all[0];
+  const env = { ...picked, CLERK_ISSUER: picked.CLERK_ISSUER!, CLERK_AUDIENCE: picked.CLERK_AUDIENCE! };
   try {
     const k = await key(env);
     // The OAuth app is named in client_id (RFC 9068) or azp; each one present must be this app.
@@ -74,7 +127,8 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
       if (!matched) return refused(token, "aud doesn't name this app");
       console.info(`relay: sign-in token accepted; aud matched ${matched}`);
     }
-    return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : refused(token, "sub isn't a user");
+    if (!/^user_\w+$/.test(payload.sub!)) return refused(token, "sub isn't a user");
+    return { user: payload.sub!, exp: payload.exp! * 1000, issuer: trimmed(picked.CLERK_ISSUER)! };
   } catch (e) {
     return refused(token, reason(e));
   }
@@ -109,8 +163,10 @@ function refused(token: string, why: string): null {
   return null;
 }
 
-/** The user's role, name and email in the org, from Clerk's Backend API; null if not a member. */
-export async function membership(env: ClerkEnv, org: string, user: string): Promise<Person | null> {
+/** The user's role, name and email in the org, from Clerk's Backend API; null if not a member.
+ *  `issuer` is their token's: the instance that holds both the user and the org. */
+export async function membership(settings: ClerkEnv, org: string, user: string, issuer: string | undefined): Promise<Person | null> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
@@ -131,14 +187,15 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email };
+  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
 }
 
 /** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(env: ClerkEnv, user: string): Promise<Person | null> {
+export async function profile(settings: ClerkEnv, user: string, issuer: string | undefined): Promise<Person | null> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
   try {
@@ -157,7 +214,7 @@ export async function profile(env: ClerkEnv, user: string): Promise<Person | nul
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email };
+  return { role: "project:member", name, email, issuer: trimmed(env.CLERK_ISSUER) };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
@@ -173,7 +230,8 @@ type Org = { id: string; name: string | null; created: number };
  * signed-in person can always share a project without being added to anyone's team first. Only an
  * org made for them counts: one they administer for others (a company's) is never picked.
  */
-export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string; name: string | null }> {
+export async function ownOrg(settings: ClerkEnv, user: string, issuer: string): Promise<{ id: string; name: string | null }> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const api = env.CLERK_API_URL ?? "https://api.clerk.com";
   const headers = { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, "content-type": "application/json" };

@@ -51,6 +51,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod page_publish;
 pub mod pinned;
 pub mod preamble;
 pub mod presence;
@@ -125,6 +126,7 @@ const HOST_ONLY: &[&str] = &[
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
+    "page_preview_share",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -1203,6 +1205,30 @@ async fn site_deploy(
     .await
 }
 
+#[tauri::command]
+async fn page_preview_share(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    url: String,
+    source: page_publish::Source,
+) -> R<Event> {
+    let threads = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(page_publish::share(
+            b.store(),
+            &threads,
+            &id,
+            source,
+            &url,
+            &|| stop.is_stopped(),
+        )?)
+    })
+    .await
+}
+
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
 /// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
 fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
@@ -2053,7 +2079,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
     .map_err(Into::into)
 }
 
-/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+/// Read one PR through the host's GitHub login; shorthand uses the project's repository.
 #[tauri::command]
 async fn pull_request(
     b: State<'_, Bridge>,
@@ -3983,7 +4009,7 @@ async fn room_invite(
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, name.as_deref())
+        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
     })
     .await
 }
@@ -4040,6 +4066,7 @@ async fn room_invite_email(
     name: String,
     email: String,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
 ) -> R<()> {
     let email = email.trim().to_string();
@@ -4049,7 +4076,7 @@ async fn room_invite_email(
     let role = invite_role(role.as_deref())?;
     let shown = name.clone();
     let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, Some(&shown))
+        r.invite(&id, bead.as_deref(), canvas.as_deref(), role, Some(&shown))
     })
     .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
@@ -4256,11 +4283,16 @@ async fn agent_move_paused(
     .await
 }
 
-/// The latest automatic or button move, for its Move back (none once it was moved back), and
-/// the agents the watcher leaves alone.
+/// The latest move for Move back, the agents the watcher leaves alone, and when it moves running agents.
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
-    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+    blocking(&b, |b| {
+        Ok(limit_move::move_state(
+            b.store(),
+            b.config().switch_at().unwrap_or(0),
+        )?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -5000,6 +5032,7 @@ pub fn run() {
             site_access_set,
             site_preview_open,
             site_deploy,
+            page_preview_share,
             site_take_down,
             site_roll_back,
             products,
