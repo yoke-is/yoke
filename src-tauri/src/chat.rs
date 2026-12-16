@@ -1230,11 +1230,15 @@ impl Threads {
             }
         }
         let _done = Done(&self.polling, key);
+        let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
             let why = self
                 .poll_outbox(bridge, thread, &project, held, deliver)
                 .err();
             let why = why.map(|e| e.to_string());
+            if let Some(why) = &why {
+                errors.push((thread.to_string(), why.clone()));
+            }
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
                 eprintln!(
@@ -1243,7 +1247,7 @@ impl Threads {
                 );
             }
         }
-        self.snapshot(thread, since, Vec::new())
+        self.snapshot(thread, since, errors)
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -1424,16 +1428,23 @@ impl Threads {
                         }
                     }
                 } else {
-                    if !crate::reply_review::allows(
+                    match crate::reply_review::candidate_text(
                         bridge,
                         self,
                         project,
                         &format!("~/.yoke/outbox/{}/claimed/{}", project.id, post.file),
                         &post.text,
-                    )? {
-                        continue;
+                    ) {
+                        Ok(Some(text)) => ordinary.push(Outgoing {
+                            text,
+                            ..post.clone()
+                        }),
+                        Ok(None) => continue,
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                            continue;
+                        }
                     }
-                    ordinary.push(post.clone());
                 }
                 files.push(post.file);
             }
@@ -1457,20 +1468,27 @@ impl Threads {
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
         let mut replies = Vec::new();
-        for reply in bridge.poll_replies(&project, id)? {
-            if crate::reply_review::allows(
+        let mut failed = None;
+        for mut reply in bridge.poll_replies(&project, id)? {
+            match crate::reply_review::candidate_text(
                 bridge,
                 self,
                 &project,
                 &format!("~/.yoke/replies/{}", reply.file),
                 &reply.text,
-            )? {
-                replies.push(reply);
+            ) {
+                Ok(Some(text)) => {
+                    reply.text = text;
+                    replies.push(reply);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        // Nothing to record or move: leave the thread file unread.
         if replies.is_empty() {
-            return Ok(());
+            return failed.map_or(Ok(()), Err);
         }
         let fresh = {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -1485,7 +1503,7 @@ impl Threads {
         if let Err(e) = bridge.ack_replies(&project, id, &files) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

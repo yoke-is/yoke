@@ -481,6 +481,7 @@ export function replaceThread(id: string, events: ChatEvent[]) {
 
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
  *  sends the thread's cursor and gets back only the lines recorded after it. */
+const reviewStatus = new Map<string, string>();
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
@@ -489,6 +490,12 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const sent = held.get(id);
     const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
     const { errors, agent_requests } = polled;
+    const beforeNotice = state.notice;
+    if (cmd === "chat_outbox") {
+      const review = errors.find(([, why]) => why.startsWith("Reply review:"));
+      if (review) reviewStatus.set(id, review[1]); else reviewStatus.delete(id);
+      if (!state.notice || state.notice.startsWith("Reply review:")) state.notice = reviewStatus.values().next().value ?? "";
+    }
     const requests = state.role === "guest" ? [] : agent_requests;
     const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
     if (requests) chat.agentRequests.set(id, requests);
@@ -496,7 +503,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (took.held) held.set(id, took.held);
     else held.delete(id);
     const events = took.copy;
-    let errorsChanged = false;
+    let errorsChanged = beforeNotice !== state.notice;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));

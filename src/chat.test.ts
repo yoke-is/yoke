@@ -170,3 +170,23 @@ describe("sendMessage", () => {
     app.call.mockReset();
   });
 });
+
+describe("reply review status", () => {
+  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+    vi.resetModules(); vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "review-project" }];
+      app.state.notice = "";
+      let held = true;
+      vi.mocked(app.call).mockImplementation((async () => ({ events: [], cursor: 0, full: true, errors: held ? [["review-project", "Reply review: waiting for its reviewer"]] : [] })) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(app.state.notice).toBe("Reply review: waiting for its reviewer");
+      held = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(app.state.notice).toBe("");
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+});
