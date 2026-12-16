@@ -233,6 +233,60 @@ describe("a failed move", () => {
     state.status.clear();
     setLastMove(null);
   });
+
+  it("announces a logged handoff failure once even when no agent is paused", async () => {
+    state.role = "host";
+    state.status.clear();
+    call.mockReset();
+    const detail = "The handover to eng-moved could not be confirmed. Check its queued work.";
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : {
+      last: null, held: [],
+      failures: [
+        { at: NOW - 60, detail },
+        { at: NOW - 120, detail },
+        { at: NOW - 24 * 3600 - 1, detail: "An older handoff failed." },
+      ],
+    });
+    await refreshLimits();
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.className).toBe("limit-bar limit-danger");
+    expect([...bar.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([detail]);
+    expect(live().textContent).toBe(detail);
+    setLimitAccounts([reading(80)]);
+    const withUsage = limitBar(NOW * 1000)!;
+    expect(chip(withUsage).classList.contains("limit-info")).toBe(true);
+    expect(details(withUsage).hidden).toBe(true);
+    expect(withUsage.querySelector(".limit-problem")?.textContent).toBe(detail);
+    expect(limitBar((NOW + 24 * 3600) * 1000)).toBeNull();
+    expect(live().textContent).toBe("");
+    call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+    await refreshLimits();
+    expect(limitBar(NOW * 1000)).toBeNull();
+  });
+
+  it("shows one detail when a manual move fails and the same handoff is logged", async () => {
+    state.role = "host";
+    const now = Date.now();
+    const detail = "The handover to eng-moved could not be confirmed. Check its queued work.";
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_move_paused") {
+        throw { kind: "failed", message: `command failed: Yoke couldn't move the agent: The ticket handover needs attention. ${detail}` };
+      }
+      return cmd === "accounts_list" ? [main, work] : { last: null, held: [], failures: [{ at: Math.floor(now / 1000), detail }] };
+    });
+    try {
+      limitBar(now)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
+      await flush();
+      expect([...limitBar(now)!.querySelectorAll(".limit-problem")].map((p) => p.textContent)).toEqual([detail]);
+    } finally {
+      state.status.clear();
+      call.mockImplementation(async (cmd: string) => cmd === "accounts_list" ? [] : { last: null, held: [] });
+      await refreshLimits();
+    }
+  });
 });
 
 describe("agents Yoke holds", () => {

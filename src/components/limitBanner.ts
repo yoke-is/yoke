@@ -9,10 +9,13 @@ import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
+const FAILURE_FOR_SEC = 24 * 3600;
+type HandoffFailure = { at: number; detail: string };
 let accounts: AccountView[] = [];
 let latestAccountsRead = 0;
 let lastMove: LastMove | null = null;
 let held: HeldCook[] = [];
+let failures: HandoffFailure[] = [];
 let switchAt: number | null = null;
 let switchRevision = 0;
 let expanded = false;
@@ -46,9 +49,9 @@ export async function refreshLimits(): Promise<void> {
     return;
   }
   // A failed read of the move log keeps the last one: the accounts still drew.
-  const log = await call<{ last: LastMove | null; held: HeldCook[]; switch_at: number }>("agent_last_move").catch(() => null);
+  const log = await call<{ last: LastMove | null; held: HeldCook[]; failures?: HandoffFailure[]; switch_at: number }>("agent_last_move").catch(() => null);
   if (log) {
-    ({ last: lastMove, held } = log);
+    ({ last: lastMove, held, failures = [] } = log);
     if (revision === switchRevision && typeof log.switch_at === "number") switchAt = log.switch_at;
   }
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
@@ -76,18 +79,24 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const usage = limitBanner(accounts, nowSec, switchAt, stopped);
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
-  const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
-  announce(paused?.text ?? announcement(usage), moved);
+  const handoffs = failures.filter(({ at }) => nowSec - at <= FAILURE_FOR_SEC).map(({ detail }) => detail);
+  const problems = [...new Set(handoffs)];
+  const manual = problem;
+  if (manual && !problems.some((detail) => manual === detail || manual.endsWith(` ${detail}`))) problems.unshift(manual);
+  announce(paused?.text ?? announcement(usage), moved, problems);
   if (!usage) expanded = false;
-  if (!paused && usage) return h("div", { class: "limit-bar limit-usage" }, ...usageDetails(usage), back, why);
-  if (!paused) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
+  if (!paused && !usage && !back && !problems.length) return null;
+  const level = handoffs.length ? "danger" : paused?.level ?? (usage ? "usage" : "info");
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
+  const warning = paused
+    ? [h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null)]
+    : usage ? usageDetails(usage) : [];
   return h(
     "div",
-    { class: `limit-bar limit-${paused.level}` },
-    h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null),
+    { class: `limit-bar limit-${level}` },
+    ...warning,
     back,
-    why,
+    ...problems.map((text) => h("p", { class: "limit-problem" }, text)),
   );
 }
 
@@ -158,8 +167,8 @@ function moveButton(): HTMLElement {
 // so screen readers hear the banner from one region outside the redrawn window instead, made once
 // and empty so its first message is a change, and told only when what it says changes.
 const live = document.body.appendChild(h("div", { class: "visually-hidden limit-live", "aria-live": "assertive" }));
-function announce(bannerText: string, moved: string | null): void {
-  const text = [bannerText, moved, problem].filter(Boolean).join(" ");
+function announce(bannerText: string, moved: string | null, problems: string[]): void {
+  const text = [bannerText, moved, ...problems].filter(Boolean).join(" ");
   if (live.textContent !== text) live.textContent = text;
 }
 
