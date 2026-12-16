@@ -132,7 +132,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   // Hovered or focused, the countdown in words, with Retire now beside it.
-  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNowLink(p, a.name, shown)) : null;
+  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only; the Concierge's holds only its read-aloud voice.
   const reading = readAloudItems(p.id, a.name, shown);
@@ -220,15 +220,10 @@ export function countdownRing(share: number): HTMLElement {
   return ring;
 }
 
-function retireNow(p: Project, cook: string, shown: string): HTMLElement {
-  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", `Retire ${shown}`);
-  return b;
-}
-
-function retireNowLink(p: Project, cook: string, shown: string): HTMLElement {
-  const b = withContext(button("Retire now", () => void clockOut(p, cook, shown, false), "link"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", `Retire ${shown} now`);
+/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
+function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
+  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
   return b;
 }
 
