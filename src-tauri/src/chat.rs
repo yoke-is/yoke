@@ -1641,6 +1641,9 @@ impl Threads {
                                 crate::report::record(&format!(
                                     "couldn't save a pending reply check: {error}"
                                 ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
                             }
                         }
                     }
@@ -1732,6 +1735,9 @@ impl Threads {
                                 crate::report::record(&format!(
                                     "couldn't save a pending reply check: {error}"
                                 ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
                             }
                         }
                     }

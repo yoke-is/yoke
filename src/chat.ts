@@ -630,8 +630,8 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     const errors = polled.errors.filter(([m]) => m !== activityKey);
     const { agent_requests } = polled;
     const beforeNotice = state.notice;
-    if (cmd === "chat_outbox") {
-      const review = errors.find(([, why]) => why.startsWith("Reply review:"));
+    const review = errors.find(([, why]) => why.startsWith("Reply review:"));
+    if (review || cmd === "chat_outbox") {
       if (review) reviewStatus.set(id, review[1]); else reviewStatus.delete(id);
       if (!state.notice || state.notice.startsWith("Reply review:")) state.notice = reviewStatus.values().next().value ?? "";
     }
@@ -648,8 +648,9 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
-      for (const [m, why] of errors) chat.pollError.set(m, why);
-      errorsChanged ||= before !== JSON.stringify(errors);
+      const replyErrors = errors.filter(([, why]) => !why.startsWith("Reply review:"));
+      for (const [m, why] of replyErrors) chat.pollError.set(m, why);
+      errorsChanged ||= before !== JSON.stringify(replyErrors);
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {

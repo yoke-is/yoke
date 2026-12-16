@@ -1495,7 +1495,8 @@ mod tests {
         fs::write(settings, "not JSON").unwrap();
         s.rig.review_replies();
         let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
-        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        assert!(matches!(&polled.errors[..], [(id, why)]
+            if id == "m1" && why.contains("Autonomy instructions could not be read")));
         assert!(polled.events.iter().any(|event| {
             matches!(event, Event::Reply { id, text, .. } if id == "m1" && text.contains("On it"))
         }));

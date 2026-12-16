@@ -677,6 +677,47 @@ mod failure_tests {
         }));
     }
     #[test]
+    fn an_expired_check_without_a_reviewer_gets_one_quiet_notice() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","queued":0}]}"#,
+        );
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let dir = rig.dir.path().join(".yoke/outbox").join(&project.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.md"), "The launch notes are ready.").unwrap();
+        let threads = Threads::new(rig.bridge.store().dir());
+        let published = threads.outbox(&rig.bridge, &project.id).unwrap();
+        assert!(published.events.iter().any(|event| {
+            matches!(event, Event::Posted { text, .. } if text.contains("The launch notes are ready."))
+        }));
+        threads
+            .check_ready_replies(&rig.bridge, &project.id)
+            .unwrap();
+        assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
+        let queue = rig
+            .bridge
+            .store()
+            .dir()
+            .join("reply-review-pending")
+            .join(&project.id);
+        let path = fs::read_dir(queue).unwrap().next().unwrap().unwrap().path();
+        let mut pending: serde_json::Value = store::read_json(&path).unwrap().unwrap();
+        pending["at"] = 0.into();
+        store::write_json(&path, &pending).unwrap();
+        for _ in 0..2 {
+            threads
+                .check_ready_replies(&rig.bridge, &project.id)
+                .unwrap();
+        }
+        let events = threads.load(&project.id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[1], Event::Posted { text, .. }
+            if text.starts_with("<!-- yoke:quiet -->\nUnreviewed: its reviewer is unavailable.")));
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn a_ready_reply_is_visible_on_the_first_poll() {
         let (rig, project, threads, _) = setup();
         rig.start_scripts();
