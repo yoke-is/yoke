@@ -2,13 +2,13 @@
 // Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { agentName, agentTone, conciergeName, heldDetails, heldLine, kindOf, stateWord, taskBead } from "../agentLogic";
-import { agentContext, controlContext, withContext } from "../context";
+import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
+import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
-import { agents, ensureBrief } from "../agents";
-import { chat, ensureBeadIds } from "../chat";
-import { beadChip } from "./beadChip";
+import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type Project, type UiError } from "../logic";
+import { ensureBrief } from "../agents";
+import { ensureBeadIds } from "../chat";
+import { remoteAgentRow } from "./agentsPanel";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -41,22 +41,7 @@ function remoteCooks(r: Project): HTMLElement {
   }
   const cooks = orderAgents(st.agents.filter((a) => a.role !== "sous"));
   if (!cooks.length) return wrap(h("p", { class: "note remote-cook-state" }, "No other agents"));
-  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => remoteCook(r, a))));
-}
-
-function remoteCook(r: Project, a: AgentState): HTMLElement {
-  const kind = kindOf(a.backend);
-  const { color, why } = markColor(r, a);
-  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
-  const name = agentName(r, a, agents.aliases[r.id]);
-  const task = taskBead(a, agents.briefs.get(r.id)?.tickets, chat.beadIds.get(r.id) ?? new Set(), chat.beadClaims.get(r.id));
-  const pill = task ? beadChip(task, r.id, { beforeOpen: () => select(r.id) }) : null;
-  pill?.classList.add("task-pill");
-  const line = heldLine(a) || [stateWord(a), (a.queued ?? 0) > 0 ? `${a.queued} queued` : ""].filter(Boolean).join(" · ");
-  return withContext(h("li", { class: `agent remote-cook ${agentTone(a)} mark-${color}`, "data-cook": a.name }, mark,
-    h("span", { class: "who" }, h("span", { class: "name", title: name === a.name ? name : `${name} · ${a.name}` }, name)),
-    h("span", { class: "acts" }, pill), h("span", { class: "now", ...(heldDetails(a) ? { title: heldDetails(a) } : {}) }, line)), agentContext(r, a));
+  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => remoteAgentRow(r, a))));
 }
 
 function remoteRow(r: Project): HTMLElement {
