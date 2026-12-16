@@ -12,7 +12,7 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -36,6 +36,9 @@ import {
   columnTitle,
   commentTicket,
   newestComments,
+  splitComments,
+  auditLog,
+  type AccountableChange,
   moveComment,
   moveTicket,
   assignTicket,
@@ -81,6 +84,8 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
+import type { PageAccess } from "./components/pagePreview";
+import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -91,12 +96,15 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
   memory?: (key: string) => void;
+  /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
+  messageAuthor?: MessageAuthor;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -175,6 +183,9 @@ class Board {
   private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable; the rest use the default. */
   private accountable: Record<string, string> = {};
+  /** A guest's room: the host's name and who may be Accountable, as the host sent them with
+   *  the tasks, and whether this guest may change it; null until the host has. */
+  private roomAccountable: { host: string; people: string[]; canChange: boolean } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -201,6 +212,13 @@ class Board {
   private flash: string | null = null;
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
+  /** The panel's audit log is open; closed again for each card opened. */
+  private auditOpen = false;
+  /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
+   *  couldn't be read; absent while the first read is out. */
+  private accountableChanges = new Map<string, AccountableChange[] | "failed">();
+  /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
+  private changeReads = new Map<string, number>();
   private expandedMentions = new Set<string>();
   /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
   private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
@@ -319,6 +337,8 @@ class Board {
       if (changed) this.render();
       this.land(beads);
       this.onBeads(beads);
+      // The host's latest Accountable choices came with these tasks.
+      if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
       if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
@@ -350,6 +370,7 @@ class Board {
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
+      this.auditOpen = false;
       this.expandedMentions.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
@@ -364,7 +385,11 @@ class Board {
     this.focusDrawer = true;
     taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
-    if (this.room) return this.render();
+    if (this.room) {
+      // Who is Accountable came with the host's tasks.
+      void this.loadRoomAccountable().then((changed) => changed && this.detail?.id === id && this.render());
+      return this.render();
+    }
     void this.loadPeople();
     const read = this.readDetail(id);
     this.render();
@@ -376,8 +401,9 @@ class Board {
   private async readDetail(id: string) {
     if (this.readingDetails.has(id)) return;
     this.readingDetails.add(id);
-    const latest = this.startDetailRead(id);
+    const latest = this.startRead(this.detailReads, id);
     try {
+      void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
@@ -404,11 +430,11 @@ class Board {
     }
   }
 
-  /** Note a read of `id` starting; the answer says whether it is still the latest. */
-  private startDetailRead(id: string): () => boolean {
-    const n = (this.detailReads.get(id) ?? 0) + 1;
-    this.detailReads.set(id, n);
-    return () => this.detailReads.get(id) === n;
+  /** Note a read of `id` starting, in `reads`; the answer says whether it is still the latest. */
+  private startRead(reads: Map<string, number>, id: string): () => boolean {
+    const n = (reads.get(id) ?? 0) + 1;
+    reads.set(id, n);
+    return () => reads.get(id) === n;
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -427,6 +453,26 @@ class Board {
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
+  }
+
+  /** A guest's Accountable choices, from the host's latest tasks; true when they changed. */
+  private async loadRoomAccountable(): Promise<boolean> {
+    const gen = this.accountableGen;
+    const [sent, access] = await Promise.all([
+      this.call<{ host?: unknown; people?: unknown; chosen?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      import("./app").then((m) => m.state?.joined?.access, () => undefined),
+    ]);
+    const before = JSON.stringify([this.roomAccountable, this.accountable]);
+    if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
+    else {
+      const people = sent.people.filter((n): n is string => typeof n === "string");
+      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator" };
+      const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
+      if (gen === this.accountableGen && !this.accounting.size) {
+        this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
+      }
+    }
+    return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
@@ -484,26 +530,51 @@ class Board {
     return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
   }
 
-  /** Who is Accountable for `b`, picked by the host among the project's people. A guest's board
-   *  doesn't hold the host's choice, so it shows no row rather than a guess. */
+  /** Who is Accountable for `b`, picked among the project's people. A guest's board shows the
+   *  host's choice as the host sent it, and no row before it has rather than a guess; only an
+   *  Owner or Collaborator may change it there. */
   private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement | null {
     const p = this.people;
-    if (this.room || !p) return null;
-    const host = p.host;
-    const people = accountablePeople(host, p.members);
+    const sent = this.roomAccountable;
+    if (this.room ? !sent : !p) return null;
+    const host = sent && this.room ? sent.host : p!.host;
+    const people = sent && this.room ? sent.people : accountablePeople(host, p!.members);
     const chosen = this.accountable;
     const label = h("span", { class: "muted" }, "Accountable");
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
+    // A guest's copy of the chat can lack the message a task was filed from, or read its author
+    // differently, so a default that would come from one is left to the host's Mac, not guessed.
+    let cites = false;
+    const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
+    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author);
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
+    const unsure = this.room && cites;
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, defaultLabel(fallback)),
+      h("option", { value: "" }, unsure ? "Default (the host's Mac works it out)" : defaultLabel(fallback)),
       ...people.map((name) => h("option", { value: name }, name)),
     );
     pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
-    pick.disabled = this.accounting.has(b.id);
+    const readOnly = this.room && !sent?.canChange;
+    pick.disabled = this.accounting.has(b.id) || readOnly;
+    if (readOnly) pick.title = "Accountable: always a person. Only Owners and Collaborators can change it.";
     pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
     return h("label", { class: "assignee-label accountable-label" }, label, pick);
+  }
+
+  /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
+  private async readAccountableChanges(id: string) {
+    const latest = this.startRead(this.changeReads, id);
+    const answer = await this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null);
+    if (!latest()) return;
+    const changes = Array.isArray(answer) ? answer : "failed";
+    // Every poll reads them again: the same answer leaves the log, and the focus in it, alone.
+    if (JSON.stringify(changes) === JSON.stringify(this.accountableChanges.get(id))) return;
+    this.accountableChanges.set(id, changes);
+    // Only the log changes: replace it alone, so focus and a half-written comment stay put.
+    const data = this.detail?.id === id ? this.detail.data : null;
+    const shown = this.el.querySelector(".drawer .task-audit");
+    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(id, splitComments(data.comments).notes));
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
@@ -530,14 +601,17 @@ class Board {
     this.accounting.delete(b.id);
     this.accountableGen++;
     if (!ok) set(before);
+    // The change history stays on the host's Mac: a guest's board doesn't read it.
+    else if (!this.room) await this.readAccountableChanges(b.id);
     this.render();
     if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
-    const latest = this.startDetailRead(id);
+    const latest = this.startRead(this.detailReads, id);
     try {
+      void this.readAccountableChanges(id);
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
@@ -709,8 +783,8 @@ class Board {
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
-          // Invite people, from this card: its link opens on this card.
-          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id)),
+          // Invite people, from this canvas: its link opens on this canvas of this card.
+          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
         });
         this.canvas = panel;
@@ -767,7 +841,9 @@ class Board {
           this.render();
           if (this.landingCanvas === bead) {
             this.landingCanvas = null;
-            if (got?.length) void this.openCanvas(bead, got[0]);
+            // The link's canvas only if the host lists it: the link is anyone's to edit.
+            if (got?.length) void this.openCanvas(bead, got.find((c) => c === landingCanvasId) ?? got[0]);
+            landingCanvasId = null;
           }
         });
     }
@@ -1578,9 +1654,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.taskSection(`Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
-        )),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the host's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1601,6 +1675,34 @@ class Board {
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     closesOnEscape(panel, () => void this.close());
     return panel;
+  }
+
+  /** Comments, then the audit log of notes marked "Log:" and Accountable changes. */
+  private commentsAndLog(b: Bead, all: BeadDetail["comments"]): HTMLElement[] {
+    const { comments, notes } = splitComments(all);
+    const section = this.taskSection(`Comments (${comments.length})`, this.commentBox(b), ...newestComments(comments).map((c) =>
+      h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
+    ));
+    return [section, this.auditSection(b.id, notes)];
+  }
+
+  /** The audit log of `id`: its log notes and Accountable changes, closed until opened. */
+  private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
+    const changes = this.accountableChanges.get(id);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : []);
+    const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
+      h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
+      changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
+      changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
+      entries.length
+        ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
+            h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),
+            h("div", { class: "text" }, ...(e.change ? [e.text] : this.mediaProse(e.text))))))
+        : Array.isArray(changes) ? h("p", { class: "muted" }, "Nothing logged yet.") : null);
+    decorateMessageReferences(log, (m) => this.links.show(m));
+    log.open = this.auditOpen;
+    log.addEventListener("toggle", () => { if (log.isConnected) this.auditOpen = log.open; });
+    return log;
   }
 
   /** A part of the task page under its heading, always shown. */
@@ -1673,7 +1775,7 @@ class Board {
     const everyone = [...people];
     for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
       if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
-    const accountable = accountableFor(b, byId, this.accountable, people, p.host).name;
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
@@ -1771,14 +1873,16 @@ class Board {
 
   private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
-    return this.links.media?.(data.bead.id, sources)
+    const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+    const publications = this.links.pageAccess?.().publications ?? [];
+    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -2013,10 +2117,13 @@ let current: Board | null = null;
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
 let landingInvite = false;
+/** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
+let landingCanvasId: string | null = null;
 
-export function landOn(bead: string, invite = true) {
+export function landOn(bead: string, invite = true, canvas: string | null = null) {
   landing = bead;
   landingInvite = invite;
+  landingCanvasId = canvas;
 }
 
 let taskMoved: () => void = () => {};

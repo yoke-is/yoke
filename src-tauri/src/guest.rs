@@ -235,6 +235,9 @@ pub struct Pending {
     /// A Send to agents of this canvas, which the host snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<crate::room::CanvasRef>,
+    /// The project's agent this asks by name; none means the Concierge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cook: Option<String>,
     pub at: u64,
     /// The host's last word on it; none yet means not acked.
     #[serde(default)]
@@ -401,6 +404,10 @@ const LIBRARY_OFFLINE: &str =
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
 
+/// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
+pub const HOST_TOO_OLD_FOR_AGENTS: &str =
+    "The host's Yoke needs an update before you can ask an agent by name.";
+
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
 pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
 
@@ -546,7 +553,7 @@ impl GuestRoom {
 
     /// Put a message in the outbox; the socket sends it when it can.
     pub fn queue(&mut self, text: &str, context: Option<&str>) -> Result<(), String> {
-        self.queue_for(text, context, None)
+        self.queue_for(text, context, None, None)
     }
 
     fn queue_for(
@@ -554,6 +561,7 @@ impl GuestRoom {
         text: &str,
         context: Option<&str>,
         canvas: Option<crate::room::CanvasRef>,
+        cook: Option<&str>,
     ) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("Say something first.".into());
@@ -569,6 +577,7 @@ impl GuestRoom {
             text: text.into(),
             context: context.map(str::to_string),
             canvas,
+            cook: cook.map(str::to_string),
             at: now_ms(),
             ack: None,
         });
@@ -594,10 +603,18 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
-        if self.j.access != crate::room::RoomRole::Owner {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let may = match ask {
+            OwnerAsk::Accountable { .. } => matches!(self.j.access, Owner | Collaborator),
+            _ => self.j.access == Owner,
+        };
+        if !may {
             return Err(match ask {
                 OwnerAsk::Steer { .. } => {
                     "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
+                }
+                OwnerAsk::Accountable { .. } => {
+                    "Only an Owner or Collaborator can change who is Accountable."
                 }
                 _ => "Only an Owner can invite or admit people.",
             }
@@ -704,6 +721,9 @@ impl GuestRoom {
         }
         if let Some(c) = &p.canvas {
             body["canvas"] = serde_json::json!({"bead": c.bead, "canvas": c.canvas});
+        }
+        if let Some(c) = &p.cook {
+            body["cook"] = c.clone().into();
         }
         let sealed = self.key.seal(
             Sender::Guest,
@@ -925,7 +945,17 @@ impl GuestRoom {
                         .iter_mut()
                         .find(|p| p.id == a.id && a.id == sealed_id)
                     {
-                        p.ack = Some(a.ack);
+                        // A host that predates asking an agent by name reads one as a message it can't parse.
+                        p.ack = Some(match a.ack {
+                            Ack::Refused { error }
+                                if p.cook.is_some() && error.starts_with(NOT_A_MESSAGE) =>
+                            {
+                                Ack::Refused {
+                                    error: HOST_TOO_OLD_FOR_AGENTS.into(),
+                                }
+                            }
+                            ack => ack,
+                        });
                     }
                 }
             }
@@ -1029,6 +1059,9 @@ impl GuestRoom {
             && matches!(ask, crate::library_room::Ask::Add { .. })
         {
             return Err(format!("{VIEWER_ONLY}."));
+        }
+        if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
+            return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
         if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -1207,6 +1240,28 @@ impl GuestRoom {
 
     pub fn agents(&self) -> Option<serde_json::Value> {
         self.j.agents.clone()
+    }
+
+    /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
+    fn note_accountable(&mut self, chosen: &std::collections::BTreeMap<String, String>) {
+        if let Some(a) = self
+            .j
+            .beads
+            .as_mut()
+            .and_then(|b| b.get_mut("accountable"))
+            .filter(|a| a.is_object())
+        {
+            a["chosen"] = serde_json::json!(chosen);
+        }
+    }
+
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
+    pub fn accountable(&self) -> Option<serde_json::Value> {
+        self.j
+            .beads
+            .as_ref()
+            .map(|b| b["accountable"].clone())
+            .filter(|a| a.is_object())
     }
 
     pub fn has_beads(&self) -> bool {
@@ -1509,14 +1564,26 @@ impl Guest {
             .ok_or_else(|| "joined, but the room isn't open".into())
     }
 
-    /// Leave: stop the connection and forget the room (its key).
+    /// Leave: stop the connection, forget the room (its key), and tell the room, unless
+    /// everything is stopped. The room is forgotten here whether or not the relay hears.
     pub fn leave(&self) -> Result<(), String> {
+        self.leave_with(crate::relay::clerk_token())
+    }
+
+    fn leave_with(&self, token: crate::relay::Token) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
-            room.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .close()
-                .map_err(|e| e.to_string())?;
+            let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
+            r.close().map_err(|e| e.to_string())?;
+            if !self.halted.load(Ordering::SeqCst) {
+                let (relay, id) = (r.j.relay.clone(), r.j.room.clone());
+                // one-shot: one request to the relay, ended by its 15 s timeout.
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::relay::leave_room(&relay, &token, &id) {
+                        eprintln!("yoke: telling the room we left: {e}");
+                    }
+                });
+            }
         }
         match std::fs::remove_file(self.dir.join(FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -1558,8 +1625,15 @@ impl Guest {
         self.with("", |r| r.queue_cursor(c))?
     }
 
-    pub fn send(&self, id: &str, text: &str, context: Option<&str>) -> Result<(), String> {
-        self.with(id, |r| r.queue(text, context))??;
+    /// Queue `text` for the host: to its agent `cook` when given, else to the Concierge.
+    pub fn send(
+        &self,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        cook: Option<&str>,
+    ) -> Result<(), String> {
+        self.with(id, |r| r.queue_for(text, context, None, cook))??;
         self.wake();
         Ok(())
     }
@@ -1572,7 +1646,7 @@ impl Guest {
             bead: bead.into(),
             canvas: canvas.into(),
         };
-        self.with(id, |r| r.queue_for(&text, None, Some(c)))??;
+        self.with(id, |r| r.queue_for(&text, None, Some(c), None))??;
         self.wake();
         Ok(())
     }
@@ -1659,6 +1733,28 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Make `name` Accountable for `bead` (empty: back to the default), done by the host's app
+    /// for this Owner or Collaborator. The host's picks after it. Setting a name is safe to
+    /// repeat, so an unanswered ask just says to try again.
+    pub fn set_accountable(
+        &self,
+        bead: &str,
+        name: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let ask = OwnerAsk::Accountable {
+            bead: bead.into(),
+            name: name.into(),
+        };
+        match self.ask_host(ask, ASK_WAIT)? {
+            Answer::Accountable(chosen) => {
+                // Shown at once, not put back by the snapshot from before the change.
+                let _ = self.with("", |r| r.note_accountable(&chosen));
+                Ok(chosen)
+            }
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -1887,18 +1983,35 @@ mod tests {
         room.relay = "https://relay.test".into();
         room.room = ROOM.into();
         let plain = invite_link(&room, "abc_-1");
-        let on_card = crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6")).unwrap();
+        let on_card =
+            crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6"), None).unwrap();
         assert_eq!(on_card, format!("{plain}&b=yoke-7k2.6"));
         assert_eq!(
-            crate::room::invite_link_on(&room, "abc_-1", None).unwrap(),
+            crate::room::invite_link_on(&room, "abc_-1", None, None).unwrap(),
             plain
         );
         for bad in ["x&k=evil", "x#y", "../x", ""] {
             assert!(
-                crate::room::invite_link_on(&room, "abc_-1", Some(bad)).is_err(),
+                crate::room::invite_link_on(&room, "abc_-1", Some(bad), None).is_err(),
                 "{bad}"
             );
         }
+        // And on one of its canvases (`c=`).
+        let on_canvas =
+            crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6"), Some("mfx2-0a1b"))
+                .unwrap();
+        assert_eq!(on_canvas, format!("{plain}&b=yoke-7k2.6&c=mfx2-0a1b"));
+        for bad in ["x&k=evil", "../x", "", "A"] {
+            assert!(
+                crate::room::invite_link_on(&room, "abc_-1", Some("yoke-7k2.6"), Some(bad))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            parse_link(&on_canvas, "").unwrap(),
+            parse_link(&plain, "").unwrap()
+        );
         assert_eq!(
             parse_link(&on_card, "").unwrap(),
             parse_link(&plain, "").unwrap()
@@ -2392,6 +2505,94 @@ mod tests {
     }
 
     #[test]
+    fn only_an_owner_by_the_hosts_record_edits_removes_and_brings_back_library_items() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply, OWNERS_EDIT};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let collab = role(RoomRole::Collaborator);
+        h.admit("m1", &sous, &collab).1.unwrap();
+        let lib = Library::of(&d.path().join("host"), "P").unwrap();
+        let note = NewItem {
+            kind: Some(Kind::Text),
+            text: Some("meeting notes".into()),
+            ..NewItem::default()
+        };
+        let kept = lib.add(note, "DROdio", 1).unwrap();
+        // The guest's own Yoke believes it is an Owner; the host's record and the relay say
+        // Collaborator, and those are what count.
+        g.hello(true, None, Some(RoomRole::Owner));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let edit = |title: &str| Ask::Edit {
+            item: kept.id.clone(),
+            title: Some(title.into()),
+            words: true,
+            expected: Default::default(),
+        };
+        let remove = Ask::Remove {
+            item: kept.id.clone(),
+        };
+        for (ask, payload) in [
+            (edit("Renamed"), &b"new words"[..]),
+            (remove.clone(), &[][..]),
+        ] {
+            let err = library_round(&mut h, &mut g, &collab, ask, payload).unwrap_err();
+            assert_eq!(err, OWNERS_EDIT);
+        }
+        assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
+        // Made an Owner: they rename it and replace its words, remove it, and bring it back.
+        let owner = role(RoomRole::Owner);
+        h.refresh(&owner).unwrap();
+        h.admit("m1", &sous, &owner).1.unwrap();
+        let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
+        let Reply::Changed { item: changed } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(changed.title, "Renamed");
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"new words");
+        let undo = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    file: kept.file.clone(),
+                    title: None,
+                },
+                expected: crate::library::EditVersion {
+                    file: changed.file,
+                    title: None,
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, undo, &[]).unwrap();
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
+        library_round(&mut h, &mut g, &owner, remove, &[]).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+        let back = Ask::Restore {
+            item: kept.id.clone(),
+            edit: None,
+        };
+        library_round(&mut h, &mut g, &owner, back, &[]).unwrap();
+        assert_eq!(lib.list().unwrap()[0].title, "Renamed");
+        // Each change is logged under the guest's name.
+        let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 4);
+        assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
+        // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
+        // the relay's word as of now is what counts.
+        let err = library_round(&mut h, &mut g, &collab, edit("Again"), b"x").unwrap_err();
+        assert_eq!(err, OWNERS_EDIT);
+        assert_eq!(lib.list().unwrap()[0].title, "Renamed");
+        // A guest who knows they're a Collaborator isn't sent: their own Yoke says why.
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        let err = g.queue_library(&edit("x"), b"").unwrap_err();
+        assert_eq!(err, format!("{OWNERS_EDIT}."));
+    }
+
+    #[test]
     fn a_guest_sees_the_hosts_library_and_adds_to_it_only_as_their_role_allows() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
@@ -2476,7 +2677,10 @@ mod tests {
         v["items"][0]["size"] = crate::library_room::GUEST_ADD_MAX_BYTES.into();
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
         let err = library_round(&mut h, &mut g, &collab, add(), b"more").unwrap_err();
-        assert!(err.starts_with("The Library is full for guests"), "{err}");
+        assert!(
+            err.starts_with("The Library is full for invited people"),
+            "{err}"
+        );
         let get = || Ask::Get {
             item: v["items"][0]["id"].as_str().unwrap().into(),
         };
@@ -2557,6 +2761,7 @@ mod tests {
                 bead: "b-1".into(),
                 canvas: "c1".into(),
             }),
+            None,
         )
         .unwrap();
         let mut seq = 0;
@@ -2572,6 +2777,46 @@ mod tests {
             ("b-1", "c1")
         );
         assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_guest_asking_an_agent_by_name_reaches_it_or_hears_the_host_needs_an_update() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        g.queue_for("@app make it blue", None, None, Some("app"))
+            .unwrap();
+        let mut seq = 0;
+        let out = relayed(
+            g.unacked().into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut seq,
+        );
+        let acks = h.on_frame(out[0].clone(), &sous, &sam());
+        assert_eq!(sous.to_cook.borrow()[0].0, "app");
+        assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
+        let now = Instant::now();
+        for f in relayed(acks, HOST, &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert!(matches!(&g.j.outbox[0].ack, Some(Ack::Sent { message }) if message == "C0"));
+        // A host that predates it refuses the field: the guest is told why, plainly.
+        let old = Ack::Refused {
+            error: format!("{NOT_A_MESSAGE}: unknown field `cook`"),
+        };
+        g.j.outbox[0].ack = None;
+        let id = g.j.outbox[0].id.clone();
+        let f = h.ack(&id, &old);
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert_eq!(
+            g.j.outbox[0].ack,
+            Some(Ack::Refused {
+                error: HOST_TOO_OLD_FOR_AGENTS.into()
+            })
+        );
     }
 
     #[test]
@@ -3489,6 +3734,20 @@ mod tests {
     }
 
     #[test]
+    fn leaving_tells_the_room_as_the_signed_in_guest() {
+        let (base, t) = http_once(204, "");
+        let tok: crate::relay::Token = Arc::new(|| Ok("guest-tok".into()));
+        let got = crate::relay::leave_room(&base, &tok, ROOM);
+        let req = t.join().unwrap();
+        assert_eq!(got, Ok(()));
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+    }
+
+    #[test]
     fn a_room_is_created_for_the_signed_in_org() {
         let (base, t) = http_once(
             201,
@@ -3506,6 +3765,26 @@ mod tests {
         t.join().unwrap();
         assert_eq!(err, crate::relay::NOT_MEMBER);
         assert!(!err.contains("team"), "{err}");
+    }
+
+    #[test]
+    fn leave_tells_the_room_and_forgets_it_even_when_the_relay_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(500, r#"{"error":"down"}"#);
+        room.j.relay = base;
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        let req = t.join().unwrap();
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+        assert!(g.view().is_none());
+        assert!(!d.path().join("guest").join(FILE).exists());
     }
 
     #[test]
@@ -3772,6 +4051,124 @@ mod tests {
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_collaborator_changes_who_is_accountable_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        let relay = people(Collaborator, Owner);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Collaborator));
+        let mut seq = 0;
+        let set = |name: &str| OwnerAsk::Accountable {
+            bead: "demo-1".into(),
+            name: name.into(),
+        };
+        // Without a task list (none read yet, or the last read failed), it says so rather than "not a task".
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NO_TASKS_YET)))
+        );
+        h.tick(&sous, true);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        let Some(Ok(Answer::Accountable(chosen))) = g.answer(&id) else {
+            panic!("not set: {:?}", g.answer(&id));
+        };
+        assert_eq!(chosen.get("demo-1").map(String::as_str), Some("Kim"));
+        // Logged under the asker's name from the host's own list.
+        let log = std::fs::read_to_string(picks.join(crate::accountable::LOG)).unwrap();
+        assert!(log.contains(r#""by":"Sam""#), "{log}");
+        // Only the project's people can be Accountable: an agent, or a stranger, is refused.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("cl-106"), &mut seq, &sous);
+        assert!(matches!(g.answer(&id), Some(Err(e)) if e.contains("can't be Accountable")));
+        // Only a task the host has shared: nothing else lands in its file.
+        let other = OwnerAsk::Accountable {
+            bead: "made-up-1".into(),
+            name: "Kim".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NOT_A_TASK)))
+        );
+        // A Viewer, as the host knows them, can't change it, whatever their window thinks.
+        let relay = people(Viewer, Owner);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set(""), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::ACCOUNTABLE_ROLE)))
+        );
+        assert_eq!(
+            crate::accountable::list(&picks, "P")
+                .unwrap()
+                .get("demo-1")
+                .map(String::as_str),
+            Some("Kim")
+        );
+        // A Viewer's own window doesn't send it.
+        g.hello(true, None, Some(Viewer));
+        assert!(g
+            .ask(set("Kim"))
+            .unwrap_err()
+            .contains("Owner or Collaborator"));
+    }
+
+    #[test]
+    fn the_beads_snapshot_tells_guests_who_is_accountable() {
+        use crate::room::RoomRole::{Collaborator, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks.clone());
+        let relay = people(Collaborator, Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        let people = ["Dan".to_string(), "Sam".to_string()];
+        crate::accountable::set(&picks, "P", "demo-1", "Sam", "Dan", &people).unwrap();
+        // A pick for a bead that isn't sent doesn't go either.
+        crate::accountable::set(&picks, "P", "gone-9", "Sam", "Dan", &people).unwrap();
+        let mut seq = 0;
+        let frames: Vec<_> = h
+            .tick(&sous, true)
+            .into_iter()
+            .filter(|f| f.kind == "beads")
+            .collect();
+        assert_eq!(frames.len(), 1);
+        g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+        // Viewers are never among who may be Accountable.
+        assert_eq!(
+            g.accountable(),
+            Some(
+                serde_json::json!({"host": "Dan", "people": ["Dan", "Sam"], "chosen": {"demo-1": "Sam"}})
+            )
+        );
+        assert_eq!(g.beads().as_array().unwrap().len(), 1);
+        // The host's answer to a guest's change shows at once, before its next beads.
+        g.note_accountable(&[("demo-1".to_string(), "Dan".to_string())].into());
+        assert_eq!(
+            g.accountable().unwrap()["chosen"],
+            serde_json::json!({"demo-1": "Dan"})
+        );
+        // A change is sent at the next round.
+        crate::accountable::set(&picks, "P", "demo-1", "", "Dan", &people).unwrap();
+        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
     }
 
     #[test]

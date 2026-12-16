@@ -9,15 +9,19 @@ use core_foundation::{
     dictionary::CFDictionary,
     string::{CFString, CFStringRef},
 };
+#[cfg(not(test))]
+use security_framework_sys::keychain_item::SecItemAdd;
 use security_framework_sys::{
     base::{errSecDuplicateItem, errSecItemNotFound},
     item::{
         kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword, kSecReturnData,
         kSecUseAuthenticationUI, kSecValueData,
     },
-    keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemUpdate},
+    keychain_item::SecItemCopyMatching,
 };
 use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
+#[cfg(test)]
+use tests::duplicate_item as SecItemAdd;
 
 // The legacy login-Keychain access-list functions aren't wrapped by security-framework.
 // The returned Security objects are owned CFTypes; no password is passed to these functions.
@@ -147,20 +151,9 @@ pub(super) fn store(bytes: &[u8], access: CFType) -> Result<()> {
     // SAFETY: the dictionary contains valid generic-password attributes; no result is asked
     // for. The operation atomically saves credential data and its explicit access list.
     let status = unsafe { SecItemAdd(adding.as_concrete_TypeRef(), std::ptr::null_mut()) };
-    let status = if status == errSecDuplicateItem {
-        let query = CFDictionary::from_CFType_pairs(&query);
-        let attributes = CFDictionary::from_CFType_pairs(&attributes);
-        // SAFETY: the query only selects this service/account, while the update dictionary
-        // contains data and access attributes, not query-only keys.
-        unsafe {
-            SecItemUpdate(
-                query.as_concrete_TypeRef(),
-                attributes.as_concrete_TypeRef(),
-            )
-        }
-    } else {
-        status
-    };
+    if status == errSecDuplicateItem {
+        return Err("Delete the existing Keychain item first, then provision again.");
+    }
     if status == 0 {
         Ok(())
     } else {
@@ -171,6 +164,26 @@ pub(super) fn store(bytes: &[u8], access: CFType) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Replace only the write entry point: regression tests never touch a Keychain item.
+    pub(super) unsafe fn duplicate_item(
+        _: core_foundation::dictionary::CFDictionaryRef,
+        _: *mut CFTypeRef,
+    ) -> i32 {
+        errSecDuplicateItem
+    }
+
+    #[test]
+    fn duplicate_item_is_refused_without_updating_it() {
+        let result = store(
+            b"dummy credential",
+            CFString::new("dummy access").into_CFType(),
+        );
+        assert_eq!(
+            result,
+            Err("Delete the existing Keychain item first, then provision again.")
+        );
+    }
+
     #[test]
     fn builds_a_scoped_access_object_without_touching_any_keychain_item() {
         assert!(access(Path::new("/usr/bin/true")).is_ok());

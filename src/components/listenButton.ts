@@ -7,12 +7,14 @@ import { maskUrl } from "./icons";
 import { call, render, state } from "../app";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
+import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
 import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
+import { setSpeechPlaying } from "../speech/playback";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -44,9 +46,15 @@ export const aiStatusNow = (): AiStatus | null | undefined => status;
 /** The window's one read-aloud player. */
 export function shared(): Player {
   if (player) return player;
-  const p = createPlayer({ speaker, meter: chargeMeter(call) });
+  const p = createPlayer(readAloudSpeakers(speaker, chargeMeter(call), call, () => {
+    const message = "Natural voices are unavailable. Reading with your Mac’s voice.";
+    say(message);
+    toast(message, { silent: true });
+  }));
   p.bindKeys(document);
   onStop(() => p.stop());
+  document.addEventListener(NATURAL_PREFERENCE_EVENT, () => p.stop());
+  p.subscribe(s => setSpeechPlaying(s.status === "playing"));
   p.subscribe(redraw);
   p.subscribe(announce);
   p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
@@ -112,6 +120,9 @@ setVoicePreview((voice, rate) => {
 });
 
 const VOICES_WAIT_MS = 2000;
+/** Settles once the saved voice and speed are loaded, so a reading's first paragraph has them; a
+ *  load that hangs costs only the voice, after VOICES_WAIT_MS. */
+export const voicesReady = () => Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
@@ -123,7 +134,7 @@ function draw(button: HTMLElement, s: PlayerState) {
   const on = playing(s, key);
   button.setAttribute("aria-label", on ? "Stop" : "Listen");
   button.dataset.tip = on ? "Stop" : "Listen";
-  button.title = on ? "Stop reading aloud" : "Read this reply aloud (uses your Mac's voice)";
+  button.title = on ? "Stop reading aloud" : "Read this reply aloud";
   button.classList.toggle("on", on);
   // The notice exists only while there is one to show.
   const text = s.key === key && s.notice ? s.notice : "";
@@ -165,15 +176,12 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read before each paragraph, so it is loaded before the first;
-    // a load that hangs costs only the voice, after VOICES_WAIT_MS.
-    const voicesReady = Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
-    void Promise.all([readStatus(), voicesReady])
+    void Promise.all([readStatus(true), voicesReady()])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (!ok || !root) return;
         readingBody = { key, body: () => bodies.get(button)?.() ?? null };
-        return p.play(key, root, { voice });
+        return p.play(key, root, { voice, knownNoCredits: status?.balance_units === 0 });
       })
       .finally(() => pending.delete(key));
   });

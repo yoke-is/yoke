@@ -83,7 +83,7 @@ export function isAhead(events: readonly ChatEvent[], saved: Cursor | undefined,
 
 /** The viewer wrote this event themselves. */
 function writtenBy(e: ChatEvent, viewer: Author): boolean {
-  if (e.type !== "sent" && !(e.type === "bot" && e.role === "me")) return false;
+  if (e.type !== "sent" && e.type !== "steered" && !(e.type === "bot" && e.role === "me")) return false;
   const by = e.author ?? { name: "", role: "host" as const };
   return by.role === viewer.role && (by.role === "host" || (!!by.id && by.id === viewer.id));
 }
@@ -120,7 +120,7 @@ export function inboxOf(
     const who = (e: ChatEvent): string | null => {
       switch (e.type) {
         case "sent":
-          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Guest" : "Host");
+          return e.author?.name?.trim() || (e.author?.role === "guest" ? "Invited person" : "Host");
         case "reply":
           return sentTo.get(e.id) ?? p.concierge;
         case "posted":
@@ -168,4 +168,33 @@ export function startCursors(projects: readonly { id: string }[], threads: Reado
 /** How many items the sidebar counts: each one once. */
 export function inboxCount(inbox: Inbox): number {
   return inbox.answer.length + inbox.mentions.length + inbox.replies.length;
+}
+
+/** What a sidebar count counts in a thread: "chat", the lines the project chat shows from others;
+ *  "agents", what the project's agents said to each other (the agent-to-agent chat log). */
+export type UnreadKind = "chat" | "agents";
+
+/** The key a thread's agent-to-agent cursor is kept under, apart from its chat's. */
+export const agentsCursor = (project: string) => `${project}#agents`;
+
+/** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
+ *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count. */
+export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
+  if (!cursor) return 0;
+  let n = 0;
+  for (let i = firstNew(events, cursor); i < events.length; i++) {
+    const e = events[i];
+    if (!("text" in e) || !e.text.trim() || isRoomConversation(e.text)) continue;
+    if (kind === "agents") {
+      if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
+      continue;
+    }
+    // Agent lines waiting on the viewer are counted by the Inbox, as questions; the rest belong to
+    // the agents' own conversation.
+    if (e.type === "agent_chat" || writtenBy(e, viewer)) continue;
+    if (e.type === "reply" && !e.is_final) continue;
+    if (e.type === "bot" && e.role === "note") continue;
+    n++;
+  }
+  return n;
 }

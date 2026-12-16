@@ -178,6 +178,29 @@ describe("sendMessage", () => {
     expect(sent).toEqual([["hp", "👍"]]);
     app.call.mockReset();
   });
+
+  it("sends a guest's @agent to that agent in the room's project, and anything else to its Concierge", async () => {
+    const { sendMessage } = await import("./chat");
+    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "AD" };
+    const other = { id: "ot", name: "Other", folder: "/o", kitchen: { host: "local", name: "o" }, chief: "BE" };
+    const agents = { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] };
+    const sent: unknown[] = [];
+    Object.assign(app.state, { role: "guest", status: new Map([["rm", agents]]), projects: [room, other] });
+    app.call.mockImplementation(async (cmd: string, a?: { to: string; text: string; cook?: string }) => {
+      if (cmd === "chat_send") sent.push([a!.to, a!.text, a!.cook ?? null]);
+      return null;
+    });
+    for (const text of ["@app make it blue", "make it blue", "@BE hi", "@grok hi", "thanks @app"]) await sendMessage(room as never, text);
+    expect(sent).toEqual([
+      ["rm", "@app make it blue", "app"],
+      ["rm", "make it blue", null],
+      ["rm", "@BE hi", null],
+      ["rm", "@grok hi", null],
+      ["rm", "thanks @app", null],
+    ]);
+    app.call.mockReset();
+    Object.assign(app.state, { role: "host" });
+  });
 });
 
 describe("reply review status", () => {
@@ -197,5 +220,25 @@ describe("reply review status", () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(app.state.notice).toBe("");
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+});
+
+describe("messageAuthor", () => {
+  it("names a person's message author, the host's as the host, and nothing for anything else", async () => {
+    const { chat, messageAuthor } = await import("./chat");
+    chat.threads.set("ma", [
+      { type: "sent", id: "m-host", at: 1, text: "hi", to: "ma", label: "Concierge" },
+      { type: "sent", id: "m-ana", at: 2, text: "hi", to: "ma", label: "Concierge", author: { id: "a", name: "Ana", role: "guest" } },
+      { type: "posted", id: "m-post", at: 3, file: "x.md", text: "from the Concierge" },
+      { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
+      { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
+    ]);
+    expect(messageAuthor("ma", "m-steer")).toEqual({ name: "Ben", host: false });
+    expect(messageAuthor("ma", "m-bot")).toBeNull();
+    expect(messageAuthor("ma", "m-host")).toEqual({ name: "", host: true });
+    expect(messageAuthor("ma", "m-ana")).toEqual({ name: "Ana", host: false });
+    expect(messageAuthor("ma", "m-post")).toBeNull();
+    expect(messageAuthor("ma", "nope")).toBeNull();
+    expect(messageAuthor("other", "m-ana")).toBeNull();
   });
 });

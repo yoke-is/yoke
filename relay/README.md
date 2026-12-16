@@ -63,9 +63,9 @@ one, must include it or the issuer, which Clerk may fill in when the app names
 no resource) and the header `typ: at+jwt`,
 and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
-email) for 5 minutes. A room belongs to one org. Its **host** is the person who
-created it, and no one else: an org admin who didn't create the room is an
-ordinary member of it.
+email) for 5 minutes, for that Clerk instance only. A room belongs to one org.
+Its **host** is the person who created it, and no one else: an org admin who
+didn't create the room is an ordinary member of it.
 
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
@@ -90,6 +90,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online, role}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
+| `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
@@ -194,7 +195,10 @@ as waiting, and they wait for the host's Admit again. A role that goes down keep
 admit. A member added through a reusable link is admitted already, whatever their role
 was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
 a guest still waiting for Admit who opens a reusable link is admitted then, gets the
-second `hello` and the backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
+second `hello` and the backlog, and the host gets the frame again. When a guest still
+waiting for Admit leaves (`POST /leave`), the host gets
+`{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"user_2abcDEF","left":true}`,
+with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
@@ -291,8 +295,8 @@ From the repository root, rerun the rendered join/CSP check with
 
 ### Read-aloud charges
 
-Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply
-starts playing, the app asks the relay to charge for it:
+For the default Mac voice, speech is made locally. Before a reply starts
+playing, the app asks the relay to charge for it:
 
 - `POST /api/speech/charge` takes `{ "operation": "<ULID>", "chars": 603 }`, with a
   Clerk OAuth bearer token whose subject selects the account. `chars` is the
@@ -309,15 +313,19 @@ starts playing, the app asks the relay to charge for it:
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
 
+With Google natural voice enabled in the desktop app, `POST /api/speech` accepts
+prepared text and returns metered audio and word timing. See the
+[Google speech contract](../docs/google-speech.md) for limits and settings.
+
 ### Static site deploys (allowlisted)
 
 The optional namespace plane is described in [hosting/README.md](../hosting/README.md). It uses the same signed-in deploy API and access settings. `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` choose namespace uploads; without them, the existing `workers.dev` path remains. Namespace uploads receive verified organization/project tags and two-version pointer rollback. Cross-account access checks require the shared `DEPLOY_HOSTING_CHECK_KEY`; it is never sent to user scripts. Local adapter coverage is `npm run test:hosting`, with the native-namespace limitation recorded explicitly.
 
-Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
+Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
 The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
-Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
+Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
 `DEPLOY_ACCESS_SERVICE` and `DEPLOY_LOGIN_ORIGIN` are staging/production config, not credentials. No deployment or secret creation is needed to test locally: `node scripts/preview-access-local.mjs` runs the exact generated Worker in `wrangler dev` with local assets and a fake membership service, then cleans it up. Relay unit tests cover signed grants, expiry, project isolation, guest removal, block/takedown, and refusing legacy rollback versions.
 

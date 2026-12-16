@@ -13,7 +13,7 @@ export const RENEW_RETRY_MS = 10 * 60 * 1000;
  * down: taken down. none: this person never deployed the project. */
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
-type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session" };
+type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean };
 export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
@@ -136,25 +136,28 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     });
   }
 
-  async issueGrant(user: string): Promise<string | null> {
+  /** A `brief` grant is for a screenshot: its session lasts no longer than the link, and is
+   * counted apart, so it never pushes out one of the person's own browser sessions. */
+  async issueGrant(user: string, brief = false): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!await this.guarded()) return null;
       if (!await this.member(user)) return null;
-      return this.mintGrant(user, "bootstrap", GRANT_MS);
+      return this.mintGrant(user, "bootstrap", GRANT_MS, brief);
     });
   }
 
-  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number): Promise<string> {
+  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number, brief: boolean): Promise<string> {
     const now = Date.now();
     const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
-    const mine = grants.filter(g => g.user === user && (g.kind ?? "session") === kind);
+    const alike = (g: AccessGrant) => (g.kind ?? "session") === kind && !!g.brief === brief;
+    const mine = grants.filter(g => g.user === user && alike(g));
     if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
-    const family = grants.filter(g => (g.kind ?? "session") === kind);
+    const family = grants.filter(alike);
     if (family.length >= 100) grants.splice(grants.indexOf(family[0]), 1);
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
     const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
     const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
-    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind });
+    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind, brief });
     await this.ctx.storage.put("access_grants", grants);
     return token;
   }
@@ -166,7 +169,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const grant = await this.readGrant(token);
       if (!grant || grant.kind === "session" || !await this.member(grant.user)) return null;
       await this.ctx.storage.put("access_grants", (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.hash !== grant.hash));
-      return this.mintGrant(grant.user, "session", PREVIEW_SESSION_MS);
+      return this.mintGrant(grant.user, "session", grant.brief ? GRANT_MS : PREVIEW_SESSION_MS, !!grant.brief);
     });
   }
 
@@ -224,6 +227,8 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
+      // A new preview starts permissioned, even where one that was public has been taken down.
+      if (was === "none" || was === "down") await this.ctx.storage.delete("access");
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
       await this.ctx.storage.setAlarm(meter.paid_until);

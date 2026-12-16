@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAloudSection } from "./readAloudSettings";
-import { setVoicePreview } from "./voices";
+import { readAloudVoice, setVoicePreview, voices } from "./voices";
 
 vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), showNotice: vi.fn(), state: {} }));
 
@@ -50,6 +50,35 @@ describe("Settings > Read aloud", () => {
     on.dispose();
   });
 
+  it("a voice downloaded since launch, once picked here, is the one replies are read in", async () => {
+    // The player listed the Mac's voices before Daniel was there.
+    voices.list = list.slice(0, 1);
+    const s = readAloudSection(fakeCall(true));
+    await settle();
+    const voice = s.element.querySelector<HTMLSelectElement>('[aria-label="Default voice"]')!;
+    voice.value = list[1].id;
+    voice.dispatchEvent(new Event("change"));
+    await settle();
+    expect(readAloudVoice().voice).toBe(list[1].id);
+    s.dispose();
+  });
+
+  it("says a voice or speed saved for one agent is no longer used, only to someone who has one", async () => {
+    const text = async (saved: object) => {
+      const call = fakeCall(true);
+      const base = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, args?: any) => (cmd === "voices_get" ? saved : base(cmd, args)));
+      const s = readAloudSection(call);
+      await settle();
+      s.dispose();
+      return s.element.textContent;
+    };
+    const notice = "A voice or speed you picked for one agent is no longer used.";
+    expect(await text({ voices: { system: { agents: { "p/app": "dan" } } }, speed: { agents: {} } })).toContain(notice);
+    expect(await text({ voices: {}, speed: { agents: { "p/app": 1.5 } } })).toContain(notice);
+    expect(await text({ voices: { system: { default: "dan", agents: {} } }, speed: { default: 1.5, agents: {} } })).not.toContain(notice);
+  });
+
   it("stays hidden while AI Enabled can't be read", async () => {
     const call = fakeCall(true);
     const base = call.getMockImplementation()!;
@@ -68,6 +97,24 @@ describe("Settings > Read aloud", () => {
     s.dispose();
   });
 
+  it("offers the labelled Google opt-in without an available Mac voice list", async () => {
+    setVoicePreview(null);
+    const call = fakeCall(true);
+    const base = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd: string, args?: any) => {
+      if (cmd === "tts_voices") return [];
+      if (cmd === "tts_natural_preference") return false;
+      return base(cmd, args);
+    });
+    const s = readAloudSection(call);
+    await settle();
+    expect(s.element.hidden).toBe(false);
+    const toggle = s.element.querySelector<HTMLInputElement>('[role="switch"]')!;
+    expect(toggle.closest("label")?.textContent).toBe("Use Google natural voice");
+    expect(toggle.hasAttribute("aria-label")).toBe(false);
+    s.dispose();
+  });
+
   it("saves the default voice and the default speed, and offers no Siri natural voices", async () => {
     const call = fakeCall(true);
     const s = readAloudSection(call);
@@ -75,6 +122,8 @@ describe("Settings > Read aloud", () => {
     const voice = s.element.querySelector<HTMLSelectElement>('select[aria-label="Default voice"]')!;
     expect([...voice.options].map((o) => o.textContent)).toEqual(["Mac voice (system setting)", "Samantha", "Daniel"]);
     expect(voice.value).toBe("com.apple.voice.compact.en-US.Samantha");
+    // No agent has a voice of its own, so nothing here sends anyone to an agent's ⋯ menu for one.
+    expect(s.element.textContent).not.toContain("⋯");
     voice.value = "com.apple.voice.enhanced.en-GB.Daniel";
     voice.dispatchEvent(new Event("change"));
     await settle();

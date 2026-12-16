@@ -64,19 +64,19 @@ describe("listenButton", () => {
     expect(app.call).not.toHaveBeenCalled();
   });
 
-  it("reads the reply in its agent's saved voice and speed, loaded before the first paragraph", async () => {
+  it("reads the reply in the saved default voice and speed, loaded before the first paragraph", async () => {
     const { listenButton } = await load(ON);
-    const { agentVoice } = await import("../voices");
+    const { readAloudVoice } = await import("../voices");
     const { SOURCE } = await import("../voiceLogic");
     app.call.mockImplementation(async (cmd: string) => {
       if (cmd === "ai_status") return ON;
       if (cmd === "tts_charge") return { status: "ok", balance_units: 1 };
       // Slower than the charge, so the first paragraph would beat it without the wait.
-      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { [SOURCE]: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.5 } } }));
-      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { [SOURCE]: { default: "dan", agents: { "p/app": "sam" } } }, speed: { default: 1.5, agents: { "p/app": 0.75 } } }));
+      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }, { id: "sam", name: "Samantha", language: "en-US", quality: "default", gender: "female" }];
       return null;
     });
-    const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+    const button = listenButton("p:t#0", () => body("Hi."), readAloudVoice)!;
     document.body.append(button);
     button.click();
     await vi.waitFor(() => expect(spoken()).toHaveLength(1));
@@ -85,7 +85,7 @@ describe("listenButton", () => {
 
   it("still reads, in the default voice, when the saved voices never load", async () => {
     const { listenButton } = await load(ON);
-    const { agentVoice } = await import("../voices");
+    const { readAloudVoice } = await import("../voices");
     vi.useFakeTimers();
     try {
       app.call.mockImplementation(async (cmd: string) => {
@@ -94,7 +94,7 @@ describe("listenButton", () => {
         if (cmd === "voices_get" || cmd === "tts_voices") return new Promise(() => {});
         return null;
       });
-      const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+      const button = listenButton("p:t#0", () => body("Hi."), readAloudVoice)!;
       document.body.append(button);
       button.click();
       await vi.advanceTimersByTimeAsync(2000);
@@ -111,7 +111,7 @@ describe("listenButton", () => {
     expect(button.getAttribute("aria-label")).toBe("Listen");
     // The hover tip shared with the Copy button reads data-tip; empty, it draws a blank bar.
     expect(button.dataset.tip).toBe("Listen");
-    expect(button.title).toBe("Read this reply aloud (uses your Mac's voice)");
+    expect(button.title).toBe("Read this reply aloud");
   });
 
   it("shows no Listen button once AI Enabled is known to be off, and never speaks", async () => {
@@ -122,9 +122,9 @@ describe("listenButton", () => {
   });
 
   it.each([
-    ["no active credits", { ...ON, active: false, balance_units: 0 }],
-    ["an unreadable status", new Error("offline")],
-  ])("keeps Listen with %s, and a press that the charge refuses shows its notice", async (_, status) => {
+    ["no active credits", { ...ON, active: false, balance_units: 0 }, false],
+    ["an unreadable status", new Error("offline"), true],
+  ])("keeps Listen with %s and shows a notice when playback is refused", async (_, status, attemptsCharge) => {
     const { listenButton } = await load(status);
     const wrap = listenButton("p:t#0", () => body("Hello."))!;
     expect(wrap).not.toBeNull();
@@ -133,7 +133,7 @@ describe("listenButton", () => {
     wrap.click();
     await flush();
     await flush();
-    expect(app.call.mock.calls.map(([cmd]) => cmd)).toContain("tts_charge");
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "tts_charge")).toBe(attemptsCharge);
     expect(spoken()).toEqual([]);
     expect(wrap.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
   });

@@ -2,7 +2,7 @@
  *  its Informed list. This Mac can only tell its own person, so it tells the host when they are
  *  one of those. */
 import { columnOf, openBlockers, type Bead } from "./boardLogic";
-import { accountableFor, accountablePeople, type Member } from "./accountableLogic";
+import { accountableFor, accountablePeople, type Member, type MessageAuthor } from "./accountableLogic";
 
 export interface TaskChange {
   id: string;
@@ -45,11 +45,13 @@ export function hostHears(
   lists: Readonly<Record<string, ArciLists>>,
   host: string,
   members: readonly Member[],
+  messageAuthor?: MessageAuthor,
 ): "accountable" | "informed" | null {
   const h = host.trim().toLowerCase();
   if (!h) return null;
   const people = accountablePeople(host, members);
-  if (accountableFor(b, byId, chosen, people, host).name.toLowerCase() === h) return "accountable";
+  // The same Accountable the task page shows, the chat message the task came from included.
+  if (accountableFor(b, byId, chosen, people, host, messageAuthor).name.toLowerCase() === h) return "accountable";
   return (lists[b.id]?.informed ?? []).some((n) => n.trim().toLowerCase() === h) ? "informed" : null;
 }
 

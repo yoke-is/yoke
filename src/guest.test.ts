@@ -226,3 +226,13 @@ describe("pending turns", () => {
     expect(el.textContent).not.toContain("Selected:");
   });
 });
+
+describe("an invited person's facts", () => {
+  it("name them by their role, never as a guest", async () => {
+    const { guestFacts } = await import("./guest");
+    app.state.joined = view({ access: "collaborator", admitted: true });
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam · Collaborator");
+    app.state.joined = view({});
+    expect(guestFacts().querySelector("dd")!.textContent).toBe("Sam, invited to this project");
+  });
+});

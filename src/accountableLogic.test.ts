@@ -43,6 +43,47 @@ describe("accountableFor", () => {
     expect(accountableFor({ id: "y", created_by: "cl-106" }, byId, {}, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
   });
 
+  describe("a task an agent filed from someone's chat message", () => {
+    // Messages in the thread: who sent each. `host` is the host's own message.
+    const sent: Record<string, { name: string; host: boolean }> = {
+      "01ANA": { name: "Ana", host: false },
+      "01HOST": { name: "", host: true },
+      "01CY": { name: "Cy", host: false },
+    };
+    const by = (id: string) => sent[id] ?? null;
+    const filed = (msg: string, over = {}) => ({ id: "f", created_by: "cl-106", description: `Asked in msg-${msg}. Make it blue.`, ...over });
+
+    it("is that message's author's, saying so", () => {
+      expect(accountableFor(filed("01ANA"), byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+      expect(defaultLabel({ name: "Ana", from: "message" })).toBe("Ana (asked in chat)");
+    });
+
+    it("is the host's when the host sent it, still as the message's", () => {
+      expect(accountableFor(filed("01HOST"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "message" });
+    });
+
+    it("falls back when the author can't be Accountable or the message isn't in the thread", () => {
+      expect(accountableFor(filed("01CY"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "host" });
+      expect(accountableFor(filed("01GONE"), byId, {}, people, "DROdio", by)).toEqual({ name: "DROdio", from: "host" });
+    });
+
+    it("gives way to a choice, an epic's real Accountable and a person who created it", () => {
+      expect(accountableFor(filed("01ANA"), byId, { f: "Ben" }, people, "DROdio", by)).toEqual({ name: "Ben", from: "chosen" });
+      expect(accountableFor(filed("01ANA", { parent: "e" }), byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "epic" });
+      expect(accountableFor(filed("01HOST", { created_by: "Ben" }), byId, {}, people, "DROdio", by)).toEqual({ name: "Ben", from: "creator" });
+    });
+
+    it("takes the first cited message a person who can be Accountable wrote", () => {
+      expect(accountableFor({ id: "g", description: "See msg-01GONE and msg-01CY, then msg-01ANA." }, byId, {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+    });
+
+    it("is used under an epic that only falls back to the host", () => {
+      const e3 = { id: "e3", created_by: "ops" };
+      const t3 = filed("01ANA", { id: "t3", parent: "e3" });
+      expect(accountableFor(t3, new Map([["e3", e3], ["t3", t3]]), {}, people, "DROdio", by)).toEqual({ name: "Ana", from: "message" });
+    });
+  });
+
   it("an agent's name is never Accountable, even if saved, nor a Viewer's", () => {
     expect(accountableFor({ id: "y", created_by: "Cy" }, byId, { y: "cl-106" }, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
   });

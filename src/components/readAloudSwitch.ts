@@ -9,7 +9,7 @@ import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
 import { withShortcut } from "../shortcuts";
 import { iconButton } from "./icons";
-import { aiStatusNow, onAiStatus, readStatus, say as announce, shared } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
 
 const KEY = "yoke.readAloud";
 export const READ_ALOUD_TIP = "Read new replies aloud (uses credits)";
@@ -32,6 +32,7 @@ let before: Set<string> | null = null;
 /** When the open chat came on screen: a reply polled in after that may have finished before. */
 let onScreenSince = 0;
 let pressing = false;
+let checkingBalance = false;
 let notice: string | null = null;
 let dismissing = false;
 /** The notice came from the AI status, so a status without a refusal makes it untrue. */
@@ -83,14 +84,27 @@ function refusal(s: AiStatus | null | undefined): string | null {
 
 const busy = () => ["playing", "charging"].includes(shared().state.status);
 
-function next() {
-  if (!on || busy()) return;
-  for (let item = queue.shift(); item; item = queue.shift()) {
+async function next() {
+  if (!on || checkingBalance || busy()) return;
+  while (queue.length) {
+    const item = queue[0];
+    if (aiStatusNow()?.balance_units === 0) {
+      checkingBalance = true;
+      try {
+        await readStatus(true);
+      } finally {
+        checkingBalance = false;
+      }
+      if (!on || busy()) return;
+      // A route change can discard the queued reply during the balance check.
+      if (queue[0] !== item) continue;
+    }
+    queue.shift();
     const root = item.body();
     if (!root) continue;
     mine = item.key;
     reading = true;
-    void shared().play(item.key, root, { voice: item.voice });
+    void shared().play(item.key, root, { voice: item.voice, knownNoCredits: aiStatusNow()?.balance_units === 0 });
     return;
   }
 }
@@ -168,7 +182,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
   watch();
   queue.push({ key, body, voice });
   // The reply's body is on the page only once the render that found it has finished.
-  queueMicrotask(next);
+  void voicesReady().then(next);
 }
 
 async function press() {

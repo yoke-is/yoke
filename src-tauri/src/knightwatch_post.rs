@@ -95,7 +95,7 @@ fn credentials() -> Result<Option<Credentials>> {
     Ok(None)
 }
 
-/// Validate the reader before resolving the private-key reference into the helper environment.
+/// Validate the reader before accepting private-key bytes from standard input.
 pub fn check_reader(yoke: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return keychain::access(yoke).map(drop);
@@ -106,9 +106,8 @@ pub fn check_reader(yoke: &Path) -> Result<()> {
     }
 }
 
-/// Operator provisioning only; the key arrives through op run, never an argument or file.
-pub fn configure(config: Config, key: String, verify: bool, yoke: &Path) -> Result<()> {
-    let key = Zeroizing::new(key);
+/// Operator provisioning only; the key arrives through stdin, never an argument or environment.
+pub fn configure(config: Config, key: Zeroizing<String>, yoke: &Path) -> Result<()> {
     config.validate()?;
     #[cfg(target_os = "macos")]
     let access = keychain::access(yoke)?;
@@ -116,11 +115,9 @@ pub fn configure(config: Config, key: String, verify: bool, yoke: &Path) -> Resu
         return Err("The GitHub App private key is too large.");
     }
     let jwt = Zeroizing::new(jwt(&config, &key, now()?)?);
-    if verify {
-        let api = GitHub::new();
-        for repo in &config.repositories {
-            let _token = Zeroizing::new(token(&api, &config, repo, &jwt, &AtomicBool::new(false))?);
-        }
+    let api = GitHub::new();
+    for repo in &config.repositories {
+        let _token = Zeroizing::new(token(&api, &config, repo, &jwt, &AtomicBool::new(false))?);
     }
     let stored = serde_json::to_vec(&Credentials {
         config,
@@ -267,7 +264,7 @@ fn token(
     }
     active(cancel)?;
     let mut minted = api.call("POST", &format!("app/installations/{id}/access_tokens"), jwt,
-        Some(json!({"repositories": [repo.split('/').nth(1).unwrap_or("")], "permissions": {"pull_requests": "write", "contents": "read"}})))?;
+        Some(json!({"repositories": [repo.split('/').nth(1).unwrap_or("")], "permissions": {"pull_requests": "write"}})))?;
     let repos = minted["repositories"]
         .as_array()
         .ok_or("GitHub did not confirm the token's repository scope.")?;
@@ -276,12 +273,11 @@ fn token(
             .as_str()
             .is_some_and(|r| r.eq_ignore_ascii_case(repo))
         || minted["permissions"]["pull_requests"] != "write"
-        || minted["permissions"]["contents"] != "read"
         || !minted["permissions"].as_object().is_some_and(|p| {
             p.iter().all(|(key, value)| {
                 matches!(
                     (key.as_str(), value.as_str()),
-                    ("pull_requests", Some("write")) | ("contents" | "metadata", Some("read"))
+                    ("pull_requests", Some("write")) | ("metadata", Some("read"))
                 )
             })
         })

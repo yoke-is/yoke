@@ -18,12 +18,18 @@ import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 
-/** The card an invite link opens on: its `b=`, if it reads as a task id. */
-export function cardOf(link: string): string | null {
+/** The invite link's fragment field `key`, if it matches `valid`. */
+function fragmentField(link: string, key: string, valid: RegExp): string | null {
   const frag = link.trim().split("#")[1] ?? "";
-  const b = frag.split("&").find((kv) => kv.startsWith("b="))?.slice(2) ?? "";
-  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(b) ? b : null;
+  const v = frag.split("&").find((kv) => kv.startsWith(`${key}=`))?.slice(key.length + 1) ?? "";
+  return valid.test(v) ? v : null;
 }
+
+/** The card an invite link opens on: its `b=`, if it reads as a task id. */
+export const cardOf = (link: string) => fragmentField(link, "b", /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/);
+
+/** The canvas of that card an invite link opens on: its `c=`, if it reads as a canvas id. */
+export const canvasOf = (link: string) => fragmentField(link, "c", /^[0-9a-z][0-9a-z-]{0,39}$/);
 
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };
@@ -104,7 +110,7 @@ export function welcome(start: () => void): HTMLElement {
       becomeGuest(await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) }));
       const card = cardOf(invite);
       if (card) {
-        (await import("./board")).landOn(card);
+        (await import("./board")).landOn(card, true, canvasOf(invite));
         state.view = "board";
       }
       start();
@@ -238,7 +244,7 @@ export function guestFacts(p?: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`),
+    h("dd", {}, `${v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     h("dt", {}, "Project"),
     h("dd", {}, leave),

@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
-import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
+import { jsonWithin } from "./body";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -69,6 +70,8 @@ export interface Frame {
   role?: RoomRole;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
+  /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
+  left?: true;
 }
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
@@ -85,6 +88,9 @@ interface Attachment {
   since?: number;
   /** When the socket's access token expires (ms). */
   exp?: number;
+  /** The Clerk instance the socket signed in with; its rechecks go there. Absent on sockets
+   *  opened before it was kept: the first instance. */
+  issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
 }
@@ -125,7 +131,8 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` column and its index, the `removed` table, and the frames table's `yjs` column. */
+   *  members' `invite` column and its index, the people's `issuer` column, the `removed` table,
+   *  and the frame backlog. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
@@ -135,6 +142,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["invites", "reusable", "INTEGER NOT NULL DEFAULT 0"],
       ["invites", "created", "INTEGER NOT NULL DEFAULT 0"],
       ["members", "invite", "TEXT"],
+      ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [t, col, type] of added) {
       const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
@@ -143,11 +151,32 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
-    if (!table || /\byjs\b/.test(table.sql)) return;
+    if (table && !/\byjs\b/.test(table.sql)) {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
+        this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
+        this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+      });
+    }
+    if (table) this.initBacklog();
+  }
+
+  /** Keep each class's count through hibernation, expiry, revocations and older workers' writes. */
+  private initBacklog() {
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'frames_count_insert'").toArray().length) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("ALTER TABLE frames ADD COLUMN yjs INTEGER NOT NULL DEFAULT 0");
-      this.sql.exec("UPDATE frames SET yjs = 1 WHERE CASE WHEN json_valid(frame) THEN json_extract(frame, '$.type') END = 'yjs'");
-      this.sql.exec("CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq)");
+      this.sql.exec(`
+        CREATE INDEX IF NOT EXISTS frames_by_time ON frames (ts);
+        CREATE TABLE IF NOT EXISTS frame_counts (yjs INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+        INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
+        INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
+        CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
+          UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
+        END;
+        CREATE TRIGGER frames_count_delete AFTER DELETE ON frames BEGIN
+          UPDATE frame_counts SET n = n - 1 WHERE yjs = old.yjs;
+        END;
+      `);
     });
   }
 
@@ -175,11 +204,12 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, issuer TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
+    this.initBacklog();
     this.setMeta("kind", kind);
     if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
@@ -191,9 +221,9 @@ export class Room extends DurableObject<RoomEnv> {
 
   private remember(user: string, p: Person | null) {
     this.sql.exec(
-      `INSERT INTO people (id, role, name, email, checked) VALUES (?1, ?2, ?3, ?4, ?5)
-       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5`,
-      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(),
+      `INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5, issuer = ?6`,
+      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.issuer ?? "",
     );
   }
 
@@ -202,22 +232,25 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    return member?.admitted === 1 && !!await this.person(user);
+    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
+    return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
   async deployOrganization(owner: string): Promise<string | null> {
     return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
   }
 
-  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
-  private async person(user: string): Promise<Person | null> {
+  /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
+   *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
+   *  whose user ids are its own. Throws ClerkUnavailable. */
+  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
     const row = this.sql
-      .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
+      .exec<{ role: string; name: string; email: string; checked: number; issuer: string }>("SELECT role, name, email, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
-    const p = guest ? await profile(this.env, user) : await membership(this.env, this.meta("org")!, user);
+    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     this.remember(user, p);
     return p;
   }
@@ -228,7 +261,7 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(bearer, this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      const person = await this.person(token.user);
+      const person = await this.person(token.user, token.issuer);
       return person ? { user: token.user, person } : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -256,6 +289,7 @@ export class Room extends DurableObject<RoomEnv> {
       return this.accept();
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
+    if (pathname === "/leave" && method === "POST") return this.leave(request);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
     const caller = await this.caller(request);
@@ -269,7 +303,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
-      const body = await request.json<{ role?: unknown; reusable?: unknown }>().catch(() => null);
+      const readBody = await jsonWithin<{ role?: unknown; reusable?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
       const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
       if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const reusable = body?.reusable === undefined ? false : body.reusable;
@@ -355,7 +391,9 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private async redeem(request: Request): Promise<Response> {
-    const body = await request.json<{ invite?: unknown }>().catch(() => null);
+    const readBody = await jsonWithin<{ invite?: unknown }>(request);
+    if (readBody instanceof Response) return readBody;
+    const body = readBody.body;
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
     const hash = await sha256(body.invite);
     const invite = this.sql
@@ -371,7 +409,7 @@ export class Room extends DurableObject<RoomEnv> {
       const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
       if (!token) return error("unauthorized", 401);
       try {
-        const person = await profile(this.env, token.user);
+        const person = await profile(this.env, token.user, token.issuer);
         if (!person) return error("not_member", 403);
         caller = { user: token.user, person };
       } catch (e) {
@@ -427,11 +465,31 @@ export class Room extends DurableObject<RoomEnv> {
     return json({ member, name, email, role, admitted }, 201);
   }
 
+  /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
+   *  and the host is told. An admitted member's leave changes nothing here: the host removes them.
+   *  Clerk isn't asked, so leaving works while it is down. */
+  private async leave(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    const member = token.user;
+    if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
+    this.sql.exec("DELETE FROM people WHERE id = ?", member);
+    this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
+    for (const ws of this.ctx.getWebSockets()) {
+      if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
+    }
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
+    await this.schedule();
+    return new Response(null, { status: 204 });
+  }
+
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */
   private async devices(request: Request, pathname: string): Promise<Response> {
     const method = request.method;
     if (pathname === "/devices" && method === "POST") {
-      const b = await request.json<{ token?: unknown; name?: unknown; env?: unknown }>().catch(() => null);
+      const readB = await jsonWithin<{ token?: unknown; name?: unknown; env?: unknown }>(request);
+      if (readB instanceof Response) return readB;
+      const b = readB.body;
       if (typeof b?.token !== "string" || !/^[0-9a-f]{64,200}$/.test(b.token)) return error("bad_token", 400);
       if (b.env !== "sandbox" && b.env !== "production") return error("bad_env", 400);
       if (typeof b.name !== "string") return error("bad_name", 400);
@@ -524,7 +582,7 @@ export class Room extends DurableObject<RoomEnv> {
   async alarm(): Promise<void> {
     const now = Date.now();
     if (this.exists()) this.prune(now);
-    const recheck = new Set<string>();
+    const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.closed) continue;
@@ -532,11 +590,12 @@ export class Room extends DurableObject<RoomEnv> {
         if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
         shut(ws, 4002, "token expired");
-      } else if (att.exp) recheck.add(att.member);
+      // A socket that kept its issuer wins over one that didn't (undefined: not kept).
+      } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
-    for (const user of recheck) {
+    for (const [user, issuer] of recheck) {
       try {
-        if (await this.person(user)) continue;
+        if (await this.person(user, issuer)) continue;
       } catch (e) {
         // Clerk is unreachable: an authenticated socket stays open until Clerk answers again.
         if (e instanceof ClerkUnavailable) continue;
@@ -593,7 +652,7 @@ export class Room extends DurableObject<RoomEnv> {
         return shut(ws, 4001, "unknown device");
       }
       try {
-        if (!(await this.person(token.user))) return shut(ws, 4004, "not a member");
+        if (!(await this.person(token.user, token.issuer))) return shut(ws, 4004, "not a member");
       } catch (e) {
         if (e instanceof ClerkUnavailable) return shut(ws, 4013, "identity unavailable");
         throw e;
@@ -609,6 +668,7 @@ export class Room extends DurableObject<RoomEnv> {
         admitted: owner || member!.admitted === 1,
         ...(owner ? {} : { access: member!.role }),
         exp: token.exp,
+        issuer: token.issuer,
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
       ws.serializeAttachment(att);
@@ -674,20 +734,25 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private store(frame: Frame): number {
-    const seq = ++this.seq;
+    const seq = this.seq + 1;
     frame.seq = seq;
     const now = Date.now();
-    this.setMeta("seq", String(seq));
     const yjs = frame.type === "yjs" ? 1 : 0;
-    this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, JSON.stringify(frame), yjs);
-    // Prune only the new frame's class (yjs updates, or everything else): drop what is older than its budget allows.
-    this.sql.exec(
-      "DELETE FROM frames WHERE ts < ? OR (yjs = ? AND seq <= (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq DESC LIMIT 1 OFFSET ?))",
-      now - BACKLOG_MS,
-      yjs,
-      yjs,
-      yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX,
-    );
+    const data = JSON.stringify(frame);
+    const cap = yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
+      const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
+      if (n < cap) {
+        this.sql.exec("INSERT INTO frames (seq, ts, frame, yjs) VALUES (?, ?, ?, ?)", seq, now, data, yjs);
+      } else {
+        if (n > cap) this.sql.exec("DELETE FROM frames WHERE seq IN (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT ?)", yjs, n - cap);
+        // Replace the oldest frame of this class without changing its count.
+        this.sql.exec("UPDATE frames SET seq = ?, ts = ?, frame = ? WHERE seq = (SELECT seq FROM frames WHERE yjs = ? ORDER BY seq LIMIT 1)", seq, now, data, yjs);
+      }
+      this.setMeta("seq", String(seq));
+    });
+    this.seq = seq;
     return seq;
   }
 

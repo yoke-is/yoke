@@ -5885,7 +5885,7 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -5908,7 +5908,9 @@ dependencies = [
  "portable-pty",
  "qrcode",
  "regex",
+ "reqwest",
  "ring",
+ "rustls",
  "security-framework",
  "security-framework-sys",
  "serde",

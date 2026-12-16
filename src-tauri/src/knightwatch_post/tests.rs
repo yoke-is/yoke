@@ -48,7 +48,7 @@ impl Api for Fake {
         } else if path.ends_with("/installation") {
             json!({"id": 99, "app_id": 42})
         } else if path.ends_with("/access_tokens") {
-            json!({"token": "INSTALLATION", "permissions": {"pull_requests": "write", "contents": "read"}, "repositories": [{"full_name": if self.wrong_repo {"acme/other"} else {"acme/widgets"}}]})
+            json!({"token": "INSTALLATION", "permissions": {"pull_requests": "write"}, "repositories": [{"full_name": if self.wrong_repo {"acme/other"} else {"acme/widgets"}}]})
         } else if path.ends_with("/pulls/7") {
             json!({"state": "open", "head": {"sha": if self.stale {"c".repeat(40)} else {job().head}}, "base": {"sha": if self.stale_base {"d".repeat(40)} else {job().base}}})
         } else if method == "GET" && path.contains("/comments?") {
@@ -83,7 +83,7 @@ fn only_a_repository_scoped_installation_token_posts() {
     assert_eq!(auth, "APP_JWT");
     assert_eq!(
         body.as_ref().unwrap(),
-        &json!({"repositories": ["widgets"], "permissions": {"pull_requests": "write", "contents": "read"}})
+        &json!({"repositories": ["widgets"], "permissions": {"pull_requests": "write"}})
     );
     let (_, _, auth, body) = calls.last().unwrap();
     assert_eq!(auth, "INSTALLATION");
