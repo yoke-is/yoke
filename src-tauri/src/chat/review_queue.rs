@@ -132,6 +132,10 @@ impl Threads {
         let Ok(_running) = lock.try_lock() else {
             return Ok(());
         };
+        // Keeps the review records bounded; a failed sweep waits for the next hour.
+        if let Err(error) = reply_review::sweep_if_due(bridge) {
+            eprintln!("yoke: reply review sweep failed: {error}");
+        }
         let entries = match fs::read_dir(directory(bridge, project)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
