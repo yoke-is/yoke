@@ -37,8 +37,8 @@ server.serve_forever()
         slots.start()
         self.addCleanup(slots.stop)
         os.environ.pop("YOKE_SLOT_HELD", None)
-        os.environ.pop("GIT_DIR", None)
-        os.environ.pop("GIT_WORK_TREE", None)
+        for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split():
+            os.environ.pop(name, None)
 
     @staticmethod
     def free_port():

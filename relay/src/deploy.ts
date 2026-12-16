@@ -34,6 +34,9 @@ export interface DeployEnv {
 export const DEPLOYS_PER_DAY = 20;
 export const LIVE_PREVIEWS = 10;
 export const MAX_FILES = 2000;
+/** Namespace uploads a preview may leave behind, besides the served and rollback builds, while
+ * Cloudflare can't confirm or delete them. Past this, new uploads wait for the provider. */
+export const MAX_RETAINED_UPLOADS = 4;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
 export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
@@ -302,7 +305,9 @@ export async function upload(env: HostedEnv, name: string, files: File[], made: 
     await cf(env, path, { method: "PUT", body: form, signal: AbortSignal.timeout(60_000) });
     made.uncertain = false;
   } catch (error) {
-    if (error instanceof CloudflareError && error.status && error.status >= 400 && error.status < 500) made.uncertain = false;
+    // A 4xx refuses the write, except 408 and 425: those can follow a request the server read.
+    if (error instanceof CloudflareError && error.status && error.status >= 400 && error.status < 500
+      && error.status !== 408 && error.status !== 425) made.uncertain = false;
     throw error;
   }
   if (url) return url;
@@ -383,8 +388,9 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 }
 
 /** /api/deploys/<project>/links: GET lists the links that let people outside the project open the
- * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. The preview is named
- * by the caller's own id, so nobody reaches another person's. */
+ * caller's preview, POST makes one, and DELETE …/links/<id> takes one back. `<project>` is the
+ * project's own preview, or `<project>.<product>` for a named product's. The preview is named by
+ * the caller's own id, so nobody reaches another person's. */
 async function links(request: Request, env: Env, project: string, id?: string): Promise<Response> {
   if (id ? request.method !== "DELETE" : !["GET", "POST"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
@@ -418,7 +424,7 @@ async function links(request: Request, env: Env, project: string, id?: string): 
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64})\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
+  const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
   if (shared) return links(request, env, shared, id);
   const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
@@ -505,6 +511,20 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (storedNamespace !== (env.DEPLOY_DISPATCH_NAMESPACE ?? null)
       && (existingState === "live" || existingState === "paused" || (await meter.namespaceScripts()).length > 0)) {
       return json({ error: "take_down_before_hosting_change" }, 409);
+    }
+    if (env.DEPLOY_DISPATCH_NAMESPACE) {
+      // Before anything is charged: delete what earlier failed uploads left past their lease, and
+      // stop adding more while an outage keeps Cloudflare from confirming or deleting them. Two
+      // overlapping deploys can both pass this check; the Mac sends one at a time, so that is accepted.
+      for (const script of (await meter.namespaceLeftovers()).expired) {
+        try { await takeDown(env, script); await meter.namespaceDeleted(script); }
+        catch { console.error("leftover namespace upload cleanup failed"); }
+      }
+      const left = await meter.namespaceLeftovers();
+      if (left.expired.length + left.leased.length >= MAX_RETAINED_UPLOADS) {
+        console.error("deploy refused: too many unconfirmed namespace uploads");
+        return json({ error: "cloudflare_failed" }, 502);
+      }
     }
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);

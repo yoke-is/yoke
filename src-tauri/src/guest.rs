@@ -82,7 +82,11 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < s.len() {
         if s.as_bytes()[i] == b'%' {
-            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            // Two hex digits exactly: `from_str_radix` alone would also read `+1`.
+            let hex = s
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
             out.push(s.as_bytes()[i]);
@@ -1949,6 +1953,13 @@ impl Guest {
 
     pub fn projects(&self) -> Vec<Project> {
         self.with("", |r| r.project()).into_iter().collect()
+    }
+
+    pub(crate) fn may_open_shared_item(&self, room: &str, user: &str) -> bool {
+        self.with(room, |r| {
+            r.j.member == user && !r.closed && !r.j.removed && r.let_in().is_ok()
+        })
+        .unwrap_or(false)
     }
 
     /// Canvas parts from the host since the last call.
@@ -4493,6 +4504,11 @@ mod tests {
             assert_eq!(join(&dir("c"), &link), "Shared project");
             assert_eq!(join(&dir("d"), &format!("{link}&n=%ZZ")), "Shared project");
             assert_eq!(join(&dir("e"), &format!("{link}&n=%FF")), "Shared project");
+            // `%+1` is no escape to the join page, so it isn't one here either.
+            assert_eq!(
+                join(&dir("f"), &format!("{link}&n=A%+1B")),
+                "Shared project"
+            );
         }
     }
 
@@ -4860,6 +4876,28 @@ mod tests {
     }
 
     #[test]
+    fn shared_item_link_needs_the_admitted_guest_in_the_matching_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.j.admitted = true;
+        let g = Guest::new(d.path().join("guest"));
+        g.halted.store(true, Ordering::SeqCst);
+        g.connect(room);
+
+        assert!(g.may_open_shared_item(ROOM, "m1"));
+        assert!(!g.may_open_shared_item(ROOM, "another-account"));
+        assert!(!g.may_open_shared_item("another-room", "m1"));
+        g.with(ROOM, |r| r.j.admitted = false).unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
+        g.with(ROOM, |r| {
+            r.j.admitted = true;
+            r.j.removed = true;
+        })
+        .unwrap();
+        assert!(!g.may_open_shared_item(ROOM, "m1"));
+    }
+
+    #[test]
     fn the_stop_disconnects_the_guest_without_leaving() {
         use crate::stop::Halt;
         let d = tempfile::tempdir().unwrap();
@@ -5007,6 +5045,11 @@ mod tests {
             h.room.invites,
             ["00000000000000aa"],
             "Close room withdraws it"
+        );
+        // The invite history credits the Owner who asked for it, not the host.
+        assert_eq!(
+            h.room.invited_by.get("00000000000000aa"),
+            Some(&crate::room::Maker::Owner("m1".into()))
         );
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
@@ -5678,7 +5721,7 @@ mod tests {
         fn revoke(&self, m: &str) -> Result<(), String> {
             self.people.revoke(m)
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
             crate::room::Members::drop_invite(&self.links, id)
         }
         fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
@@ -5752,7 +5795,7 @@ mod tests {
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
         assert!(h.room.links.is_empty());
         assert!(
-            relay.links.invites().unwrap().is_empty(),
+            relay.links.invites().unwrap().invites.is_empty(),
             "gone on the relay"
         );
         // The host's link log has both, naming who asked, never the link.
@@ -5787,7 +5830,7 @@ mod tests {
         g.hello(true, None, Some(Owner));
         h.link(Viewer, &relay.links).unwrap();
         // A single-use invite the host holds is no secret link: its id isn't taken.
-        h.add_invite("00000000000000bb");
+        h.keyless_invite("00000000000000bb", "s");
         let mut seq = 0;
         for other in ["00000000000000bb", "m2", "../members/m2"] {
             let (id, _) = ask_through(
@@ -5803,7 +5846,11 @@ mod tests {
                 "{other}"
             );
         }
-        assert_eq!(relay.links.invites().unwrap().len(), 1, "nothing dropped");
+        assert_eq!(
+            relay.links.invites().unwrap().invites.len(),
+            1,
+            "nothing dropped"
+        );
         assert_eq!(h.room.invites.len(), 2);
         // A Collaborator is told no, and the host's link stays.
         let relay = LinkingRelay {
