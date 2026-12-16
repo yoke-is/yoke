@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "ee31ad05cbeab8d28bee1128f95f78ea8145f59d",
+  "source": "a5e6f958d37d4667052d88d124a070ee0bf9e726",
   "images": [
     {
       "id": "inbox",
@@ -43,12 +43,12 @@
       "steps": [
         {
           "text": "Reply is its own button now, right after Copy.",
-          "x": 26.7,
+          "x": 26.8,
           "y": 46.4
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 35.1,
+          "x": 35.2,
           "y": 63.8
         }
       ]
@@ -156,6 +156,23 @@
       ]
     },
     {
+      "id": "ask-progress",
+      "file": "ask-progress.png",
+      "alt": "A line under your message that says how far its tasks have got",
+      "steps": [
+        {
+          "text": "Once your message is filed as tasks, this line says how far they’ve got.",
+          "x": 20.3,
+          "y": 66.6
+        },
+        {
+          "text": "Click a task’s pill to open the task.",
+          "x": 26.6,
+          "y": 57.9
+        }
+      ]
+    },
+    {
       "id": "send-now",
       "file": "send-now.png",
       "alt": "The voice countdown, with Return to send now",
@@ -169,6 +186,23 @@
           "text": "Press Return to send it at once.",
           "x": 81,
           "y": 65.5
+        }
+      ]
+    },
+    {
+      "id": "google-voice",
+      "file": "google-voice.png",
+      "alt": "Settings → Read aloud, with the Google natural voice turned on",
+      "steps": [
+        {
+          "text": "Turn it on, and a natural Google voice reads replies to you. It uses credits.",
+          "x": 4.6,
+          "y": 19.4
+        },
+        {
+          "text": "This says what Yoke sends to Google to make the audio.",
+          "x": 49.4,
+          "y": 26
         }
       ]
     },
