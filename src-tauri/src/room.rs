@@ -1037,13 +1037,21 @@ impl HostRoom {
         // through an invite asks for the room key first; if their return wasn't confirmed yet (the
         // relay couldn't be asked), that ask is the cue to ask again.
         let ask = crate::keywrap::parse_ask(body);
-        if ask.is_some() && self.room.revoked.iter().any(|r| r == member) {
+        if self.room.revoked.iter().any(|r| r == member) {
+            let Some(ask) = ask else {
+                return Vec::new();
+            };
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: checking whether a removed member is back: {e}");
             }
-        }
-        if self.room.revoked.iter().any(|r| r == member) {
-            return Vec::new();
+            if self.room.revoked.iter().any(|r| r == member) {
+                // Not confirmed yet. The ask is still kept if a live invite's token proves it, so
+                // the host's Admit can hand them the key once a later read confirms the return.
+                // It sends nothing and lets no one in; an ask from before the removal proves no
+                // token, since each is spent on its first ask.
+                self.on_key_ask(member, ask);
+                return Vec::new();
+            }
         }
         if let Some(ask) = ask {
             return self.on_key_ask(member, ask);
@@ -4975,6 +4983,29 @@ pub(crate) mod tests {
         h.on_frame(ask, &sous, &sam_back());
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         // One Admit, and the key goes to the ask they made.
+        let (frames, done) = h.admit("m1", &sous, &sam_back());
+        done.unwrap();
+        assert!(hands_key(&h, &frames, &two, &second));
+    }
+
+    #[test]
+    fn a_key_ask_that_comes_while_the_relay_cant_be_asked_is_kept_for_the_hosts_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = linked_room(d.path());
+        let first = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &first);
+        h.on_frame(ask, &sous, &sam());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        let second = link_token(&mut h);
+        let (two, ask) = key_ask(&h, 21, "m1", &second);
+        // The relay can't be asked when the ask comes: they stay out, but the ask is kept.
+        assert!(h.on_frame(ask, &sous, &FakeMembers(vec![])).is_empty());
+        assert_eq!(h.room.revoked, vec!["m1"]);
+        assert!(h.room.members.is_empty());
+        // A later read confirms the return, and one Admit hands them the key.
+        h.refresh(&sam_back()).unwrap();
         let (frames, done) = h.admit("m1", &sous, &sam_back());
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
