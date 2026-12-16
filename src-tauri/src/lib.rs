@@ -290,6 +290,8 @@ const HOST_ONLY: &[&str] = &[
     "set_ai_enabled",
     // Read-aloud spends the signed-in person's credits.
     "tts_charge",
+    "tts_natural",
+    "tts_natural_preference",
     "tts_voices",
     "tts_speak",
     "tts_preview",
@@ -5588,7 +5590,7 @@ mod tests {
 
     #[test]
     fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
-        for cmd in ["tts_charge", "tts_speak"] {
+        for cmd in ["tts_charge", "tts_speak", "tts_natural"] {
             assert_eq!(
                 super::stopped_refusal(true, cmd).unwrap().message,
                 "Everything is stopped. Resume to read a reply aloud."
@@ -5625,6 +5627,8 @@ mod tests {
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
+        assert!(!guest_may("tts_natural"));
+        assert!(!guest_may("tts_natural_preference"));
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));

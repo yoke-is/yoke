@@ -8,8 +8,10 @@ import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
-import { beadIdsIn } from "../boardLogic";
+import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
+import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { markIcon } from "./beadMark";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
@@ -56,6 +58,9 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
+
+/** Which board column's colour each work state's mark takes. */
+const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -260,7 +265,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside a turn that its nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.workFor, chat.beadOwners];
   return JSON.stringify([
     // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
     identity(chat.threads.get(p.id)),
@@ -472,6 +477,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   const unnamed = filed.filter((id) => !named.has(id));
   if (t.answered && unnamed.length) {
     f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, t.to)])));
+  }
+  // How far the ask has got, from the tasks filed for it; a reply alone never says done.
+  const marks = chat.beadMarks.get(t.to);
+  const tasks = help ? [] : (chat.workFor.get(t.to)?.get(t.id) ?? []);
+  const work = tasks.length ? workLine(tasks, chat.beadColumns.get(t.to) ?? new Map(), chat.beadOwners.get(t.to) ?? new Map(), chat.beadNeedsYou.get(t.to), (id) => beadLabel(id, marks?.get(id)?.epic)) : null;
+  if (work) {
+    const column = WORK_COLUMN[work.state];
+    const mark = { epic: false, color: pillDot(column, work.needsYou), words: work.words };
+    f.append(h("div", { class: "working note work-state", title: work.why }, markIcon(mark, column), work.words));
   }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);

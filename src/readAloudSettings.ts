@@ -3,6 +3,7 @@
 import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
+import { NATURAL_PREFERENCE_EVENT } from "./speech/naturalSpeaker";
 import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
 import { VOICE_PREVIEW_CHANGED, voicePreview, voices } from "./voices";
 
@@ -21,6 +22,8 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
   let list: MacVoice[] = [];
   let message = "";
   let disposed = false;
+  let natural: boolean | null = null;
+  let savingNatural = false;
 
   const onAi = (e: Event) => {
     ai = (e as CustomEvent<AiStatus>).detail;
@@ -53,10 +56,41 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     });
   };
 
+  async function saveNatural(on: boolean) {
+    savingNatural = true;
+    draw();
+    try {
+      natural = await call<boolean>("tts_natural_preference", { on });
+      document.dispatchEvent(new Event(NATURAL_PREFERENCE_EVENT));
+      message = "";
+    } catch {
+      message = "Couldn't change natural voices.";
+    } finally {
+      savingNatural = false;
+      if (!disposed) draw();
+    }
+  }
+
   function draw() {
     const play = voicePreview();
-    element.hidden = !choices || !list.length || !play || ai?.enabled !== true;
-    if (element.hidden || !choices) return element.replaceChildren();
+    const macControls = choices && list.length && play;
+    element.hidden = ai?.enabled !== true || (!macControls && natural === null);
+    if (element.hidden) return element.replaceChildren();
+    const naturalVoice = h("input", {
+      type: "checkbox", role: "switch", "aria-describedby": "read-aloud-natural-help",
+    });
+    naturalVoice.checked = natural === true;
+    naturalVoice.disabled = savingNatural;
+    naturalVoice.onchange = () => void saveNatural(naturalVoice.checked);
+    const header = [
+      h("h2", {}, "Read aloud"),
+      ...(natural === null ? [] : [
+        h("label", { class: "check" }, naturalVoice, "Use Google natural voice"),
+        h("p", { class: "help", id: "read-aloud-natural-help" }, "Uses credits. Yoke sends the prepared reply text to Google to make audio after removing code blocks, full links and text that looks like a secret."),
+      ]),
+    ];
+    const status = message ? [h("p", { role: "status" }, message)] : [];
+    if (!choices || !play || !list.length) return element.replaceChildren(...header, ...status);
     const current = choices.voices[SOURCE]?.default ?? "";
     const rate = resolveSpeed(choices);
 
@@ -65,7 +99,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     voice.value = list.some((v) => v.id === current) ? current : "";
     voice.onchange = () => save({ kind: "voice", source: SOURCE, agent: null, voice: voice.value || null }, "voice");
     const preview = h("button", { type: "button" }, "Preview");
-    preview.onclick = () => play!(voice.value || null, rate);
+    preview.onclick = () => play(voice.value || null, rate);
 
     const speed = h("select", { "aria-label": "Default reading speed" }, ...SPEEDS.map((s) => h("option", { value: String(s) }, speedLabel(s))));
     speed.value = String(rate);
@@ -78,22 +112,25 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     });
 
     element.replaceChildren(
-      h("h2", {}, "Read aloud"),
-      h("p", { class: "help" }, "Mac voices; text stays here. Uses credits."),
+      ...header,
+      h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
-      settingsHelp("Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
+      settingsHelp(natural
+        ? "Mac voices read replies on this device. You can download Enhanced or Premium Mac voices in System Settings > Accessibility > Spoken Content > System Voice."
+        : "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
-      ...(message ? [h("p", { role: "status" }, message)] : []),
+      ...status,
     );
   }
 
-  void Promise.allSettled([call<AiStatus>("ai_status"), call<VoiceChoices>("voices_get"), call<MacVoice[]>("tts_voices")]).then(([a, c, l]) => {
+  void Promise.allSettled([call<AiStatus>("ai_status"), call<VoiceChoices>("voices_get"), call<MacVoice[]>("tts_voices"), call<boolean>("tts_natural_preference")]).then(([a, c, l, n]) => {
     if (disposed) return;
     if (a.status === "fulfilled" && !ai) ai = a.value;
     if (c.status === "fulfilled") choices = c.value ?? { voices: {}, speed: { agents: {} } };
     // Shared with the player, which lists the Mac's voices only once: one downloaded since works.
     if (l.status === "fulfilled") voices.list = list = pickableVoices(l.value ?? []);
+    if (n.status === "fulfilled" && typeof n.value === "boolean") natural = n.value;
     draw();
   });
   return { element, dispose: () => { disposed = true; document.removeEventListener(AI_STATUS_EVENT, onAi); document.removeEventListener(VOICE_PREVIEW_CHANGED, onPreview); } };

@@ -26,6 +26,12 @@ export type DebitResult =
   | { ok: false; error: "invalid_charge" | "operation_conflict" | "insufficient_credits"; balance_units?: number };
 
 type MeterState = { baseline: number; charged: number; organization: string; waived?: number; authorized?: number };
+type SpeechLease = {
+  operation: string; reservation: string; day: string; input_chars: number; billable_chars: number;
+  units_per_char: number; delivered_chars: number; expires: number;
+};
+const SPEECH_DAILY_CHARS = 20_000;
+const SPEECH_LEASE_MS = 60_000;
 
 /** Refunds consume previously waived usage first, so a write-off can never become a cash refund. */
 function measuredCost(meter: MeterState, used: number) {
@@ -48,6 +54,14 @@ export class CreditAccount extends DurableObject {
       balance_units INTEGER NOT NULL CHECK(balance_units >= 0),
       feature TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS speech_usage (
+      period TEXT PRIMARY KEY, chars INTEGER NOT NULL CHECK(chars >= 0)
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS speech_active (
+      slot INTEGER PRIMARY KEY CHECK(slot = 1), operation TEXT NOT NULL, reservation TEXT NOT NULL, day TEXT NOT NULL,
+      input_chars INTEGER NOT NULL, billable_chars INTEGER NOT NULL, units_per_char INTEGER NOT NULL,
+      delivered_chars INTEGER NOT NULL, expires INTEGER NOT NULL
     )`);
   }
 
@@ -97,6 +111,7 @@ export class CreditAccount extends DurableObject {
       if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", `memory:${operation}:reserve`).toArray().length) {
         return { error: "operation_closed" };
       }
+      this.ctx.storage.transactionSync(() => this.recoverSpeech(Date.now()));
       let seconds = Math.min(requestedSeconds, Math.floor(this.initialize().balance_units / MEMORY_UNITS_PER_SECOND));
       if (!seconds) return { error: "insufficient_credits" };
       if (lease?.state === "closed") {
@@ -335,9 +350,91 @@ export class CreditAccount extends DurableObject {
     return this.latest() ?? this.append("signup", SIGNUP_UNITS, SIGNUP_UNITS, "signup");
   }
 
+  private speechLease(): SpeechLease | undefined {
+    return this.ctx.storage.sql.exec<SpeechLease>("SELECT * FROM speech_active WHERE slot = 1").toArray()[0];
+  }
+
+  private speechUsage(period: string) {
+    return this.ctx.storage.sql.exec<{ chars: number }>("SELECT chars FROM speech_usage WHERE period = ?", period).toArray()[0]?.chars ?? 0;
+  }
+
+  private addSpeechUsage(period: string, chars: number) {
+    this.ctx.storage.sql.exec(`INSERT INTO speech_usage (period, chars) VALUES (?, ?)
+      ON CONFLICT(period) DO UPDATE SET chars = chars + excluded.chars`, period, chars);
+  }
+
+  private settleSpeech(lease: SpeechLease, attempted: boolean) {
+    const refund = (lease.billable_chars - lease.delivered_chars) * lease.units_per_char;
+    if (refund) {
+      const balance = this.initialize().balance_units;
+      this.append(`speech:${lease.operation}:refund`, refund, balance + refund, "read_aloud");
+    }
+    if (!attempted) this.ctx.storage.sql.exec("UPDATE speech_usage SET chars = chars - ? WHERE period = ?", lease.input_chars, lease.day);
+    this.ctx.storage.sql.exec("DELETE FROM speech_active WHERE slot = 1");
+  }
+
+  /** Recover the refundable balance before it can be read or spent after a Worker disconnect. */
+  private recoverSpeech(now: number) {
+    const lease = this.speechLease();
+    if (lease && lease.expires <= now) this.settleSpeech(lease, true);
+  }
+
+  async reserveSpeech(operation: string, reservation: string, inputChars: number, billableChars: number, unitsPerChar: number) {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      this.recoverSpeech(now);
+      const receipt = `speech:${operation}:charge`;
+      if (this.ctx.storage.sql.exec("SELECT 1 FROM entries WHERE operation = ?", receipt).toArray().length) return "operation_closed";
+      if (this.speechLease()) return "speech_busy";
+      const day = new Date(now).toISOString().slice(0, 10);
+      if (this.speechUsage(day) + inputChars > SPEECH_DAILY_CHARS) return "daily_limit";
+      const balance = this.initialize().balance_units;
+      const due = billableChars * unitsPerChar;
+      if (balance < due) return "insufficient_credits";
+      this.append(receipt, -due, balance - due, "read_aloud");
+      this.addSpeechUsage(day, inputChars);
+      this.ctx.storage.sql.exec("INSERT INTO speech_active VALUES (1, ?, ?, ?, ?, ?, ?, 0, ?)",
+        operation, reservation, day, inputChars, billableChars, unitsPerChar, now + SPEECH_LEASE_MS);
+      return null;
+    });
+  }
+
+  /** Called only on the account whose Clerk subject authorized this operation. */
+  async deliverSpeech(reservation: string, billableChars: number) {
+    return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
+      const lease = this.speechLease();
+      if (lease?.reservation !== reservation || lease.delivered_chars + billableChars > lease.billable_chars) return false;
+      this.ctx.storage.sql.exec("UPDATE speech_active SET delivered_chars = delivered_chars + ? WHERE slot = 1", billableChars);
+      return true;
+    });
+  }
+
+  async finishSpeech(reservation: string, attempted: boolean, withheldChars = 0) {
+    this.ctx.storage.transactionSync(() => {
+      const lease = this.speechLease();
+      if (lease?.reservation !== reservation) return;
+      // An abort can leave a ready clip journaled even though the response never took it.
+      lease.delivered_chars = Math.max(0, lease.delivered_chars - withheldChars);
+      this.settleSpeech(lease, attempted || lease.delivered_chars > 0);
+    });
+  }
+
+  /** Used on the singleton budget object, whose name cannot be a Clerk subject. A provider
+   * can bill an attempted call even when audio or alignment is unusable, so this cap is gross. */
+  async spendSpeechBudget(billableChars: number, ceiling: number) {
+    return this.ctx.storage.transactionSync(() => {
+      const month = new Date().toISOString().slice(0, 7);
+      if (billableChars > ceiling - this.speechUsage(month)) return false;
+      this.addSpeechUsage(month, billableChars);
+      return true;
+    });
+  }
+
   /** First authenticated access provisions the signup grant; retries never grant again. */
   async account(before?: number): Promise<{ balance_units: number; units_per_credit: number; entries: Entry[]; next_before: number | null }> {
     return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
       const balance = this.initialize().balance_units;
       const entries = this.ctx.storage.sql.exec<Entry>(
         "SELECT * FROM entries WHERE sequence < ? ORDER BY sequence DESC LIMIT 100",
@@ -404,6 +501,7 @@ export class CreditAccount extends DurableObject {
       return { ok: false, error: "invalid_charge" };
     }
     return this.ctx.storage.transactionSync(() => {
+      this.recoverSpeech(Date.now());
       const balance = this.initialize().balance_units;
       const prior = this.ctx.storage.sql.exec<Entry>("SELECT * FROM entries WHERE operation = ?", charge.operation).toArray()[0];
       if (prior) return prior.delta_units === -charge.amount_units && prior.feature === charge.feature
