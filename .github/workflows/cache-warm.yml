@@ -94,8 +94,30 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      # The Ubuntu mirror has served these 87 MB in 3 s and in 7 minutes, so the packages are kept:
+      # restored from the newest copy, and saved on main for each runner image.
+      - name: Restore Tauri's Linux packages
+        id: apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/apt-archives
+          key: apt-tauri-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}
+          restore-keys: apt-tauri-${{ runner.os }}-${{ runner.arch }}-
+      # Nothing here comes from packages.microsoft.com, so an outage there can't fail the update.
       - name: Tauri's Linux libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+        run: |
+          sudo grep -rl packages.microsoft.com /etc/apt/sources.list /etc/apt/sources.list.d | xargs -r sudo rm -f
+          mkdir -p ~/apt-archives/partial
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+          sudo chown -R "$USER" ~/apt-archives
+          du -sh ~/apt-archives
+      - name: Save Tauri's Linux packages on main
+        if: github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-archives
+          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
