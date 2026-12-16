@@ -976,9 +976,9 @@ impl Threads {
         let typed =
             crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
                 .map_err(|e| match e {
-                    BridgeError::Refused(d) => {
-                        BridgeError::Refused(format!("{d} Or press Enter to queue the message."))
-                    }
+                    BridgeError::Refused(d) => BridgeError::Refused(format!(
+                        "{d} You can also press Enter to queue the message."
+                    )),
                     other => other,
                 })?;
         let e = Event::Steered {

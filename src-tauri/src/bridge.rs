@@ -3617,6 +3617,7 @@ case "$1" in
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
+      *failpeek*) echo "no running kitchen" >&2; exit 1 ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
   type|press) case "$1:$*" in
