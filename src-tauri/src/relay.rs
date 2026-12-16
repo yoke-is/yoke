@@ -429,7 +429,8 @@ impl Api {
     }
 
     /// Withdraw an invite; one already gone is fine.
-    pub fn drop_invite(&self, id: &str) -> Result<(), String> {
+    /// True when the relay says the invite (or its room) was already gone.
+    pub fn drop_invite(&self, id: &str) -> Result<bool, String> {
         gone(
             agent()
                 .delete(&format!("{}/invites/{id}", self.url))
@@ -437,7 +438,6 @@ impl Api {
                 .call(),
             &["no_invite", "no_room"],
         )
-        .map(drop)
     }
 }
 
@@ -548,7 +548,7 @@ impl Members for Api {
         )
         .map(drop)
     }
-    fn drop_invite(&self, invite: &str) -> Result<(), String> {
+    fn drop_invite(&self, invite: &str) -> Result<bool, String> {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
