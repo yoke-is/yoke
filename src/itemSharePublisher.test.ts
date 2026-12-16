@@ -1,0 +1,88 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { SecretShareActions, SecretShareItem, SecretShareLink } from "./components/secretShare";
+import { itemSharePublisher } from "./itemSharePublisher";
+
+const { state, auth, call, showDialog } = vi.hoisted(() => ({
+  state: { role: "host", mode: { kind: "view" }, selected: "project", projects: [{ id: "project" }, { id: "other" }] },
+  auth: { user_id: "user_first" },
+  call: vi.fn(),
+  showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions) => void>(),
+}));
+vi.mock("./app", () => ({ state, call, showNotice: vi.fn() }));
+vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
+vi.mock("./signin", () => ({
+  signedIn: (_title: string, then: () => void) => then(),
+  signedInPerson: () => auth,
+  signInAgain: () => false,
+}));
+
+const selected = {
+  project: "project", kind: "message", id: "message#0", title: "Chosen message",
+  text: "# Heading\n\nOnly this item.\n\n```\n## Example\n```",
+} as const;
+const link: SecretShareLink = { url: "https://yoke.is/s/mock#k=mock", visibility: "members" };
+const request = { id: "project", target: { kind: "message", id: "message#0" } };
+
+function opener(): HTMLButtonElement {
+  return document.body.appendChild(document.createElement("button"));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  call.mockReset().mockResolvedValue(link);
+  auth.user_id = "user_first";
+  state.role = "host";
+  state.selected = "project";
+  document.body.replaceChildren();
+});
+
+it("loads the selected item before opening and dispatches narrow native requests", async () => {
+  itemSharePublisher.open(selected, opener());
+  expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[item, actions]] = showDialog.mock.calls;
+  expect(item).toEqual({
+    title: selected.title, textBlock: selected.text, headers: "# Heading", link,
+  });
+  expect(actions.emailLink).toBeUndefined();
+
+  const { signal } = new AbortController();
+  await actions.createLink("members", signal);
+  await actions.setVisibility(link, "anyone", signal);
+  await actions.revokeLink(link, signal);
+  expect(call.mock.calls.slice(1)).toEqual([
+    ["item_share_create", { ...request, title: selected.title, text: selected.text, visibility: "members" }],
+    ["item_share_visibility", { ...request, visibility: "anyone" }],
+    ["item_share_revoke", request],
+  ]);
+});
+
+it.each(["project", "role", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {
+  const control = opener();
+  let didLoad!: (link: SecretShareLink) => void;
+  call.mockReturnValue(new Promise(resolve => { didLoad = resolve; }));
+  itemSharePublisher.open(selected, control);
+  if (changed === "project") state.selected = "other";
+  if (changed === "role") state.role = "guest";
+  if (changed === "opener") control.remove();
+  if (changed === "account") auth.user_id = "user_second";
+  didLoad(link);
+  await Promise.resolve();
+  expect(showDialog).not.toHaveBeenCalled();
+});
+
+it("refuses guest access and does not dispatch aborted actions", async () => {
+  const control = opener();
+  state.role = "guest";
+  itemSharePublisher.open(selected, control);
+  expect(call).not.toHaveBeenCalled();
+  state.role = "host";
+  itemSharePublisher.open(selected, control);
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[, actions]] = showDialog.mock.calls;
+  const cancelled = new AbortController();
+  cancelled.abort();
+  expect(() => actions.createLink("anyone", cancelled.signal)).toThrow();
+  expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
+});
