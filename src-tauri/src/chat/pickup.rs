@@ -121,6 +121,8 @@ enum Pickup {
 enum Why {
     /// Its agent is free and hasn't taken it.
     Idle,
+    /// Its agent is in a turn that names no ticket, so nothing shows when that turn will end.
+    Busy,
     /// Its agent is "blocked" or "paused".
     Held(&'static str),
     /// Its agent is no longer in the swarm.
@@ -181,11 +183,18 @@ impl Record {
             Some(a) if a.paused.is_some() => Some(Why::Held("paused")),
             _ => None,
         };
-        // Being handed this very ticket isn't other work. The lead agent's turn names no ticket.
-        let elsewhere =
-            agent.is_some_and(|a| a.active.as_ref().map_or(a.busy, |active| *active != t.id));
+        // Being handed this very ticket isn't other work.
+        let elsewhere = agent.is_some_and(|a| a.active.as_ref().is_some_and(|a| *a != t.id));
+        // A turn that names no ticket, as the lead agent's always do, isn't work the message can
+        // be behind: such turns can follow one another for hours, and the swarm may go on calling
+        // the agent busy when it isn't. The message has waited since it was sent.
+        let unnamed = agent.is_some_and(|a| a.active.is_none() && a.busy);
         match (t.status.as_str(), hindered) {
             ("queued" | "delivering", None) if elsewhere => Pickup::Behind,
+            ("queued" | "delivering", None) if unnamed => Pickup::Stuck {
+                why: Why::Busy,
+                over: false,
+            },
             // Held because nothing confirmed the delivery: the message may have gone through.
             ("delivering", Some(_)) => unclear(false),
             ("queued" | "delivering", why) => Pickup::Stuck {
@@ -387,6 +396,7 @@ impl Threads {
             };
             let text = match why {
                 Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
+                Why::Busy => format!("{label}{agent} is busy and hasn't started on {message}. {screen}"),
                 Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
                 Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
                 Why::InInbox => format!("{label}{message} is still in {agent}'s inbox. {screen}"),
@@ -820,20 +830,57 @@ mod tests {
 
     #[test]
     fn a_message_behind_other_work_is_left_alone_until_that_work_is_five_minutes_past() {
-        // The lead agent's own turn shows only as busy; any other agent's names its ticket.
-        for (cook, other) in [
-            ("sous", serde_json::json!({"busy": true})),
-            ("basil", serde_json::json!({"busy": true, "active": "t0"})),
-        ] {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        let other = serde_json::json!({"busy": true, "active": "t0"});
+        s.says(&[("basil", other)], &[("t1", "basil", "queued")]);
+        s.looks(270, 2400);
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
+        s.looks(2430, 2670);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        s.looks(2700, 2730);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_message_waiting_on_an_agent_busy_with_no_ticket_is_called_out_after_five_minutes() {
+        // The lead agent's turns name no ticket, and its turns for cooks' reports and other
+        // prompts can follow one another for hours, or the swarm can go on showing it busy when it
+        // isn't. Either way the message has waited, so the five minutes count from when it was sent.
+        for cook in ["sous", "basil"] {
             let s = Swarm::on(LOCAL);
             s.message("m1", "t1");
-            s.says(&[(cook, other)], &[("t1", cook, "queued")]);
-            s.looks(270, 2400);
-            s.says(&[(cook, idle())], &[("t1", cook, "queued")]);
-            s.looks(2430, 2670);
+            s.says(
+                &[(cook, serde_json::json!({"busy": true}))],
+                &[("t1", cook, "queued")],
+            );
+            s.looks(270, 299);
             assert_eq!(s.notes(), Vec::<String>::new(), "{cook}");
-            s.looks(2700, 2730);
-            assert_eq!(s.notes().len(), 1, "{cook}");
+            s.looks(300, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{cook}: {notes:?}");
+            assert!(
+                notes[0].starts_with(
+                    "<!-- yoke:needs-answer -->\nNot picked up: AP is busy and hasn't started on your message “Fix the login page”"
+                ),
+                "{cook}: {notes:?}"
+            );
+            assert_eq!(
+                crate::preamble::kitchen_words(&notes[0]),
+                Vec::<String>::new()
+            );
+            // Once the agent gets to it, the note is taken back.
+            s.says(
+                &[(cook, serde_json::json!({"busy": true}))],
+                &[("t1", cook, "completed")],
+            );
+            s.looks(930, 960);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 2, "{cook}: {notes:?}");
+            assert!(
+                notes[1].starts_with("AP has now picked up your message"),
+                "{notes:?}"
+            );
         }
     }
 
@@ -1400,10 +1447,10 @@ mod tests {
     fn looks_that_overlap_ask_once_and_lose_nothing() {
         let s = Swarm::on(LOCAL);
         s.message("m1", "t1");
-        let busy = serde_json::json!({"busy": true});
-        s.says(&[("sous", busy)], &[("t1", "sous", "queued")]);
+        let busy = serde_json::json!({"busy": true, "active": "t0"});
+        s.says(&[("basil", busy)], &[("t1", "basil", "queued")]);
         s.looks(270, 570);
-        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
         let before = s.status_reads();
         // Hold each read of the swarm until the test lets it go on.
         let dir = s.rig.dir.path();
