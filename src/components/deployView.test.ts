@@ -312,3 +312,22 @@ it("says why an edit wasn't saved and keeps what was typed", async () => {
  expect(deployView(p).querySelector<HTMLTextAreaElement>(".deploy-note-text")!.value).toBe("New");
  expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
 });
+it("drops Undo once the note is no longer the one the person's change left", async () => {
+ const p = {...project,id:"note-moved-on"};
+ let file: string | null = "Ships by hand\n";
+ vi.mocked(call).mockImplementation(async (cmd: string, a?: unknown) => {
+  const x = a as {text:string};
+  if (cmd === "deploy_note_save") { file = x.text.trim() ? `${x.text.trim()}\n` : null; return null; }
+  return file ? note(file) : {...note(""),instructions:null,needs_instructions:true};
+ });
+ deployView(p);
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-clear")).not.toBeNull());
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-note-clear")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-undo")).not.toBeNull());
+ // The Concierge writes a note afterwards: Undo would replace it, so it goes.
+ file = "Ships through the release workflow\n";
+ deployView(p).querySelector<HTMLButtonElement>(".deploy-refresh")!.click();
+ await vi.waitFor(()=>expect(deployView(p).querySelector(".deploy-note-body")?.textContent).toBe("Ships through the release workflow"));
+ expect(deployView(p).querySelector(".deploy-note-undo")).toBeNull();
+ expect(deployView(p).textContent).not.toContain("Deployment note saved.");
+});
