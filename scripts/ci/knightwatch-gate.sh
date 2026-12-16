@@ -1,32 +1,33 @@
 #!/usr/bin/env bash
 # Set the `knightwatch-gate` commit status on each named PR's head. It passes once KnightWatch
-# approved the head, or once every blocking, high and medium finding in its latest review has a
-# numbered answer from the PR's author or a collaborator. It waits while a review runs, and passes
-# a PR that has had no review for WAIT_MIN minutes, so a busy reviewer never stalls a merge.
+# approved the head, or once every blocking, high, medium and open finding in its latest review is
+# answered in a `KnightWatch round:` comment (.agents/skills/knightwatch-round) from the PR's author
+# or a collaborator. It waits while a review runs, and passes a PR that KnightWatch has not reached
+# within 45 minutes, so a busy reviewer never stalls a merge.
 #
 # Usage: knightwatch-gate.sh PR...
 # Env:   GITHUB_REPOSITORY, GH_TOKEN
-#        MERGE_GROUP_SHA  pass this merge-queue commit instead (its PRs passed the gate to enter)
 #        AT               decide as of this ISO time instead of now (replays a past PR)
-#        WAIT_MIN         minutes to wait for a first review (default 45)
 #        KNIGHTWATCH_LOGIN the account KnightWatch posts as (default srosro); no one else's
 #                         review or status counts
 #        DRY_RUN=1        print the decisions without posting them
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:?}
-at=${AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
-wait_min=${WAIT_MIN:-45}
+wait_min=45
 kw_login=${KNIGHTWATCH_LOGIN:-srosro}
 marker='<!-- knightwatch-reviewer:auto-post -->'
 
+# Posts only a change: GitHub keeps at most 1,000 statuses per commit and context.
 post() {
   [ "${DRY_RUN:-}" = 1 ] && return
+  [ "$(gh api "repos/$repo/commits/$1/status" --jq '.statuses[] | select(.context == "knightwatch-gate") | "\(.state)\t\(.description)"')" = "$2"$'\t'"$3" ] && return
   gh api "repos/$repo/statuses/$1" -f context=knightwatch-gate -f state="$2" -f description="$3" >/dev/null
 }
 
 # Prints "head<TAB>state<TAB>description" for PR $1.
 decide() {
-  local head author created kw comments review missing
+  local at head author created kw comments review missing
+  at=${AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   read -r head author created < <(gh api "repos/$repo/pulls/$1" --jq '"\(.head.sha) \(.user.login) \(.created_at)"')
   kw=$(gh api --paginate "repos/$repo/commits/$head/statuses" \
     --jq ".[] | select(.context == \"knightwatch\" and .creator.login == \"$kw_login\" and .created_at <= \"$at\") | .state" | head -n1)
@@ -45,13 +46,14 @@ decide() {
     return
   fi
 
-  # Finding numbers the review marks blocking, critical, high or medium, minus those answered by a
-  # numbered line ("2. Declined: ...") in a later comment from the author or a collaborator.
+  # Finding numbers the review marks blocking, critical, high, medium or open, minus those given a
+  # Fixed, Declined or Deferred line in a later `KnightWatch round:` comment.
   missing=$(jq -r --argjson review "$review" --arg m "$marker" --arg author "$author" '
-    ([$review.body | scan("(?m)^([0-9]+)\\. \\[(?:blocking|critical|high|medium)\\]") | .[0]]) -
+    ([$review.body | scan("(?m)^([0-9]+)\\. \\[(?:blocking|critical|high|medium|open)\\]") | .[0]]) -
     ([.[] | select(.created_at > $review.created_at and (.body | contains($m) | not)
                    and (.user.login == $author or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          | .body | scan("(?m)^([0-9]+)\\. ") | .[0]])
+          | .body | select(startswith("KnightWatch round:"))
+          | scan("(?m)^([0-9]+)\\. (?:Fixed in [0-9a-f]{7,}|Declined: *\\S|Deferred: *\\S)") | .[0]])
     | join(", ")' <<<"$comments")
   if [ -z "$missing" ]; then
     printf '%s\tsuccess\tEvery KnightWatch finding above low has an answer\n' "$head"
@@ -60,10 +62,6 @@ decide() {
   fi
 }
 
-if [ -n "${MERGE_GROUP_SHA:-}" ]; then
-  post "$MERGE_GROUP_SHA" success "Merge-queue commit: its PRs passed this gate"
-  exit 0
-fi
 for pr in "$@"; do
   IFS=$'\t' read -r head state description < <(decide "$pr")
   echo "#$pr ${head:0:7} $state: $description"

@@ -1682,6 +1682,7 @@ class Board {
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
     let body: Node[];
+    let needsYouSection: HTMLElement | null = null;
     // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
     // Its comments aren't known, so neither is what depends on them; each poll reads it again.
     const failed = data && "kind" in data ? data : null;
@@ -1708,6 +1709,9 @@ class Board {
       const size = sizeOf(b);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels }, true);
+      const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
+      const waitsForPerson = needsYou(known);
+      if (waitsForPerson) needsYouSection = unblock;
       body = [
         h("div", { class: "task-assignee" }, this.accountableRow(assignee, byId), this.assigneeRow(assignee, responsible), this.startAvailability(assignee)),
         this.taskSection("Details", h(
@@ -1729,7 +1733,7 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
           ...this.arciRows(known, byId),
         )),
-        this.unblockSection(known, byId, data.comments, !!fromList),
+        waitsForPerson ? null : unblock,
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
@@ -1751,7 +1755,7 @@ class Board {
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, note, ...body));
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, needsYouSection, note, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     if (this.canvas) panel.hidden = true;
     else closesOnEscape(panel, () => void this.close());
@@ -1816,8 +1820,7 @@ class Board {
       : taskIdPill({ id }, focus, { action });
   }
 
-  /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
-   *  Its text may hold a code block, so it sits in divs, not paragraphs. */
+  /** Its instructions may contain code blocks, so the text sits in divs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
@@ -1829,21 +1832,36 @@ class Board {
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
-    if (plan.approve && !this.room) {
+    const canApprove = plan.approve && !this.room;
+    if (canApprove) {
       const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => void this.comment(b, APPROVED, true));
       actions.push(approve);
     }
+    const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
+    const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
+    const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
+    if (needsYou(b)) {
+      const missing = unread || this.room ? "—" : null;
+      const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
+      const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
+      return h("section", { class: "unblock needs-you", "aria-label": "What it needs from you" },
+        h("h3", {}, "Needs you"),
+        h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
+        h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
+        h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
+          h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
+      );
+    }
     return h(
       "section",
-      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
-      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
-      // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blockers.length || b.labels.includes("stalled") ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
-      plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null,
+      { class: "unblock", "aria-label": "Why it's blocked" },
+      h("h3", {}, "Blocked"),
+      knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
-      actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
+      buttons,
     );
   }
 
