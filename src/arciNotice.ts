@@ -18,18 +18,22 @@ export interface ArciLists {
   informed?: ArciEntry[];
 }
 
+/** Whether `b` is done, blocked (as the Board shows it, among `all`) or neither. */
+export function taskState(b: Bead, all: Map<string, Bead>): TaskChange["to"] | null {
+  return b.status === "closed" ? "done" : columnOf(b, all) === "blocked" ? "blocked" : null;
+}
+
 /** Tasks (not epics) that are blocked or done in `after` and weren't in `before`. */
 export function changesBetween(before: readonly Bead[], after: readonly Bead[]): TaskChange[] {
   const was = new Map(before.map((b) => [b.id, b]));
   const byId = new Map(after.map((b) => [b.id, b]));
-  const state = (b: Bead, all: Map<string, Bead>) => (b.status === "closed" ? "done" : columnOf(b, all) === "blocked" ? "blocked" : null);
   const out: TaskChange[] = [];
   for (const b of after) {
     if (b.issue_type === "epic") continue;
     const prior = was.get(b.id);
     if (!prior) continue;
-    const to = state(b, byId);
-    if (!to || state(prior, was) === to) continue;
+    const to = taskState(b, byId);
+    if (!to || taskState(prior, was) === to) continue;
     // A blocker reopened later changes its own time, not this task's: each blocker's time is in
     // the key, so blocked again counts as new while a late read of the same block doesn't.
     const blockers = to === "blocked" ? openBlockers(b, byId).map((id) => `${id}@${byId.get(id)?.updated_at ?? ""}`).sort().join(",") : "";
