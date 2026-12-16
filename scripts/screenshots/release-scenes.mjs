@@ -767,6 +767,18 @@ export const SCENES = {
       return { selector: '.composer-wrap', pad: 24 };
     },
   },
+  'backlog-sweep': {
+    alt: 'Settings → Idle agents, with the review of blocked tasks turned on',
+    steps: [
+      { text: 'Tick this, and the Concierge goes over blocked tasks and gives ready tasks to idle agents.', at: '[data-release-frame] input[name=backlog_sweep]' },
+      { text: 'It covers projects with Keep improving on, and follows your Autonomy settings.', at: '[data-release-frame] label:has(input[name=backlog_sweep]) + .help' },
+    ],
+    run: async ({ page }) => {
+      const section = await settings(page, 'Idle agents');
+      await section.locator('input[name=backlog_sweep]').check();
+      return { selector: await frame(section), pad: 24 };
+    },
+  },
   'automatic-staffing': {
     alt: 'Settings → Automatic staffing, turned on',
     steps: [
