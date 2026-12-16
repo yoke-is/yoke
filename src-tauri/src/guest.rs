@@ -1558,6 +1558,11 @@ fn session(
         if greeted {
             let out = lock().outgoing(&sent);
             for (id, f) in out {
+                // Stop may land while the read above waited: nothing queued leaves after it.
+                if stop.load(Ordering::Relaxed) {
+                    let _ = ws.close(None);
+                    return greeted;
+                }
                 if ws
                     .send(Message::text(
                         serde_json::to_string(&f).expect("serializable"),
@@ -1894,34 +1899,36 @@ impl Guest {
     /// Make `name` Accountable for `bead` (empty: back to the default), done by the host's app
     /// for this Owner or Collaborator. The host's picks after it. Setting a name is safe to
     /// repeat, so an unanswered ask just says to try again.
-    /// The task's choice before and after, or None from a host that answers only its picks.
-    /// `expect`, what this window showed, changes it only if it's still that. A host from
-    /// before that check refuses the field: a plain change is then asked again without it, as
-    /// that host knows it; an `undo` isn't, since it could take away a change made since.
-    #[allow(clippy::type_complexity)]
+    /// The task's change, or None from a host that answers only its picks. `expect`, what this
+    /// window showed, changes it only if it's still that; an Undo's `version` (the change it
+    /// undoes) only if no change came after. A host from before those checks refuses them: a
+    /// plain change is then asked again without, as that host knows it; an Undo isn't, since
+    /// it could take away a change made since.
     pub fn set_accountable(
         &self,
         bead: &str,
         name: &str,
         expect: Option<&str>,
-        undo: bool,
-    ) -> Result<Option<(Option<String>, Option<String>)>, String> {
+        version: Option<usize>,
+    ) -> Result<Option<crate::accountable::Changed>, String> {
         if self.halted.load(Ordering::SeqCst) {
             return Err(ACCOUNTABLE_STOPPED.into());
         }
-        let ask = |expect: Option<&str>| OwnerAsk::Accountable {
+        let ask = |expect: Option<&str>, version: Option<usize>| OwnerAsk::Accountable {
             bead: bead.into(),
             name: name.into(),
             expect: expect.map(str::to_string),
+            version,
         };
-        let answer = match self.ask_host(ask(expect), ASK_WAIT) {
-            Err(e) => match old_host_retry(&e, expect.is_some(), undo) {
+        let undo = version.is_some();
+        let answer = match self.ask_host(ask(expect, version), ASK_WAIT) {
+            Err(e) => match old_host_retry(&e, expect.is_some() || undo, undo) {
                 OldHost::No => return Err(e),
                 OldHost::Undo => return Err(ACCOUNTABLE_UNDO_OLD_HOST.into()),
                 OldHost::AskPlain if self.halted.load(Ordering::SeqCst) => {
                     return Err(ACCOUNTABLE_STOPPED.into())
                 }
-                OldHost::AskPlain => self.ask_host(ask(None), ASK_WAIT)?,
+                OldHost::AskPlain => self.ask_host(ask(None, None), ASK_WAIT)?,
             },
             Ok(a) => a,
         };
@@ -1930,10 +1937,15 @@ impl Guest {
                 bead: done,
                 before,
                 after,
+                version,
             } if done == bead => {
                 // Shown at once, not put back by the snapshot from before the change.
                 let _ = self.with("", |r| r.note_accountable(bead, after.as_deref()));
-                Ok(Some((before, after)))
+                Ok(Some(crate::accountable::Changed {
+                    before,
+                    after,
+                    version,
+                }))
             }
             Answer::Accountable(chosen) => {
                 let after = chosen.get(bead).map(String::as_str);
@@ -4504,7 +4516,7 @@ mod tests {
         g.connect(room);
         std::thread::scope(|s| {
             let started = Instant::now();
-            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None, false));
+            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None, None));
             wait_for("the change to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
             });
@@ -4514,7 +4526,7 @@ mod tests {
             assert!(started.elapsed() < ASK_WAIT);
         });
         assert_eq!(
-            g.set_accountable("demo-1", "Kim", None, false),
+            g.set_accountable("demo-1", "Kim", None, None),
             Err(super::ACCOUNTABLE_STOPPED.to_string())
         );
     }
@@ -4638,12 +4650,14 @@ mod tests {
             bead: "demo-1".into(),
             name: name.into(),
             expect: Some(shown.into()),
+            version: None,
         };
         // As a guest from before that check.
         let set = |name: &str| OwnerAsk::Accountable {
             bead: "demo-1".into(),
             name: name.into(),
             expect: None,
+            version: None,
         };
         // Without a task list (none read yet, or the last read failed), it says so rather than "not a task".
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
@@ -4657,6 +4671,7 @@ mod tests {
             bead,
             before,
             after,
+            version: 1,
         })) = g.answer(&id)
         else {
             panic!("not set: {:?}", g.answer(&id));
@@ -4681,28 +4696,36 @@ mod tests {
             g.answer(&id),
             Some(Ok(Answer::AccountableChange { before: Some(b), after: Some(a), .. })) if b == "Kim" && a == "Kim"
         ));
-        // Undo that expects someone other than who it is now changes nothing, and says so.
-        let undo = OwnerAsk::Accountable {
-            bead: "demo-1".into(),
-            name: String::new(),
-            expect: Some("Sam".into()),
-        };
-        let (id, _) = ask_with(&mut h, &mut g, &relay, undo, &mut seq, &sous);
-        assert!(
-            matches!(g.answer(&id), Some(Err(e)) if e.contains("it's Kim now")),
-            "{:?}",
-            g.answer(&id)
-        );
-        let undo = OwnerAsk::Accountable {
+        // Someone else changes it to Pat and back to Kim: an Undo of the first change to Kim
+        // (change 1) changes nothing, though it's Kim again, and names no one.
+        let ppl: Vec<String> = ["Dan", "Kim", "Pat"].map(String::from).into();
+        for who in ["Pat", "Kim"] {
+            crate::accountable::set(&picks, "P", "demo-1", who, "Dan", &ppl, Default::default())
+                .unwrap();
+        }
+        let undo = |version| OwnerAsk::Accountable {
             bead: "demo-1".into(),
             name: String::new(),
             expect: Some("kim".into()),
+            version: Some(version),
         };
-        let (id, _) = ask_with(&mut h, &mut g, &relay, undo, &mut seq, &sous);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, undo(1), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::accountable::CHANGED_SINCE)))
+        );
+        // An Undo of the latest change goes through.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, undo(3), &mut seq, &sous);
         assert!(matches!(
             g.answer(&id),
-            Some(Ok(Answer::AccountableChange { after: None, .. }))
+            Some(Ok(Answer::AccountableChange {
+                after: None,
+                version: 4,
+                ..
+            }))
         ));
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set_from("kim", ""), &mut seq, &sous);
+        assert!(g.answer(&id).is_some_and(|a| a.is_ok()));
         // A guest from before the check is answered with the picks, as it expects, and only
         // those for tasks the host shares.
         crate::accountable::set(
@@ -4712,7 +4735,7 @@ mod tests {
             "Dan",
             "Dan",
             &["Dan".to_string()],
-            None,
+            Default::default(),
         )
         .unwrap();
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
@@ -4733,6 +4756,7 @@ mod tests {
             bead: "made-up-1".into(),
             name: "Kim".into(),
             expect: None,
+            version: None,
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
         assert_eq!(
@@ -4778,9 +4802,27 @@ mod tests {
         h.admit("m1", &sous, &relay).1.unwrap();
         h.admit("m2", &sous, &relay).1.unwrap();
         let people = ["Dan".to_string(), "Sam".to_string()];
-        crate::accountable::set(&picks, "P", "demo-1", "Sam", "Dan", &people, None).unwrap();
+        crate::accountable::set(
+            &picks,
+            "P",
+            "demo-1",
+            "Sam",
+            "Dan",
+            &people,
+            Default::default(),
+        )
+        .unwrap();
         // A pick for a bead that isn't sent doesn't go either.
-        crate::accountable::set(&picks, "P", "gone-9", "Sam", "Dan", &people, None).unwrap();
+        crate::accountable::set(
+            &picks,
+            "P",
+            "gone-9",
+            "Sam",
+            "Dan",
+            &people,
+            Default::default(),
+        )
+        .unwrap();
         let mut seq = 0;
         let frames: Vec<_> = h
             .tick(&sous, true)
@@ -4804,7 +4846,16 @@ mod tests {
             serde_json::json!({"demo-1": "Dan"})
         );
         // A change is sent at the next round.
-        crate::accountable::set(&picks, "P", "demo-1", "", "Dan", &people, None).unwrap();
+        crate::accountable::set(
+            &picks,
+            "P",
+            "demo-1",
+            "",
+            "Dan",
+            &people,
+            Default::default(),
+        )
+        .unwrap();
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
     }
 

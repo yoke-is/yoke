@@ -40,19 +40,19 @@ it("a choice someone had already made offers no Undo that could take theirs away
 });
 
 it("Undo puts back what the host had, not what this window last showed", async () => {
-  const { el, acc, call } = await setup(() => ({ changed: true, before: "Ana" }));
+  const { el, acc, call } = await setup(() => ({ changed: true, before: "Ana", version: 4 }));
   pick(acc()!, "Sam");
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
   undo(el)!.click();
   // Only if it's still Sam: an Undo never takes away a change someone made since.
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "Sam", undo: true }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "Sam", version: 4 }));
 });
 
 it("an Undo the host refuses, because someone changed it since, shows who it is now", async () => {
   let picks: Record<string, string> = {};
   const { el, acc } = await setup((args) => {
-    if (args.undo) throw { kind: "invalid", message: "Someone changed who is Accountable since: it's Ana now" };
-    return { changed: true, before: "" };
+    if (args.version !== undefined) throw { kind: "invalid", message: "Someone changed who is Accountable since: it's Ana now" };
+    return { changed: true, before: "", version: 1 };
   }, () => picks);
   pick(acc()!, "Sam");
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));

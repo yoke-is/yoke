@@ -581,9 +581,9 @@ class Board {
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
   /** The change goes through only if the task's choice is still what this window showed, so
-   *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes) takes away a change
-   *  someone made since. */
-  private async makeAccountable(b: Bead, to: string, undoOf?: string) {
+   *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes, and `version`, the
+   *  task's change count after it) takes away a change someone made since. */
+  private async makeAccountable(b: Bead, to: string, undoOf?: string, version?: number) {
     const before = this.accountable[b.id] ?? "";
     if (to === before || this.accounting.has(b.id)) return;
     const set = (who: string) => {
@@ -597,9 +597,9 @@ class Board {
     set(to);
     this.render();
     let ok = true;
-    let done: { changed?: unknown; before?: unknown; undo?: unknown } | null = null;
+    let done: { changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(undoOf === undefined ? {} : { undo: true }) });
+      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -622,7 +622,8 @@ class Board {
     if (done?.undo === false) return this.toast(message);
     // Undo puts back what the host had, which may not be what this window last showed.
     const was = typeof done?.before === "string" ? done.before : before;
-    this.toast(message, () => void this.makeAccountable(b, was, to));
+    const changes = typeof done?.version === "number" ? done.version : undefined;
+    this.toast(message, () => void this.makeAccountable(b, was, to, changes));
   }
 
   /** The host's own picks, read again; a pick being saved here keeps what this window shows. */
