@@ -588,9 +588,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
-        keepReplyButton(p.id, replyKey, () => copyableReply(r.text)),
         copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display))),
+        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display)),
+        keepReplyButton(p.id, replyKey, () => copyableReply(r.text))),
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );

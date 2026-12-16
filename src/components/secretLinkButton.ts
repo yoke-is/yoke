@@ -1,5 +1,5 @@
 import { Link2 } from "lucide";
-import { state } from "../app";
+import { render, state } from "../app";
 import { button } from "../dom";
 import { maskUrl } from "./icons";
 
@@ -27,6 +27,7 @@ let publisher: SecretItemPublisher | undefined;
 /** The publisher checks room ownership and opens the dialog for the chosen item. */
 export function registerSecretItemPublisher(next: SecretItemPublisher): void {
   publisher = next;
+  render();
 }
 
 export function canShareSecretItem(project: string): boolean {
