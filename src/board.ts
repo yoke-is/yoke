@@ -84,6 +84,8 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
+import type { PageAccess } from "./components/pagePreview";
+import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -94,6 +96,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  pageAccess?: () => Pick<PageAccess, "publications" | "deploy">;
   media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
@@ -1828,14 +1831,16 @@ class Board {
 
   private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
-    return this.links.media?.(data.bead.id, sources)
+    const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+    const publications = this.links.pageAccess?.().publications ?? [];
+    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */

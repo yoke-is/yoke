@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
@@ -92,5 +92,24 @@ it('connects a stored pending invite before redeeming when the link is reopened'
   try {
     await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=spent-invite`, name: 'new display name' });
     expect(sockets).toBe(1); expect(redeems).toBe(0); expect(await store.rooms(sub)).toEqual([pending]);
+  } finally { bridge.dispose(); }
+});
+
+
+it.each([false, true])('leaves a stored browser room when admitted is %s', async (admitted) => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'a'.repeat(32), relay = 'https://yoke.is';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay, key: 'key', name: 'A', member: 'm', admitted });
+  const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('offline'));
+  const token = vi.fn(async () => 'test');
+  const bridge = createGuestBridge(store, { fetch, token, socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  try {
+    await bridge.invoke('guest_open', { room });
+    token.mockClear();
+    await bridge.invoke('guest_leave');
+    expect(await store.rooms(sub)).toEqual([]);
+    if (admitted) expect(token).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: 'Bearer test' }, keepalive: true }));
   } finally { bridge.dispose(); }
 });

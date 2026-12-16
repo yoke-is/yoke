@@ -53,6 +53,9 @@ pub struct Frame {
     /// A relay `member` frame: the relay let them in at once, through a reusable secret link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted: Option<bool>,
+    /// A relay `member` frame: they left while waiting for Admit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<bool>,
 }
 
 /// Why a Viewer's message goes nowhere.
@@ -435,7 +438,7 @@ pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or a
 pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
-    "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
+    "The host is approving messages from invited people first, so a steer can't go. Send it as a message instead";
 
 pub struct HostRoom {
     pub room: Room,
@@ -668,6 +671,10 @@ impl HostRoom {
                 )
             }
             "member" if from == RELAY => match (&f.member, &f.name) {
+                (Some(id), _) if f.left == Some(true) => {
+                    self.left(id);
+                    Vec::new()
+                }
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, role);
@@ -1741,6 +1748,17 @@ impl HostRoom {
         };
         self.persist();
         out
+    }
+
+    /// A guest who gave up waiting for Admit: no card, no held messages. Not marked removed,
+    /// so a new invite brings them back. Someone already admitted stays until the host removes them.
+    fn left(&mut self, id: &str) {
+        if self.member(id).is_some_and(|m| m.admitted) {
+            return;
+        }
+        self.room.members.retain(|m| m.id != id);
+        self.room.held.retain(|h| h.member != id);
+        self.room.asking.retain(|h| h.member != id);
     }
 
     pub fn set_hold(&mut self, on: bool) {
@@ -3581,6 +3599,59 @@ pub(crate) mod tests {
             body,
             "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
         );
+    }
+
+    fn relay_frame(json: &str) -> Frame {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_guest_who_leaves_while_waiting_is_no_longer_waiting_and_can_come_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let none = FakeMembers(vec![]);
+        let joined = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada"}"#;
+        h.on_frame(relay_frame(joined), &sous, &none);
+        let out = h.on_frame(
+            send(&h, 2, "m8", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &none,
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        h.on_frame(
+            relay_frame(
+                r#"{"v":1,"seq":3,"from":"relay","type":"member","body":"","member":"m8","left":true}"#,
+            ),
+            &sous,
+            &none,
+        );
+        assert!(h.room.members.is_empty() && h.room.held.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.members.is_empty() && saved.room.held.is_empty());
+        assert!(sous.sent.borrow().is_empty());
+        // Not removed by the host: a new invite brings them back to wait again.
+        h.on_frame(
+            relay_frame(&joined.replace("\"seq\":1", "\"seq\":4")),
+            &sous,
+            &none,
+        );
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m8" && !m.admitted));
+    }
+
+    #[test]
+    fn a_leave_from_someone_already_admitted_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.on_frame(
+            relay_frame(
+                r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#,
+            ),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
     }
 
     #[test]
