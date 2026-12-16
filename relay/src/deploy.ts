@@ -412,13 +412,15 @@ async function links(request: Request, env: Env, project: string, id?: string): 
 
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
- * /api/deploys/<project>/rollback re-points it to the upload before. */
+ * /api/deploys/<project>/rollback re-points it to the upload before. `<project>` is the project's
+ * Yoke id for the project's own preview, or `<project>.<product>` for a named product: a preview
+ * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64})\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
   if (shared) return links(request, env, shared, id);
-  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/(?:rollback|access|grant))?$/) ?? [];
+  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)(\/(?:rollback|access|grant))?$/) ?? [];
   const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
   if (action === "/access" ? !["GET", "PUT"].includes(request.method) : action ? request.method !== "POST" : !["POST", "DELETE", "GET"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);

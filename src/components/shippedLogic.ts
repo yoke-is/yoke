@@ -1,7 +1,8 @@
 import { ago } from "../agoLogic";
 
-/** One line of the `products` command: a project's preview, with the relay's word on its state. */
+/** A preview returned by `products`, with the relay's word on its state. */
 export interface Product {
+  id: string;
   project: string;
   name: string;
   url: string;
@@ -16,8 +17,8 @@ export interface Product {
   deployed_at: number;
 }
 
-/** Which tile's panel is open: a product is one deploy of a project. */
-export const productKey = (p: Product) => `${p.project}:${p.deployed_at}`;
+/** A tile and its screenshot show one deploy of a preview. */
+export const productKey = (p: Product) => `${p.id}:${p.deployed_at}`;
 
 /** The tile's status word; amber only for a pause, which waits on credits. */
 export function stateLabel(s: Product["state"]): { text: string; tone: "plain" | "waiting" | "idle" } {
