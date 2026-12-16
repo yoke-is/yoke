@@ -535,4 +535,201 @@ export const SCENES = {
       return { selector: 'main.library', pad: 0 };
     },
   },
+  'inbox': {
+    alt: 'The Inbox: two questions waiting for an answer, and a new reply',
+    query: 'asks&agentactivity',
+    steps: [
+      { text: 'Inbox counts what waits for you in every project. Click it to see the list.', at: '.inbox-badge' },
+      { text: 'Click an item to open that message in its chat. Questions stay until you answer them.', at: 'main.inbox .inbox-item .inbox-text' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 960, height: 540 });
+      // Rewind the read marks, so the mock's reply counts as new.
+      await page.evaluate(async () => {
+        const { state } = await import('/src/app.ts');
+        localStorage.setItem('yoke.inbox.read', JSON.stringify({ host: Object.fromEntries(state.projects.map((p) => [p.id, { k: '', n: 0 }])) }));
+      });
+      await page.getByRole('button', { name: /^Inbox/ }).click();
+      await page.locator('main.inbox .inbox-section .inbox-item').first().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'message-actions': {
+    alt: 'A chat message with Reply beside Copy, and its ⋯ menu open',
+    steps: [
+      { text: 'Reply is its own button now, right after Copy.', at: '.msg:has(.msg-menu[open]) .message-reply' },
+      { text: 'Open ⋯ to draft the message in Grok or Codex.', at: '.msg-menu[open] .items .draft-label' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const reply = page.locator('main.chat .msg:not(.them):not(.progress):not(:has(.message-media)):has(.msg-menu)').last();
+      await reply.hover();
+      await reply.locator('.msg-menu .more').click();
+      await page.locator('.msg-menu[open] .items .draft-label').waitFor();
+      return { selector: 'main.chat .msg:has(.msg-menu[open])', pad: 24 };
+    },
+  },
+  'keep-in-library': {
+    alt: 'A file sent in the chat, with the Library icon that keeps it',
+    query: 'attach',
+    steps: [
+      { text: 'Point at a file you sent and press its Library icon.', at: 'main.chat .msg.me .attach-tile .lib-keep' },
+      { text: 'A copy stays in the project’s Library. Agents’ replies have the same icon.', at: 'main.chat .msg.me .attach-strip.sent' },
+    ],
+    run: async ({ page }) => {
+      const box = page.locator('.composer-wrap');
+      await box.locator('.attach-tile').nth(1).waitFor();
+      await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
+      await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
+      await box.locator('textarea').press('Enter');
+      const sent = page.locator('main.chat .msg.me').last();
+      const tile = sent.locator('.attach-strip.sent .attach-tile').first();
+      await tile.waitFor({ timeout: 10000 });
+      for (const img of await sent.locator('img').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
+      await sent.scrollIntoViewIfNeeded();
+      await tile.hover();
+      const keep = tile.locator('.lib-keep');
+      await keep.hover();
+      // It fades in: wait until it's solid.
+      await page.waitForFunction((el) => {
+        for (let e = el; e && !e.matches('.msg'); e = e.parentElement) if (getComputedStyle(e).opacity !== '1') return false;
+        return true;
+      }, await keep.elementHandle());
+      return { selector: 'main.chat .msg.me:has(.attach-strip.sent)', pad: 24 };
+    },
+  },
+  'task-people': {
+    alt: 'A task’s page, with who is Accountable, Responsible, Consulted and Informed',
+    steps: [
+      { text: 'Accountable is always a person. Responsible is whoever is doing it.', at: '.drawer .accountable-pick' },
+      { text: 'Add people or agents to Consulted and Informed.', at: '.drawer .arci-consulted' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-42"]').click();
+      await page.locator('.drawer .assignee-pick').waitFor();
+      const details = page.locator('.drawer details', { has: page.locator('.arci-list') }).first();
+      if (!(await details.evaluate((el) => el.open))) await details.locator('summary').first().click();
+      await page.locator('.drawer .arci-consulted .arci-add').waitFor();
+      return { selector: '.drawer dl:has(.arci-list)', pad: 110 };
+    },
+  },
+  'responsible-first': {
+    alt: 'A task nobody is Responsible for, with Start now',
+    steps: [
+      { text: 'Pick who is Responsible, and the task can go In progress.', at: '.drawer .assignee-pick' },
+      { text: 'Or press Start now, and the Concierge assigns an agent.', at: '.drawer .start-task' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board [data-bead="srch-52"]').click();
+      await page.locator('.drawer .start-task').waitFor();
+      // The panel redraws once the task loads, so frame it by class.
+      return { selector: '.drawer .task-assignee', pad: 120 };
+    },
+  },
+  'arci-letters': {
+    alt: 'An agent’s reply with a coloured letter beside each person it names',
+    query: 'arci',
+    steps: [
+      { text: 'Each letter says why that person is named: here, A for Accountable.', at: 'main.chat .arci' },
+      { text: 'Point at a letter to read what it stands for.', at: 'main.chat .arci[title="Informed"]' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const reply = page.locator('main.chat .msg:has(.arci)').last();
+      await reply.waitFor();
+      await reply.scrollIntoViewIfNeeded();
+      return { selector: 'main.chat .msg:has(.arci)', pad: 60 };
+    },
+  },
+  'not-picked-up': {
+    alt: 'A note in the chat that an agent hasn’t picked up a message',
+    query: 'notpickedup',
+    steps: [
+      { text: 'After 5 minutes, the chat says the agent hasn’t picked up your message, and why.', at: '[data-release-frame] p' },
+      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .needs-you-label, [data-release-frame] .who' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      const note = page.locator('main.chat .msg.agent-needs-you').filter({ hasText: 'Not picked up' }).last();
+      await note.waitFor();
+      await note.scrollIntoViewIfNeeded();
+      return { selector: await frame(note), pad: 60 };
+    },
+  },
+  'send-now': {
+    alt: 'The voice countdown, with Return to send now',
+    query: 'voice=1',
+    steps: [
+      { text: 'Stop talking, and Yoke counts down before it sends.', at: '.vc-state' },
+      { text: 'Press Return to send it at once.', at: '.vc-hint kbd' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      await page.locator('.vc [data-mode="speak"]').click();
+      await page.locator('.vc-listen[data-tone="counting"] .vc-hint kbd').waitFor({ timeout: 40000 });
+      // The mock's recording is a line from a novel; show a request instead.
+      await page.locator('.composer-wrap textarea').evaluate((el) => { el.value = 'Ship the new landing page today.'; });
+      return { selector: '.composer-wrap', pad: 24 };
+    },
+  },
+  'automatic-staffing': {
+    alt: 'Settings → Automatic staffing, turned on',
+    steps: [
+      { text: 'Turn it on, and Yoke adds agents when tasks are ready and a Mac has room.', at: '[data-release-frame] input[type=checkbox]' },
+      { text: 'This line says what it did last, or why it’s paused.', at: '[data-release-frame] [role=status]' },
+    ],
+    run: async ({ page }) => {
+      const section = await settings(page, 'Automatic staffing');
+      await section.locator('input[type=checkbox]').check();
+      await section.getByText('It waits for ready work').waitFor();
+      return { selector: await frame(section), pad: 24 };
+    },
+  },
+  'agent-pill': {
+    alt: 'The Agents panel, with one agent’s row open',
+    query: 'calm',
+    steps: [
+      { text: 'Click an agent’s icon or name to open its row.', at: 'aside.panel .agents > .agent button.agent-pill' },
+      { text: 'In an open row, click the name to rename the agent.', at: 'aside.panel .agents > .agent span.agent-pill button.name' },
+    ],
+    run: async ({ page }) => {
+      const panel = page.locator('aside.panel');
+      await panel.locator('.agent.busy button.agent-pill').first().click();
+      await panel.locator('.agent span.agent-pill').first().waitFor();
+      return { selector: 'aside.panel ul.agents', pad: 16 };
+    },
+  },
+  'remote-agents': {
+    alt: 'Another Mac’s agents in the Agents panel, one of them open',
+    query: 'remotecooks',
+    steps: [
+      { text: 'Your other Macs’ agents are listed under Remote. Click one to open it.', at: 'aside.panel .remote-group .remote-cook button.agent-pill' },
+      { text: 'Open, it shows the agent’s task, and you can rename it.', at: 'aside.panel .remote-group .remote-cook span.agent-pill' },
+    ],
+    run: async ({ page }) => {
+      const group = page.locator('aside.panel .remote-group');
+      await group.locator('.remote-cook').first().waitFor();
+      await group.scrollIntoViewIfNeeded();
+      await group.locator('.remote-cook.busy button.agent-pill').first().click();
+      await group.locator('.remote-cook span.agent-pill').first().waitFor();
+      return { selector: 'aside.panel .remote-group', pad: 16 };
+    },
+  },
+  'retire-now': {
+    alt: 'An idle agent’s row, saying when it retires, with Retire now',
+    query: 'calm',
+    steps: [
+      { text: 'Point at an idle agent to see how long until it retires.', at: 'aside.panel .agent:hover .retire-line' },
+      { text: 'Press Retire now to let it go at once.', at: 'aside.panel .agent:hover .retire-line .link' },
+    ],
+    run: async ({ page }) => {
+      const idle = page.locator('aside.panel ul.agents > .agent:has(.retire-line)').first();
+      await idle.waitFor();
+      await idle.hover();
+      await idle.locator('.retire-line .link').waitFor();
+      return { selector: 'aside.panel .agent:hover', pad: 60 };
+    },
+  },
 };
