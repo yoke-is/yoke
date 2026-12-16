@@ -164,7 +164,7 @@ class Board {
   private accountable: Record<string, string> = {};
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
-  /** Bumped by each pick, so a list read before it can't put the old choice back. */
+  /** Bumped when a pick starts and when its save settles: a list read that overlapped either is dropped. */
   private accountableGen = 0;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
@@ -361,7 +361,7 @@ class Board {
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
-    if (chosen && typeof chosen === "object" && gen === this.accountableGen) this.accountable = { ...chosen };
+    if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (this.detail) this.render();
   }
 
@@ -464,6 +464,7 @@ class Board {
       this.toast(`Couldn't change who is Accountable for ${b.id}: ${asUiError(e).message}`);
     }
     this.accounting.delete(b.id);
+    this.accountableGen++;
     if (!ok) set(before);
     this.render();
     if (ok) this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, before));

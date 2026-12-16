@@ -13,16 +13,17 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false, guest = false) {
+async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>) {
   let chosen: Record<string, string> = {};
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task }];
     if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
-    if (cmd === "accountable_list") return { ...chosen };
+    if (cmd === "accountable_list") return list ? list() : { ...chosen };
     if (cmd === "accountable_set") {
       if (fail) throw { kind: "invalid", message: "nope" };
+      if (save) await save();
       const name = args!.name as string;
       chosen = name ? { ...chosen, [args!.bead as string]: name } : {};
       return "DROdio";
@@ -78,4 +79,27 @@ it("a guest's board, which doesn't hold the host's choice, shows no Accountable 
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
   expect(el.querySelector(".drawer .accountable-label")).toBeNull();
   expect(call.mock.calls.some(([cmd]) => cmd === "accountable_list")).toBe(false);
+});
+
+it("a list read that overlaps a pick, before or during its save, can't put the old choice back", async () => {
+  const reads: ((v: Record<string, string>) => void)[] = [];
+  let first = true;
+  const list = () => (first ? ((first = false), Promise.resolve({})) : new Promise<Record<string, string>>((r) => reads.push(r)));
+  let finishSave = () => {};
+  const save = () => new Promise<void>((r) => (finishSave = r));
+  const { acc } = await setup(false, false, list, save);
+  // A read that starts before the pick and ends while it is saving.
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(reads.length).toBe(1));
+  acc()!.value = "Ana";
+  acc()!.dispatchEvent(new Event("change"));
+  // A read that starts while the save is in flight.
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(reads.length).toBe(2));
+  reads[0]({});
+  reads[1]({});
+  finishSave();
+  await vi.waitFor(() => expect(acc()!.disabled).toBe(false));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(acc()!.value).toBe("Ana");
 });
