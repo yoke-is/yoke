@@ -38,24 +38,24 @@ export const PALETTE_SETTINGS = [
 export interface MessageHit { project: string; key: string; at: number; who: string; text: string }
 interface Indexed extends MessageHit { norm: string }
 
-// Built once per thread array: a poll that changes the thread replaces the array.
-const indexes = new WeakMap<ChatEvent[], Indexed[]>();
+// Built once per thread array, and again if it grew in place.
+const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
 const plain = (s: string) => s.replace(/<!--[\s\S]*?-->/g, " ").replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
-  let out = indexes.get(events);
-  if (out) return out;
-  out = [];
+  const had = indexes.get(events);
+  if (had?.length === events.length) return had.messages;
+  const out: Indexed[] = [];
   const add = (key: string, at: number, who: string, raw: string) => {
     const text = plain(raw);
-    if (text) out!.push({ project: p.id, key, at, who, text, norm: normalized(text) });
+    if (text) out.push({ project: p.id, key, at, who, text, norm: normalized(text) });
   };
   for (const t of turns(events)) {
     if (!t.posted) add(t.id, t.at, authorName(t.author), t.text);
     const answerer = t.bot || t.cook ? t.label : conciergeName(p);
     for (const [n, r] of t.replies.entries()) if (!r.note) add(`${t.id}#${n}`, r.at, r.from || answerer, r.text);
   }
-  indexes.set(events, out);
+  indexes.set(events, { length: events.length, messages: out });
   return out;
 }
 
@@ -79,14 +79,18 @@ export function snippet(text: string, query: string, width = 120): { before: str
   // Where each character of the normalized text came from in `text`.
   let norm = "";
   const from: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const n = normalized(text[i]);
+  let i = 0;
+  for (const ch of text) {
+    const n = normalized(ch);
     norm += n;
     for (let k = 0; k < n.length; k++) from.push(i);
+    i += ch.length;
   }
   const j = word ? norm.indexOf(word) : -1;
   if (j < 0) return { before: text.length > width ? `${text.slice(0, width - 1)}…` : text, match: "", after: "" };
-  const start = from[j], end = from[j + word.length - 1] + 1;
+  const start = from[j];
+  const lastFrom = from[j + word.length - 1];
+  const end = lastFrom + (text.codePointAt(lastFrom)! > 0xffff ? 2 : 1);
   const lead = Math.max(0, Math.min(start - 30, text.length - width));
   const tail = Math.min(text.length, Math.max(end, lead + width));
   return {

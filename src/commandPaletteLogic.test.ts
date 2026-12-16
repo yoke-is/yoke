@@ -48,3 +48,11 @@ it("cuts a snippet around the match and marks it in the original spelling", () =
   expect(cut.before.startsWith("…") && cut.after.endsWith("…")).toBe(true);
   expect((cut.before + cut.match + cut.after).length).toBeLessThanOrEqual(62);
 });
+it("sees a thread that grew in place, and marks a match after a character outside the BMP", () => {
+  const events = thread();
+  const threads = new Map([["p", events]]);
+  expect(messageMatches([{ id: "p" }], threads, "zebra")).toEqual([]);
+  events.push({ type: "sent", id: "m9", at: 9, text: "zebra crossing", to: "p", label: "AP" });
+  expect(messageMatches([{ id: "p" }], threads, "zebra").map((m) => m.key)).toEqual(["m9"]);
+  expect(snippet("🦊 found the Fox", "fox")).toEqual({ before: "🦊 found the ", match: "Fox", after: "" });
+});

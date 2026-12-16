@@ -58,7 +58,6 @@ export function showAround(w: ListWindow, ids: string[], id: string): void {
   const start = kept >= 0 ? kept : Math.max(0, ids.length - (w.atBottom ? w.page : w.shown));
   const end = windowEnd(w, ids);
   if (start <= at && at < end) return;
-  if (!w.last && ids.length - at <= w.page) return;
   const from = Math.max(0, at - ABOVE);
   const to = from + w.page;
   w.first = ids[from];
