@@ -60,6 +60,10 @@ pub struct Item {
     /// Text recorded as local may be quoted into a prompt. Older entries have no recorded origin.
     #[serde(default)]
     pub(crate) inline_text: bool,
+    /// Added on this Mac, not over a room, and never changed over one since. Agents read only
+    /// these items unprompted; older entries have no recorded origin.
+    #[serde(default)]
+    pub(crate) host_added: bool,
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -168,9 +172,14 @@ impl Library {
         self.dir.join("items.json")
     }
 
-    /// The index's path once someone has kept an item: before that there is nothing to read.
-    pub fn index_file(&self) -> Option<PathBuf> {
-        Some(self.index_path()).filter(|p| p.is_file())
+    /// The index's path while it lists an item added on this Mac ([`Item::host_added`]): until
+    /// then there is nothing for agents to read unprompted.
+    pub fn agents_index(&self) -> Option<PathBuf> {
+        let items = self.list().ok()?;
+        items
+            .iter()
+            .any(|i| i.host_added)
+            .then(|| self.index_path())
     }
 
     fn files(&self) -> PathBuf {
@@ -265,7 +274,11 @@ impl Library {
         let url = url.trim();
         self.add_unless(new, by, now, false, |index| {
             let same = |i: &Item| i.url.as_deref() == Some(url);
-            index.items.iter().any(same) || index.removed.iter().any(|r| same(&r.item))
+            index.items.iter().any(same)
+                || index
+                    .removed
+                    .iter()
+                    .any(|r| same(&r.item) && now.saturating_sub(r.at) < KEEP_REMOVED_MS)
         })
     }
 
@@ -300,6 +313,7 @@ impl Library {
             added_by: by.to_string(),
             added_at: now,
             inline_text: kind == Kind::Text && !from_room,
+            host_added: !from_room,
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -779,6 +793,7 @@ impl Library {
         if let Some(t) = title {
             next.title = t;
         }
+        next.host_added &= !from_room;
         index.items[at] = next.clone();
         if let Err(e) = self.write_change(index, now, by, op, &before) {
             if wrote_file {
@@ -1152,6 +1167,60 @@ mod tests {
     }
 
     #[test]
+    fn only_items_added_here_and_never_changed_over_a_room_count_as_the_hosts() {
+        let (_d, l) = lib();
+        let guest = l
+            .add_from_room(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://guest.example/".into()),
+                    ..Default::default()
+                },
+                "Sam",
+                1,
+            )
+            .unwrap();
+        assert!(!guest.host_added);
+        assert_eq!(l.agents_index(), None, "only a guest's item");
+        let host = add_text(&l, "Brief", "the plan");
+        assert!(host.host_added);
+        assert_eq!(l.agents_index(), Some(l.index_path()));
+        let renamed = Edit {
+            title: Some("Brief v2".into()),
+            expected: EditVersion {
+                title: Some("Brief".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let changed = l.edit_from_room(&host.id, renamed, "Sam", 2).unwrap();
+        assert!(!changed.host_added);
+        assert_eq!(
+            l.agents_index(),
+            None,
+            "the host's item was changed over the room"
+        );
+        // An older index has no recorded origin, so its items wait to be named.
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
+        let at = index["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["id"] == host.id.as_str())
+            .unwrap();
+        index["items"][at]["host_added"] = true.into();
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        assert!(l.agents_index().is_some());
+        index["items"][at]
+            .as_object_mut()
+            .unwrap()
+            .remove("host_added");
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        assert_eq!(l.agents_index(), None);
+    }
+
+    #[test]
     fn a_link_kept_again_stays_one_item_and_one_taken_out_stays_out() {
         let (_d, l) = lib();
         let url = "https://p1.preview.yoke.is/";
@@ -1163,6 +1232,13 @@ mod tests {
         l.remove(&kept.id, "AD", 3).unwrap();
         assert_eq!(l.keep_link(url, "Preview", "Yoke", 4).unwrap(), None);
         assert!(l.list().unwrap().is_empty());
+        // A day on, the removal is spent even though nothing else changed the Library.
+        let back = l
+            .keep_link(url, "Preview", "Yoke", 3 + KEEP_REMOVED_MS)
+            .unwrap();
+        assert_eq!(back.unwrap().url.as_deref(), Some(url));
+        l.remove(&l.list().unwrap()[0].id, "AD", 3 + KEEP_REMOVED_MS)
+            .unwrap();
         let other = l
             .keep_link("https://p2.preview.yoke.is/", "", "Yoke", 5)
             .unwrap();
