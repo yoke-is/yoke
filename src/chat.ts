@@ -611,7 +611,7 @@ export function inWindow(t: Turn): boolean {
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
-    for (const id of chat.threads.keys()) if (open(id).length || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+    for (const id of chat.threads.keys()) if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");

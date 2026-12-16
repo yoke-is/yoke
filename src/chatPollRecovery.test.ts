@@ -21,12 +21,11 @@ it("allows update restart after a thread-level activity read recovers, including
     { type: "sent" as const, id: "m", at: Date.now(), text: "work", to: "p", label: "AD" },
     { type: "reply" as const, id: "m", at: Date.now(), text: "done", file: "answer", seq: null, is_final: true },
   ];
-  chat.threads.set("p", history); chat.threads.set("q", []);
-  chat.agentRequests.set("p", [{ can_poll: true } as never]);
+  chat.threads.set("p", [history[0]]); chat.threads.set("q", []);
   let recovering = false, first = true;
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "chat_outbox") return { events: [], errors: [], cursor: 1, full: false };
-    const answer = { events: first ? history : [], errors: recovering ? [] : [["p", "Reading local agent activity: offline"], ["m", "offline"]], cursor: 1, full: first };
+    const answer = { events: first ? history : [], errors: recovering ? [] : [["p", "Reading local agent activity: offline"], ["m", "offline"]], agent_requests: [], cursor: 1, full: first };
     first = false; return answer;
   });
   startPolling();
@@ -50,10 +49,11 @@ it("allows update restart after a thread-level activity read recovers, including
 it("clears only the checked project's thread-level error", async () => {
   const { chat, startPolling } = await import("./chat");
   chat.threads.set("p", []); chat.threads.set("q", []);
-  chat.agentRequests.set("p", [{ can_poll: true } as never]);
   chat.pollError.set("p", "activity read failed");
   chat.pollError.set("q", "other project still unreadable");
-  app.call.mockResolvedValue({ events: [], errors: [], cursor: 1, full: true });
+  app.call.mockImplementation(async (_cmd: string, args: { id: string }) => args.id === "q"
+    ? new Promise(() => {})
+    : { events: [], errors: [], agent_requests: [], cursor: 1, full: true });
   startPolling();
   await vi.advanceTimersByTimeAsync(4000);
   expect([...chat.pollError]).toEqual([["q", "other project still unreadable"]]);
