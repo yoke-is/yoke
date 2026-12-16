@@ -378,9 +378,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 file,
                 is_final: true,
                 text,
+                from,
                 ..
             } => {
-                let who = cooks.get(id.as_str()).copied().unwrap_or("Concierge");
+                let who = from
+                    .as_deref()
+                    .or_else(|| cooks.get(id.as_str()).copied())
+                    .unwrap_or("Concierge");
                 said.push((
                     format!("reply-{id}-{file}"),
                     format!("agent:{who}"),
@@ -1897,6 +1901,7 @@ mod tests {
             file: format!("{id}-{at}.md"),
             seq: None,
             is_final,
+            from: None,
             text: text.into(),
         }
     }

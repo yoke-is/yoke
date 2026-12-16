@@ -17,6 +17,8 @@ pub struct Scope {
     pub name: String,
     /// The project's folder on the sous's machine.
     pub folder: String,
+    /// A delegated reply gets its own file while citations name the original message.
+    pub helper_reply: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -502,6 +504,7 @@ fn scope(id: &str) -> Scope {
         id: id.into(),
         name: "Proj".into(),
         folder: "/work/proj".into(),
+        helper_reply: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -664,6 +667,17 @@ pub fn render_with_risks(
         (Some(items), false) => fill(LIBRARY, &[("items", items)]),
         _ => String::new(),
     };
+    let reply_id = project.helper_reply.as_deref().unwrap_or(id);
+    let reply_instructions = if project.helper_reply.is_some() {
+        format!("  Begin that file with this exact line, then put the answer below it:\n  <!-- yoke:helper-reply {reply_id} -->\n")
+    } else {
+        String::new()
+    };
+    let progress = if project.helper_reply.is_some() {
+        String::new()
+    } else {
+        format!("- Optional progress notes before the answer: {id}.1.md, {id}.2.md, … (same\n  tmp-then-rename).\n")
+    };
     let (head, tail) = TEMPLATE
         .split_once("{{text}}")
         .expect("template has {{text}}");
@@ -678,6 +692,9 @@ pub fn render_with_risks(
             ("said", &said),
             ("help", help),
             ("id", id),
+            ("reply_id", reply_id),
+            ("reply_instructions", &reply_instructions),
+            ("progress", &progress),
             ("project", &project.id),
             ("user", &user),
             ("peers", &peers),

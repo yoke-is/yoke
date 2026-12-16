@@ -131,6 +131,7 @@ fn sample() -> Vec<Event> {
             at: at + 60_000,
             file: format!("reply-{i}.md"),
             seq: None,
+            from: None,
             is_final: true,
             text: (*answer).to_string(),
         });

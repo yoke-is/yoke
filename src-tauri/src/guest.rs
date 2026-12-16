@@ -3667,6 +3667,7 @@ pub(crate) mod tests {
             at: 1,
             file: "T0.md".into(),
             seq: None,
+            from: None,
             is_final: true,
             text: "Done.".into(),
         };
@@ -3918,6 +3919,7 @@ pub(crate) mod tests {
                 at: 0,
                 file: "f".into(),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: "before".into(),
             }]),
@@ -4155,6 +4157,7 @@ pub(crate) mod tests {
                 at: 0,
                 file: "f".into(),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: "secret".into(),
             }]),
@@ -4199,6 +4202,7 @@ pub(crate) mod tests {
                 at: now_ms(),
                 file: format!("{id}.md"),
                 seq: None,
+                from: None,
                 is_final: true,
                 text: format!("pong: {text}"),
             });
