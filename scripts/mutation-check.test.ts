@@ -68,7 +68,7 @@ it("removes the scratch worktree when the patch fails before the test runs", () 
   const patch = join(root, "mutation.patch");
   writeFileSync(patch, readFileSync(patch, "utf8").replace("-committed\n", "-different\n"));
   const result = run("printf", "test ran");
-  expect(result.status).toBeGreaterThan(0);
+  expect(result.status).toBe(2);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("subject.txt");
   expectSourceAndCleanup();
