@@ -1304,6 +1304,73 @@ mod tests {
             .any(|args| args.iter().any(|arg| arg == "clock-out")));
     }
     #[test]
+    fn a_late_idle_only_refusal_leaves_the_agent_managed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        std::fs::write(
+            rig.dir.path().join("clock-out-refused"),
+            "Warning from the remote shell\nERR_KITCHEN not_idle: cook Atlas is not idle or has unfinished work\n",
+        )
+        .unwrap();
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let mut s = State {
+            enabled: true,
+            ..State::default()
+        };
+        s.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+        r.save(&s).unwrap();
+        let world = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let retired = r.apply_in(&world, &mut s, c.clone(), true, None).unwrap();
+        assert!(!retired);
+        assert!(!r
+            .apply_in(&world, &mut s, Change { at: c.at + 60, ..c }, true, None)
+            .unwrap());
+        assert!(r.state().unwrap().pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        let calls = rig.calls();
+        assert_eq!(
+            calls.iter().filter(|args| args[0] == "clock-out").count(),
+            1
+        );
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "Atlas"
+            ]
+        );
+    }
+    #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {
         struct Waiting {
             began: std::sync::mpsc::Sender<()>,
