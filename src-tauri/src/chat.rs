@@ -1654,9 +1654,16 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
-                // Recorded even while stopped: a reaction only adds a line here, and sends nothing.
                 if post.text.starts_with(reaction::MARKER) {
-                    let known = |name: &str| agent::sender(bridge, project, name).is_ok();
+                    // Checking its sender can read the roster on another Mac: it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    let known = |name: &str| match agent::sender(bridge, project, name) {
+                        Ok(_) => Ok(true),
+                        Err(BridgeError::Invalid(_)) => Ok(false),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
                     match self.agent_reaction(thread, &post.text, &known) {
                         Ok(_) => files.push(post.file),
                         Err(error) => {

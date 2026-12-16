@@ -3442,7 +3442,13 @@ mod tests {
             }))
             .unwrap(),
         );
-        assert!(!kinds(&c.tick(&h)).contains(&"event"));
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
+        assert_eq!(open(&c, events[0])["event"]["type"], "sent");
     }
 
     #[test]

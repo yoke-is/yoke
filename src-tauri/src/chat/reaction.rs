@@ -84,14 +84,15 @@ impl Threads {
     }
 
     /// Record an agent's outbox reaction. `known` says whether its `from` names an agent of the
-    /// project (`agent::sender`), so a chip never names someone who didn't react. One from
-    /// anyone else, naming no message here, or with an emoji Yoke doesn't offer, is dropped: it
-    /// reaches no one either way, and the file is still acked.
+    /// project (`agent::sender`), so a chip never names someone who didn't react; an error is
+    /// "couldn't check", returned so the file waits for the next poll. One from anyone else,
+    /// naming no message here, or with an emoji Yoke doesn't offer, is dropped: it reaches no
+    /// one either way, and the file is still acked. The author is the roster name as written.
     pub(super) fn agent_reaction(
         &self,
         thread: &str,
         text: &str,
-        known: &dyn Fn(&str) -> bool,
+        known: &dyn Fn(&str) -> io::Result<bool>,
     ) -> io::Result<Option<Event>> {
         let Some(body) = text.strip_prefix(MARKER) else {
             return Ok(None);
@@ -100,7 +101,7 @@ impl Threads {
             return Ok(None);
         };
         let name = r.from.trim().to_string();
-        if name.is_empty() || !known(&name) {
+        if name.is_empty() || !known(&name)? {
             return Ok(None);
         }
         let Some(target) = named(&self.load(thread)?, &r.to) else {
@@ -215,10 +216,15 @@ mod tests {
     #[test]
     fn an_agent_reacts_by_msg_id_through_its_outbox() {
         let (_d, t) = thread();
-        let atlas_only = |name: &str| name == "atlas";
+        let atlas_only = |name: &str| Ok(name == "atlas");
         let file = |to: &str, emoji: &str| {
             format!("{MARKER}\n{{\"from\":\"atlas\",\"to\":\"{to}\",\"emoji\":\"{emoji}\"}}\n")
         };
+        // A roster that couldn't be read is an error, so the file waits rather than being lost.
+        let unreadable = |_: &str| Err(io::Error::other("ssh: no route to host"));
+        assert!(t
+            .agent_reaction("P", &file("msg-m1", "✅"), &unreadable)
+            .is_err());
         // Only an agent of the project may react: never as the person, or as a stranger.
         for from in ["You", "Pat", "mallory"] {
             let spoof =
@@ -292,8 +298,30 @@ mod tests {
             format!("{MARKER}\n{{\"from\":\"Concierge\",\"to\":\"msg-p1\",\"emoji\":\"👍\"}}\n"),
         )
         .unwrap();
+        fs::write(
+            outbox.join("spoof.md"),
+            format!("{MARKER}\n{{\"from\":\"You\",\"to\":\"msg-p1\",\"emoji\":\"❤️\"}}\n"),
+        )
+        .unwrap();
+        // While stopped, a reaction waits: checking its sender can mean asking another Mac.
+        t.outbox_while(&rig.bridge, &p.id, &|| false).unwrap();
+        assert!(outbox.join("claimed/ack.md").exists() && outbox.join("claimed/spoof.md").exists());
+        assert!(!t
+            .load(&p.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Reaction { .. })));
         t.outbox_while(&rig.bridge, &p.id, &|| true).unwrap();
         let events = t.load(&p.id).unwrap();
+        // Someone not in the project's roster is acked and shows nothing.
+        assert!(outbox.join("sent/spoof.md").exists());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Reaction { .. }))
+                .count(),
+            1
+        );
         assert_eq!(
             events
                 .iter()
