@@ -314,7 +314,11 @@ impl Library {
                 continue;
             };
             out.push_str(&format!("{}, ", quoted(&item.title)));
-            let path = item.file.as_ref().map(|f| self.files().join(f));
+            let path = item
+                .file
+                .as_deref()
+                .filter(|f| is_plain_name(f))
+                .map(|f| self.files().join(f));
             let read_at = |p: &Option<PathBuf>| match p {
                 Some(p) => format!("Read it at {}", quoted(&p.display().to_string())),
                 None => "Its file is missing.".to_string(),
@@ -446,6 +450,13 @@ fn one_line(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Whether `name` is one file name, so joining it stays inside its folder, with no control
+/// character that would have to be rewritten to quote it.
+fn is_plain_name(name: &str) -> bool {
+    Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+        && !name.chars().any(char::is_control)
 }
 
 /// `s` on one line in double quotes, its own `\\` and `"` escaped.
@@ -826,6 +837,19 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_file_name_that_leaves_the_files_folder_is_treated_as_missing() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Log", &"a".repeat(REF_TEXT_MAX + 1));
+        for bad in ["../items.json", "/etc/passwd", "a/b.txt", "a\nb.txt", ".."] {
+            let mut index = l.read().unwrap();
+            index.items[0].file = Some(bad.into());
+            l.write(index, 2).unwrap();
+            let out = l.with_refs(&format!("lib-{}", item.id));
+            assert!(out.contains("Its file is missing."), "{bad:?}: {out}");
+        }
+    }
+
+    #[test]
     fn a_text_file_larger_than_its_index_says_is_not_read_whole() {
         let (_dir, l) = lib();
         let item = add_text(&l, "Log", "short");
@@ -840,10 +864,12 @@ mod tests {
         assert_eq!(read_capped(&path, 4).as_deref(), None);
         fs::write(&path, "eeee").unwrap();
         assert_eq!(read_capped(&path, 4).as_deref(), Some("eeee"));
-        // The cap falls inside a two-byte character.
-        fs::write(&path, "éé").unwrap();
+        // A file of exactly the cap that ends in a two-byte character is read whole.
+        fs::write(&path, "eé").unwrap();
+        assert_eq!(read_capped(&path, 3).as_deref(), Some("eé"));
+        // The cap's extra byte falls inside a two-byte character.
+        fs::write(&path, "eeé").unwrap();
         assert_eq!(read_capped(&path, 2).as_deref(), None);
-        assert_eq!(read_capped(&path, 4).as_deref(), Some("éé"));
     }
 
     #[test]
