@@ -10,6 +10,8 @@ import { selectionTagLine } from "../drag/tag";
 
 /** Callbacks keep the message controls usable in every project's thread. */
 export interface ReplyThread {
+  /** The project whose thread this is. */
+  project: string;
   events: () => ChatEvent[];
   choose: (ref: ReplyReference) => void;
   show: (anchor: string) => void;
@@ -34,5 +36,5 @@ export function quotedContext(context: string, thread: ReplyThread): HTMLElement
   const ref = decodeReply(context);
   if (!ref) return selectionTagLine(context);
   const anchor = sourceAnchor(thread.events(), ref);
-  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref));
+  return replyQuote(ref, anchor ? () => thread.show(anchor) : null, undefined, sourceImage(thread.events(), ref), thread.project);
 }

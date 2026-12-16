@@ -15,6 +15,8 @@ export interface Tile {
   name: string;
   /** A data URL, or a thread's image reference fetched when the tile comes near the view. */
   picture: string;
+  /** The project whose thread the picture is in; a reference to any other thread isn't fetched. */
+  project?: string;
   pdf: boolean;
   /** Where the file is, for a PDF's other pages and the tooltip. */
   path?: string;
@@ -28,7 +30,7 @@ export interface Tile {
 
 export function attachmentTile(t: Tile): HTMLElement {
   const ref = imageRef(t.picture);
-  let shown: string | null = ref ? loadedImage(t.picture) ?? null : t.picture;
+  let shown: string | null = ref ? loadedImage(t.picture, t.project ?? null) ?? null : t.picture;
   const img = h("img", { class: "attach-thumb", alt: t.name, ...(shown ? { src: shown } : {}) }) as HTMLImageElement;
   const open = h("button", { type: "button", class: "attach-open", "aria-label": `Open ${t.name}${t.pdf && !/\.pdf$/i.test(t.name) ? " (PDF)" : ""}` }, img) as HTMLButtonElement;
   const tile = h(
@@ -42,7 +44,7 @@ export function attachmentTile(t: Tile): HTMLElement {
   );
   if (!shown) {
     whenNear(tile, () => {
-      imageData(t.picture).then(
+      imageData(t.picture, t.project ?? null).then(
         (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
         () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
       );
@@ -90,16 +92,16 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
 }
 
 /** What a sent message carries: a thumbnail for each picture kept of a file, with its file name
- *  under it, and a named chip for any other file. `host`: this window is the host's, whose Mac
+ *  under it, and a named chip for any other file. `project`: whose thread the message is in. `host`: this window is the host's, whose Mac
  *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
  *  file's path: only its name shows. `keep`: the button that keeps a file in the Library. */
-export function sentAttachmentStrip(files: SentFile[], host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null): HTMLElement {
+export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
     ...files.map((f, i) =>
       f.picture
-        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f) }), caption(f, host, msg, i))
+        ? h("div", { class: "attach-sent" }, attachmentTile({ project, name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f) }), caption(f, host, msg, i))
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
     ),
   );

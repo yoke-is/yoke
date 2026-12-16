@@ -485,6 +485,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     return f;
   }
   const replies: ReplyThread = {
+    project: p.id,
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
     show: (key) => showInChat(p.id, key),
@@ -533,7 +534,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         { class: "bubble" },
         ...markdown(marked, paint, undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id, literal),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
-        files ? sentAttachmentStrip(files.files, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
+        files ? sentAttachmentStrip(files.files, p.id, hostFiles, t.id, keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined) : null,
         mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
         ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
       ),

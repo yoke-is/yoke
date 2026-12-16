@@ -394,6 +394,19 @@ it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open
   expect(attachments.screenshot).not.toHaveBeenCalled();
 });
 
+it("takes no screenshot from ⌘⇧2 on a Mac that hosts while the project it joined is on screen", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { selected: "b", joined: { room: "b" } });
+  app.selectedProject.mockReturnValueOnce({ id: "b" });
+  pressedAnywhere();
+  expect(attachments.screenshot).not.toHaveBeenCalled();
+  // Its own project, open beside the joined one, still takes it.
+  app.state.selected = "a";
+  pressedAnywhere();
+  expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
+  Object.assign(app.state, { joined: undefined });
+});
+
 it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {
   dispose = installShortcuts();
   press("Digit2", { metaKey: true, shiftKey: true });

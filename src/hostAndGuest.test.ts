@@ -36,11 +36,15 @@ const guestSafe = new Set([...readFileSync("src-tauri/src/lib.rs", "utf8").match
 const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && JSON.stringify(args).includes(ROOM);
 const sent = () => asked.filter((a) => a.cmd === "chat_send").map((a) => a.args);
 const libraryReads = () => asked.filter((a) => a.cmd === "library_list" && a.args.id === ROOM).length;
+/** A picture in this Mac's own thread, as its backend sends it: by reference to the thread's file. */
+const PNG = "data:image/png;base64,aGVsbG8=";
+const pier = `yoke-image:own.120.0.${PNG.length}`;
 const threads: Record<string, ChatEvent[]> = {
-  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}`)],
+  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}\n\n![Pier](${pier})`)],
   [ROOM]: [
     { type: "sent", id: "r1", at: 1_000, text: "Plan the launch", to: ROOM, label: "Concierge", author: lena },
-    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}`),
+    // The other host's reply naming a picture in this Mac's own thread.
+    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}\n\n![Yours](${pier})`),
     { type: "sent", id: "r2", at: 3_000, text: "Add a countdown", to: ROOM, label: "Concierge", author: ana },
   ],
 };
@@ -75,6 +79,7 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "host_name": return "Ana Lee";
     case "accounts_list": return [];
     case "agent_aliases": return { projects: {} };
+    case "chat_image": return PNG;
     default: return null;
   }
 }
@@ -121,13 +126,15 @@ async function launch() {
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 beforeAll(async () => {
+  // Without an observer, each picture loads as soon as it is drawn.
+  vi.stubGlobal("IntersectionObserver", undefined);
   invoke.mockImplementation((cmd: string, args: Record<string, unknown> = {}) => {
     asked.push({ cmd, args });
     return backend(cmd, args);
   });
   await launch();
 }, 60_000);
-afterAll(() => quiet.forEach((q) => q.mockRestore()));
+afterAll(() => (quiet.forEach((q) => q.mockRestore()), vi.unstubAllGlobals()));
 
 describe("a Mac that hosts a project, invited to someone else's", () => {
   it("opens the invite on its Add project screen and joins only on the person's click", async () => {
@@ -167,6 +174,16 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(has("", "Leave project…")).toBe(false);
     for (const control of ["Invite people", "Add agent", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
+  });
+
+  it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
+    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread .message-image img[alt="${name}"]`)!;
+    await open("Harbor");
+    await vi.waitFor(() => expect(picture("Pier").getAttribute("src")).toBe(PNG));
+    await open("Rocket");
+    await vi.waitFor(() => expect(picture("Yours (couldn't load)")).not.toBeNull());
+    expect(picture("Yours (couldn't load)").getAttribute("src")).toBeNull();
+    expect(asked.filter((a) => a.cmd === "chat_image").map((a) => a.args)).toEqual([{ id: "own", reference: pier }]);
   });
 
   it("never loads a page on the other host's machine from its own", async () => {

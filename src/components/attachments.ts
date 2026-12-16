@@ -301,7 +301,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: /\.pdf$/i.test(f.path), path: f.path, remove });
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: /\.pdf$/i.test(f.path), path: f.path, remove });
     return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

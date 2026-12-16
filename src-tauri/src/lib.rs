@@ -2003,16 +2003,33 @@ async fn chat_history(
     blocking(&b, move |_| Ok(t.history(&id)?)).await
 }
 
-/// The data URL behind an image reference in the window's copy of a thread (`chat_history`
-/// sends images that way so the thread loads without their bytes).
+/// The data URL behind an image reference in the window's copy of project `id`'s thread
+/// (`chat_history` sends images that way so the thread loads without their bytes).
 #[tauri::command]
 async fn chat_image(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
     reference: String,
 ) -> R<String> {
+    if !own_image(&g, &id, &reference) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "That image isn't in this project.".into(),
+        });
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
+}
+
+/// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
+/// joined project can name any thread here, so the room's text never reads this Mac's files.
+fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
+    let thread = reference
+        .strip_prefix(chat::IMAGE_REF)
+        .and_then(|r| r.split('.').next());
+    thread == Some(id) && g.hosts(id)
 }
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
@@ -6473,6 +6490,22 @@ mod tests {
         assert!(guest_may("room_accountable"));
         assert!(guest_may("accountable_set"));
         assert!(!guest_may("accountable_list"));
+    }
+
+    #[test]
+    fn a_mac_that_hosts_reads_an_image_only_from_the_projects_own_thread() {
+        let d = tempfile::tempdir().unwrap();
+        let (g, _) = crate::guest::tests::host_that_joined(d.path());
+        let room = crate::guest::tests::ROOM;
+        let image = |thread: &str| format!("yoke-image:{thread}.0.0.100");
+        assert!(super::own_image(&g, "mine", &image("mine")));
+        // A message in the joined project can name this Mac's own threads, or the room's id.
+        assert!(!super::own_image(&g, room, &image("mine")));
+        assert!(!super::own_image(&g, room, &image(room)));
+        // A message in one of this Mac's projects can't reach into another's thread.
+        assert!(!super::own_image(&g, "mine", &image("other")));
+        assert!(!super::own_image(&g, "", &image("mine")));
+        assert!(!super::own_image(&g, "mine", "mine.0.0.100"));
     }
 
     #[test]

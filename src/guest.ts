@@ -474,7 +474,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
       "div",
       { class: "msg me pending" },
       m.context
-        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
       h("div", { class: "bubble" }, m.text),
       h(
