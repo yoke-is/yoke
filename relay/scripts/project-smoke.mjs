@@ -11,7 +11,7 @@
 // 3. Delete both token files.
 //
 // YOKE_RELAY defaults to staging; anything but staging or a local relay is refused. Prints no
-// tokens. A failed check still closes the sockets and the room.
+// tokens. A failed check still closes the sockets and the room. A 429 stops the run as THROTTLED.
 import { readFileSync } from "node:fs";
 const base = (process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is").replace(/\/$/, "");
 const relay = new URL(base);
@@ -27,6 +27,9 @@ for (const [who, t] of [["host", host], ["guest", guest]])
 const ok = (c, what) => { if (!c) throw new Error(`FAIL: ${what}`); console.log(`ok   ${what}`); };
 async function call(path, { method = "POST", token, body } = {}) {
   const res = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
+  // The relay limits room creation per address and per person (about 10 a minute), and each run
+  // creates three, so back-to-back runs hit it: that says nothing about the check that was asked.
+  if (res.status === 429) throw new Error(`THROTTLED: the relay rate-limited ${method} ${path} (429): wait a minute and run again`);
   return { status: res.status, data: await res.json().catch(() => null) };
 }
 function socket(room, token) {
