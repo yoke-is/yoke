@@ -10,7 +10,7 @@ import { trustedSvg } from "../trustedMarkup";
 export const MemoryIcon = memorySvg;
 // Original Yoke artwork, MIT; see NOTICE-canvas-icon.
 export const CanvasIcon = canvasSvg;
-// Phosphor Icons regular/export (PiExport), MIT. The asset carries its source and license.
+// Phosphor Icons regular/export (PiExport), MIT. See NOTICE-phosphor-icons.
 export const ExportIcon = exportSvg;
 export type Icon = IconNode | typeof MemoryIcon;
 
