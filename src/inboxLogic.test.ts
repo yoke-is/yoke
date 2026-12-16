@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inboxCount, inboxOf, lastKey, mentions, startCursors } from "./inboxLogic";
+import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors } from "./inboxLogic";
 import { HOST, NEEDS_ANSWER_MARKER, ROOM_MARKER, eventKey, type ChatEvent } from "./thread";
 
 const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
@@ -15,7 +15,7 @@ const events: ChatEvent[] = [
   { type: "posted", id: "p1", at: 40, file: "g", text: ask("Deploy to production now?") },
   { type: "agent_chat", id: "a1", at: 50, from: { name: "fern", project: "p" }, to: { name: "DROdio", project: "p" }, text: "Done, and @drodio the logs are in." },
 ];
-const after = (i: number) => ({ p: eventKey(events[i]) });
+const after = (i: number) => ({ p: { k: eventKey(events[i]), n: i + 1 } });
 
 describe("inboxOf", () => {
   it("lists questions waiting on you, mentions of you and replies in your threads after the cursor, newest first", () => {
@@ -28,19 +28,36 @@ describe("inboxOf", () => {
   });
 
   it("what is at or before the cursor has been seen; a question still waits", () => {
-    const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: lastKey(events) });
+    const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
     expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
     expect(inbox.answer.map((i) => i.key)).toEqual(["p1"]);
   });
 
   it("a reply that arrives after the cursor is new even when its own clock says it's older", () => {
     const late: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 7, file: "late", seq: null, is_final: true, text: "Finally done." }];
-    const inbox = inboxOf([project("p")], new Map([["p", late]]), HOST, [], { p: lastKey(events) });
+    const inbox = inboxOf([project("p")], new Map([["p", late]]), HOST, [], { p: seenAll(events) });
     expect(inbox.replies.map((i) => [i.key, i.text])).toEqual([["s0", "Finally done."]]);
   });
 
-  it("a cursor no longer in the thread counts as all of it seen", () => {
-    expect(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: "sent|gone" }).mentions).toEqual([]);
+  it("a cursor on a line since gone from the thread falls back to how long the thread was, so what came after still shows", () => {
+    // The host looked while an unsaved bot line was last; after a restart it's gone, and a reply came.
+    const now: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 99, file: "z", seq: null, is_final: true, text: "Here it is." }];
+    const inbox = inboxOf([project("p")], new Map([["p", now]]), HOST, ["DROdio"], { p: { k: "bot|gone|bot|1", n: events.length } });
+    expect(inbox.replies.map((i) => i.text)).toEqual(["Here it is."]);
+    expect(inbox.mentions).toEqual([]);
+    expect(firstNew(events, { k: "sent|gone", n: 99 })).toBe(events.length);
+  });
+
+  it("of several new answers to one message, the latest is listed", () => {
+    const two: ChatEvent[] = [...events, { type: "reply", id: "s1", at: 60, file: "again", seq: 2, is_final: true, text: "Shipped again." }];
+    expect(inboxOf([project("p")], new Map([["p", two]]), HOST, [], after(0)).replies.map((i) => i.text)).toEqual(["Shipped again."]);
+  });
+
+  it("an older copy of the thread never moves a cursor back", () => {
+    const saved = seenAll(events);
+    expect(isAhead(events, saved, seenAll(events.slice(0, 3)))).toBe(false);
+    expect(isAhead(events, after(2).p, saved)).toBe(true);
+    expect(isAhead(events, undefined, seenAll(events.slice(0, 1)))).toBe(true);
   });
 
   it("room conversation, which the chat never shows, isn't listed", () => {
@@ -67,7 +84,7 @@ describe("inboxOf", () => {
       { type: "sent", id: "a2", at: 30, text: "@Atlas and the legend?", to: "p", label: "Atlas", cook: "Atlas" },
       { type: "reply", id: "a2", at: 40, file: "g", seq: null, is_final: true, text: ask("Keep the legend on the left?") },
     ];
-    const inbox = inboxOf([project("p", ["Atlas"])], new Map([["p", toAtlas]]), HOST, [], { p: "" });
+    const inbox = inboxOf([project("p", ["Atlas"])], new Map([["p", toAtlas]]), HOST, [], { p: { k: "", n: 0 } });
     expect(inbox.replies.map((i) => i.who)).toEqual(["Atlas"]);
     expect(inbox.answer.map((i) => i.who)).toEqual(["Atlas"]);
   });
@@ -84,6 +101,6 @@ describe("mentions", () => {
 });
 
 it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
-  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: "x" })).toEqual({ p: "agent_chat|a1", r: "" });
-  expect(startCursors([{ id: "q" }], new Map(), { q: "x" })).toBeNull();
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 7 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
 });

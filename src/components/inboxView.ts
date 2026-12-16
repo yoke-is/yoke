@@ -2,7 +2,7 @@ import { call, render, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
 import { button, h } from "../dom";
-import { inboxCount, inboxOf, lastKey, startCursors, type Inbox, type InboxItem } from "../inboxLogic";
+import { inboxCount, inboxOf, isAhead, lastKey, seenAll, startCursors, type Inbox, type InboxItem } from "../inboxLogic";
 import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import { firstLine } from "../attention";
@@ -14,7 +14,8 @@ let nameAt = 0;
 let asking = false;
 const NAME_MS = 60_000;
 function names(now: number): string[] {
-  if (!asking && (myName === null || now - nameAt > NAME_MS)) {
+  // First on the first draw, then at most once a minute, whether the last read worked or not.
+  if (!asking && (nameAt === 0 || now - nameAt > NAME_MS)) {
     asking = true;
     void call<string>("host_name").then(
       (n) => {
@@ -24,8 +25,11 @@ function names(now: number): string[] {
         myName = typeof n === "string" ? n.trim() : "";
         if (myName !== was) render();
       },
-      // Not known yet: the next draw asks again.
-      () => (asking = false),
+      // Not known yet: asked again after the same wait, not on every draw.
+      () => {
+        asking = false;
+        nameAt = Date.now();
+      },
     );
   }
   return myName ? [myName] : [];
@@ -72,7 +76,8 @@ export function noteInboxSeen() {
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;
   const events = chat.threads.get(state.selected);
   if (!events) return;
-  saveCursors(chat.viewer, { [state.selected]: lastKey(events) });
+  const next = seenAll(events);
+  if (isAhead(events, readCursors(chat.viewer)[state.selected], next)) saveCursors(chat.viewer, { [state.selected]: next });
 }
 
 function open(item: InboxItem) {
@@ -116,8 +121,8 @@ export function inboxView(): HTMLElement {
   const inbox = currentInbox(now);
   const unread = inbox.mentions.length + inbox.replies.length;
   const markRead = button("Mark all read", () => {
-    const to: Record<string, string> = {};
-    for (const [id, events] of chat.threads) to[id] = lastKey(events);
+    const to: Record<string, ReturnType<typeof seenAll>> = {};
+    for (const [id, events] of chat.threads) to[id] = seenAll(events);
     saveCursors(chat.viewer, to);
     render();
   }, "link");
