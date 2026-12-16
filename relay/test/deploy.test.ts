@@ -278,6 +278,31 @@ describe("namespace hosting", () => {
     expect(swept).toBeLessThan(calls.findIndex(c => c.path.endsWith("/assets-upload-session")));
     expect(await meter.namespaceScripts()).not.toContain(attempted);
   });
+  it("leaves a leftover upload alone while its lease may still cover a request in flight", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect((await call("POST", "sweep-leased", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "sweep-leased")));
+    fail = (_, method) => method === "PUT" ? 504 : method === "DELETE" ? 503 : null; calls = [];
+    expect((await call("POST", "sweep-leased", site())).status).toBe(502);
+    const attempted = calls.find(c => c.method === "PUT")!.path.split("/").pop()!;
+    fail = null; calls = [];
+    expect((await call("POST", "sweep-leased", site())).status).toBe(200);
+    expect(calls.some(c => c.method === "DELETE" && c.path.includes(attempted))).toBe(false);
+    expect(await meter.namespaceScripts()).toContain(attempted);
+  });
+  it("stops uploading when retired builds can't be deleted", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    fail = (_, method) => method === "DELETE" ? 503 : null;
+    for (let i = 0; i < MAX_RETAINED_UPLOADS + 2; i++) expect((await call("POST", "delete-outage", site())).status).toBe(200);
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(await scriptName(subject, "delete-outage")));
+    expect(await meter.namespaceScripts()).toHaveLength(MAX_RETAINED_UPLOADS + 2);
+    calls = [];
+    expect((await call("POST", "delete-outage", site())).status).toBe(502);
+    expect(calls.some(c => c.method === "PUT")).toBe(false);
+    fail = null;
+    expect((await call("POST", "delete-outage", site())).status).toBe(200);
+    expect(await meter.namespaceScripts()).toHaveLength(2);
+  });
   it("stops uploading while a sustained outage leaves too many uncertain uploads, then recovers", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects"; settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
     expect((await call("POST", "outage", site())).status).toBe(200);
