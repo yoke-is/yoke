@@ -64,19 +64,19 @@ describe("listenButton", () => {
     expect(app.call).not.toHaveBeenCalled();
   });
 
-  it("reads the reply in its agent's saved voice and speed, loaded before the first paragraph", async () => {
+  it("reads the reply in the saved default voice and speed, loaded before the first paragraph", async () => {
     const { listenButton } = await load(ON);
-    const { agentVoice } = await import("../voices");
+    const { readAloudVoice } = await import("../voices");
     const { SOURCE } = await import("../voiceLogic");
     app.call.mockImplementation(async (cmd: string) => {
       if (cmd === "ai_status") return ON;
       if (cmd === "tts_charge") return { status: "ok", balance_units: 1 };
       // Slower than the charge, so the first paragraph would beat it without the wait.
-      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { [SOURCE]: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.5 } } }));
-      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { [SOURCE]: { default: "dan", agents: { "p/app": "sam" } } }, speed: { default: 1.5, agents: { "p/app": 0.75 } } }));
+      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }, { id: "sam", name: "Samantha", language: "en-US", quality: "default", gender: "female" }];
       return null;
     });
-    const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+    const button = listenButton("p:t#0", () => body("Hi."), readAloudVoice)!;
     document.body.append(button);
     button.click();
     await vi.waitFor(() => expect(spoken()).toHaveLength(1));
@@ -85,7 +85,7 @@ describe("listenButton", () => {
 
   it("still reads, in the default voice, when the saved voices never load", async () => {
     const { listenButton } = await load(ON);
-    const { agentVoice } = await import("../voices");
+    const { readAloudVoice } = await import("../voices");
     vi.useFakeTimers();
     try {
       app.call.mockImplementation(async (cmd: string) => {
@@ -94,7 +94,7 @@ describe("listenButton", () => {
         if (cmd === "voices_get" || cmd === "tts_voices") return new Promise(() => {});
         return null;
       });
-      const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+      const button = listenButton("p:t#0", () => body("Hi."), readAloudVoice)!;
       document.body.append(button);
       button.click();
       await vi.advanceTimersByTimeAsync(2000);
