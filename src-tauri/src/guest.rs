@@ -2514,6 +2514,7 @@ mod tests {
         // A guest gets the item without whether it is still the host's own.
         let shared = crate::library::Item {
             host_added: false,
+            titled: false,
             ..kept.clone()
         };
         assert!(kept.host_added);
