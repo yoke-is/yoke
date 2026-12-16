@@ -121,8 +121,10 @@ async function main() {
           const response = await route.fetch();
           await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
         });
+        // A maintainer's own local dumps (real accounts, beads) never show in a picture.
+        await page.route('**/dev/*.local.*', (route) => route.abort());
         await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-        await page.locator('.window').waitFor();
+        await page.locator('html[data-mock-ready] .window').waitFor();
         return page;
       } catch (e) {
         await context.close();
