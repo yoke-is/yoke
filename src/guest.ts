@@ -336,8 +336,8 @@ async function leaveRoom() {
   // Another project may have been opened while this one was being left.
   if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
   hostWasOnline = true;
-  void import("./canvas/live").then((m) => m.guestLeft());
-  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
+  (await import("./canvas/live")).guestLeft();
+  (await import("./components/libraryView")).forgetLibrary(room);
   await loadProjects();
 }
 

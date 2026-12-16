@@ -6329,6 +6329,24 @@ mod tests {
     }
 
     #[test]
+    fn every_command_that_takes_a_project_asks_what_this_mac_is_in_it() {
+        let mut projects = 0;
+        for cmd in include_str!("lib.rs").split("#[tauri::command]\n").skip(1) {
+            let cmd = &cmd[cmd.find("fn ").unwrap() + 3..cmd.find("\n}\n").unwrap()];
+            let (signature, body) = cmd.split_once("{\n").unwrap();
+            if signature.contains(" id: String") {
+                projects += 1;
+                assert!(
+                    !body.contains(".mode()"),
+                    "{} asks what this Mac is, which says nothing of a project it joined: ask g.hosts(&id) or g.mode_in(&id)",
+                    signature.split('(').next().unwrap()
+                );
+            }
+        }
+        assert!(projects > 50, "only {projects} commands were read");
+    }
+
+    #[test]
     fn every_command_that_acts_on_the_hosts_agents_is_host_only() {
         let src = include_str!("lib.rs");
         let handler = &src[src.find("generate_handler![").expect("handler list")..];
