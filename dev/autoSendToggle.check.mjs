@@ -18,7 +18,7 @@ try {
   const style = () => toggle.evaluate(el => {
     const track = el.querySelector('.vc-sw');
     const thumb = getComputedStyle(track, '::after');
-    return { on: el.getAttribute('aria-checked'), background: getComputedStyle(track).backgroundColor, radius: thumb.borderRadius, width: thumb.width, height: thumb.height };
+    return { on: el.getAttribute('aria-checked'), background: getComputedStyle(track).backgroundColor, edge: getComputedStyle(track).boxShadow, fill: getComputedStyle(el.closest('.vc-box')).backgroundColor, radius: thumb.borderRadius, width: thumb.width, height: thumb.height };
   });
   const on = await style();
   await page.locator('.composer-wrap').screenshot({ path: join(out, `toggle-${tag}-on.png`) });
@@ -28,7 +28,16 @@ try {
   await page.locator('.composer-wrap').screenshot({ path: join(out, `toggle-${tag}-off.png`) });
   assert.equal(on.on, 'true'); assert.equal(off.on, 'false');
   assert.notEqual(on.background, off.background);
+  const contrast = (edge, fill) => {
+    const luminance = color => {
+      const rgb = color.match(/rgba?\(([^)]+)/)?.[1].split(',').slice(0, 3).map(Number);
+      return rgb?.map(n => { const c = n / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((n, c, i) => n + c * [.2126, .7152, .0722][i], 0) ?? 0;
+    };
+    const a = luminance(edge), b = luminance(fill); return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  };
   if (tag !== 'before') {
+    assert(contrast(on.edge, on.fill) >= 3, 'On-state edge has visible control contrast');
+    assert(contrast(off.edge, off.fill) >= 3, 'Off-state edge has visible control contrast');
     assert.equal(on.background, 'rgb(255, 255, 255)');
     assert.equal(on.width, on.height);
     assert.equal(on.radius, '2px'); assert.equal(off.radius, '2px');
