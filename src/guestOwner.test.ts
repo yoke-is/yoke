@@ -71,13 +71,13 @@ describe("an Owner guest's people", () => {
   it("calls you by the name in your profile now, not the one you joined under", async () => {
     const { loadPerson } = await import("./signin");
     app.state.joined = view({ member: "user_1", name: "drodio" });
-    expect(guestFacts(project).textContent).toContain("drodio, a guest");
+    expect(guestFacts(project).textContent).toContain("Youdrodio · Collaborator");
     app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? { user_id: "user_1", name: "DROdio", email: "", org: null, org_name: null } : null));
     await loadPerson();
-    expect(guestFacts(project).textContent).toContain("DROdio, a guest");
+    expect(guestFacts(project).textContent).toContain("YouDROdio · Collaborator");
     // Someone else is signed in on this Mac now: this room was still joined as the one before.
     app.state.joined = view({ member: "user_2", name: "Sam" });
-    expect(guestFacts(project).textContent).toContain("Sam, a guest");
+    expect(guestFacts(project).textContent).toContain("YouSam · Collaborator");
   });
 
   it("copies the link the host's app made for the picked role, naming the project", async () => {
