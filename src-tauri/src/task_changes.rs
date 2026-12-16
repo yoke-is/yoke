@@ -1,0 +1,364 @@
+//! Tasks that became blocked or done, and which of a room's members to tell: the one Accountable
+//! for it and those on its Informed list. The host's app works this out from its own task list. A
+//! guest's is cut to fit a frame, and a finished task is the first to go.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::arci_lists::Lists;
+use crate::beads::Bead;
+use crate::bridge::Result;
+use crate::chat::{Event, Role};
+use crate::room::Member;
+
+/// How many changes go with the tasks, for guests who were away.
+const KEPT: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Blocked,
+    Done,
+}
+
+/// Why a member is told.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    Accountable,
+    Informed,
+}
+
+/// A task that became blocked or done, and still is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    /// When, in milliseconds since the epoch. Each change's is later than the one before it, so a
+    /// guest's Yoke knows what it has told by the last.
+    pub at: u64,
+    pub id: String,
+    pub title: String,
+    pub to: State,
+    /// Member id → why they are told.
+    pub tell: BTreeMap<String, Why>,
+}
+
+/// A room's changes. Saved with the room, so what changes while the host's Yoke restarts is told.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Changes {
+    /// The latest ones, sent with the tasks.
+    pub latest: Vec<Change>,
+    /// The tasks that weren't done at the last look, each with whether it was blocked.
+    open: BTreeMap<String, bool>,
+    /// The last change's `at`, also once it has left `latest`.
+    at: u64,
+}
+
+/// Whom a project's tasks concern, as kept on the host's Mac.
+pub struct Picks {
+    /// The host's name.
+    host: String,
+    /// Bead id → who was chosen as Accountable for it.
+    chosen: BTreeMap<String, String>,
+    lists: BTreeMap<String, Lists>,
+}
+
+/// What the host's app has of a project at one look.
+pub struct Look<'a> {
+    pub beads: &'a [Bead],
+    pub picks: &'a Picks,
+    /// The project's thread.
+    pub events: &'a [Event],
+    pub members: &'a [Member],
+}
+
+impl Changes {
+    /// Adds what became blocked or done since the last look, and drops what no longer holds.
+    pub fn note(&mut self, look: &Look, now: u64) {
+        let by_id = look.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        let states: HashMap<&str, Option<State>> = (look.beads)
+            .iter()
+            .filter(|b| b.issue_type != "epic")
+            .map(|b| (b.id.as_str(), state(b, &by_id)))
+            .collect();
+        // A guest back after a while isn't told that a task is blocked when it no longer is.
+        (self.latest).retain(|c| states.get(c.id.as_str()) == Some(&Some(c.to)));
+        for b in look.beads {
+            let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
+                continue;
+            };
+            // A task that wasn't open at the last look is new, or was done already.
+            let was_blocked = self.open.get(&b.id);
+            if was_blocked.is_none_or(|blocked| *blocked && to == State::Blocked) {
+                continue;
+            }
+            let tell = look.concerned(b, &by_id);
+            if tell.is_empty() {
+                continue;
+            }
+            self.at = now.max(self.at + 1);
+            self.latest.push(Change {
+                at: self.at,
+                id: b.id.clone(),
+                title: b.title.clone(),
+                to,
+                tell,
+            });
+        }
+        let old = self.latest.len().saturating_sub(KEPT);
+        self.latest.drain(..old);
+        self.open = (states.into_iter())
+            .filter(|(_, state)| *state != Some(State::Done))
+            .map(|(id, state)| (id.to_string(), state == Some(State::Blocked)))
+            .collect();
+    }
+}
+
+/// As the Board's columns have it (`columnOf` in src/boardLogic.ts).
+fn state(b: &Bead, by_id: &HashMap<&str, &Bead>) -> Option<State> {
+    let open = |id: &str| by_id.get(id).is_some_and(|b| b.status != "closed");
+    let held = |label: &String| matches!(label.as_str(), "needs-you" | "blocked" | "stalled");
+    if b.status == "closed" {
+        Some(State::Done)
+    } else if b.status == "blocked"
+        || b.labels.iter().any(held)
+        || (b.dependencies.iter()).any(|d| d.dep_type == "blocks" && open(&d.depends_on_id))
+    {
+        Some(State::Blocked)
+    } else {
+        None
+    }
+}
+
+impl Picks {
+    pub fn read(dir: &Path, project: &str, host: String) -> Result<Picks> {
+        Ok(Picks {
+            host,
+            chosen: crate::accountable::list(dir, project)?,
+            lists: crate::arci_lists::list(dir, project)?,
+        })
+    }
+}
+
+impl Look<'_> {
+    /// Who wrote chat message `id`, when a person did (`messageAuthor` in src/chat.ts).
+    fn author(&self, id: &str) -> Option<String> {
+        self.events.iter().find_map(|e| match e {
+            Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. } if i == id => {
+                Some(match author.role {
+                    Role::Host => self.picks.host.clone(),
+                    _ => author.name.clone(),
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// The members to tell of `b`. Picks, lists and authors are people's names, so a member goes by
+    /// theirs.
+    fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
+        let picks = self.picks;
+        let people = crate::accountable::people(&picks.host, self.members);
+        let author = |id: &str| self.author(id);
+        let accountable = crate::accountable::person_for(b, by_id, &picks.chosen, &people, author)
+            .unwrap_or(&picks.host);
+        let informed = picks.lists.get(&b.id).map_or(&[][..], |l| &l.informed);
+        let mut tell = BTreeMap::new();
+        for m in self.members.iter().filter(|m| m.admitted) {
+            let name = m.name.trim().to_lowercase();
+            let is = |n: &str| !name.is_empty() && n.trim().to_lowercase() == name;
+            if is(accountable) {
+                tell.insert(m.id.clone(), Why::Accountable);
+            } else if informed.iter().any(|n| is(n)) {
+                tell.insert(m.id.clone(), Why::Informed);
+            }
+        }
+        tell
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::Author;
+    use crate::room::RoomRole;
+    use serde_json::json;
+
+    fn member(id: &str, name: &str, admitted: bool, role: RoomRole) -> Member {
+        Member {
+            id: id.into(),
+            name: name.into(),
+            admitted,
+            role,
+        }
+    }
+
+    /// The host Dan's app, which looks at the tasks once a second.
+    struct Host {
+        members: Vec<Member>,
+        picks: Picks,
+        events: Vec<Event>,
+        changes: Changes,
+        now: u64,
+    }
+
+    impl Host {
+        /// Ana is the only guest, and is Informed of each of `tasks`.
+        fn informing_ana(tasks: &[&str]) -> Host {
+            let ana = Lists {
+                informed: vec!["Ana".into()],
+                ..Default::default()
+            };
+            Host {
+                members: vec![member("m1", "Ana", true, RoomRole::Viewer)],
+                picks: Picks {
+                    host: "Dan".into(),
+                    chosen: BTreeMap::new(),
+                    lists: tasks.iter().map(|t| (t.to_string(), ana.clone())).collect(),
+                },
+                events: Vec::new(),
+                changes: Changes::default(),
+                now: 1_000,
+            }
+        }
+
+        fn look(&mut self, tasks: &serde_json::Value) -> Vec<(&str, State)> {
+            self.now += 1_000;
+            let beads: Vec<Bead> = Vec::deserialize(tasks).unwrap();
+            let look = Look {
+                beads: &beads,
+                picks: &self.picks,
+                events: &self.events,
+                members: &self.members,
+            };
+            self.changes.note(&look, self.now);
+            let latest = self.changes.latest.iter();
+            latest.map(|c| (c.id.as_str(), c.to)).collect()
+        }
+    }
+
+    #[test]
+    fn what_changed_is_what_the_board_says_changed() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/task-changes.json")).unwrap();
+        let every: Vec<_> = ["before", "after"]
+            .iter()
+            .flat_map(|list| shared[list].as_array().unwrap())
+            .map(|b| b["id"].as_str().unwrap())
+            .collect();
+        let mut host = Host::informing_ana(&every);
+        assert_eq!(host.look(&shared["before"]), []);
+        let changes: BTreeMap<_, _> = host.look(&shared["after"]).into_iter().collect();
+        assert_eq!(json!(changes), shared["changes"]);
+    }
+
+    #[test]
+    fn the_accountable_member_and_the_informed_ones_are_told_and_no_one_else() {
+        let mut host = Host::informing_ana(&[]);
+        host.members = vec![
+            member("m1", "Ana", true, RoomRole::Owner),
+            member("m2", "ben", true, RoomRole::Viewer),
+            member("m3", "Cy", true, RoomRole::Collaborator),
+            member("m4", "Di", false, RoomRole::Collaborator),
+            member("m5", "", true, RoomRole::Collaborator),
+        ];
+        host.picks.chosen.insert("t".into(), "Ana".into());
+        let informed = ["Ana", "Ben ", "Di", "fern", ""].map(String::from).to_vec();
+        let consulted = vec!["Cy".into()];
+        host.picks.lists.insert(
+            "t".into(),
+            Lists {
+                consulted,
+                informed,
+            },
+        );
+        host.look(&json!([{"id": "t", "title": "Ship it"}]));
+        host.look(&json!([{"id": "t", "title": "Ship it", "status": "closed"}]));
+        assert_eq!(
+            json!(host.changes.latest),
+            json!([{"at": 3_000, "id": "t", "title": "Ship it", "to": "done", "tell": {"m1": "accountable", "m2": "informed"}}])
+        );
+    }
+
+    #[test]
+    fn a_task_filed_from_someones_chat_message_concerns_them() {
+        let mut host = Host::informing_ana(&[]);
+        host.members[0].role = RoomRole::Collaborator;
+        let sent = |id: &str, author| Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: "Make it blue.".into(),
+            to: "P".into(),
+            label: "Concierge".into(),
+            cook: None,
+            context: None,
+            author,
+            ticket: None,
+        };
+        // A message recorded without an author is the host's.
+        host.events = vec![
+            sent("01DAN", Author::default()),
+            sent("01ANA", Author::guest("m1", "Ana")),
+        ];
+        let tasks = |status: &str| {
+            json!([
+                {"id": "hers", "status": status, "created_by": "fern", "description": "From msg-01ANA."},
+                {"id": "dans", "status": status, "created_by": "fern", "description": "From msg-01DAN, then msg-01ANA."},
+            ])
+        };
+        host.look(&tasks("open"));
+        assert_eq!(host.look(&tasks("closed")), [("hers", State::Done)]);
+    }
+
+    #[test]
+    fn a_change_that_concerns_no_member_isnt_kept() {
+        let mut host = Host::informing_ana(&["hers"]);
+        let tasks = |status: &str| json!([{"id": "hers", "status": status}, {"id": "dans", "status": status}]);
+        host.look(&tasks("open"));
+        assert_eq!(host.look(&tasks("closed")), [("hers", State::Done)]);
+    }
+
+    #[test]
+    fn a_change_is_kept_only_while_it_holds() {
+        let mut host = Host::informing_ana(&["t"]);
+        let t = |status: &str| json!([{"id": "t", "status": status}]);
+        host.look(&t("open"));
+        assert_eq!(host.look(&t("blocked")), [("t", State::Blocked)]);
+        assert_eq!(host.look(&t("blocked")), [("t", State::Blocked)]);
+        assert_eq!(host.look(&t("in_progress")), []);
+        host.look(&t("blocked"));
+        assert_eq!(host.look(&t("closed")), [("t", State::Done)]);
+        assert_eq!(host.look(&t("closed")), [("t", State::Done)]);
+        assert_eq!(host.look(&json!([])), []);
+    }
+
+    #[test]
+    fn each_change_is_later_than_the_last_and_the_oldest_go_first() {
+        let ids: Vec<_> = (0..KEPT + 5).map(|i| format!("t{i}")).collect();
+        let mut host = Host::informing_ana(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let all = |status: &str| -> serde_json::Value {
+            ids.iter()
+                .map(|id| json!({"id": id, "status": status}))
+                .collect()
+        };
+        host.look(&all("open"));
+        assert_eq!(host.look(&all("closed")).len(), KEPT);
+        let latest = &host.changes.latest;
+        assert_eq!(latest[0].id, "t5");
+        assert!(latest.windows(2).all(|w| w[0].at < w[1].at));
+    }
+
+    #[test]
+    fn a_change_is_later_than_one_that_no_longer_holds_even_after_the_clock_went_back() {
+        let mut host = Host::informing_ana(&["t"]);
+        let t = |status: &str| json!([{"id": "t", "status": status}]);
+        host.look(&t("open"));
+        host.look(&t("blocked"));
+        let told = host.changes.latest[0].at;
+        assert_eq!(host.look(&t("open")), []);
+        host.now = 0;
+        host.look(&t("closed"));
+        assert_eq!(host.changes.latest[0].at, told + 1);
+    }
+}
