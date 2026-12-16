@@ -177,19 +177,21 @@ export type UnreadKind = "chat" | "agents";
 /** The key a thread's agent-to-agent cursor is kept under, apart from its chat's. */
 export const agentsCursor = (project: string) => `${project}#agents`;
 
-/** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
- *  viewer; none until the thread has a cursor. Progress notes and room conversation don't count. */
-/** Whether a line asks for attention, as the dock badge decides (`itemsIn`): never a quiet one,
- *  and room talk only when it is urgent or asks something. */
-const needsYou = (text: string) =>
-  !isQuiet(text) && (isUrgent(text) || needsAnswer(text) || !isRoomConversation(text));
+/** Whether a line asks for attention, as the dock badge decides (`itemsIn`): an agent's quiet
+ *  line never does (a person's always counts), and room talk only when it is urgent or asks. */
+const needsYou = (e: ChatEvent & { text: string }) =>
+  !(["reply", "posted", "agent_chat"].includes(e.type) && isQuiet(e.text))
+  && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text));
 
+/** How many lines of `kind` came after `cursor` in `events`, written by someone other than the
+ *  viewer; none until the thread has a cursor. Progress notes, agents' quiet lines and room
+ *  conversation that neither is urgent nor asks don't count. */
 export function unreadIn(events: readonly ChatEvent[], cursor: Cursor | undefined, viewer: Author, kind: UnreadKind): number {
   if (!cursor) return 0;
   let n = 0;
   for (let i = firstNew(events, cursor); i < events.length; i++) {
     const e = events[i];
-    if (!("text" in e) || !e.text.trim() || !needsYou(e.text)) continue;
+    if (!("text" in e) || !e.text.trim() || !needsYou(e)) continue;
     if (kind === "agents") {
       if (e.type === "agent_chat" && e.activity !== "hired" && e.activity !== "clocked_out") n++;
       continue;

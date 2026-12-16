@@ -153,6 +153,9 @@ describe("unreadIn", () => {
     expect(count(final("u1", `${QUIET}\n${URGENT}\nThe deploy is failing.`))).toBe(1);
     expect(count(final("u2", `${ROOM_MARKER}\n${ASK}\nShould I ship?`))).toBe(1);
     expect(count(final("u3", `${ROOM_MARKER}\n${URGENT}\nProduction is down.`))).toBe(1);
+    // Only agents' lines can be quiet: a person's message always counts.
+    expect(count({ type: "sent", id: "p1", at: 23, text: `${QUIET}\nplease look`, to: "p", label: "AD", author: ana })).toBe(1);
+    expect(count(talk("a4", `${ROOM_MARKER}\n${ASK}\nWhich branch?`), "agents")).toBe(1);
     // A quiet marker below the text is an example, not the policy.
     expect(count(final("e1", `Done.\n\n${QUIET}`))).toBe(1);
     // Once the viewer has read past them, none of these count.
