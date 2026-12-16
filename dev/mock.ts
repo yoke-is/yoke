@@ -1015,7 +1015,7 @@ mockIPC(async (cmd, args) => {
     }
     // A hosting Yoke opened with `?invite=1`; `?webjoin=1`: its relay offers the browser join.
     case "host_invite":
-      return { project: "Yoke", browser: params.has("webjoin") ? `https://app-staging.yoke.is/join/${"a".repeat(32)}#k=mock-key&i=mock-secret&relay=https://relay-staging.yoke.is` : null };
+      return { project: "Yoke", browser: a.relay && params.has("webjoin") ? `https://app-staging.yoke.is/join/${"a".repeat(32)}#k=mock-key&i=mock-secret&relay=https://relay-staging.yoke.is` : null };
     case "relay_up":
       return params.get("relay") === "up";
     case "ensure_project_swarms": {

@@ -61,6 +61,9 @@ function focusGuestPane(pane: GuestPane) {
   root.querySelector<HTMLElement>(`[aria-controls="guest-${pane}"]`)?.focus({ preventScroll: true });
 }
 
+/** The corner's notices, one under another. */
+const noticeStack = (...notes: (HTMLElement | null)[]) => (notes.some(Boolean) ? h("div", { class: "notice-stack" }, ...notes) : null);
+
 function dismissGuestProjects() {
   if (guestPane !== "projects") return;
   guestPane = null;
@@ -225,7 +228,7 @@ function draw(top: HTMLElement[]) {
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
       compact ? bar : nav, compact ? nav : bar, main, panel,
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), hostInviteNotice(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), noticeStack(updatePrompt(), hostInviteNotice()), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }

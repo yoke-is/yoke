@@ -149,6 +149,8 @@ input, select { font: inherit; color: inherit; }
 .update-prompt .update-auto { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 12px; line-height: 1.45; }
 .update-prompt .update-auto input { flex: none; margin: 3px 0 0; accent-color: var(--amber); }
 .update-prompt .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.notice-stack { position: fixed; right: 20px; top: 64px; z-index: 20; display: flex; flex-direction: column; gap: 12px; width: min(360px, calc(100vw - 40px)); }
+.notice-stack > .update-prompt { position: relative; top: auto; right: auto; width: auto; }
 .whats-new-scrim { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(21, 20, 15, 0.32); }
 /* Taller content than the window scrolls inside the dialog rather than spilling out of reach. */
 .whats-new { position: relative; width: min(480px, calc(100vw - 40px)); max-height: calc(100vh - 80px); overflow-y: auto; display: flex; flex-direction: column; padding: 20px 22px 16px; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }

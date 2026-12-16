@@ -127,11 +127,14 @@ pub fn host_invite(
         let named = field(&frag, "relay=")?;
         let ready = !web_relay.is_empty()
             && named.trim_end_matches('/').eq_ignore_ascii_case(&web_relay)
-            && app.starts_with("https://");
+            && WEB_APPS.contains(&app.as_str());
         ready.then(|| format!("{app}/join/{}#{frag}", i.room))
     });
     HostInvite { project, browser }
 }
+
+/// The web apps a relay's join page may send someone to with the room key: Yoke's own.
+const WEB_APPS: [&str; 2] = ["https://app.yoke.is", "https://app-staging.yoke.is"];
 
 /// The relay's join page for an invite, or None when it can't be read.
 pub fn join_page(url: &str) -> Option<String> {
@@ -158,13 +161,17 @@ fn unescape(s: &str) -> Option<String> {
 /// The log line for an invite Yoke was opened with: its room, never its key or secret, and
 /// what Yoke did with it.
 pub fn invite_log(link: &str, mode: Mode) -> String {
-    let room = parse_link(link, "").map_or_else(|_| "?".into(), |i| i.room);
     let did = match mode {
         Mode::Host => "refused it: this Yoke hosts projects",
         Mode::Guest => "refused it: already in a project",
         Mode::Fresh => "put it in the Join form",
     };
-    format!("yoke: opened with an invite to room {room}; {did}")
+    format!("yoke: the invite to room {}: {did}", invite_room(link))
+}
+
+/// An invite link's room, for the log.
+pub fn invite_room(link: &str) -> String {
+    parse_link(link, "").map_or_else(|_| "?".into(), |i| i.room)
 }
 
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
@@ -2182,6 +2189,8 @@ mod tests {
         );
         // The relay hasn't turned its web app on, or can't be read: no browser join.
         assert_eq!(host_invite(&link, "", page(off)).browser, None);
+        let elsewhere = r#"<html lang="en" data-web-join-relay="https://relay-staging.yoke.is" data-web-join-app="https://app.example">"#;
+        assert_eq!(host_invite(&link, "", page(elsewhere)).browser, None);
         assert_eq!(host_invite(&link, "", |_| None).browser, None);
         // Without relay=, the relay the link is on, as its join page adds it.
         let bare = format!("{staging}/join/{ROOM}#k={key}&i=abc");
@@ -2210,7 +2219,7 @@ mod tests {
         let key = RoomKey::random().encode();
         let link = format!("yoke://join/{ROOM}#k={key}&i=s3cret&n=Site");
         let lines = [Mode::Host, Mode::Guest, Mode::Fresh].map(|m| invite_log(&link, m));
-        let opened = format!("yoke: opened with an invite to room {ROOM};");
+        let opened = format!("yoke: the invite to room {ROOM}:");
         assert_eq!(
             lines,
             [

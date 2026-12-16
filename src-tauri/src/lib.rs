@@ -915,11 +915,16 @@ fn take_join_link(j: State<'_, JoinLink>, g: GuestState<'_>) -> Option<String> {
     Some(link)
 }
 
-/// An invite a hosting Yoke can't take: its project's name and browser join, if any.
+/// An invite a hosting Yoke can't take: its project's name and, asking its `relay`, its browser
+/// join, if any.
 #[tauri::command]
-async fn host_invite(link: String, s: State<'_, Arc<stop::Stop>>) -> R<guest::HostInvite> {
-    // Stopped: no new reads from the relay, so no browser join.
-    let ask = !s.is_stopped();
+async fn host_invite(
+    link: String,
+    relay: bool,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<guest::HostInvite> {
+    // Without `relay`, or stopped: no read from the relay, so no browser join.
+    let ask = relay && !s.is_stopped();
     // one-shot: reads one invite's join page from its relay, ended by a 5 s timeout
     tauri::async_runtime::spawn_blocking(move || {
         let page = |url: &str| ask.then(|| guest::join_page(url)).flatten();
@@ -936,6 +941,10 @@ async fn host_invite(link: String, s: State<'_, Arc<stop::Stop>>) -> R<guest::Ho
 fn keep_join_link(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
     if let Some(link) = guest::join_link_in(urls.iter().map(tauri::Url::as_str)) {
+        eprintln!(
+            "yoke: opened with an invite to room {}",
+            guest::invite_room(&link)
+        );
         *app.state::<JoinLink>()
             .0
             .lock()
