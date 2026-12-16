@@ -270,8 +270,8 @@ closes it when the token expires.
 
 ### Read-aloud charges
 
-Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply
-starts playing, the app asks the relay to charge for it:
+For the default Mac voice, speech is made locally. Before a reply starts
+playing, the app asks the relay to charge for it:
 
 - `POST /api/speech/charge` takes `{ "operation": "<ULID>", "chars": 603 }`, with a
   Clerk OAuth bearer token whose subject selects the account. `chars` is the
@@ -287,6 +287,10 @@ starts playing, the app asks the relay to charge for it:
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
+
+With Google natural voice enabled in the desktop app, `POST /api/speech` accepts
+prepared text and returns metered audio and word timing. See the
+[Google speech contract](../docs/google-speech.md) for limits and settings.
 
 ### Static site deploys (staging only, allowlisted)
 

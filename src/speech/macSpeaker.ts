@@ -13,7 +13,7 @@ type ErrorEvent = { id: string; message: string };
 const message = (err: unknown) => (err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err));
 
 /** The Mac's speaker also previews a voice: it says a fixed line the core holds, uncharged. */
-export type MacSpeaker = Speaker & { preview(voice: string | null, rate: number): Promise<void> };
+export type MacSpeaker = Speaker & { preview(voice: string | null, rate: number): Promise<void>; settled(): Promise<unknown> };
 
 export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
   let current: { id: string; on: SpeakHandlers } | null = null;
@@ -67,6 +67,7 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
       current = null;
       stopping = call("tts_stop").catch((err) => console.error("read aloud stop", err));
     },
+    settled: () => stopping,
     async preview(voice, rate) {
       current = null;
       await stopping;
