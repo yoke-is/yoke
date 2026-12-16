@@ -3,6 +3,7 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? tmpdir();
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -12,7 +13,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+  await openSettings(page);
   const nav = page.locator('nav.settings-nav');
   // Integrations add their sections as they load: measure once the list matches them.
   const SECTIONS = '.settings-content > section:not([hidden]) > h2';
