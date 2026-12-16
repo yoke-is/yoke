@@ -129,6 +129,35 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => quiet.forEach((q) => q.mockRestore()));
 
+it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
+  const { refreshProject } = await import("./app");
+  await open("Harbor");
+  press(".app-bar", "Add agent");
+  press('[role="dialog"][aria-label="Add agent"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agent"]')!;
+  try {
+    const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
+    await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
+    picker.focus();
+    const removed: Node[] = [];
+    const recordRemovals = (changes: MutationRecord[]) => {
+      for (const change of changes) removed.push(...change.removedNodes);
+    };
+    const observer = new MutationObserver(recordRemovals);
+    observer.observe(root(), { childList: true, subtree: true });
+    try {
+      await refreshProject(own.id);
+      recordRemovals(observer.takeRecords());
+      expect(removed.some((node) => node.contains(picker))).toBe(false);
+      expect(document.activeElement).toBe(picker);
+    } finally {
+      observer.disconnect();
+    }
+  } finally {
+    press('[role="dialog"][aria-label="Add agent"]', "Close");
+  }
+});
+
 describe("a Mac that hosts a project, invited to someone else's", () => {
   it("opens the invite on its Add project screen and joins only on the person's click", async () => {
     await openLink(LINK);
