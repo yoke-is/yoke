@@ -80,7 +80,15 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
   const revoke = button("Revoke link", () => {
+    if (!link || busy || !dialog.open) return;
+    confirmation.showModal();
+    cancelRevoke.focus();
+  }, "btn danger");
+  const cancelRevoke = button("Cancel", closeConfirmation, "btn");
+  const confirmRevoke = button("Revoke", () => {
+    if (!confirmation.open) return;
     const current = link;
+    closeConfirmation();
     if (!current) return;
     void run("revoking the link", "Link revoked.", "Couldn't revoke the link.", async () => {
       await actions.revokeLink(current, lifetime.signal);
@@ -88,6 +96,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = defaultVisibility();
     }, true);
   }, "btn danger");
+  const confirmation = h("dialog", { class: "secret-share-dialog", "aria-label": "Revoke this link?" },
+    h("header", {}, h("h2", {}, "Revoke this link?"), h("p", { class: "secret-share-muted" }, "Anyone who has it loses access.")),
+    h("footer", {}, h("div", {}, cancelRevoke, confirmRevoke)));
   const close = button("Close", () => finish(), "btn");
   const dialog = h("dialog", { class: "secret-share-dialog", "aria-label": "Share a secret link" },
     h("header", {},
@@ -107,10 +118,16 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         h("div", {}, h("span", { class: "secret-share-label" }, icon(List), "Copy all headers"), copyHeaders)),
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form)),
-    h("footer", {}, status, h("div", {}, revoke, close)));
+    h("footer", {}, status, h("div", {}, revoke, close)), confirmation);
   const unsubscribe = onStop(finish);
 
+  function closeConfirmation() {
+    confirmation.close();
+    revoke.focus();
+  }
+
   function finish() {
+    confirmation.close();
     dialog.close();
     cleanup();
   }
@@ -144,6 +161,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       refresh();
       return;
     }
+    const focused = document.activeElement;
     busy = true;
     status.textContent = "";
     refresh();
@@ -154,7 +172,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       if (dialog.open) status.textContent = failure;
     } finally {
       busy = false;
-      if (dialog.open) refresh();
+      if (dialog.open) {
+        refresh();
+        if (focused instanceof HTMLElement && dialog.contains(focused)
+          && (document.activeElement === document.body || document.activeElement === focused)) {
+          (focused.matches(":disabled") ? linkButton : focused).focus({ preventScroll: true });
+        }
+      }
     }
   }
 
@@ -185,6 +209,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       if (dialog.open) email.value = "";
     }, true);
   });
+  confirmation.addEventListener("cancel", (event) => { event.preventDefault(); closeConfirmation(); });
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(); });
   dialog.addEventListener("close", cleanup, { once: true });
   refresh();
