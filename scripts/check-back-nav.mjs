@@ -8,7 +8,7 @@ const browser = await chromium.launch({headless: true, ...(process.env.CHROME ? 
 try {
   const page = await browser.newPage({viewport:{width:1280,height:860}});
   await page.goto(process.env.YOKE_MOCK_URL + '?filed&silent=1&update=none');
-  await page.locator('.view-toggle button[aria-label^="Board"]').click();
+  await page.locator('.build-views button[aria-label^="Board"]').click();
   await page.locator('.board .card').first().waitFor();
   // `?filed` seeds a reply that names this task, so its drawer lists that message.
   const title = 'Mock data for the board';

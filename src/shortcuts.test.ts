@@ -14,6 +14,8 @@ const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
+const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
+vi.mock("./components/attachments", () => attachments);
 const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
@@ -360,6 +362,36 @@ it("marks a control with its pill and keys, leaving its text and title alone", (
   expect([b.title, b.textContent]).toEqual(["Board", "Board"]);
 });
 
+const pressedAnywhere = () => (events.listen.mock.calls.find(([n]) => n === "capture-anywhere")![1] as () => void)();
+
+it("takes a screenshot into the message box on screen when ⌘⇧2 is pressed in any app", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { view: "board" });
+  pressedAnywhere();
+  expect(app.setView).toHaveBeenCalledWith("chat");
+  expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
+});
+
+it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  pressedAnywhere();
+  app.state.role = "host";
+  app.selectedProject.mockReturnValueOnce(undefined as never);
+  pressedAnywhere();
+  expect(attachments.screenshot).not.toHaveBeenCalled();
+});
+
+it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {
+  dispose = installShortcuts();
+  press("Digit2", { metaKey: true, shiftKey: true });
+  expect(attachments.screenshot).toHaveBeenCalledTimes(1);
+  expect(app.select).not.toHaveBeenCalled();
+  press("Digit2", { metaKey: true });
+  expect(app.select).toHaveBeenCalledWith("b");
+  expect(attachments.screenshot).toHaveBeenCalledTimes(1);
+});
+
 it("removes its listeners when disposed", async () => {
   const unlisten = vi.fn();
   events.listen.mockResolvedValue(unlisten);
@@ -368,7 +400,7 @@ it("removes its listeners when disposed", async () => {
   press("Comma", { metaKey: true });
   await Promise.resolve();
   await Promise.resolve();
-  expect(unlisten).toHaveBeenCalledTimes(2);
+  expect(unlisten).toHaveBeenCalledTimes(3);
   expect(app.setMode).not.toHaveBeenCalled();
   events.listen.mockReset();
   events.listen.mockImplementation(async () => vi.fn());

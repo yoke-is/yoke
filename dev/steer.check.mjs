@@ -40,6 +40,28 @@ try {
   await page.getByText('ops is waiting on a question or is blocked').waitFor();
   assert.equal(await box.inputValue(), '@ops yes');
   await page.screenshot({ path: `${out}/5-blocked-refused.png` });
+  // As a guest: an Owner steers through the host's app; a Collaborator is told only Owners can.
+  for (const access of ['owner', 'collaborator']) {
+    const url = new URL(process.env.YOKE_MOCK_URL);
+    url.searchParams.set('mode', 'guest');
+    url.searchParams.set('access', access);
+    await page.goto(url.href);
+    await page.locator('html[data-mock-ready]').waitFor();
+    const guestBox = page.locator('.composer-wrap textarea');
+    await guestBox.waitFor();
+    if (access === 'owner') assert.match(await guestBox.getAttribute('placeholder'), /⌥↩ to steer an agent mid-task$/);
+    await guestBox.fill('@mock use the v2 endpoint instead');
+    await page.keyboard.press('Escape');
+    await guestBox.press('Alt+Enter');
+    if (access === 'owner') {
+      await page.locator('.working.steered').last().waitFor();
+      assert.equal(await guestBox.inputValue(), '');
+    } else {
+      await page.getByText('Only the host or an Owner can steer').waitFor();
+      assert.equal(await guestBox.inputValue(), '@mock use the v2 endpoint instead');
+    }
+    await page.screenshot({ path: `${out}/6-guest-${access}.png` });
+  }
   assert.deepEqual(errors, []);
   console.log('steer check passed');
 } finally {

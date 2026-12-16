@@ -24,7 +24,7 @@ describe("shortcut table", () => {
     expect(shown).toMatchObject({
       settings: "⌘,", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
       "new-project": "⌘N", chat: "⌘⇧C", board: "⌘⇧B", memory: "⌘⇧M", deploy: "⌘⇧D", "message-box": "⌘L",
-      "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
+      "add-agent": "⌘⇧A", invite: "⌘⇧I", "read-aloud": "⌘⇧R", screenshot: "⌘⇧2", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
     });
   });
 });

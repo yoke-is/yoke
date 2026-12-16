@@ -1,7 +1,7 @@
 // Idle-cost benchmark: replays a real project thread in the dev mock and measures what the
 // window spends while nobody touches it, so a performance fix is measured the same way each time.
 //
-//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--no-keep]
+//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--no-keep] [--no-batch]
 //
 // <thread.jsonl> is a project's thread file from ~/Library/Application Support/is.yoke.app/threads/.
 // It is read locally and served only to the headless page; keep copies of it out of the repo.
@@ -20,6 +20,11 @@
 //   keptTurns  "kept/drawn": chat turns that are the same element before and after the measured
 //              redraw. Read it before an A/B of keeping turns: a cache that misses gains nothing
 // --no-keep rebuilds every chat turn on each draw (keepTurns off), for a before/after in one build.
+// --no-batch redraws for each background read at the next frame (SOON_BATCH 0, the mock's ?nobatch).
+// --why [S] adds `why`: each render() call in the first S seconds (default 5) after page load, as
+//   "ms[ soon] caller < its caller", to see which launch reads land in separate frames.
+//   Uses a dev-only hook in render(); production builds don't have it.
+//   drawsWithMessages  of draws5s, those with messages in them (each a full build without kept turns)
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "vite";
@@ -27,8 +32,9 @@ import { createServer } from "vite";
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const file = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.match(/^--(idle|profile|url)$/));
-if (!file) throw new Error("usage: node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL]");
+const file = args.find((a, i) => !a.startsWith("--") && !args[i - 1]?.match(/^--(idle|profile|url)$/) && !(args[i - 1] === "--why" && /^\d+$/.test(a)));
+const why = flag("--why") ? Number(/^\d+$/.test(args[args.indexOf("--why") + 1] ?? "") ? args[args.indexOf("--why") + 1] : 5) : 0;
+if (!file) throw new Error("usage: node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--why [S]]");
 const idle = Number(option("--idle", "30"));
 const profile = option("--profile", null);
 const log = flag("--log");
@@ -49,11 +55,23 @@ try {
   await page.route("**/__bench_thread", (r) => r.fulfill({ body: events, contentType: "application/json" }));
   await page.addInitScript(() => {
     window.__draws = 0;
+    window.__drawsWithMessages = 0;
     window.__longTasks = [];
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(`${Math.round(e.startTime)}+${Math.round(e.duration)}`); }).observe({ type: "longtask", buffered: true });
-    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("col") && m.target.classList?.contains("thread")) window.__draws++; })
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("col") && m.target.classList?.contains("thread")) { window.__draws++; if (n.querySelector("[data-msg]")) window.__drawsWithMessages++; } })
       .observe(document, { childList: true, subtree: true });
   });
+  if (why) await page.addInitScript((seconds) => {
+    window.__why = [];
+    // Frames: this hook, render(), then whoever called it.
+    const frame = (line) => line?.trim().replace(/^at /, "").replace(/https?:\/\/[^/]+\//, "").replace(/\?[^:)]*/, "");
+    window.__renderWhy = (soon) => {
+      const t = performance.now();
+      if (t > seconds * 1000) return;
+      const stack = new Error().stack.split("\n").slice(3, 5).map(frame).filter(Boolean);
+      window.__why.push(`${Math.round(t)}${soon ? " soon" : ""} ${stack.join(" < ")}`);
+    };
+  }, why);
   await page.addInitScript(() => {
     const KEY = "yoke-mock-thread-01SEEDLOCAL";
     const x = new XMLHttpRequest();
@@ -68,7 +86,7 @@ try {
   await cdp.send("Performance.enable");
   const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
   const t0 = Date.now();
-  await page.goto(`${base}/dev/mock.html?signedin=1&silent=1&update=none`);
+  await page.goto(`${base}/dev/mock.html?signedin=1&silent=1&update=none${flag("--no-batch") ? "&nobatch" : ""}`);
   await page.locator(".thread .msg").first().waitFor({ state: "attached" });
   let list = ".thread";
   if (log) {
@@ -78,8 +96,8 @@ try {
   }
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const openMs = Date.now() - t0;
-  await page.waitForTimeout(Math.max(2000, 5000 - openMs));
-  const launch = await page.evaluate(() => ({ draws5s: window.__draws, longTasks: window.__longTasks.slice() }));
+  await page.waitForTimeout(Math.max(2000, 5000 - openMs, why * 1000 - openMs));
+  const launch = await page.evaluate(() => ({ draws5s: window.__draws, drawsWithMessages: window.__drawsWithMessages, longTasks: window.__longTasks.slice(), ...(window.__why ? { why: window.__why.slice() } : {}) }));
   if (flag("--no-keep")) await page.evaluate(async () => { (await import("/src/components/chatView.ts")).keepTurns.on = false; });
   const shape = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
@@ -126,7 +144,7 @@ try {
   const b = await metrics();
   if (profile) writeFileSync(profile, JSON.stringify((await cdp.send("Profiler.stop")).profile));
   const d = (k) => +(b[k] - a[k]).toFixed(2);
-  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), redrawMs: +redraw.ms.toFixed(1), keptTurns: redraw.keptTurns, ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
+  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), batch: !flag("--no-batch"), redrawMs: +redraw.ms.toFixed(1), keptTurns: redraw.keptTurns, ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
 } finally {
   await browser.close();
   await server?.close();
