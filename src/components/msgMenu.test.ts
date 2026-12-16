@@ -18,15 +18,19 @@ it("starts the overflow menu with a message pill and a full-id copy action", asy
   vi.unstubAllGlobals();
 });
 
-it("keeps full drafting limits available with unambiguous action names", () => {
+it("heads the apps 'Draft in…', each with its icon, and says nothing more about drafting", () => {
   const menu = msgMenu(() => "Text") as HTMLDetailsElement;
-  expect(menu.querySelector(".draft-more")).toBeNull();
+  expect(menu.querySelector(".draft-label")).toBeNull();
   menu.open = true; menu.dispatchEvent(new Event("toggle"));
-  expect([...menu.querySelectorAll("button.item")].map(b => b.getAttribute("aria-label"))).toEqual(["Draft in Grok", "Draft in Codex"]);
-  const more = menu.querySelector<HTMLDetailsElement>("details.draft-more")!;
-  expect(more.querySelector("summary")?.textContent).toBe("About drafting");
-  expect(more.querySelector("summary")?.getAttribute("aria-label")).toBe("About drafting");
-  expect(more.open).toBe(false);
-  expect(more.textContent).toContain("You send it in the other app.");
-  expect(more.textContent).toContain("Claude desktop isn't available");
+  expect(menu.querySelector(".draft-label")?.textContent).toBe("Draft in…");
+  const apps = [...menu.querySelectorAll("button.item")];
+  expect(apps.map(b => b.getAttribute("aria-label"))).toEqual(["Draft in Grok", "Draft in Codex"]);
+  expect(apps.map(b => [b.textContent, b.querySelector(".product-icon svg") !== null])).toEqual([["Grok", true], ["Codex", true]]);
+  expect(menu.textContent).not.toContain("About drafting");
+  // The tooltip still says the draft is sent from the other app, not from here.
+  expect(apps.every((b) => b.getAttribute("title")?.includes("for you to send there"))).toBe(true);
+  expect(menu.querySelector("details details, .draft-help")).toBeNull();
+  // Opening again adds nothing twice.
+  menu.open = false; menu.open = true; menu.dispatchEvent(new Event("toggle"));
+  expect(menu.querySelectorAll(".draft-label")).toHaveLength(1);
 });

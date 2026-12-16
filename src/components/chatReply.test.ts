@@ -5,18 +5,17 @@ import { replyActions, quotedContext } from "./chatReply";
 import { encodeReply } from "../replyLogic";
 import type { ChatEvent } from "../thread";
 const events: ChatEvent[] = [{ type: "sent", id: "original", at: 1, text: "The original question", to: "p", label: "AD" }];
-it("puts Reply first in More, choosing the original visible words and id", () => {
+it("puts a Reply button before More, choosing the original visible words and id", () => {
   const thread = { events: () => events, choose: vi.fn(), show: vi.fn() };
-  const [menu] = replyActions("original", () => "The original question", thread) as [HTMLDetailsElement];
+  const [reply, menu] = replyActions("original", () => "The original question", thread) as [HTMLButtonElement, HTMLDetailsElement];
+  expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply", "Reply"]);
+  expect(document.documentElement.style.getPropertyValue("--reply-icon")).toMatch(/^url\("data:image\/svg\+xml,/);
   expect(menu.className).toBe("msg-menu");
-  expect(menu.querySelector(".message-reply")).toBeNull();
   menu.open = true;
   menu.dispatchEvent(new Event("toggle"));
-  const reply = menu.querySelector<HTMLButtonElement>(".items")!.firstElementChild as HTMLButtonElement;
-  expect(reply.textContent).toBe("Reply");
+  expect(menu.querySelector(".message-reply")).toBeNull();
   reply.click();
   expect(thread.choose).toHaveBeenCalledWith(expect.objectContaining({ id: "original", text: "The original question" }));
-  expect(menu.open).toBe(false);
 });
 it("renders persisted quotes with a working source link while older selection contexts keep their tag", () => {
   const thread = { events: () => events, choose: vi.fn(), show: vi.fn() };
