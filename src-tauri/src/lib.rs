@@ -1306,13 +1306,19 @@ async fn remove_project(
     .await
 }
 
-/// Write the deployment note the person typed as the project's `.yoke/deploy.md`, when it has
-/// none. Project guidance only: nothing is deployed.
+/// Write, replace or clear the project's `.yoke/deploy.md` with what the person typed; a change
+/// needs the note they were shown. Project guidance only: nothing is deployed.
 #[tauri::command]
-async fn deploy_note_save(b: State<'_, Bridge>, id: String, text: String) -> R<()> {
+async fn deploy_note_save(
+    b: State<'_, Bridge>,
+    id: String,
+    text: String,
+    previous: Option<String>,
+) -> R<()> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        deploy::save_note(b, &p, &text).map_err(|e| BridgeError::Invalid(e).into())
+        deploy::save_note(b, &p, &text, previous.as_deref())
+            .map_err(|e| BridgeError::Invalid(e).into())
     })
     .await
 }
