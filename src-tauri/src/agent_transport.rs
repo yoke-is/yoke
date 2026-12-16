@@ -50,7 +50,8 @@ pub trait Transport {
     /// Accept a dispatch to the resolved destination, without waiting for its reply.
     /// An error may mean uncertain delivery; callers must not retry automatically.
     /// `target` and `agent` are local routing context, not part of the wire record.
-    fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<()>;
+    /// Returns the recipient's ticket id, when its kitchen gave one.
+    fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<Option<String>>;
 }
 
 pub struct Ssh<'a> {
@@ -76,7 +77,7 @@ impl<'a> Ssh<'a> {
 }
 
 impl Transport for Ssh<'_> {
-    fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<()> {
+    fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<Option<String>> {
         // SSH project configuration has no enrolled-device identity to compare.
         // A Mac-addressed message must use a transport that can verify that route.
         if message.to.mac.is_some() {
@@ -113,7 +114,7 @@ impl Transport for Ssh<'_> {
                 &message.from.project,
                 threads,
             )
-            .map(|_| ())
+            .map(|sent| sent.ticket_id())
     }
 }
 

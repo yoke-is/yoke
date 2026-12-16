@@ -5,7 +5,9 @@ import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { openBead } from "./board";
 import { h, button } from "./dom";
-import { PALETTE_SETTINGS, paletteMatches, type PaletteEntry } from "./commandPaletteLogic";
+import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { chat } from "./chat";
+import { showInChat } from "./components/chatView";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { openReport } from "./components/reportProblem";
@@ -17,7 +19,9 @@ interface Palette {
   pending: Set<string>; failed: Map<string, string>;
 }
 let palette: Palette | null = null;
-const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions" };
+const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions", message: "Messages" };
+/** The text each message result was found in, for its snippet. */
+const found = new Map<string, string>();
 
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
@@ -42,7 +46,7 @@ function destinations(): PaletteEntry[] {
   }
   if (state.role === "host") {
     for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
-    action("settings", "Open Settings"); action("swarms", "Open Swarms"); action("add-project", "Add project…");
+    action("settings", "Open Settings"); action("add-project", "Add project…");
   }
   action("report", "Report a problem…", "Action", "help support");
   return entries;
@@ -54,7 +58,7 @@ export function openCommandPalette() {
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
   if (document.querySelector('[aria-modal="true"]')) return;
-  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Jump to a project, task, agent or action…" });
+  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Jump to a project, task, agent, action or message…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
   const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
@@ -101,7 +105,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = paletteMatches(current.entries, current.input.value);
+  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
@@ -109,7 +113,12 @@ function draw(current: Palette, keepSelection = true) {
   for (const [index, entry] of current.results.entries()) {
     const kind = entry.target.kind;
     if (kind !== group) { container = h("div", { role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
-    const row = button([h("span", { class: "command-option-label" }, entry.label), h("span", { class: "command-option-detail" }, entry.detail)], () => activate(entry), "command-option");
+    const label = h("span", { class: "command-option-label" }, entry.label);
+    if (kind === "message") {
+      const cut = snippet(found.get(entry.id) ?? "", current.input.value);
+      label.append(h("span", { class: "command-snippet" }, cut.before, cut.match ? h("mark", {}, cut.match) : null, cut.after));
+    }
+    const row = button([label, h("span", { class: "command-option-detail" }, entry.detail)], () => activate(entry), "command-option");
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
     row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
     container.append(row);
@@ -117,6 +126,16 @@ function draw(current: Palette, keepSelection = true) {
   highlight(current);
   current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
+}
+/** Chat messages matching `query` in the threads this window holds: a guest's are its own rooms'. */
+function messageResults(query: string): PaletteEntry[] {
+  found.clear();
+  return messageMatches(state.projects, chat.threads, query).map((m) => {
+    const id = `message:${m.project}:${m.key}`;
+    found.set(id, m.text);
+    const p = state.projects.find((x) => x.id === m.project);
+    return { id, label: m.who, detail: p?.name ?? "", target: { kind: "message", project: m.project, key: m.key } };
+  });
 }
 function highlight(current: Palette) {
   const rows = current.list.querySelectorAll<HTMLElement>(".command-option");
@@ -132,11 +151,11 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
+  else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
   else {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
     else if (t.action === "settings") setMode({ kind: "settings" });
-    else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }

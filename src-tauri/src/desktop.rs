@@ -104,6 +104,24 @@ pub fn open_in(
     }
 }
 
+/// Show the file at `path` selected in a Finder window, with `open` as in `open_in`. Only a
+/// file that is on this Mac now: an attachment sent from another Mac has its path there.
+pub fn reveal(
+    path: &Path,
+    open: impl Fn(&[String]) -> Result<bool, String>,
+) -> Result<(), BridgeError> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err(BridgeError::Refused("That file isn't on this Mac".into()));
+    }
+    match open(&["-R".to_string(), path.to_string_lossy().into_owned()]) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(BridgeError::Refused(
+            "Finder couldn't show that file".into(),
+        )),
+        Err(e) => Err(BridgeError::Failed(format!("open: {e}"))),
+    }
+}
+
 /// `/usr/bin/open` with `args`: whether it opened.
 pub fn system_open(args: &[String]) -> Result<bool, String> {
     exec::run(Spec {
@@ -186,5 +204,31 @@ mod tests {
         );
         let e = open_in(App::Grok, None, |_| Err("timed out".into())).unwrap_err();
         assert!(e.to_string().contains("open: timed out"), "{e}");
+    }
+
+    #[test]
+    fn reveals_only_a_file_that_is_on_this_mac() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("Screenshot 1.png");
+        std::fs::write(&file, b"png").unwrap();
+        let calls = Calls::default();
+        reveal(&file, opener(&calls, true)).unwrap();
+        assert_eq!(
+            calls.into_inner(),
+            vec![vec!["-R".to_string(), file.to_string_lossy().into_owned()]]
+        );
+        // Gone, a folder, or a path that isn't absolute: refused, and Finder isn't asked.
+        for p in [
+            d.path().join("gone.png"),
+            d.path().to_path_buf(),
+            "Screenshot 1.png".into(),
+        ] {
+            let calls = Calls::default();
+            let e = reveal(&p, opener(&calls, true)).unwrap_err();
+            assert!(matches!(e, BridgeError::Refused(_)), "{p:?}: {e}");
+            assert!(calls.into_inner().is_empty(), "{p:?}");
+        }
+        let e = reveal(&file, opener(&Calls::default(), false)).unwrap_err();
+        assert!(matches!(e, BridgeError::Refused(_)), "{e}");
     }
 }

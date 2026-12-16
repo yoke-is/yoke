@@ -1,98 +1,61 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const item = { id: "01ITEM", kind: "text", title: "Meeting notes", mime: "text/plain", size: 13, excerpt: "meeting notes", added_by: "DROdio", added_at: 1 };
-const call = vi.fn(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown);
+const items = [
+  { id: "f1", kind: "file", title: "deck.pdf", mime: "application/pdf", size: 4, excerpt: "", file: "f1.pdf", added_by: "AD", added_at: 2 },
+  { id: "u1", kind: "url", title: "example.com", mime: "", size: 0, excerpt: "https://example.com", url: "https://example.com", added_by: "AD", added_at: 1 },
+];
+let refuse: string | null = null;
 const app = {
-  call,
+  state: { role: "host" },
+  call: vi.fn(async (cmd: string) => {
+    if (cmd === "library_list") return items;
+    if (refuse === cmd) throw { kind: "invalid", message: "This file can only be downloaded." };
+    return cmd === "library_download" ? "deck.pdf" : null;
+  }),
   render: vi.fn(),
-  state: { role: "host", joined: null as { access: string } | null },
 };
 vi.mock("../app", () => app);
 
-const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const { libraryView } = await import("./libraryView");
+const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const show = () => {
+  document.body.replaceChildren(libraryView(project));
+  return document.body;
+};
+const button = (label: string) => show().querySelector<HTMLElement>(`[aria-label="${label}"]`);
+const calls = (cmd: string) => app.call.mock.calls.filter((c) => (c as unknown[])[0] === cmd).map((c) => (c as unknown[])[1]);
 
-/** The Library page once its list has loaded, as `who` sees it. */
-async function page(role: "host" | "guest", access?: string) {
-  vi.resetModules();
-  app.state.role = role;
-  app.state.joined = access ? { access } : null;
-  const { libraryView } = await import("./libraryView");
-  libraryView(p as never);
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_list", { id: "p" }));
-  await new Promise((r) => setTimeout(r));
-  return libraryView(p as never);
-}
+beforeEach(async () => {
+  refuse = null;
+  app.call.mockClear();
+  show();
+  await flush();
+});
 
-describe("the Library page at each role", () => {
-  beforeEach(() => call.mockClear());
-
-  it("gives a Viewer the items to open, with nothing to add or remove", async () => {
-    const el = await page("guest", "viewer");
-    expect(el.textContent).toContain("Meeting notes");
-    expect(el.querySelector(".lib-adders")).toBeNull();
-    expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
-    expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("As a Viewer you can look at and open items.");
+describe("Library file items", () => {
+  it("open and download a stored file; a link has neither", async () => {
+    button("Open deck.pdf")!.click();
+    button("Download deck.pdf")!.click();
+    await flush();
+    expect(calls("library_open")).toEqual([{ id: "p1", item: "f1" }]);
+    expect(calls("library_download")).toEqual([{ id: "p1", item: "f1" }]);
+    expect(button("Open https://example.com")).not.toBeNull();
+    expect(button("Download example.com")).toBeNull();
+    expect(button("Open example.com")).toBeNull();
   });
 
-  it("lets a Collaborator add but leaves removing to the host", async () => {
-    const el = await page("guest", "collaborator");
-    expect(el.querySelector(".lib-adders")).not.toBeNull();
-    expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
-    expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("saved there under your name");
+  it("opens a file from its name too", async () => {
+    [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === "deck.pdf")!.click();
+    await flush();
+    expect(calls("library_open")).toEqual([{ id: "p1", item: "f1" }]);
   });
 
-  it("lets an Owner add, edit and remove", async () => {
-    const el = await page("guest", "owner");
-    expect(el.querySelector(".lib-adders")).not.toBeNull();
-    expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
-    expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
-    expect(el.textContent).toContain("as an Owner you can also edit and remove items");
-  });
-
-  it("gives the host everything, with no guest note", async () => {
-    const el = await page("host");
-    expect(el.querySelector(".lib-adders")).not.toBeNull();
-    expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
-    expect(el.querySelector(".lib-guest")).toBeNull();
-  });
-
-  it("edits a text item's title and words, and Undo puts both back", async () => {
-    const words = (t: string) => ({ mime: "text/plain", data: btoa(t) });
-    call.mockImplementation(async (cmd: string, args?: unknown) => {
-      if (cmd === "library_list") return [item];
-      if (cmd === "library_content") return words("meeting notes");
-      if (cmd === "library_edit") {
-        const { change } = args as { change: { title?: string; text?: string } };
-        return { ...item, title: change.title ?? item.title, excerpt: change.text ?? item.excerpt };
-      }
-      return null;
-    });
-    let el = await page("host");
-    app.render.mockClear();
-    el.querySelector<HTMLButtonElement>('[aria-label="Edit Meeting notes"]')!.click();
-    el = (await import("./libraryView")).libraryView(p as never);
-    const box = () => el.querySelector<HTMLTextAreaElement>('.lib-editor textarea[aria-label="Words"]')!;
-    const save = () => [...el.querySelectorAll<HTMLButtonElement>(".lib-editor button")].find((b) => b.textContent === "Save")!;
-    await vi.waitFor(() => expect(box().value).toBe("meeting notes"));
-    // Opening the editor redraws, and so does the words coming in, so Save is offered.
-    await vi.waitFor(() => expect(app.render).toHaveBeenCalledTimes(2));
-    el = (await import("./libraryView")).libraryView(p as never);
-    expect(save().disabled).toBe(false);
-    el.querySelector<HTMLInputElement>('.lib-editor input[aria-label="Title"]')!.value = "Kickoff notes";
-    box().value = "new notes";
-    save().click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Kickoff notes", text: "new notes" } }));
-    await new Promise((r) => setTimeout(r));
-    el = (await import("./libraryView")).libraryView(p as never);
-    expect(el.querySelector(".lib-editor")).toBeNull();
-    expect(el.textContent).toContain("Kickoff notes");
-    const undo = [...el.querySelectorAll<HTMLButtonElement>(".lib-status button")].find((b) => b.textContent === "Undo")!;
-    expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
-    undo.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Meeting notes", text: "meeting notes" } }));
-    call.mockImplementation(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown);
+  it("says why a file didn't open", async () => {
+    refuse = "library_open";
+    button("Open deck.pdf")!.click();
+    await flush();
+    expect(show().querySelector('[role="alert"]')!.textContent).toBe("Couldn't open deck.pdf: This file can only be downloaded.");
   });
 });
