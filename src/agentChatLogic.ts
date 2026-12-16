@@ -46,6 +46,44 @@ export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable
   return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id));
 }
 
+/** One stretch of agent traffic the project chat leaves to the log: where it starts and how many
+ *  lines it has. A human-facing event, or an agent line still waiting on the viewer, ends it. */
+export interface AgentRun { id: string; at: number; count: number }
+
+/** The project chat's summary rows for the agent lines `shown` leaves out, in thread order. */
+export function agentChatRuns(events: ChatEvent[], shown: ReadonlySet<string>): AgentRun[] {
+  const runs: AgentRun[] = [];
+  let run: AgentRun | null = null;
+  for (const e of events) {
+    if (e.type !== "agent_chat" || shown.has(e.id)) {
+      run = null;
+      continue;
+    }
+    if (run) run.count++;
+    else runs.push((run = { id: e.id, at: e.at, count: 1 }));
+  }
+  return runs;
+}
+
+/** Place each summary row (in time order) at the first turn boundary after its time, so a person's
+ *  message and its replies stay together; rows that meet are one row. `start` marks the first
+ *  row of a turn; a row without it continues the row before. */
+export function placeRuns<R extends { at: number; start: boolean }>(rows: R[], runs: AgentRun[]): (R | AgentRun)[] {
+  const out: (R | AgentRun)[] = [];
+  let i = 0;
+  for (const run of runs) {
+    while (i < rows.length && (rows[i].at <= run.at || !rows[i].start)) out.push(rows[i++]);
+    const prev = out[out.length - 1];
+    if (prev && "count" in prev) out[out.length - 1] = { ...prev, count: prev.count + run.count };
+    else out.push(run);
+  }
+  while (i < rows.length) out.push(rows[i++]);
+  return out;
+}
+
+/** "Agents exchanged 3 messages". */
+export const agentRunLabel = (count: number) => `Agents exchanged ${count} ${count === 1 ? "message" : "messages"}`;
+
 /** The agent-to-agent chat log: every agent line, oldest first. */
 export function agentChatLog(events: ChatEvent[]): AgentChat[] {
   return events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);

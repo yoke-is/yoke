@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, agentChatRuns, agentRunLabel, interleaveByTime, placeRuns, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -12,6 +12,39 @@ const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: n
 const here = new Set(["AD", "Cook A", "Cook B"]);
 
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
+
+describe("agent chat summary rows", () => {
+  const line = (id: string, at: number): AgentChat => ({ ...agent, id, at });
+  it("sums each run of hidden agent lines, ended by a human-facing event or a line kept in the chat", () => {
+    const events: ChatEvent[] = [line("x1", 1), line("x2", 2), sent, line("x3", 5), line("ask", 6), line("x4", 7), line("x5", 8)];
+    expect(agentChatRuns(events, new Set(["a", "ask"]))).toEqual([
+      { id: "x1", at: 1, count: 2 },
+      { id: "x3", at: 5, count: 1 },
+      { id: "x4", at: 7, count: 2 },
+    ]);
+  });
+  it("has no row without agent lines, or when every one is shown", () => {
+    expect(agentChatRuns([sent, reply], new Set())).toEqual([]);
+    expect(agentChatRuns([line("x", 1)], new Set(["x"]))).toEqual([]);
+  });
+  it("puts a summary at a turn boundary, never between a message and its reply, and merges rows that meet", () => {
+    const rows = [
+      { at: 1, start: true, id: "q1" },
+      { at: 5, start: false, id: "q1#0" },
+      { at: 3, start: true, id: "q2" },
+      { at: 9, start: true, id: "post" },
+    ];
+    const placed = placeRuns(rows, [{ id: "r1", at: 2, count: 1 }, { id: "r2", at: 4, count: 2 }, { id: "r3", at: 10, count: 1 }]);
+    expect(placed.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q1", "q1#0", "r1x1", "q2", "r2x2", "post", "r3x1"]);
+    // Two stretches split only by a reply drawn elsewhere read as one row.
+    const merged = placeRuns([{ at: 1, start: true, id: "q" }, { at: 3, start: false, id: "q#0" }], [{ id: "a", at: 2, count: 1 }, { id: "b", at: 4, count: 1 }]);
+    expect(merged.map((r) => ("count" in r ? `${r.id}x${r.count}` : r.id))).toEqual(["q", "q#0", "ax2"]);
+  });
+  it("counts in words a person reads", () => {
+    expect(agentRunLabel(1)).toBe("Agents exchanged 1 message");
+    expect(agentRunLabel(3)).toBe("Agents exchanged 3 messages");
+  });
+});
 
 describe("agent chat visibility", () => {
   it("keeps every human-facing event in the project chat, and both agent directions in the log, oldest first", () => {

@@ -37,7 +37,11 @@ it("keeps routine agent lines out of the project chat and shows both directions 
     { type: "posted", id: "post", at: 5, file: "update.md", text: "Update for you" },
   ]);
   const ids = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
-  expect(ids(chatView(p as never))).toEqual(["human", "human#0", "post#0"]);
+  // Routine lines stay in the log; the chat says agents talked, in one row after the turn.
+  const view = chatView(p as never);
+  expect(ids(view)).toEqual(["human", "human#0", "run-a", "post#0"]);
+  expect(view.querySelector(".agent-chat-summary")?.textContent).toBe("Agents exchanged 2 messages · Open log");
+  expect(view.textContent).not.toContain("Check delivery");
   const panel = agentChatLogPanel(p as never);
   expect(panel.querySelector(".side-panel-head h3")?.textContent).toBe("Agent-to-agent chat log");
   expect(ids(panel)).toEqual(["a", "b"]);
@@ -108,7 +112,7 @@ it("keeps overlapping human turns grouped with agent conversations out of the ch
     { type: "agent_chat", id: "agent", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
   ]);
   const order = () => [...chatView(p as never).querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
-  expect(order()).toEqual(["first", "first#0", "second", "second#0"]);
+  expect(order()).toEqual(["first", "first#0", "run-agent", "second", "second#0"]);
 });
 
 it("collapses routine activity to a native one-line summary and retains expansion through redraw", async () => {
@@ -273,4 +277,21 @@ it("names the Macs of a real cross-Mac exchange from its projects, and none for 
   } finally {
     app.state.projects = [p];
   }
+});
+
+it("opens the agent-to-agent chat log from a summary row, and leaves it open when it already is", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const log = await import("./agentChatLogPanel");
+  if (log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
+  chat.threads.set("p", [
+    { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
+    { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
+  ]);
+  const open = () => [...chatView(p as never).querySelectorAll<HTMLButtonElement>(".agent-chat-summary button")].find((b) => b.textContent === "Open log")!;
+  open().click();
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  open().click();
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  log.toggleAgentChatLog("p");
 });
