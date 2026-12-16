@@ -55,3 +55,10 @@ describe("seal", () => {
     expect(parseKey("not a key")).toBeNull();
   });
 });
+
+describe("key length", () => {
+  it("is a caller error, not a tampered message", () => {
+    expect(() => open(new Uint8Array(31), "host", "event", v.seal[0].room, v.seal[0].body)).toThrow(/32 bytes/);
+    expect(() => seal(new Uint8Array(31), "host", "event", v.seal[0].room, "e1", utf8("x"))).toThrow(/32 bytes/);
+  });
+});

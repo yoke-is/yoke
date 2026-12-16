@@ -52,6 +52,7 @@ export function seal(
   nonce: Uint8Array = crypto.getRandomValues(new Uint8Array(24)),
 ): string {
   if (!validId(id)) throw new Error("message ids are [A-Za-z0-9_-]+");
+  if (key.length !== 32) throw new Error("a room key is 32 bytes");
   const ct = xchacha20poly1305(key, nonce, aad(sender, kind, room, id)).encrypt(plain);
   const raw = new Uint8Array(24 + ct.length);
   raw.set(nonce);
@@ -61,6 +62,7 @@ export function seal(
 
 /** The message id and plaintext of `body`, sealed by the locally expected `sender`. Throws SealError. */
 export function open(key: Uint8Array, sender: Sender, kind: string, room: string, body: string): { id: string; plain: Uint8Array } {
+  if (key.length !== 32) throw new Error("a room key is 32 bytes");
   const dot = body.indexOf(".");
   const id = body.slice(0, dot);
   if (dot < 0 || !validId(id)) throw new SealError("malformed");

@@ -159,6 +159,22 @@
       "room": "0123456789abcdef0123456789abcdef",
       "body": "e1.v2.AAAA",
       "error": "malformed"
+    },
+    {
+      "name": "nonce but no full tag",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "error": "open"
+    },
+    {
+      "name": "empty payload",
+      "sender": "host",
+      "kind": "event",
+      "room": "0123456789abcdef0123456789abcdef",
+      "body": "e1.v2.",
+      "error": "malformed"
     }
   ]
 }

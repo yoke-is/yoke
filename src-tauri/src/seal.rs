@@ -181,7 +181,8 @@ mod tests {
         let sender = |c: &serde_json::Value| match c["sender"].as_str().unwrap() {
             "host" => Sender::Host,
             "guest" => Sender::Guest,
-            _ => Sender::Remote,
+            "remote" => Sender::Remote,
+            other => panic!("unknown sender {other}"),
         };
         let key = RoomKey::decode(&s(&v, "key")).unwrap();
         for c in v["seal"].as_array().unwrap() {
@@ -206,7 +207,8 @@ mod tests {
             let want = match c["error"].as_str().unwrap() {
                 "open" => SealError::Open,
                 "version" => SealError::Version,
-                _ => SealError::Malformed,
+                "malformed" => SealError::Malformed,
+                other => panic!("unknown error kind {other}"),
             };
             let got = k.open(sender(c), &s(c, "kind"), &s(c, "room"), &s(c, "body"));
             assert_eq!(got, Err(want), "{}", s(c, "name"));
