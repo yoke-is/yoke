@@ -131,8 +131,10 @@ function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
-  const status = !opened && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(a)) : null;
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
+  const status = !opened && tone === "ok"
+    ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
+    : null;
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
