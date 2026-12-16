@@ -2,6 +2,18 @@ import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
+import {
+  LINK_ORIGINS,
+  PERSON_SENDS_PER_DAY,
+  ROOM_SENDS_PER_DAY,
+  ROOM_SENDS_PER_HOUR,
+  inviteMail,
+  isEmail,
+  linkSecret,
+  sendInviteEmail,
+  underLimits,
+  type InviteEmailEnv,
+} from "./inviteEmail";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
@@ -89,7 +101,7 @@ interface Attachment {
   closed?: true;
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
   AUTH_TIMEOUT_MS?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
@@ -291,6 +303,10 @@ export class Room extends DurableObject<RoomEnv> {
         }));
       return json({ invites });
     }
+    if (pathname === "/invite-email" && method === "POST") {
+      if (control) return error("control_room", 409);
+      return this.inviteEmail(request, caller.user, caller.person);
+    }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM invites WHERE id = ?", m[1]).rowsWritten;
@@ -330,6 +346,43 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
+  /** Email one of this room's live invite links to one address, through Resend. The address and
+   *  the link are used for this send only; the room keeps when it sent, for its limits. */
+  private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
+    if (!this.env.RESEND_API_KEY) return error("email_unavailable", 503);
+    const body = await request.json<{ to?: unknown; link?: unknown; project?: unknown }>().catch(() => null);
+    const to = typeof body?.to === "string" ? body.to.trim() : "";
+    if (!isEmail(to)) return error("bad_email", 400);
+    const link = typeof body?.link === "string" ? body.link.trim() : "";
+    const origins = [...LINK_ORIGINS, new URL(request.url).origin];
+    const secret = linkSecret(link, this.meta("room")!, origins);
+    if (!secret) return error("bad_link", 400);
+    // Only a live invite of this room goes out: the relay can't be made to email other links.
+    const invite = this.sql
+      .exec<{ role: string; reusable: number }>(
+        "SELECT role, reusable FROM invites WHERE hash = ? AND used = 0 AND expires > ?",
+        await sha256(secret),
+        Date.now(),
+      )
+      .toArray()[0];
+    if (!invite) return error("invite_used_or_unknown", 403);
+    const now = Date.now();
+    const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
+    if (!sends) return error("rate_limited", 429);
+    if (!(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY)))
+      return error("rate_limited", 429);
+    this.setMeta("email_sends", JSON.stringify([...sends, now]));
+    const mail = inviteMail({
+      inviter: person.name,
+      project: typeof body?.project === "string" ? body.project : "",
+      role: invite.role,
+      reusable: invite.reusable === 1,
+      link,
+    });
+    const sent = await sendInviteEmail(this.env, { to, replyTo: person.email, ...mail });
+    return sent.ok ? json({ sent: true }) : error(sent.error, sent.status);
+  }
+
   private async destroy(): Promise<Response> {
     const owner = this.meta("owner")!;
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);

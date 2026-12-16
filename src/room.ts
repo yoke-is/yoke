@@ -249,9 +249,14 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
       void runSignedIn(p, async () => {
-        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        const how = await call<string | null>("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
-        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
+        notes.set(
+          p.id,
+          how === "sent"
+            ? `Invite emailed to ${email}. They join as ${roleLabel(role)}. Whoever opens it first can join.`
+            : `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`,
+        );
       }),
     );
   });

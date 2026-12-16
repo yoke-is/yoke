@@ -20,6 +20,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # APNs (push to the owner's phone). Public config, per environment: APNS_KEY_ID, APNS_TEAM_ID,
 # APNS_TOPIC (the iOS bundle id). APNS_KEY (the .p8) is a Worker secret only:
 # `wrangler secret put APNS_KEY`. Until all four are set, nothing is pushed.
+# Invite email: RESEND_API_KEY is a Worker secret only (`wrangler secret put RESEND_API_KEY`), a
+# Resend key with sending access to yoke.is. INVITE_FROM (optional var) is the sender. Without the
+# key, email invites go through the host's own mail app.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
 # SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),

@@ -374,6 +374,23 @@ impl Api {
         })
     }
 
+    /// Ask the relay to email `link` to `to`, naming `project`. True once the relay has sent it.
+    /// False when it couldn't: no email service on the relay yet, the service failing, a send
+    /// limit, a relay from before invite email, or no sign-in. The caller then opens the host's
+    /// mail app, so an invite always goes out one way or the other.
+    pub fn email_invite(&self, to: &str, link: &str, project: &str) -> bool {
+        let Ok(auth) = bearer(&self.token) else {
+            return false;
+        };
+        agent()
+            .post(&format!("{}/invite-email", self.url))
+            .set("Authorization", &auth)
+            .send_json(serde_json::json!({ "to": to, "link": link, "project": project }))
+            .ok()
+            .and_then(|r| r.into_json::<serde_json::Value>().ok())
+            .is_some_and(|v| v["sent"] == true)
+    }
+
     /// Withdraw an invite; one already gone is fine.
     pub fn drop_invite(&self, id: &str) -> Result<(), String> {
         gone(
@@ -996,6 +1013,49 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn an_invite_email_counts_as_sent_only_when_the_relay_says_it_sent_it() {
+        let room = |base: &str| crate::room::new_room("p", base, "r1", "org_1", 0);
+        for (reply, sent) in [
+            (json_reply("200 OK", r#"{"sent":true}"#), true),
+            (
+                json_reply(
+                    "503 Service Unavailable",
+                    r#"{"error":"email_unavailable"}"#,
+                ),
+                false,
+            ),
+            (
+                json_reply("502 Bad Gateway", r#"{"error":"email_failed"}"#),
+                false,
+            ),
+            (
+                json_reply("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+                false,
+            ),
+            (
+                json_reply("404 Not Found", r#"{"error":"not_found"}"#),
+                false,
+            ),
+            (json_reply("200 OK", r#"{}"#), false),
+        ] {
+            let (base, rx) = reply_once(reply.clone());
+            let api = Api::with_token(&room(&base), tokens());
+            assert_eq!(
+                api.email_invite("ada@example.com", "https://yoke.is/join/r1#k=a&i=b", "Site"),
+                sent,
+                "{reply}"
+            );
+            assert_eq!(
+                rx.recv().unwrap(),
+                "POST /api/rooms/r1/invite-email HTTP/1.1"
+            );
+        }
+        let no_sign_in: Token = std::sync::Arc::new(|| Err("signed out".into()));
+        assert!(!Api::with_token(&room("http://127.0.0.1:9"), no_sign_in)
+            .email_invite("a@b.co", "l", "p"));
     }
 
     #[test]

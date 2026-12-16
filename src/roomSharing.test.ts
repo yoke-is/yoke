@@ -276,6 +276,16 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
 });
 
+it("says the invite was emailed when Yoke sent it itself", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_invite_email" ? "sent" : null));
+  const p = project("sharing-email-sent");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite emailed to ada@example.com. They join as Collaborator. Whoever opens it first can join."));
+});
+
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
   const p = project("sharing-email-draft");

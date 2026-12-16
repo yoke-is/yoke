@@ -41,8 +41,12 @@ const apns = {
   sent: [] as { url: URL; headers: Headers; body: Msg }[],
   answer: new Map<string, { status: number; reason?: string }>(),
 };
+// A mocked Resend: what was sent, and the status it answers with.
+const resend = { sent: [] as { auth: string | null; body: Msg }[], status: 200 };
 const realFetch = globalThis.fetch;
 beforeEach(() => {
+  resend.sent = [];
+  resend.status = 200;
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
@@ -57,6 +61,10 @@ beforeEach(() => {
       apns.sent.push({ url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
       const a = apns.answer.get(url.pathname.split("/").pop()!) ?? { status: 200 };
       return new Response(a.reason ? JSON.stringify({ reason: a.reason }) : null, { status: a.status });
+    }
+    if (url.origin === "https://api.resend.com") {
+      resend.sent.push({ auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ id: "em_1" }), { status: resend.status });
     }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
@@ -2051,5 +2059,89 @@ describe("room quota", () => {
     expect(tables).toEqual([]);
     // A plain request still gets a 404.
     expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
+  });
+});
+
+describe("invite email", () => {
+  async function link(r: Room_, role?: string, origin = "https://yoke.is") {
+    return `${origin}/join/${r.room}#k=KEY&i=${await invite(r, role)}&n=Site`;
+  }
+  const send = (r: Room_, body: Msg, tok = r.hostToken) => call(`/api/rooms/${r.room}/invite-email`, { token: tok, body });
+
+  it("sends the host's live invite to one address through Resend, from Yoke, with the host as reply-to", async () => {
+    const r = await createRoom();
+    const l = await link(r, "viewer");
+    const res = await send(r, { to: "ada@example.com", link: l, project: "Site\n<b>x</b>" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sent: true });
+    expect(resend.sent).toHaveLength(1);
+    const { auth, body } = resend.sent[0];
+    expect(auth).toBe("Bearer re_test_fake");
+    expect(body.from).toBe("Yoke <invites@yoke.is>");
+    expect(body.to).toEqual(["ada@example.com"]);
+    expect(body.reply_to).toBe("hal@example.com");
+    expect(body.subject).toBe("Hal Lovelace invited you to Site bx/b on Yoke");
+    expect(body.text).toContain(`as Viewer.`);
+    expect(body.text).toContain(`works once, within 7 days):\n${l}\n`);
+  });
+
+  it("keeps neither the address nor the link in the room", async () => {
+    const r = await createRoom();
+    await send(r, { to: "ada@example.com", link: await link(r), project: "Site" });
+    const stored = await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(r.room)), async (_: Room, state) =>
+      JSON.stringify(state.storage.sql.exec("SELECT * FROM meta").toArray()),
+    );
+    expect(stored).not.toContain("ada@example.com");
+    expect(stored).not.toContain("KEY");
+    expect(stored).toContain("email_sends");
+  });
+
+  it("is the host's alone", async () => {
+    const r = await createRoom();
+    const other = await token(seat(r.org, "Bea"));
+    expect((await send(r, { to: "ada@example.com", link: await link(r) }, other)).status).toBe(403);
+    expect((await send(r, { to: "ada@example.com", link: await link(r) }, "nope")).status).toBe(401);
+    expect(resend.sent).toHaveLength(0);
+  });
+
+  it("sends only a live invite link of this room, on Yoke's or this relay's address", async () => {
+    const r = await createRoom();
+    const r2 = await createRoom();
+    const good = await link(r);
+    const bad: [Msg, number][] = [
+      [{ to: "not an address", link: good }, 400],
+      [{ to: "a@b.co\nBcc: x@y.z", link: good }, 400],
+      [{ to: "ada@example.com", link: good.replace("https://yoke.is", "https://evil.example") }, 400],
+      [{ to: "ada@example.com", link: good.replace("https://yoke.is", "http://yoke.is") }, 400],
+      [{ to: "ada@example.com", link: await link(r2) }, 400],
+      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY&i=madeup` }, 403],
+      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY` }, 400],
+    ];
+    for (const [body, status] of bad) expect((await send(r, body)).status, JSON.stringify(body)).toBe(status);
+    expect((await send(r, { to: "ada@example.com", link: await link(r, undefined, BASE) })).status).toBe(200);
+    expect(resend.sent).toHaveLength(1);
+  });
+
+  it("refuses an invite someone already used", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    const guest = await token(seat(r.org, "Gil"));
+    expect((await redeem(r.room, secret, guest)).status).toBe(201);
+    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY&i=${secret}` })).status).toBe(403);
+  });
+
+  it("limits a room to 10 sends an hour", async () => {
+    const r = await createRoom();
+    for (let i = 0; i < 10; i++) expect((await send(r, { to: `p${i}@example.com`, link: await link(r) })).status).toBe(200);
+    expect((await send(r, { to: "late@example.com", link: await link(r) })).status).toBe(429);
+    expect(resend.sent).toHaveLength(10);
+  });
+
+  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+    resend.status = 500;
+    const r = await createRoom();
+    const res = await send(r, { to: "ada@example.com", link: await link(r) });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "email_failed" });
   });
 });
