@@ -33,11 +33,12 @@ function keys(root: HTMLElement): Map<HTMLElement, string> {
 /** The root and its elements, leaving out what a closed <details> hides. Nothing there can be
  *  scrolled, and reading the scroll of an element there makes Chrome lay out its hidden subtree,
  *  one per element: every chat message has a closed menu, so a long chat spent most of a redraw
- *  on those reads. */
+ *  on those reads. (A scroller left scrolled inside a <details> that was then closed keeps its
+ *  offset only while its element is kept.) */
 function shown(root: HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = [root];
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, (n) =>
-    n.parentElement instanceof HTMLDetailsElement && !n.parentElement.open && n.parentElement !== root && n.nodeName !== "SUMMARY"
+    n.parentElement instanceof HTMLDetailsElement && !n.parentElement.open && n.nodeName !== "SUMMARY"
       ? NodeFilter.FILTER_REJECT
       : NodeFilter.FILTER_ACCEPT,
   );

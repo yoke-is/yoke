@@ -102,7 +102,12 @@ try {
   const launch = await page.evaluate(() => ({ draws5s: window.__draws, drawsWithMessages: window.__drawsWithMessages, longTasks: window.__longTasks.slice(), ...(window.__why ? { why: window.__why.slice() } : {}) }));
   const drawn = Number(option("--drawn", "0"));
   for (let i = 0; drawn && i < 200 && (await page.locator(".thread .msg").count()) < drawn; i++) {
-    await page.getByRole("button", { name: /^Show \d+ earlier/ }).first().click();
+    const earlier = page.getByRole("button", { name: /^Show \d+ earlier/ }).first();
+    if (!(await earlier.count())) {
+      console.error(`--drawn ${drawn}: the thread has only ${await page.locator(".thread .msg").count()} turns`);
+      break;
+    }
+    await earlier.click();
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   }
   if (flag("--no-keep")) await page.evaluate(async () => { (await import("/src/components/chatView.ts")).keepTurns.on = false; });
