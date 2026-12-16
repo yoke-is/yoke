@@ -22,12 +22,6 @@ import { memberAvatars } from "../room";
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
-  if (state.mode.kind === "kitchens") {
-    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Swarms to Yoke"));
-    return h("header", { class: "app-bar" }, h("nav", { class: "swarms-breadcrumb", "aria-label": "Breadcrumb" },
-      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
-    ), h("span", { class: "spacer" }), availabilityControl(), stopButton());
-  }
   if (state.mode.kind === "settings") {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },

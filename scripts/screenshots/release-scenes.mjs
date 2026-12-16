@@ -15,11 +15,16 @@ const frame = async (locator) => {
   return '[data-release-frame]';
 };
 
-/** Settings, scrolled to one section by its heading. */
+/** Settings, from the account menu, scrolled to one section by its heading. */
 const settings = async (page, section) => {
-  await page.locator('nav button, aside button').filter({ hasText: /^Settings$/ }).first().click();
+  await page.locator('nav.side .account button.account-row, nav.side .account .account-more').first().click();
+  const item = page.getByRole('menuitem', { name: 'Settings', exact: true });
+  await item.click();
+  // Closing the menu redraws the sidebar and Settings; scroll once both have settled.
+  await item.waitFor({ state: 'detached' });
   const heading = page.locator('main h2').filter({ hasText: new RegExp(`^${section}$`) }).first();
-  await heading.scrollIntoViewIfNeeded();
+  await heading.waitFor();
+  await heading.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   return heading.locator('xpath=ancestor::section[1]');
 };
 
