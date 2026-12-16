@@ -134,7 +134,7 @@ function renderWindow() {
     return;
   }
   if (state.setup && state.mode.kind !== "settings") {
-    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
+    root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()), ...[noticeStack(hostInviteNotice())].filter((x) => x !== null));
     return;
   }
   // Building a view can move the focused element (the composer is one element, re-parented

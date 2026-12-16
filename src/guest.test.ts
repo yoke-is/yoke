@@ -192,7 +192,7 @@ describe("an invite link Yoke was opened with", () => {
     vi.advanceTimersByTime(60_000);
     const notice = hostInviteNotice()!;
     expect(notice.textContent).toBe(
-      "You're invited to the Site project. This Mac's Yoke hosts your projects, so it can't join someone else's here.Join from another Mac, or from another user account on this one.",
+      "You're invited to the Site project. This Mac's Yoke hosts your projects, so it can't join someone else's here.Join from another Mac, or from another macOS account on this one.",
     );
     expect(document.querySelector(".toast")).toBeNull();
     notice.querySelector<HTMLButtonElement>("button[aria-label=Close]")!.click();

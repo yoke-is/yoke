@@ -2,7 +2,8 @@
 //   python3 scripts/check-ui.py --base origin/main -- node dev/hostInvite.check.mjs OUT_DIR [chromium|webkit]
 // Mock: ?invite=1&relay=up&silent=1&update=none opens the host's window with an invite to "Yoke";
 // update=ready puts the update prompt up beside it; updated=1 opens What's new and, once it is closed,
-// the autonomy review card; invite-name= names another project. SHOT_TAG names the shots (after, or before on main).
+// the autonomy review card; invite-name= names another project; the -setup scene puts host setup's
+// checklist up over it. SHOT_TAG names the shots (after, or before on main).
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 
@@ -15,6 +16,7 @@ const scenes = [
   { name: '', flags: { update: 'none' } },
   { name: '-update', flags: { update: 'ready' } },
   { name: '-updated', flags: { update: 'none', updated: '1' }, viewport: { width: 760, height: 520 } },
+  { name: '-setup', flags: { update: 'none' } },
   { name: '-wide', flags: { update: 'none', 'invite-name': wide }, viewport: { width: 760, height: 520 } },
 ];
 const apart = (a, b) => a.y >= b.y + b.height || b.y >= a.y + a.height || a.x >= b.x + b.width || b.x >= a.x + a.width;
@@ -57,6 +59,17 @@ try {
         await card.waitFor();
         await page.screenshot({ path: `${out}/${name}-3-closed.png` });
       }
+    } else if (scene.name === '-setup') {
+      // Host setup's checklist replaces the window; an invite opened then still gets its notice.
+      await page.evaluate(async () => { const app = await import('/src/app.ts'); app.state.setup = true; app.render(); });
+      await page.locator('main.welcome').waitFor();
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${out}/${name}-1-setup.png` });
+      console.log(`${name}: notice on the setup screen ${await notice.count()}`);
+      if (tag === 'after') {
+        await notice.getByRole('button', { name: 'Close' }).click();
+        await notice.waitFor({ state: 'detached' });
+      }
     } else if (scene.name === '-wide') {
       if (tag === 'after') await notice.waitFor();
       else await page.waitForTimeout(800);
@@ -84,7 +97,7 @@ try {
       } else if (tag === 'after') {
         assert.match(await notice.innerText(), /You're invited to the Yoke project\./);
         assert.match(await notice.innerText(), /This Mac's Yoke hosts your projects, so it can't join someone else's here\./);
-        assert.match(await notice.innerText(), /Join from another Mac, or from another user account on this one\./);
+        assert.match(await notice.innerText(), /Join from another Mac, or from another macOS account on this one\./);
         assert.equal(await notice.getByRole('button', { name: 'Open in browser' }).count(), 0);
         await notice.getByRole('button', { name: 'Close' }).click();
         await notice.waitFor({ state: 'detached' });

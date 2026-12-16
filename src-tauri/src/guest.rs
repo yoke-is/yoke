@@ -104,24 +104,7 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
 /// The project an invite link names, as the host's app put it in the link (`n=`), for a Yoke
 /// that hosts projects to say what it can't join. None when the link names none or isn't one.
 pub fn invite_project(link: &str) -> Option<String> {
-    parse_link(link, "").ok()?;
-    let frag = link.trim().split_once('#')?.1;
-    let name = frag.split('&').find_map(|kv| kv.strip_prefix("n="))?;
-    Some(crate::chat::display_name(&unescape(name)?)).filter(|n| !n.is_empty())
-}
-
-/// A percent-encoded link field, as the host's app writes the project's name.
-fn unescape(s: &str) -> Option<String> {
-    let (mut out, mut b) = (Vec::new(), s.bytes());
-    while let Some(c) = b.next() {
-        out.push(match c {
-            b'%' => {
-                u8::from_str_radix(std::str::from_utf8(&[b.next()?, b.next()?]).ok()?, 16).ok()?
-            }
-            c => c,
-        });
-    }
-    String::from_utf8(out).ok()
+    Some(parse_link(link, "").ok()?.name).filter(|n| !n.is_empty())
 }
 
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
