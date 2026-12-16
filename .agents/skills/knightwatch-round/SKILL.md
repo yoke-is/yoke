@@ -9,13 +9,11 @@ comment with numbered findings, and it sets a `knightwatch` status on the commit
 The required `knightwatch-gate` check (`scripts/ci/knightwatch-gate.sh`) holds the merge until
 this round is done.
 
-1. Wait for the review. Read the status on your head:
-   `gh api repos/yoke-is/yoke/commits/SHA/status --jq '.statuses[]|select(.context=="knightwatch")|.state'`
-   - `pending`: the review is running (usually 5–10 min). Wait for it; don't queue.
+1. Read the gate on your head:
+   `gh api repos/yoke-is/yoke/commits/SHA/status --jq '.statuses[]|select(.context=="knightwatch-gate")|"\(.state) \(.description)"'`
+   - missing or `pending`: KnightWatch hasn't reviewed it yet, or is reviewing it. Wait; don't queue.
    - `success`: land.
-   - `failure`: go to step 2.
-   - No status on your head: if KnightWatch reviewed an earlier head of this PR, answer that
-     review (step 2). If it never reviewed the PR, land 45 min after you opened it.
+   - `failure`: its description names the findings still to answer; go to step 2.
 2. Answer every finding in one comment. Its first line is `KnightWatch round:`, then one line
    per finding number:
    - `1. Fixed in <sha7>: <what changed>.`
