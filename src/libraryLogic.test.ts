@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, canSaveEdit, readAnswers } from "./libraryLogic";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -107,6 +107,23 @@ describe("focusAfterRemove", () => {
   it("has nowhere to go when the item was the only one, or wasn't shown", () => {
     expect(focusAfterRemove(["a"], "a")).toBeNull();
     expect(focusAfterRemove(["a", "b"], "z")).toBeNull();
+  });
+});
+
+describe("replyTitle", () => {
+  it("takes the first line of words without Markdown marks, cut at 80", () => {
+    expect(replyTitle("\n## The **plan**\n\nmore")).toBe("The plan");
+    expect(replyTitle("> - 1. `fix` it")).toBe("fix it");
+    expect(replyTitle("x".repeat(90))).toBe(`${"x".repeat(79)}…`);
+    expect(replyTitle("  \n ")).toBe("Agent reply");
+    expect(replyTitle("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
+    expect(replyTitle("---\nFixed my_file_name.ts")).toBe("Fixed my_file_name.ts");
+    expect(replyTitle("***Important:*** do *this* first")).toBe("Important: do this first");
+    expect(replyTitle("Updated src/*.ts and 2 * 3")).toBe("Updated src/*.ts and 2 * 3");
+    expect(replyTitle("* * *\nA")).toBe("A");
+    expect(replyTitle("___ \nB")).toBe("B");
+    expect(replyTitle("---foo")).toBe("---foo");
+    expect(replyTitle(`${"x".repeat(78)}😀😀😀`)).toBe(`${"x".repeat(78)}😀…`);
   });
 });
 

@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import type { Bead } from "./boardLogic";
+import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice";
+
+const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
+
+describe("changesBetween", () => {
+  it("finds tasks that became blocked or done, not ones already so, new ones or epics", () => {
+    const before = [bead({ id: "a" }), bead({ id: "b" }), bead({ id: "c", status: "blocked" }), bead({ id: "e", issue_type: "epic" })];
+    const after = [
+      bead({ id: "a", status: "blocked", updated_at: "u2" }),
+      bead({ id: "b", status: "closed", closed_at: "c1" }),
+      bead({ id: "c", status: "blocked" }),
+      bead({ id: "d", status: "closed" }),
+      bead({ id: "e", issue_type: "epic", status: "closed" }),
+    ];
+    expect(changesBetween(before, after).map((c) => [c.id, c.to, c.key])).toEqual([["a", "blocked", "blocked|u2|"], ["b", "done", "done|c1|"]]);
+  });
+
+  it("blocked again by a reopened blocker is a new change; a late read of the same block isn't", () => {
+    const dep = { depends_on_id: "x", type: "blocks" };
+    const open = (u: string) => [bead({ id: "x", updated_at: u }), bead({ id: "t", dependencies: [dep] })];
+    const shut = (u: string) => [bead({ id: "x", status: "closed", updated_at: u }), bead({ id: "t", dependencies: [dep] })];
+    const first = changesBetween(shut("x1"), open("x2"));
+    const again = changesBetween(shut("x3"), open("x4"));
+    expect(first.map((c) => [c.id, c.to])).toEqual([["t", "blocked"]]);
+    expect(again[0].key).not.toBe(first[0].key);
+    expect(changesBetween(shut("x1"), open("x2"))[0].key).toBe(first[0].key);
+  });
+
+  it("only the open blockers are in the key: its epic or a closed dependency changing doesn't make the same block new", () => {
+    const deps = [{ depends_on_id: "x", type: "blocks" }, { depends_on_id: "y", type: "blocks" }];
+    const read = (epic: string, y: string) => [
+      bead({ id: "e", issue_type: "epic", updated_at: epic }),
+      bead({ id: "x", updated_at: "x1" }),
+      bead({ id: "y", status: "closed", updated_at: y }),
+      bead({ id: "t", parent: "e", dependencies: deps }),
+    ];
+    const was = [bead({ id: "x", status: "closed" }), bead({ id: "t", parent: "e", dependencies: deps })];
+    expect(changesBetween(was, read("e1", "y1"))[0].key).toBe(changesBetween(was, read("e2", "y2"))[0].key);
+  });
+
+  it("a task with the blocked label counts as blocked", () => {
+    expect(changesBetween([bead({})], [bead({ labels: ["blocked"] })]).map((c) => c.to)).toEqual(["blocked"]);
+  });
+});
+
+describe("hostHears", () => {
+  const epic = bead({ id: "e", issue_type: "epic", created_by: "Ana" });
+  const task = bead({ id: "t", parent: "e", created_by: "fern" });
+  const byId = new Map([["e", epic], ["t", task]]);
+  const members = [{ name: "Ana", admitted: true, role: "owner" }];
+
+  it("the host hears when they're Accountable", () => {
+    expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
+  });
+
+  it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
+    expect(hostHears(task, byId, {}, { t: { informed: ["drodio"] } }, "DROdio", members)).toBe("informed");
+    expect(hostHears(task, byId, {}, { t: { consulted: ["DROdio"] } }, "DROdio", members)).toBeNull();
+  });
+
+  it("with no host name, no one hears", () => {
+    expect(hostHears(task, byId, {}, {}, " ", [])).toBeNull();
+  });
+});
+
+it("the notice names the change and why the host hears it, and several changes share one", () => {
+  const c = { id: "t", title: "Ship it", to: "done" as const, key: "k" };
+  expect(noticeFor([])).toBeNull();
+  expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
+  expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
+    .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
+});
+
+describe("informedNote", () => {
+  it("says the host is told only when they are Accountable or Informed", () => {
+    expect(informedNote("DROdio", "DROdio", [])).toBe("You're told here when it's blocked or done.");
+    expect(informedNote("DROdio", "Ana", ["drodio"])).toBe("You're told here when it's blocked or done. Ana isn't told yet: Yoke tells only this Mac's person for now.");
+  });
+
+  it("names everyone else who should be told and isn't, once each", () => {
+    expect(informedNote("DROdio", "Ana", ["cl-106", "ana", "Ben"])).toBe("Ana, cl-106 and Ben aren't told yet: Yoke tells only this Mac's person for now.");
+  });
+
+  it("says nothing when there is no one", () => {
+    expect(informedNote("", "", [])).toBeNull();
+  });
+});

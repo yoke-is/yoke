@@ -1927,6 +1927,25 @@ mod tests {
     }
 
     #[test]
+    fn shared_browser_invite_vectors() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/guest-links.json")).unwrap();
+        let key = RoomKey::random().encode();
+        for case in cases.as_array().unwrap() {
+            let link = case["link"]
+                .as_str()
+                .unwrap()
+                .replace("{room}", ROOM)
+                .replace("{key}", &key);
+            let actual = parse_link(&link, "https://yoke.is");
+            match case["relay"].as_str() {
+                Some(relay) => assert_eq!(actual.unwrap().relay, relay),
+                None => assert!(actual.is_err()),
+            }
+        }
+    }
+
+    #[test]
     fn a_staging_rooms_link_is_on_yoke_is_and_still_leads_to_the_staging_relay() {
         let key = RoomKey::random().encode();
         let d = tempfile::tempdir().unwrap();
