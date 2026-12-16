@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
+import { previewName } from "../../hosting/src/dispatcher";
 import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
@@ -217,6 +218,12 @@ describe("namespace hosting", () => {
     const response = await call("POST", "flat-stage", site());
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ url: `https://flat-stage--${await scriptName(subject, "flat-stage")}--staging.yoke-site.com` });
+  });
+  it("gives a named product an address the dispatcher routes", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    const { url } = await (await call("POST", "site.3f2a9c41d07be5a1", site())).json<{ url: string }>();
+    expect(previewName(new URL(url).host, "users.example.test")).toBe(await scriptName(subject, "site.3f2a9c41d07be5a1"));
   });
   it.each(["timeout", "abort", "network", "gateway", "truncated", "408", "425"])("retains an uncertain %s PUT for cleanup after its lease", async kind => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
@@ -588,7 +595,12 @@ describe("POST /api/deploys/<project>", () => {
     expect(new Set([a, b, c]).size).toBe(3);
     expect((await call("POST", "yoke-relay", site())).status).toBe(200);
     expect(calls.every((c) => !/scripts\/yoke-relay/.test(c.path))).toBe(true);
-    for (const bad of ["..", "a/b", "x".repeat(65), "a%2Fb"]) expect((await call("POST", bad, site())).status).toBe(404);
+    for (const bad of ["..", "a/b", "x".repeat(65), "a%2Fb", "p.", ".k", "p.k.k", "p.k%2Fb", `p.${"x".repeat(65)}`]) expect((await call("POST", bad, site())).status, bad).toBe(404);
+  });
+
+  it("keeps naming a project's Worker as it always has, so previews already up stay reachable", async () => {
+    // SHA-256 of "user_1\n01JPROJECT", worked out apart from this code.
+    expect(await scriptName("user_1", "01JPROJECT")).toBe("ydp-53595bd6c2e0c281d07d");
   });
 
   it("refuses unsigned callers, people not on the allowlist, and every caller while switched off", async () => {
@@ -868,6 +880,52 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     // Another project is another pack.
     expect((await call("POST", "q", site())).status).toBe(200);
     expect(await charges()).toHaveLength(2);
+  });
+
+  describe("with several products in one project", () => {
+    // The project's own preview goes by the project's id; a named product adds a dot and its key.
+    const own = "01JPROJECT", docs = "01JPROJECT.3f2a9c41d07be5a1";
+
+    it("gives each its own preview, live place and pack, and leaves the first as it was", async () => {
+      const [ownName, docsName] = [await scriptName(subject, own), await scriptName(subject, docs)];
+      expect(docsName).not.toBe(ownName);
+      expect((await call("POST", own, site())).status).toBe(200);
+      const before = await status(own);
+      const second = await call("POST", docs, site());
+      expect(second.status).toBe(200);
+      expect(await second.json()).toEqual({ url: `https://${docsName}.yoke-acct.workers.dev` });
+      expect(await status(own)).toEqual(before);
+      expect(await ledger().liveDeploys()).toEqual([own, docs]);
+      const pack = -DEPLOY_CREDITS_PER_MONTH * UNITS_PER_CREDIT;
+      expect((await charges()).map((e) => [e.operation, e.delta_units])).toEqual([[`deploy:${docsName}:1`, pack], [`deploy:${ownName}:1`, pack]]);
+    });
+
+    it("renews only the one that is still up", async () => {
+      for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
+      calls = [];
+      expect((await call("DELETE", own)).status).toBe(200);
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path.split("?")[0])).toEqual([`/accounts/${ACCOUNT}/workers/scripts/${await scriptName(subject, own)}`]);
+      for (const id of [own, docs]) { await expire(id); await runDurableObjectAlarm(await meter(id)); }
+      expect([(await status(own)).state, (await status(docs)).state]).toEqual(["down", "live"]);
+      expect((await charges())[0]!.operation).toBe(`deploy:${await scriptName(subject, docs)}:2`);
+      expect(await charges()).toHaveLength(3);
+    });
+
+    it("switches access and rolls back one without touching the other, and a block takes both down", async () => {
+      for (const id of [own, docs]) expect((await call("POST", id, site())).status).toBe(200);
+      expect((await call("PUT", `${docs}/access`, { access: "public" })).status).toBe(200);
+      expect(await (await call("GET", `${own}/access`)).json()).toEqual({ access: "permissioned" });
+      expect(await (await call("GET", `${docs}/access`)).json()).toEqual({ access: "public" });
+      expect(await (await call("POST", `${docs}/grant`)).json()).toMatchObject({ name: await scriptName(subject, docs) });
+      deployments = ["v2", "v1"].map((v, i) => ({ id: v, created_on: `2026-12-15T0${2 - i}:00:00Z`, versions: [{ version_id: v, percentage: 100 }] }));
+      calls = [];
+      expect((await call("POST", `${docs}/rollback`)).status).toBe(200);
+      const scripts = new Set(calls.flatMap((c) => c.path.match(/ydp-[0-9a-f]{20}/) ?? []));
+      expect([...scripts]).toEqual([await scriptName(subject, docs)]);
+      settings = { ...settings, DEPLOY_ADMIN_USERS: subject } as Env;
+      expect(await (await call("POST", `block/${subject}`)).json()).toEqual({ blocked: true, taken_down: 2 });
+      expect(await ledger().liveDeploys()).toEqual([]);
+    });
   });
 
   it("refuses a deploy it can't charge, before Cloudflare, and gives the live place back", async () => {

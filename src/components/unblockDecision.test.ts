@@ -16,3 +16,10 @@ it("recognizes the same completed-decision format when its first line is bold", 
   unblockDecision("**Unblocked task-abcd: I decided blue.**", change)!.click();
   expect(change).toHaveBeenCalledWith("Unblocked task-abcd: I decided blue.");
 });
+
+it.each(["<!-- yoke:quiet -->", "<!-- yoke:quiet -->\n<!-- yoke:needs-answer -->"])("keeps Change decision under leading markers: %s", marker => {
+  const change = vi.fn();
+  const action = unblockDecision(`${marker}\nUnblocked task-abcd: I decided blue.`, change);
+  expect(action).not.toBeNull(); action!.click();
+  expect(change).toHaveBeenCalledWith("Unblocked task-abcd: I decided blue.");
+});
