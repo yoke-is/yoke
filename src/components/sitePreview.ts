@@ -20,13 +20,14 @@ const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down:
 export type Preview = { value?: SiteState; loading: boolean; busy: Busy; accessBusy?: boolean; asking?: boolean; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
 
-/** The latest change to who can open each project's preview; settles when the relay has answered. */
+/** Each project's changes to who can open its preview; settles once the relay has answered them all,
+ * or the request's own time limit has passed. */
 const changes = new Map<string, Promise<unknown>>();
 
 /** Change who can open `project`'s preview. */
 export function setAccess(project: string, access: "public" | "permissioned"): Promise<void> {
   const change = call<void>("site_access_set", { id: project, access });
-  changes.set(project, change.catch(() => {}));
+  changes.set(project, Promise.allSettled([changes.get(project), change]));
   return change;
 }
 
