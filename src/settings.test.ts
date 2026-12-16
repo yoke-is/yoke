@@ -376,3 +376,43 @@ describe("Settings switch threshold", () => {
     }
   });
 });
+
+describe("Settings backlog sweep", () => {
+  it("saves the opt-in and restores the saved choice if a change is refused", async () => {
+    let saved = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, backlog_sweep: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_backlog_sweep") {
+        if (args?.enabled === false) throw new Error("Everything is stopped");
+        saved = args?.enabled === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const box = () => el.querySelector<HTMLInputElement>('input[name="backlog_sweep"]')!;
+    try {
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(box().closest("section")?.querySelector("h2")?.textContent).toBe("Idle agents");
+      expect(box().checked).toBe(false);
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_backlog_sweep", { enabled: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_backlog_sweep", { enabled: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Everything is stopped");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});

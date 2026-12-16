@@ -1104,6 +1104,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_open",
     "library_add_attachment",
     "library_download",
+    "library_edit",
     "library_remove",
     "library_restore",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
@@ -1236,6 +1237,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_signin_cancel",
     "set_auto_update",
     "set_switch_at",
+    "set_backlog_sweep",
     "app_version",
     "report_preview",
     "report_send",
