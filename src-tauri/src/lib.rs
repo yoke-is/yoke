@@ -4501,7 +4501,7 @@ async fn bot_poll(
     .await
 }
 
-/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+/// The read-aloud default voice and speed (`voices.json`).
 #[tauri::command]
 async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
     blocking(&b, |b| Ok(voices::load(b.store())?)).await
