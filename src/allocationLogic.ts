@@ -93,7 +93,8 @@ export function placeLabels(labels: readonly { center: number; width: number }[]
   });
 }
 
-/** One capacity_estimate answer, as the dialog reads it. */
+/** capacity.rs::read lists every configured host (failed probes have null capacity),
+ * and its aggregate capacity is the plain sum of those host capacities. */
 export type CapacityAnswer = { capacity?: number; hosts?: { host?: string; capacity?: number | null }[] } | null | undefined;
 
 /** Named host answers merge with their saved capacities, using the current roster.
