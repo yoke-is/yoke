@@ -3576,7 +3576,14 @@ async fn library_add(
     }
     blocking(&b, move |b| {
         let by = b.host_author().name;
-        Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
+        let p = b.store().get_project(&id)?;
+        Ok(library::Library::add_for(
+            b.store(),
+            &p.id,
+            item,
+            &by,
+            chat::now_ms(),
+        )?)
     })
     .await
 }
