@@ -28,19 +28,29 @@ type Block = { text: string; src: Source[] };
 
 const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
 const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
+const LABEL = String.raw`[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.`;
+const PORT = String.raw`(?::\d{1,5})?`;
 // A host as chat links one (a domain with a common site ending, so "README.md" and "Node.js"
 // stay words), or localhost or an IPv4 address, with an optional port.
-const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:${DOMAIN_ENDINGS}))(?::\d{1,5})?`;
+const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:${LABEL})+(?:${DOMAIN_ENDINGS}))${PORT}`;
 // Before a path or query, hosting addresses too: a name with two or more dots
 // (myapp.vercel.app/reset) or a common hosting ending (notion.so/page). Only before a real path
-// ("/" and a name), a "#/" route or a "name=" query or fragment, so a file name asked about ("prepare.test.ts?")
-// or imported with a suffix ("vite.config.ts?raw", "install.so#L3") stays a word.
-const HOSTED = String.raw`(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2,}[a-z]{2,}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.(?:app|so|run|info|to))(?::\d{1,5})?(?=\/[\p{L}\p{N}_@~%-]|#\/|[?#][\w.\[\]-]+=)`;
+// ("/" and a name), a "#/" route or a "name=" query or fragment (after the root "/" or not), so a
+// file name asked about ("prepare.test.ts?") or imported with a suffix ("vite.config.ts?raw",
+// "install.so#L3") stays a word.
+const HOSTED = String.raw`(?:(?:${LABEL}){2,}[a-z]{2,}|${LABEL}(?:app|so|run|info|to))${PORT}(?=\/[\p{L}\p{N}_@~%-]|\/?#\/|\/?[?#][\w.\[\]-]+=)`;
 // A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
-// continue a name, path or email.
-const URL_RUN = new RegExp(String.raw`https?:\/\/[^\s<>"'\x60]+|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})[^\s<>"'\x60]+`, "giu");
+// continue a name, path or email. It runs to the next space, apostrophes included
+// (/O'Connor?code=1), so no part of a path or query is left to be read.
+const URL_CHARS = String.raw`[^\s<>"\x60]+`;
+const URL_RUN = new RegExp(String.raw`https?:\/\/${URL_CHARS}|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})${URL_CHARS}`, "giu");
+// The rest of an address chat cut its link short of: up to a space, or a dash, ellipsis or
+// double quote, which chat ends links at because a real address would percent-encode them.
+const GLUED = /^[^\s<>"\x60“”«»…–—]+/;
+// Sentence punctuation and closing quotes after an address, which are read as written.
+const URL_TRAIL = /[.,;:!?'’)\]}]+$/;
 // Link words that are themselves an address: a URL with a scheme, or a schemeless address.
-const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|${HOST}(?:[/?#]\S*)?)$`, "iu");
+const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|(?:${HOST}|${HOSTED})(?:[/?#]\S*)?)$`, "iu");
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -74,6 +84,11 @@ function textSpan(el: Element): Stand | null {
 class Reader {
   blocks: Block[] = [];
   private cur: Block = { text: "", src: [] };
+  /** Set right after a link read as its site: chat ends a link at some characters an address
+   *  can hold (example.com/Zoë’s/reset?token=1 links only up to "Zoë"), so the text glued to
+   *  it, up to GLUED's stops or the end of the link's element, is the rest of that address and
+   *  is never read. */
+  private glued = false;
 
   private push(ch: string, src: Source) {
     if (/\s/.test(ch)) {
@@ -113,8 +128,13 @@ class Reader {
   text(node: Text) {
     const s = node.data;
     let at = 0;
+    if (this.glued) {
+      this.glued = false;
+      at = (GLUED.exec(s)?.[0] ?? "").replace(URL_TRAIL, "").length;
+    }
     for (const m of s.matchAll(URL_RUN)) {
-      const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
+      if (m.index < at) continue;
+      const url = m[0].replace(URL_TRAIL, "");
       const start = m.index;
       for (; at < start; at++) this.push(s[at], { node, offset: at });
       const name = host(/^https?:\/\//i.test(url) ? url : `https://${url}`);
@@ -134,11 +154,16 @@ class Reader {
     const name = host(/^[a-z][a-z0-9+.-]*:\/\//i.test(shown) ? shown : `https://${shown}`);
     const target = host(el.getAttribute("data-href") ?? "");
     if (!ADDRESS.test(shown) && !(name && name === target)) return false;
-    this.say(name ? `link to ${name}` : "a link", span);
+    // Words naming another site than the link opens (not a parent domain of it) are read as
+    // "a link": neither host is right.
+    const same = !target || (!!name && (target === name || target.endsWith(`.${name}`)));
+    this.say(name && same ? `link to ${name}` : "a link", span);
+    this.glued = true;
     return true;
   }
 
   element(el: Element) {
+    this.glued = false;
     if (skipped(el)) return;
     if (el.tagName === "A" && this.address(el)) return;
     if (el.tagName === "PRE") {
@@ -158,6 +183,7 @@ class Reader {
       if (child.nodeType === 3) this.text(child as Text);
       else if (child.nodeType === 1) this.element(child as Element);
     }
+    this.glued = false;
     if (paragraph) this.close();
   }
 }
