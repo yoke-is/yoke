@@ -77,6 +77,8 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   let refreshing: Promise<string> | null = null;
   /** Bumped by every sign-out, so a token call that started before one can't sign the tab back in. */
   let epoch = 0;
+  let beforeEnd: ((sub: string) => Promise<void>) | undefined;
+  let acceptsBroadcast: ((sub: string) => Promise<boolean>) | undefined;
   const listeners: ((sub: string, here: boolean) => void)[] = [];
 
   /** An OAuth endpoint's answer, or its `error` code alone: the body may echo a token. An answer
@@ -120,7 +122,8 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   }
 
   /** A current access token, refreshed within 5 minutes of expiry, one refresh at a time. */
-  async function getAccessToken(): Promise<string> {
+  async function getAccessToken(force = false): Promise<string> {
+    if (force) access = null;
     if (access && env.now() < access.renewAt) return access.token;
     return (refreshing ??= (async () => {
       const rt = env.session.getItem(REFRESH);
@@ -155,12 +158,22 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       if ((e as UiError).message === SIGNED_OUT) return null;
       throw e;
     }
-    const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
-    if (!r.ok) throw fail("auth", "unreadable profile");
-    const i = (await r.json()) as { sub: string; name?: string; given_name?: string; family_name?: string; email?: string };
-    const name = i.name?.trim() ? i.name : [i.given_name, i.family_name].filter(Boolean).join(" ");
+    type Info = { name?: string; given_name?: string; family_name?: string; email?: string };
+    let i: Info = {};
+    try {
+      const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
+      if (r.ok) {
+        const value = await r.json();
+        if (value && typeof value === "object") for (const field of ["name", "given_name", "family_name", "email"] as const) {
+          if (typeof value[field] === "string") i[field] = value[field];
+        }
+      }
+    } catch { /* The token identifies the person even if the display name is unavailable. */ }
+    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.email || "another person";
     if (epoch !== started) return null;
-    return (person = { user_id: i.sub, name, email: i.email ?? "", ...org(token) });
+    const sub = claims(token)?.sub;
+    if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");
+    return (person = { user_id: sub, name, email: i.email ?? "", ...org(token) });
   }
 
   /** Start a sign-in: the tab leaves for the relay's hosted page and comes back to the callback. */
@@ -197,15 +210,16 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
    *  network, and the revoke comes last. */
   async function signOut() {
     const rt = env.session.getItem(REFRESH);
-    ended();
+    await ended();
     await revoke(rt);
   }
 
   /** Forget the session here, then purge this person's local state and tell their other tabs. */
-  function ended() {
+  async function ended() {
     const sub = env.session.getItem(SUB);
     forget();
     if (!sub) return;
+    await beforeEnd?.(sub);
     for (const l of listeners) l(sub, true);
     env.channel?.postMessage({ type: "signed-out", sub });
   }
@@ -220,9 +234,11 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   }
 
   if (env.channel) {
-    env.channel.onmessage = (e) => {
+    env.channel.onmessage = async (e) => {
       const m = e.data as { type?: unknown; sub?: unknown };
       if (m?.type !== "signed-out" || typeof m.sub !== "string" || m.sub !== env.session.getItem(SUB)) return;
+      if (acceptsBroadcast && !await acceptsBroadcast(m.sub)) return;
+      if (m.sub !== env.session.getItem(SUB)) return;
       const rt = env.session.getItem(REFRESH);
       forget();
       for (const l of listeners) l(m.sub, false);
@@ -237,7 +253,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
     if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
-    ended();
+    await ended();
   }
 
   /** The `auth_*` commands, as the desktop app answers them. */
@@ -254,5 +270,6 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     }
   }
 
-  return { answer, beginSignIn, finishSignIn, getAccessToken, onSignedOut: (l: (sub: string, here: boolean) => void) => void listeners.push(l) };
+  return { answer, beginSignIn, finishSignIn, getAccessToken,
+    storageHooks: (purge: (sub: string) => Promise<void>, accept: (sub: string) => Promise<boolean>) => { beforeEnd = purge; acceptsBroadcast = accept; }, onSignedOut: (l: (sub: string, here: boolean) => void) => void listeners.push(l) };
 }
