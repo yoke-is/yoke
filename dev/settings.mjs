@@ -1,5 +1,5 @@
-// Opening Settings for the headless checks. Every check goes through here, so when the way into
-// Settings changes, one function follows it instead of each check timing out on its own.
+// Opening Settings for the headless checks. Checks that need Settings open go through here, so
+// when the way into Settings changes, one function follows it instead of each check timing out.
 
 /** Open Settings the way a person does, from the account's "Settings and updates" menu, and wait
  *  until its section list is on screen. */
