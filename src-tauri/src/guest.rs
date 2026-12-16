@@ -390,6 +390,8 @@ pub struct GuestRoom {
     asks: Vec<Asking>,
     /// Library asks' parts, until the socket sends them.
     library_out: Vec<Frame>,
+    /// Whether the host's latest heartbeat advertised recipient-bound Library replies.
+    library_recipient_supported: Option<bool>,
     /// The host's Library answers coming in, and each whole answer by request until taken.
     library_in: crate::library_room::Assembler,
     library_waiting: HashSet<String>,
@@ -454,6 +456,7 @@ const LIBRARY_NO_ANSWER: &str =
 /// Why a guest's Library can't be shown or added to.
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
+const LIBRARY_HOST_UPDATE: &str = "Ask the host to update Yoke to use their Library.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -599,6 +602,7 @@ impl GuestRoom {
             cursors_in: Vec::new(),
             cursor_out: None,
             library_out: Vec::new(),
+            library_recipient_supported: None,
             library_in: crate::library_room::Assembler::default(),
             library_waiting: HashSet::new(),
             library_done: HashMap::new(),
@@ -900,6 +904,7 @@ impl GuestRoom {
         self.cursor_out = None;
         // The host's answer can't come on a socket that's gone: the window's wait ends now.
         self.library_out.clear();
+        self.library_recipient_supported = None;
         for req in std::mem::take(&mut self.library_waiting) {
             self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
         }
@@ -1006,6 +1011,9 @@ impl GuestRoom {
                     self.host_seen = Some(now);
                     if id == crate::canvas_room::CURSOR_ID {
                         self.on_cursor(v);
+                    } else if id == HOST {
+                        self.library_recipient_supported =
+                            Some(v["libraryRecipient"].as_bool() == Some(true));
                     }
                 }
                 return;
@@ -1220,9 +1228,18 @@ impl GuestRoom {
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
+        if self.library_recipient_supported == Some(false) {
+            return Err(LIBRARY_HOST_UPDATE.into());
+        }
         let req = crate::library_room::new_req();
-        let frames =
-            crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
+        let frames = crate::library_room::seal_ask(
+            &self.key,
+            &self.j.room,
+            &req,
+            &self.j.member,
+            ask,
+            payload,
+        )?;
         self.library_out.extend(frames);
         self.library_waiting.insert(req.clone());
         Ok(req)
@@ -3065,6 +3082,12 @@ mod tests {
 
         let req = g.queue_library(&Ask::List {}, &[]).unwrap();
         let ask = relayed(g.take_canvas_out(), "m1", &mut 0).pop().unwrap();
+        let (_, plaintext) = g
+            .key
+            .open(Sender::Guest, KIND, &g.j.room, ask.body.as_deref().unwrap())
+            .unwrap();
+        let part: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(part["recipient"].as_str(), Some(g.j.member.as_str()));
         let answers = h.on_frame(ask, &sous, &viewer);
         assert_eq!(answers.len(), 1);
         let (_, plaintext) = g
@@ -3106,6 +3129,36 @@ mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(matches!(g.library_answer(&req), Some(Ok(_))));
+    }
+
+    #[test]
+    fn a_guest_waits_for_an_updated_host_before_asking_for_the_library() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        let mut old_heartbeat = h.presence();
+        old_heartbeat.body = Some(g.key.seal(
+            Sender::Host,
+            "presence",
+            &g.j.room,
+            HOST,
+            br#"{"host":"online"}"#,
+        ));
+        for f in relayed(vec![old_heartbeat], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.host_online(Instant::now()));
+        assert_eq!(
+            g.queue_library(&Ask::List {}, &[]).unwrap_err(),
+            "Ask the host to update Yoke to use their Library."
+        );
+        assert!(g.take_canvas_out().is_empty());
+
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.queue_library(&Ask::List {}, &[]).is_ok());
     }
 
     #[test]

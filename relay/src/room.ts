@@ -898,7 +898,7 @@ export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
   if (to.role === "host") return true;
-  // Guests can share cursor presence, but their Library parts go to the host for approval.
+  // Library parts use the lib- ID prefix from src-tauri/src/library_room.rs.
   if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith("lib-")) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
