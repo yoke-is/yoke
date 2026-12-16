@@ -339,8 +339,8 @@ input, select { font: inherit; color: inherit; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
-.msg .copy, .msg .message-reply { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
-.msg .copy:hover, .msg .message-reply:hover { color: var(--ink); background: var(--side); }
+.msg .copy, .msg .message-reply, .msg .reply-keep { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.msg .copy:hover, .msg .message-reply:hover, .msg .reply-keep:hover { color: var(--ink); background: var(--side); }
 .msg .message-reply::before { content: ""; width: 14px; height: 14px; background: currentColor; -webkit-mask: var(--reply-icon) center / contain no-repeat; mask: var(--reply-icon) center / contain no-repeat; }
 .msg .reply-body { display: contents; }
 .msg .listen-button { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
@@ -356,7 +356,7 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
-.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
+.msg:hover > .who .copy, .msg.me:hover .copy, .msg .copy:focus-visible, .msg:hover > .who .message-reply, .msg:hover > .who .reply-keep, .msg .reply-keep:focus-visible, .msg.me:hover .message-reply, .msg .message-reply:focus-visible, .msg .copy.copied, .msg .copy.failed { opacity: 1; }
 .msg .copy.copied { color: var(--ok); }
 .msg .msg-menu { position: relative; align-self: center; }
 .msg .msg-menu > summary { list-style: none; display: inline-flex; padding: 3px; border-radius: 5px; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
@@ -577,6 +577,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-kind { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px var(--rule); font: 600 11px/1.5 system-ui, sans-serif; letter-spacing: 0.02em; color: var(--ink); pointer-events: none; }
 .attach-actions-slot { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
 .attach-actions-slot:empty { display: none; }
+.attach-action { display: inline-flex; padding: 4px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, 0.92); color: var(--ink); box-shadow: 0 0 0 1px var(--rule); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
+.attach-tile:hover .attach-action, .attach-chip:hover .attach-action, .attach-action:focus-visible { opacity: 1; }
+.attach-chip > .attach-action { padding: 2px; margin-left: 2px; box-shadow: none; background: none; }
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
 /* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */
