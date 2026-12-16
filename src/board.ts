@@ -53,6 +53,7 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
+  statusColumn,
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
@@ -1365,7 +1366,7 @@ class Board {
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
       const assignee = { ...known, assignee: b.assignee || known.assignee };
-      const lane = COLUMNS.find((c) => c.key === columnOf(known, byId))?.title ?? b.status;
+      const lane = COLUMNS.find((c) => c.key === statusColumn(known, this.beads ?? [], byId))?.title ?? b.status;
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
