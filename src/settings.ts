@@ -169,9 +169,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     drawList();
     revealSection?.();
   };
-  /** The section list, or while the box holds a query, what matches it across every section. */
   /** What the result buttons on screen stand for, so a redraw that finds the same leaves them be. */
   let shownResults: string | null = null;
+  /** The section list, or while the box holds a query, what matches it across every section. */
   const drawList = () => {
     const query = search.value;
     if (!query.trim()) {
