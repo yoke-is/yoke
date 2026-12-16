@@ -31,9 +31,16 @@ and checks Gatekeeper accepts both. The [Release workflow](../.github/workflows/
 same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed at the top of the
 file, live in the `release` environment. It never runs on pull requests.
 
-Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
+Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
+the ones that use what you changed and leaves the rest to CI.
 For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
 run `nvm install` once and `nvm use` from the checkout before running `npm test`.
+
+Use `scripts/mutation-check.sh PATCH -- COMMAND` to apply a Git patch to a temporary
+checkout of the current commit and run a noninteractive test from its root. The
+checkout holds only tracked files, so include any setup the test needs, such as
+`npm ci`. Check that the test passes on the unpatched commit before treating a
+failure as a caught mutation.
 
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
