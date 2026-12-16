@@ -1960,7 +1960,7 @@ async fn chat_interrupt(
     to: String,
     cook: String,
 ) -> R<Event> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosts(&id) {
         return Err(UiError {
             kind: "invalid".into(),
             message: "Only the host can interrupt an agent.".into(),
@@ -2155,7 +2155,7 @@ async fn chat_agent_action(
     confirm: bool,
     since: Option<u64>,
 ) -> R<Polled> {
-    let host = g.mode() == guest::Mode::Host;
+    let host = g.hosts(&id);
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -3539,7 +3539,7 @@ async fn library_make_memories(
             if stop.is_stopped() {
                 return Err("Everything is stopped. Resume to make memories.".into());
             }
-            if g.mode() != guest::Mode::Host {
+            if !g.hosts(&id) {
                 return Err("Only the host can send Library text to Memory.".into());
             }
             let config = b.config();
