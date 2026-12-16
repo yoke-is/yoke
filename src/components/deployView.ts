@@ -1,6 +1,7 @@
 import "../deploy.css";
 import { call, lastBuildView, render, setView } from "../app";
 import { sendMessage } from "../chat";
+import { stop } from "../stop";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
@@ -103,7 +104,55 @@ function askNotes(ask: Ask): (HTMLElement | null)[] {
     ask.pulls.length ? null : h("p", {}, "No open pull requests."),
   ];
 }
-type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string };
+type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string; watching?: ReturnType<typeof setInterval>; draft?: string; saving?: boolean; saveError?: string };
+/** How often, and for how long, the tab looks for the note the Concierge was asked to write. */
+export const NOTE_POLL_MS = 20_000;
+export const NOTE_POLL_TRIES = 30;
+
+/** After the request is sent, read the project again until its note is there, so the answer shows
+ *  in the tab without a Refresh. Quiet: a failed read just waits for the next one. */
+function watchNote(p: Project, state: Loaded) {
+  clearInterval(state.watching);
+  let tries = 0;
+  let reading = false;
+  state.watching = setInterval(() => {
+    // The global stop ends it; a read still out is never doubled.
+    if (stop.state?.stopped || ++tries > NOTE_POLL_TRIES || state.value?.instructions) return void clearInterval(state.watching);
+    if (reading) return;
+    reading = true;
+    void call<DeployDiscovery>("deploy_inspect", { id: p.id }).then((v) => {
+      if (!v.instructions) return;
+      clearInterval(state.watching);
+      state.value = v;
+      state.sent = false;
+      render();
+    }, () => {}).finally(() => (reading = false));
+  }, NOTE_POLL_MS);
+}
+
+/** The person writes the note themselves: how it ships, or a link to where that is written down. */
+function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement {
+  const box = h("textarea", { class: "deploy-note-text", rows: "4", "aria-label": "How this project ships", placeholder: "For example: this ships through the release workflow in GitHub Actions, with its link" }) as HTMLTextAreaElement;
+  box.value = state.draft ?? "";
+  box.addEventListener("input", () => (state.draft = box.value));
+  const save = button(state.saving ? "Saving…" : "Save note", () => {
+    const text = box.value.trim();
+    if (!text) return box.focus();
+    state.saving = true;
+    state.saveError = undefined;
+    render();
+    call("deploy_note_save", { id: p.id, text }).then(
+      () => { state.draft = undefined; refresh(); },
+      (e) => { state.saveError = (e as { message?: string })?.message ?? String(e); },
+    ).finally(() => { state.saving = false; render(); });
+  }, "deploy-note-save");
+  save.disabled = !!state.saving;
+  return h("details", { class: "deploy-note-write", ...(state.draft ? { open: "" } : {}) },
+    h("summary", {}, "Or write it yourself"),
+    h("p", {}, "Saved as .yoke/deploy.md in the project. Nothing is deployed."),
+    box, save,
+    state.saveError ? h("p", { role: "alert" }, state.saveError) : null);
+}
 const loaded = new Map<string, Loaded>();
 const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.md explaining the production target, release/deploy steps, how to verify what is live, and any required human action. Cite the source files you checked. Do not deploy, release, install anything or change credentials. If the process is unknown, say so rather than inventing commands.";
 
@@ -148,7 +197,10 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     render();
     void sendMessage(p, REQUEST).then(ok => {
       state.sent = ok;
-      if (ok) setView("chat");
+      if (ok) {
+        watchNote(p, state);
+        setView("chat");
+      }
       else state.sendError = "The request was not sent. Open Chat to check the connection and try again.";
     }).catch(() => { state.sendError = "The request was not sent. Try again from Chat."; })
       .finally(() => { state.sending = false; render(); });
@@ -166,7 +218,8 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       h("h2", {}, showAsk ? `Document how the ${p.name} project ships` : `How the ${p.name} project ships`),
       showAsk ? ask : null,
       value?.needs_instructions && state.sent ? button("View request in Chat", () => setView("chat"), "deploy-chat-link") : null,
-      state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null),
+      state.sendError && value?.needs_instructions ? h("p", { role: "alert" }, state.sendError) : null,
+      value?.needs_instructions ? writeNote(p, state, refresh) : null),
     sitePreview(p, value?.head_checks),
     starterCi(p),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
