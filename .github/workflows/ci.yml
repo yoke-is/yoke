@@ -149,6 +149,8 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
+      - name: Preview access in local Wrangler
+        run: npm run test:preview-access
       - run: npm test
       - run: npm run check:bundle
 
