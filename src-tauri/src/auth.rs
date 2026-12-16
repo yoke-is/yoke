@@ -3,10 +3,10 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
+use crate::keychain::passwords;
 use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read as _, Write};

@@ -4,8 +4,8 @@
 //! `memory/` so completed reads open without another call; unfinished streams can be caught up.
 
 use crate::chat::Event;
+use crate::keychain::passwords;
 use crate::store::{read_json, write_json};
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1294,6 +1294,13 @@ pub fn forget(dir: &Path, project: &str) {
 }
 
 /// Whether a key is saved, without reading the secret itself.
+#[cfg(not(target_os = "macos"))]
+pub fn has_key() -> bool {
+    false
+}
+
+/// Whether a key is saved, without reading the secret itself.
+#[cfg(target_os = "macos")]
 pub fn has_key() -> bool {
     use security_framework::item::{ItemClass, ItemSearchOptions};
     match ItemSearchOptions::new()
