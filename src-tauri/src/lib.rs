@@ -4709,6 +4709,7 @@ mod tests {
         let s = store.path();
         let ana = root(s, Some("user_ana")).unwrap();
         let events = vec![crate::chat::Event::Sent {
+            ticket: None,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
