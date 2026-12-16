@@ -309,21 +309,53 @@ describe("sendMessage", () => {
 });
 
 describe("reply review status", () => {
-  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+  const WAIT = "Reply review: waiting for its reviewer";
+  async function polled(errors: (id: string) => [string, string][]) {
     vi.resetModules(); vi.useFakeTimers();
+    const app = await import("./app");
+    const chat = await import("./chat");
+    vi.mocked(app.call).mockImplementation((async (_cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: errors(a?.id ?? "") })) as never);
+    return { app, chat, tick: () => vi.advanceTimersByTimeAsync(15_000) };
+  }
+
+  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+    let held = true;
+    const { app, chat, tick } = await polled((id) => (held && id === "review-project" ? [[id, WAIT]] : []));
     try {
-      const app = await import("./app");
-      const { startPolling } = await import("./chat");
-      (app.state as { projects: unknown[] }).projects = [{ id: "review-project" }];
-      app.state.notice = "";
-      let held = true;
-      vi.mocked(app.call).mockImplementation((async () => ({ events: [], cursor: 0, full: true, errors: held ? [["review-project", "Reply review: waiting for its reviewer"]] : [] })) as never);
-      startPolling();
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(app.state.notice).toBe("Reply review: waiting for its reviewer");
+      (app.state as { projects: unknown[] }).projects = [{ id: "review-project", name: "Yoke" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
       held = false;
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(app.state.notice).toBe("");
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("names each project with held replies and counts a batch, and drops a removed project", async () => {
+    const { app, chat, tick } = await polled((id) =>
+      id === "a" ? [["m1", WAIT], ["m2", "Reply review: Checking this reply"]] : id === "b" ? [["m3", WAIT]] : []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke, 2 replies), and 1 more project`);
+      (app.state as { projects: unknown[] }).projects = [{ id: "b", name: "Site" }];
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Site)`);
+      (app.state as { projects: unknown[] }).projects = [];
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("an ordinary notice neither hides held review status nor is replaced by it", async () => {
+    const { app, chat, tick } = await polled((id) => (id === "a" ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      app.state.notice = "Couldn't save the guidelines.";
+      chat.startPolling();
+      await tick();
+      expect(app.state.notice).toBe("Couldn't save the guidelines.");
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 });
