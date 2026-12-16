@@ -57,6 +57,9 @@ pub struct Item {
     pub file: Option<String>,
     pub added_by: String,
     pub added_at: u64,
+    /// Text recorded as local may be quoted into a prompt. Older entries have no recorded origin.
+    #[serde(default)]
+    pub(crate) inline_text: bool,
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -215,6 +218,14 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
+        self.add_item(new, by, now, false)
+    }
+
+    pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
+        self.add_item(new, by, now, true)
+    }
+
+    fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
         let id = crate::store::new_id();
         let kind = new
             .kind
@@ -231,6 +242,7 @@ impl Library {
             file: None,
             added_by: by.to_string(),
             added_at: now,
+            inline_text: kind == Kind::Text && !from_room,
         };
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -423,10 +435,9 @@ impl Library {
     }
 
     /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
-    /// order of first mention: the item's title and kind, then a text item's text, a link's
-    /// address, or the path of a file or recording on this Mac. `text` itself is unchanged, and
-    /// comes back alone when it names no item, or when the Library can't be read (rather than
-    /// calling every item missing).
+    /// order of first mention: the item's title and kind, then local pasted text, a link's address,
+    /// or a file path for files, recordings, and text from a shared room or an unknown origin.
+    /// `text` stays unchanged and comes back alone when it names no item or the Library can't be read.
     pub fn with_refs(&self, text: &str) -> String {
         let ids = refs_in(text);
         if ids.is_empty() {
@@ -460,7 +471,7 @@ impl Library {
                     let limit = REF_TEXT_MAX.min(budget);
                     let body = path
                         .as_ref()
-                        .filter(|_| item.size as usize <= limit)
+                        .filter(|_| item.inline_text && item.size as usize <= limit)
                         .and_then(|p| read_capped(p, limit));
                     if let Some(b) = &body {
                         budget -= b.len();
@@ -580,6 +591,27 @@ impl Library {
     /// [`KEEP_REMOVED_MS`], named in the log line, so they can still be found after the page is
     /// gone. Logged under `by`'s name.
     pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
+        self.edit_item(item, change, by, now, false)
+    }
+
+    pub(crate) fn edit_from_room(
+        &self,
+        item: &str,
+        change: Edit,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        self.edit_item(item, change, by, now, true)
+    }
+
+    fn edit_item(
+        &self,
+        item: &str,
+        change: Edit,
+        by: &str,
+        now: u64,
+        from_room: bool,
+    ) -> io::Result<Item> {
         let title = match change.title {
             Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
             Some(t) => Some(clip(t.trim(), TITLE)),
@@ -622,6 +654,8 @@ impl Library {
                 });
             }
             replaced = true;
+            // A later local edit can be Undo restoring words from the room.
+            next.inline_text &= !from_room;
             next.size = text.len() as u64;
             next.excerpt = clip(text.trim(), EXCERPT);
         }
@@ -1266,6 +1300,22 @@ mod tests {
         assert!(
             at(&note.id) < at(&pdf.id) && at(&pdf.id) < at(&link.id) && at(&link.id) < at(gone)
         );
+    }
+
+    #[test]
+    fn a_message_names_a_path_for_older_library_words_without_provenance() {
+        let (_dir, l) = lib();
+        let item = add_text(&l, "Older note", "Older meeting minutes");
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(l.index_path()).unwrap()).unwrap();
+        index["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("inline_text");
+        fs::write(l.index_path(), serde_json::to_vec(&index).unwrap()).unwrap();
+        let out = l.with_refs(&format!("Read lib-{}", item.id));
+        assert!(out.contains(item.file.as_deref().unwrap()), "{out}");
+        assert!(!out.contains("Older meeting minutes"), "{out}");
     }
 
     #[test]

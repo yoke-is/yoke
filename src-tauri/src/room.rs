@@ -1162,7 +1162,7 @@ impl HostRoom {
                     }
                 }
                 let item = lib
-                    .add(new, &by, crate::chat::now_ms())
+                    .add_from_room(new, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
@@ -1184,7 +1184,7 @@ impl HostRoom {
                 }
                 let change = crate::library::Edit { title, text };
                 let item = lib
-                    .edit(&item, change, &by, crate::chat::now_ms())
+                    .edit_from_room(&item, change, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
@@ -2907,6 +2907,84 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    #[test]
+    fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let lib = Library::of(dir.path(), &h.room.project).unwrap();
+        let host = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    title: "Host note".into(),
+                    text: Some("Host meeting minutes".into()),
+                    ..NewItem::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        let refer = |id: &str| lib.with_refs(&format!("Read lib-{id}"));
+        assert!(refer(&host.id).contains("Host meeting minutes"));
+
+        let (Reply::Added { item: shared }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Add {
+                    kind: Kind::Text,
+                    title: "Room note".into(),
+                    mime: String::new(),
+                    url: None,
+                },
+                b"Collaborator meeting minutes".to_vec(),
+                &sam(),
+            )
+            .unwrap()
+        else {
+            panic!("expected a Library item");
+        };
+        let assert_path = |item: &crate::library::Item, words: &str| {
+            let prompt = refer(&item.id);
+            assert!(prompt.contains(item.file.as_deref().unwrap()), "{prompt}");
+            assert!(!prompt.contains(words), "{prompt}");
+        };
+        assert_path(&shared, "Collaborator meeting minutes");
+
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        h.room.members[0].role = RoomRole::Owner;
+        let (Reply::Changed { item: edited }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Edit {
+                    item: host.id,
+                    title: None,
+                    words: true,
+                },
+                b"Owner meeting minutes".to_vec(),
+                &owner,
+            )
+            .unwrap()
+        else {
+            panic!("expected an edited Library item");
+        };
+        assert_path(&edited, "Owner meeting minutes");
+        let resaved = lib
+            .edit(
+                &edited.id,
+                crate::library::Edit {
+                    title: None,
+                    text: Some("Owner meeting minutes".into()),
+                },
+                "AD",
+                crate::chat::now_ms(),
+            )
+            .unwrap();
+        assert_path(&resaved, "Owner meeting minutes");
     }
 
     #[test]
