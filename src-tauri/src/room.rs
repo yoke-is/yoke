@@ -228,6 +228,9 @@ pub struct Room {
     /// offered "Forget saved room" instead of a room that can never reconnect.
     pub org: String,
     pub key: String,
+    /// An item link can use the room's access checks without starting project sync.
+    #[serde(default)]
+    pub item_shares_only: bool,
     #[serde(default)]
     pub hold: bool,
     /// The last relay `seq` handled; the socket asks for what follows it.
@@ -757,6 +760,21 @@ impl HostRoom {
             library_unicast: false,
             library_budget: std::collections::HashMap::new(),
         })
+    }
+
+    /// Starts sharing the project from this point in its thread.
+    pub(crate) fn enable_project_sharing(&mut self, shown: usize) -> io::Result<()> {
+        if !self.room.item_shares_only {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.room.shown, shown);
+        self.room.item_shares_only = false;
+        if let Err(error) = self.save() {
+            self.room.item_shares_only = true;
+            self.room.shown = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// The saved room, read without writing anything.
@@ -3053,6 +3071,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         room: room.into(),
         org: org.into(),
         key: RoomKey::random().encode(),
+        item_shares_only: false,
         hold: false,
         last_seq: 0,
         members: Vec::new(),

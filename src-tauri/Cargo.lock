@@ -5963,6 +5963,7 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "security-framework",
  "serde",
