@@ -2,6 +2,7 @@
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
 import { availabilityMock } from "./mockAvailability";
+import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
@@ -28,6 +29,7 @@ const params = new URLSearchParams(location.search);
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
+const previewAccess = new Map<string, string>();
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting.
@@ -55,6 +57,22 @@ let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
+const AUTONOMY_TEXT_KEY = "yoke-mock-autonomy-instructions";
+/** Each level's agent instructions the way the Rust core words them (risk.rs default_instructions),
+ *  from that level's own thresholds, plus any wording saved in the mock. */
+function autonomyInstructions() {
+  const own = JSON.parse(localStorage.getItem(AUTONOMY_TEXT_KEY) ?? "{}") as Record<string, string>;
+  const names = { low: "Low", medium: "Medium", high: "High", "very-high": "Very high" } as const;
+  const order = ["low", "medium", "high", "very-high"] as const;
+  return AUTONOMY_LEVELS.map((p) => {
+    const at = order[Math.min(order.indexOf(p.merge), order.indexOf(p.act))];
+    const deploys = p.deploy ? "" : " a deployment (automatic deploys are off),";
+    const fallback = at === "low"
+      ? `- Autonomy is ${p.name}. Ask the host before you change anything: read, research and propose freely, recommend one option, then wait for a go-ahead before acting or merging.\n`
+      : `- Autonomy is ${p.name}. Act on everything below ${names[at]} risk without asking the host: pick the option you'd recommend, do it, and say what you chose in your reply. Ask only for work at ${names[at]} risk or higher,${deploys} spending money, acting as the host with people outside the project, or a step only a person can do (a sign-in, a password, a device in their hands). Below that, never end with "Approve?" or "Shall I…?".\n`;
+    return { level: p.code, text: own[p.code] ?? fallback, default: fallback, custom: p.code in own };
+  });
+}
 const REPLACEMENTS_KEY = "yoke-mock-replacements";
 const replacements = () => JSON.parse(localStorage.getItem(REPLACEMENTS_KEY) ?? "[]");
 if (params.has("grok") && !localStorage.getItem(BOTS_KEY)) {
@@ -252,6 +270,10 @@ let mockStop: {
   saved: true,
   global_key: !params.has("nokey"),
 };
+/** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
+const accountable = new Map<string, string>();
+/** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
+const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -272,6 +294,17 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its
+// open room beside anyone `?members` admitted. With `?calm=1` Site's light is green, with no red
+// reason of its own, so waiting people there are the only thing that can turn it red.
+for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Boolean).map((s) => s.split(":"))) {
+  const id = seed.find((p) => p.name === name || p.id === name)?.id;
+  if (!id) continue;
+  const r = (rooms.get(id) ?? { online: true, hold: false, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
+  const who = ["Mika Hart", "Theo Park", "Noor Aziz", "Iris Vale", "Juno Reyes"];
+  for (const [i, n] of who.slice(0, Number(count) || 1).entries()) r.members.push({ id: `w-${id}-${i}`, name: n, admitted: false });
+  rooms.set(id, r);
+}
 // `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
 // got its own kitchen are, with nothing blocked on its board. Its own beads: none (its square
 // is gray), `&drodio=working` (a task in progress: green) or `&drodio=needs` (also a task
@@ -620,6 +653,13 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
 }
 
+// `?arci`: a reply that addresses people with all four ARCI letters.
+if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01ARCI", at, text: "Who has the voice composer?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
+}
+
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
 if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
   const text = "Run `bd ready` to see what's next. To check a change before you push:\n\n```sh\nnpm ci\nnpm test\n```\n\nThen `git push -u origin HEAD`.";
@@ -807,7 +847,10 @@ mockIPC(async (cmd, args) => {
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire" && cmd !== "agent_models") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
-  if (cmd.startsWith("library_")) return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320) });
+  if (cmd.startsWith("library_")) {
+    const guest = params.get("mode") === "guest" ? { name: "Sam", access: guestView().access } : null;
+    return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest });
+  }
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
@@ -925,7 +968,8 @@ mockIPC(async (cmd, args) => {
     case "pull_request": {
       const number = Number(a.number);
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
-      return { repo, url: `https://github.com/${repo}/pull/${number}`, state: number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed" };
+      const state = a.destinationOnly || params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
+      return { repo, url: `https://github.com/${repo}/pull/${number}`, state };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
@@ -1122,6 +1166,8 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "beads_list":
+      // `window.__bdFails = { kind, message }` makes bd's reads fail, as bd timing out under load.
+      if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
@@ -1189,17 +1235,36 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
     case "bead_show": {
+      if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
     case "host_name":
       return "Me";
+    case "arci_lists":
+      return Object.fromEntries(arciLists);
+    case "arci_list_set": {
+      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
+      return "Me";
+    }
+    case "accountable_list":
+      return Object.fromEntries(accountable);
+    case "accountable_set": {
+      const name = String((args as { name?: string }).name ?? "").trim();
+      if (name) accountable.set(a.bead, name);
+      else accountable.delete(a.bead);
+      return "Me";
+    }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
+      // As the backend does: a task nobody is Responsible for can't go In progress.
+      if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
+        throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
         b.status = w.status;
         if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
@@ -1600,11 +1665,32 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
     }
+    case "set_autonomy_instructions": {
+      const own = JSON.parse(localStorage.getItem(AUTONOMY_TEXT_KEY) ?? "{}") as Record<string, string>;
+      // A way to see a refused save: the core refuses text over 8000 characters.
+      if (a.text.includes("MOCK-REFUSE")) throw { kind: "invalid", message: "Keep a level's instructions under 8000 characters." };
+      if (a.text.trim()) own[a.level] = a.text.trim(); else delete own[a.level];
+      localStorage.setItem(AUTONOMY_TEXT_KEY, JSON.stringify(own));
+      return null;
+    }
     case "capacity_estimate":
       if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
       if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    case "autoscale_kept":
+      return null;
+    case "autoscale_state":
+    case "autoscale_set": {
+      if (cmd === "autoscale_set") localStorage.setItem("yoke-mock-autoscale", String(a.enabled));
+      const enabled = localStorage.getItem("yoke-mock-autoscale") === "true";
+      // As the backend: staffing that is on but paused by Stop says so.
+      const note = enabled && mockStop.stopped ? "Automatic staffing is on, paused while everything is stopped." : "";
+      return { enabled, note, last: null, pending: null, managed: [] };
+    }
+    case "autoscale_undo":
+      localStorage.setItem("yoke-mock-autoscale", "false");
+      return { enabled: false, note: "Staffing change undone.", last: null, pending: null };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -1612,7 +1698,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -1809,6 +1895,8 @@ mockIPC(async (cmd, args) => {
       for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
       return { total: MOCK_PDF_PAGES, pages };
     }
+    case "site_access_set": previewAccess.set(String(a.id), String(a.access)); return null;
+    case "site_preview_open": return null;
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {
@@ -1821,7 +1909,7 @@ mockIPC(async (cmd, args) => {
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
+      return { local: true, access: previewAccess.get(String(a.id)) ?? "permissioned", site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {

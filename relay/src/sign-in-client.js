@@ -118,8 +118,8 @@ function accountPortal(issuer) {
   return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
 }
 
-/** A hosted login may resume only this client's authorization, back to the desktop app's loopback
- *  callback or the iPhone app's URL scheme, at one of the places Clerk sends it from: the issuer's
+/** A hosted login may resume only this client's authorization, back to an approved native or web
+ *  callback, at one of the places Clerk sends it from: the issuer's
  *  authorize endpoints, or the consent page on the issuer's account portal. */
 export function resumeUrl(value, issuer, client) {
   if (!value) return null;
@@ -130,13 +130,15 @@ export function resumeUrl(value, issuer, client) {
     ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
     : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
   const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
+  const returnsToWeb = ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'].includes(one('redirect_uri'));
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
-  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios:/oauth/callback';
+  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      !client || one('client_id') !== client || one('response_type') !== 'code' || !returnsToApp ||
+      !client || one('client_id') !== client || one('response_type') !== 'code' ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
-      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')))
+      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')) ||
+      !(returnsToApp || returnsToWeb))
     throw new Error('invalid_resume');
   return url.href;
 }

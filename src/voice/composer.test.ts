@@ -158,14 +158,15 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(setMode).not.toHaveBeenCalled();
   });
 
-  it("shows one countdown, in the bar, with no hint beside it", async () => {
+  it("shows the countdown with a Return chip and immediate-send hint", async () => {
     const { vc, emit } = await mount();
     const hint = () => vc.el.querySelector(".vc-hint")!.textContent;
     expect(hint()).toBe("");
     emit({ type: "partial", text: "What should we ship next?" });
     emit({ type: "speech-end" });
-    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Sending in 3 s");
-    expect(hint()).toBe("");
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Sending in 3s");
+    expect(hint()).toBe("↩ to send now");
+    expect(vc.el.querySelector(".vc-hint kbd")?.getAttribute("aria-label")).toBe("Return");
     expect(vc.el.querySelector(".vc-row")!.textContent).not.toMatch(/Sending/);
     expect(vc.el.querySelector(".vc-countdown, .vc-ring")).toBeNull();
   });
@@ -462,4 +463,79 @@ describe("marked words in the draft", () => {
     vc.destroy();
     vc.el.remove();
   });
+});
+
+it("Return on the voice-mode control sends a counting draft immediately", async () => {
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." });
+    emit({ type: "speech-end" });
+    expect(vc.controller.view().countdown).not.toBeNull();
+    const speak = vc.el.querySelector<HTMLButtonElement>('[data-mode="speak"]')!;
+    speak.focus();
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    speak.dispatchEvent(key);
+    await flush();
+    expect(key.defaultPrevented).toBe(true);
+    expect(sent).toEqual(["Ship the memo."]);
+    expect(vc.controller.view().countdown).toBeNull();
+  } finally { vc.destroy(); }
+});
+
+it("Return sends a countdown while focus is on the page", async () => {
+  document.body.replaceChildren();
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(key); await flush();
+    expect(key.defaultPrevented).toBe(true); expect(sent).toEqual(["Ship the memo."]);
+  } finally { vc.destroy(); }
+});
+it("Return on a mode control does not send a paused countdown", async () => {
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    vc.controller.gesture();
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    vc.el.querySelector('[data-mode="speak"]')!.dispatchEvent(key); await flush();
+    expect(key.defaultPrevented).toBe(false); expect(sent).toEqual([]);
+  } finally { vc.destroy(); }
+});
+
+it("page Return sends only the most recently active visible composer", async () => {
+  document.body.replaceChildren();
+  const first = await mount(), second = await mount();
+  try {
+    for (const fixture of [first, second]) {
+      fixture.emit({ type: "partial", text: "Ship the memo." }); fixture.emit({ type: "speech-end" });
+    }
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+    expect(first.sent).toEqual([]); expect(second.sent).toEqual(["Ship the memo."]);
+  } finally { first.vc.destroy(); second.vc.destroy(); }
+});
+it("the countdown shortcut preserves Enter on links and custom controls", async () => {
+  document.body.replaceChildren();
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    for (const element of [Object.assign(document.createElement("a"), { href: "#help" }), document.createElement("summary"), Object.assign(document.createElement("div"), { tabIndex: 0 })]) {
+      document.body.append(element);
+      const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      element.dispatchEvent(key); await flush();
+      expect(key.defaultPrevented).toBe(false); expect(sent).toEqual([]);
+      element.remove();
+    }
+  } finally { vc.destroy(); }
+});
+
+it("page Return still serves a countdown when a newer composer is idle", async () => {
+  document.body.replaceChildren();
+  const first = await mount(), second = await mount();
+  try {
+    first.emit({ type: "partial", text: "Ship the memo." }); first.emit({ type: "speech-end" });
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush(); expect(first.sent).toEqual(["Ship the memo."]); expect(second.sent).toEqual([]);
+  } finally { first.vc.destroy(); second.vc.destroy(); }
 });

@@ -1,145 +1,157 @@
 {
-  "version": "0.1.20",
-  "source": "0ddb65436dbf6f33995a918fdf0f350cbdc4ada4",
+  "version": "0.1.21",
+  "source": "14352167f13b560880c028c5e4bfb48ad25dc13b",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Build, Deploy and Shipped tabs in the top bar, with Chat and Board under Build",
+      "id": "chat-search",
+      "file": "chat-search.png",
+      "alt": "Command-K finding a past chat message",
       "steps": [
         {
-          "text": "Chat and Board sit under Build. Click either one to switch.",
-          "x": 18,
-          "y": 29.9
+          "text": "Press ⌘K and type a few words from something said in a chat.",
+          "x": 47.2,
+          "y": 23.1
         },
         {
-          "text": "Deploy shows how this project ships.",
-          "x": 47.6,
-          "y": 10.9
-        },
-        {
-          "text": "Shipped lists what your projects have deployed.",
-          "x": 69,
-          "y": 10.9
+          "text": "Pick a message to open its chat right at it.",
+          "x": 50,
+          "y": 51.7
         }
       ]
     },
     {
-      "id": "shipped",
-      "file": "shipped.png",
-      "alt": "Shipped: what each project has deployed, with a picture of each",
+      "id": "interrupt",
+      "file": "interrupt.png",
+      "alt": "Interrupt beside a message a busy agent is working on",
       "steps": [
         {
-          "text": "Each tile is something one of your projects has deployed, with a picture of it.",
-          "x": 33.7,
-          "y": 17.3
+          "text": "Press Interrupt on your message to stop that agent’s current turn.",
+          "x": 72.5,
+          "y": 61.2
         },
         {
-          "text": "Open one to see its details and go to it.",
-          "x": 33.7,
-          "y": 19.4
+          "text": "Yoke says what stops and asks before it does.",
+          "x": 48.9,
+          "y": 61.3
         }
       ]
     },
     {
-      "id": "library",
-      "file": "library.png",
-      "alt": "The Library: files, pasted text, links and voice recordings kept for this project",
+      "id": "picture-names",
+      "file": "picture-names.png",
+      "alt": "Pictures in a sent message, each with its file name",
       "steps": [
         {
-          "text": "Add a file, paste some text, add a link or record audio.",
+          "text": "Each picture you send shows its file name.",
+          "x": 52.2,
+          "y": 72.5
+        },
+        {
+          "text": "On the host’s Mac, click the name to show the file in Finder.",
+          "x": 53.8,
+          "y": 52.1
+        }
+      ]
+    },
+    {
+      "id": "library-undo",
+      "file": "library-undo.png",
+      "alt": "The Library after a removal, with Undo",
+      "steps": [
+        {
+          "text": "Removed something by mistake? Press Undo.",
+          "x": 41.6,
+          "y": 21.4
+        },
+        {
+          "text": "Press it again for the one before: every removal from the last day comes back.",
+          "x": 32.6,
+          "y": 21.5
+        }
+      ]
+    },
+    {
+      "id": "library-open",
+      "file": "library-open.png",
+      "alt": "A stored Library file with Open and Download",
+      "steps": [
+        {
+          "text": "Open a stored file in its own app on your Mac.",
+          "x": 64.2,
+          "y": 29.3
+        },
+        {
+          "text": "Download saves a copy in Downloads and shows it in Finder.",
+          "x": 72.8,
+          "y": 29.3
+        }
+      ]
+    },
+    {
+      "id": "library-guests",
+      "file": "library-guests.png",
+      "alt": "A guest’s view of a shared project’s Library",
+      "steps": [
+        {
+          "text": "Guests now see the project’s Library. It stays on the host’s Mac.",
+          "x": 37.8,
+          "y": 22.3
+        },
+        {
+          "text": "Owners and Collaborators can add to it; Viewers can look and open.",
           "x": 43.5,
           "y": 13.2
-        },
-        {
-          "text": "Everything you add is listed here, newest first.",
-          "x": 30.5,
-          "y": 28.5
         }
       ]
     },
     {
-      "id": "library-pills",
-      "file": "library-pills.png",
-      "alt": "A Library item named in a chat message, shown as a pill",
+      "id": "share-copy",
+      "file": "share-copy.png",
+      "alt": "Share this Project: a role’s secret link, with its copy button",
       "steps": [
         {
-          "text": "Add a Library item to your message, and it shows as a pill.",
-          "x": 50.9,
-          "y": 48.8
+          "text": "Press the copy button beside a link to copy it again; a check shows it worked.",
+          "x": 74.9,
+          "y": 53.8
         },
         {
-          "text": "Click the pill to open the item in the Library.",
-          "x": 52.3,
-          "y": 48.7
+          "text": "The open card shows who joined with the link. Revoke stops it working.",
+          "x": 73.8,
+          "y": 61.6
         }
       ]
     },
     {
-      "id": "paste-pill",
-      "file": "paste-pill.png",
-      "alt": "A long paste in the message box, shown as a pill",
+      "id": "account-menu",
+      "file": "account-menu.png",
+      "alt": "The account menu at the bottom of the sidebar",
       "steps": [
         {
-          "text": "Paste something long and it becomes a pill, so your message stays readable.",
-          "x": 27.4,
-          "y": 65.1
+          "text": "Click your name at the bottom of the sidebar for Settings, Help and What’s new.",
+          "x": 6.8,
+          "y": 32.1
         },
         {
-          "text": "Open it to read the text, or copy it.",
-          "x": 26,
-          "y": 65.1
+          "text": "Check for updates from the same menu.",
+          "x": 11.1,
+          "y": 72.1
         }
       ]
     },
     {
-      "id": "steer",
-      "file": "steer.png",
-      "alt": "A message typed into a busy agent’s work with Option+Enter",
+      "id": "autonomy-instructions",
+      "file": "autonomy-instructions.png",
+      "alt": "Settings → Autonomy, with the agent instructions for the chosen level",
       "steps": [
         {
-          "text": "Write to a busy agent and press ⌥↩ to steer it now, instead of waiting for it to finish.",
-          "x": 63.6,
-          "y": 49.5
+          "text": "Read and edit what agents are told at the level you picked.",
+          "x": 63.8,
+          "y": 48.4
         },
         {
-          "text": "Yoke shows that your words went into its current work.",
-          "x": 25,
-          "y": 65.1
-        }
-      ]
-    },
-    {
-      "id": "agents-rows",
-      "file": "agents-rows.png",
-      "alt": "The Agents panel: one row per agent, with a caret to open it",
-      "steps": [
-        {
-          "text": "Each agent is one row. Click its caret to see what it’s doing today.",
-          "x": 64.2,
-          "y": 16.9
-        },
-        {
-          "text": "Closed rows stay short, so you see every agent at once.",
-          "x": 64.2,
-          "y": 8.7
-        }
-      ]
-    },
-    {
-      "id": "swarm-share",
-      "file": "swarm-share.png",
-      "alt": "Each project’s share of the agents, and the split between them",
-      "steps": [
-        {
-          "text": "Drag a divider to give a project a bigger share of the agents.",
-          "x": 50,
-          "y": 61.9
-        },
-        {
-          "text": "Click a share to type it.",
-          "x": 22.7,
-          "y": 52.9
+          "text": "Go back to Yoke’s own wording any time.",
+          "x": 39,
+          "y": 71.3
         }
       ]
     }

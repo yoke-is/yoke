@@ -13,7 +13,7 @@ export function authLogo(): Response {
 }
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
-export function signInPage(env: SignInEnv): Response {
+export function signInPage(env: SignInEnv, home = "https://yoke.is/"): Response {
   const { CLERK_ISSUER: issuer, CLERK_AUDIENCE: client, CLERK_PUBLISHABLE_KEY: publishable } = env;
   let origin: string;
   try {
@@ -28,7 +28,7 @@ export function signInPage(env: SignInEnv): Response {
     if (atob(encoded) !== new URL(origin).hostname + "$") throw new Error();
   } catch { return new Response("Sign-in is not available right now.", { status: 503 }); }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
-  const config = JSON.stringify({ issuer: origin, client, home: "https://yoke.is/" }).replace(/</g, "\\u003c");
+  const config = JSON.stringify({ issuer: origin, client, home }).replace(/</g, "\\u003c");
   const start = `window.addEventListener('load', async () => { try { await window.Clerk.load(); if (window.Clerk.user) { mountExistingSession(window.Clerk, ${config}); return; } mountEmailPage(window.Clerk, ${config}); document.querySelector('button[type="submit"]').disabled = false; } catch (failure) { settle(); console.warn('Yoke sign-in:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'Sign-in is not available right now. Return to Yoke and try again.'; document.querySelector('button[type="submit"]').disabled = true; } });`;
   const scripts = `<script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${origin}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}" type="module">${script}\n${start}</script>`;
   const html = template.replaceAll("{{NONCE}}", nonce).replace("{{AUTH_SCRIPTS}}", () => scripts);

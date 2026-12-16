@@ -56,7 +56,7 @@ it("a failed poll isn't followed by its old list on the next open", async () => 
   stopBoard();
   const failing = vi.fn(async (cmd: string) => (cmd === "beads_list" ? Promise.reject({ kind: "failed", message: "bd list: locked" }) : null));
   let el = boardView(project as never, failing as never);
-  await vi.waitFor(() => expect(el.textContent).toContain("bd list: locked"));
+  await vi.waitFor(() => expect(el.querySelector(".board-refresh-note")?.getAttribute("title")).toBe("bd list: locked"));
   stopBoard();
   el = boardView(project as never, slow().call as never);
   expect(el.textContent).toContain("Loading tasks…");

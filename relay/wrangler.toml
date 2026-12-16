@@ -4,6 +4,8 @@
 # The top level is the staging Worker on its own hostname, so a bare `wrangler deploy`
 # never touches yoke.is itself. Production is `--env production` (routes on yoke.is).
 name = "yoke-relay-staging"
+vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay-staging", DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is" }
+# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
@@ -34,7 +36,7 @@ keep_names = false
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/*.html", "**/yoke-logo.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]
@@ -81,8 +83,13 @@ simple = { limit = 10, period = 60 }
 
 [env.production]
 name = "yoke-relay"
+vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
 workers_dev = false
 routes = [
+  { pattern = "yoke.is/api/deploys/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/preview/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
   { pattern = "yoke.is/join/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
@@ -93,6 +100,12 @@ routes = [
   # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
   # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
   { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
+  # Room sign-in's pages: the app opens /sign-in?resume=..., and Clerk returns with its own query.
+  # The trailing `*` reserves each prefix for the relay too.
+  { pattern = "yoke.is/sign-in*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/sign-up*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/signed-in*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/auth-logo.svg", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },

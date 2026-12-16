@@ -193,7 +193,7 @@ describe("status lights", () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
-    const task = (id: string, status: string, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    const task = (id: string, status: string, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee: status === "in_progress" ? "a" : null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     let beads: unknown[] = [];
     answer(Array.from({ length: 40 }, () => () => Promise.resolve(busy)), () => beads);
     startLights();
