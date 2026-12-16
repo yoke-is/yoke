@@ -102,4 +102,9 @@ it("a list read that overlaps a pick, before or during its save, can't put the o
   await vi.waitFor(() => expect(acc()!.disabled).toBe(false));
   await new Promise((r) => setTimeout(r, 20));
   expect(acc()!.value).toBe("Ana");
+  // Once the save settles, a fresh read is taken again.
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(reads.length).toBe(3));
+  reads[2]({ "demo-1": "DROdio" });
+  await vi.waitFor(() => expect(acc()!.value).toBe("DROdio"));
 });
