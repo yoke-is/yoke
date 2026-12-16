@@ -459,13 +459,13 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         ? h(
             "span",
             {},
-            "Forget it? Its guests can't be removed from the relay without it. ",
+            "Forget it? People who joined can't be removed from the relay without it. ",
             button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
   // A held message from someone not listed yet: read who has joined, once per person.
@@ -479,12 +479,12 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     }
   }
   const linkError = linkErrors.get(p.id);
-  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
+  const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone who joined";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
+    return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
   const root = h(
     "div",
