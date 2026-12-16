@@ -313,7 +313,11 @@ impl Library {
                 out.push_str("not in this project's Library (removed, or from another project).");
                 continue;
             };
-            let title = item.title.replace(['\n', '\r'], " ").replace('"', "\\\"");
+            let title = item
+                .title
+                .replace(['\n', '\r'], " ")
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
             out.push_str(&format!("\"{title}\", "));
             let path = item.file.as_ref().map(|f| self.files().join(f));
             let read_at = |p: &Option<PathBuf>| match p {
@@ -329,9 +333,10 @@ impl Library {
                     let body = path
                         .as_ref()
                         .filter(|_| item.size as usize <= REF_TEXT_MAX.min(budget))
-                        .and_then(|p| fs::read_to_string(p).ok());
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .filter(|b| b.len() <= REF_TEXT_MAX.min(budget));
                     if let Some(b) = &body {
-                        budget = budget.saturating_sub(b.len());
+                        budget -= b.len();
                     }
                     match body {
                         Some(body) => {
@@ -676,13 +681,44 @@ mod tests {
     }
 
     #[test]
+    fn a_small_item_still_fits_after_a_large_one_uses_most_of_the_total() {
+        let (_dir, l) = lib();
+        let big: Vec<Item> = (0..REF_TEXT_TOTAL / REF_TEXT_MAX)
+            .map(|i| add_text(&l, &format!("Big {i}"), &"d".repeat(REF_TEXT_MAX - 10)))
+            .collect();
+        let small = add_text(&l, "Small", &"e".repeat(10 * big.len()));
+        let fits_not = add_text(&l, "One more", "f");
+        let msg: String = big
+            .iter()
+            .chain([&small, &fits_not])
+            .map(|i| format!("lib-{} ", i.id))
+            .collect();
+        let out = l.with_refs(&msg);
+        assert!(
+            out.contains(&"e".repeat(10 * big.len())),
+            "the small item uses exactly what's left"
+        );
+        assert!(
+            out.contains(&format!(
+                "- lib-{}: \"One more\", pasted text (1 bytes). Read it at ",
+                fits_not.id
+            )),
+            "{}",
+            &out[out.len() - 400..]
+        );
+    }
+
+    #[test]
     fn the_message_is_kept_verbatim_and_a_quote_in_a_title_is_escaped() {
         let (_dir, l) = lib();
-        let item = add_text(&l, "The \"plan\"", "x");
+        let item = add_text(&l, "The \"plan\" in C:\\dir\\", "x");
         let msg = format!("see lib-{}  \n", item.id);
         let out = l.with_refs(&msg);
         assert!(out.starts_with(&msg), "{out:?}");
-        assert!(out.contains(r#""The \"plan\"", pasted text"#), "{out}");
+        assert!(
+            out.contains(r#""The \"plan\" in C:\\dir\\", pasted text"#),
+            "{out}"
+        );
     }
 
     #[test]
