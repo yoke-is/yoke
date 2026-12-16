@@ -238,6 +238,10 @@ pub struct Room {
     pub last_seq: u64,
     #[serde(default)]
     pub members: Vec<Member>,
+    /// Previous display names of admitted members, keyed by Clerk id. Kept on the host for
+    /// records such as older tasks that carry only the name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
     /// Members the host removed: anything still arriving from them is dropped.
@@ -2196,7 +2200,7 @@ impl HostRoom {
         let mut old = None;
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => {
-                old = Some(std::mem::replace(&mut x.name, name.clone()));
+                old = Some((std::mem::replace(&mut x.name, name.clone()), x.admitted));
                 x.photo = photo;
                 // More power than the host admitted them with: a link meant for someone
                 // else, perhaps. They wait for Admit again.
@@ -2214,7 +2218,13 @@ impl HostRoom {
                 returning: false,
             }),
         }
-        if let Some(old) = old.filter(|o| !o.eq_ignore_ascii_case(&name)) {
+        if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
+            if admitted && !old.is_empty() {
+                let names = self.room.member_names.entry(id.into()).or_default();
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&old)) {
+                    names.push(old.clone());
+                }
+            }
             self.keep_accountable(id, &old, &name);
         }
     }
@@ -2614,6 +2624,7 @@ impl HostRoom {
                         picks,
                         events,
                         members: &self.room.members,
+                        member_names: &self.room.member_names,
                     };
                     self.room.changes.note(&look, crate::chat::now_ms());
                 }
@@ -3089,6 +3100,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         hold: false,
         last_seq: 0,
         members: Vec::new(),
+        member_names: BTreeMap::new(),
         held: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
@@ -4789,6 +4801,18 @@ pub(crate) mod tests {
     }
 
     const COLLABORATOR: RoomRole = RoomRole::Collaborator;
+
+    #[test]
+    fn an_admitted_members_earlier_names_are_kept_once_each_for_records_that_name_them() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = with_picks(d.path());
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        called(&mut h, "m1", "SAMANTHA", COLLABORATOR);
+        called(&mut h, "m1", "Sam", COLLABORATOR);
+        called(&mut h, "m1", "Samantha", COLLABORATOR);
+        let earlier = |h: &HostRoom| h.room.member_names.get("m1").cloned().unwrap_or_default();
+        assert_eq!(earlier(&h), ["Sam", "SAMANTHA"]);
+    }
 
     #[test]
     fn a_member_who_changes_their_name_stays_accountable_for_what_they_were_picked_for() {
