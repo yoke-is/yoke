@@ -713,6 +713,17 @@ describe("invites", () => {
     // Opening it again changes nothing, so the host hears nothing.
     expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
     await host.quiet();
+    // Admitted Ada opens another link at the same role: the host hears which, and isn't told to
+    // admit her again.
+    const second = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role: "viewer", reusable: true } })).json()) as Msg;
+    expect((await redeem(r.room, second.secret, await token(ada))).status).toBe(201);
+    const told = await host.next();
+    expect(told).toMatchObject({ type: "member", member: ada, role: "viewer", invite: second.id });
+    expect(told.admitted).toBeUndefined();
+    // Back through the first link, so the counts below are as before.
+    expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, invite: link.id });
+    expect((await call(`/api/rooms/${r.room}/invites/${second.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role, m.admitted])).toEqual([[ada, "viewer", true], [bob, "viewer", true]]);
     const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites;
