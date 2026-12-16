@@ -5177,6 +5177,7 @@ async fn agent_type(
             &b.store().get_project(&id)?,
             &cook,
             &text,
+            agents::Typing::Seen,
         )?)
     })
     .await
