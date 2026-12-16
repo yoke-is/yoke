@@ -4025,8 +4025,9 @@ esac
     }
 
     #[test]
-    fn only_a_sous_on_this_mac_is_pointed_at_a_library_someone_kept_items_in() {
-        for host in [LOCAL, "box"] {
+    fn only_agents_on_this_mac_are_pointed_at_a_library_the_host_kept_items_in() {
+        // The lead and an agent addressed directly are both the project's agents on this Mac.
+        for (host, agent) in [(LOCAL, "sous"), (LOCAL, "ash"), ("box", "sous")] {
             for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
                 let rig = Rig::new();
                 let p = rig.project(host, "chef", "/work/chef");
@@ -4037,7 +4038,7 @@ esac
                 };
                 let send = || {
                     rig.bridge
-                        .send_ticket_with_id(&p, "sous", "hi", None, &author, &store::new_id())
+                        .send_ticket_with_id(&p, agent, "hi", None, &author, &store::new_id())
                         .unwrap();
                     let calls = rig.calls();
                     calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
@@ -4076,7 +4077,7 @@ esac
                 assert_eq!(
                     body.contains(&format!("\"{index}\" lists")),
                     pointed,
-                    "{host} {role:?}: {body}"
+                    "{host} {agent} {role:?}: {body}"
                 );
             }
         }
