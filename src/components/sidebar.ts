@@ -5,7 +5,8 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Library, Plus } from "lucide";
+import { Inbox, Library, Plus } from "lucide";
+import { inboxBadge } from "./inboxView";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
@@ -63,6 +64,7 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
+    inboxRow(),
     libraryRow(),
     memoryRow(),
     commandPaletteButton(),
@@ -92,6 +94,16 @@ function memoryRow(): HTMLElement | null {
   }, "add");
   if (state.mode.kind === "view" && state.view === "memory") row.setAttribute("aria-current", "page");
   return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
+}
+
+/** Opens your inbox across every project, with how many items wait there. The host's: a guest's
+ *  one room is its chat. */
+function inboxRow(): HTMLElement | null {
+  if (state.role === "guest") return null;
+  const n = inboxBadge();
+  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => setMode({ kind: "inbox" }), "add");
+  if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
 }
 
 function initial(name: string): string {

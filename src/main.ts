@@ -24,6 +24,7 @@ import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
 import { onBoardTask, stopBoard } from "./board";
+import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -93,6 +94,7 @@ function renderWindow() {
   // each time), which blurs it, so focus is read before anything is built.
   keepingFocus(() => draw(top));
   noteSeen(chat.threads.keys());
+  noteInboxSeen();
   composerShown();
 }
 
@@ -105,6 +107,7 @@ function draw(top: HTMLElement[]) {
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
+  else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (!p)
     main = h(
       "main",
