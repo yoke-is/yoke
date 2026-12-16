@@ -97,6 +97,8 @@ export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const reviewNotice = state.notice?.startsWith("Reply review:") ? noticeLine() : null;
   const s = scroller(p.id);
+  // A reply can redraw the thread before the browser dispatches the user's scroll event.
+  rememberScroll(s, true);
   const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
@@ -341,25 +343,26 @@ function earlier(s: Scroller) {
   render();
 }
 
+function rememberScroll(s: Scroller, beforeLayoutChange = false) {
+  const el = s.el;
+  if (!el.isConnected) return;
+  const top = el.scrollTop;
+  if (top === s.pinned || (beforeLayoutChange && s.pinned === null && top === s.top)) return;
+  const height = el.clientHeight;
+  if (beforeLayoutChange && height === 0) return;
+  s.top = top;
+  const atEnd = el.scrollHeight - top - height <= AT_END_PX;
+  // The end of a window that stops short of the thread's end isn't the newest message.
+  s.win.atBottom = atEnd && !s.win.last;
+  s.pinned = atEnd ? s.top : null;
+}
+
 function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
     const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null };
-    el.addEventListener("scroll", () => {
-      if (!el.isConnected) return;
-      // A jump to the end fires its scroll event later, by which time an image may have
-      // loaded and grown the thread: the reader didn't leave the end, the end moved.
-      if (el.scrollTop === made.pinned) return;
-      made.top = el.scrollTop;
-      const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-      // Only a reader at the end follows new turns; one any way up keeps their place on a redraw.
-      // The end of a window that stops short of the thread's end isn't the newest message.
-      made.win.atBottom = fromEnd <= AT_END_PX && !made.win.last;
-      // Still exactly at the end (the thread shrank and the browser moved the view): keep
-      // following. A reader who scrolled up at all stops following, however little.
-      made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
-    });
+    el.addEventListener("scroll", () => rememberScroll(made));
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
@@ -368,7 +371,9 @@ function scroller(id: string): Scroller {
       made.top = el.scrollTop;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (el.isConnected && made.pinned !== null) pin(made);
+      if (!el.isConnected || made.pinned === null || !el.clientHeight) return;
+      rememberScroll(made, true);
+      if (made.pinned !== null) pin(made);
     });
     scrollers.set(id, (s = made));
   }
