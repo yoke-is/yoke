@@ -90,6 +90,10 @@ describe("Library file items", () => {
 describe("Library list freshness", () => {
   it("reads the list again each time the Library is opened, not on every redraw", async () => {
     const { leaveLibrary } = await import("./libraryView");
+    leaveLibrary();
+    show();
+    await flush();
+    app.call.mockClear();
     show();
     await flush();
     expect(calls("library_list")).toEqual([]);
@@ -159,6 +163,39 @@ describe("adding while a save is in flight", () => {
       expect(show().querySelector<HTMLInputElement>(".lib-url")?.value).toBe("https://two.example");
     } finally {
       hold.restore();
+    }
+  });
+});
+
+describe("a list read that predates an add", () => {
+  it("doesn't drop the added item when it answers after the add", async () => {
+    const { leaveLibrary } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    const added = { id: "n2", kind: "url", title: "new.example", mime: "", size: 0, excerpt: "https://new.example", url: "https://new.example", added_by: "AD", added_at: 9 };
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const old = [...items];
+        await new Promise<void>((r) => (answerList = r));
+        return old;
+      }
+      if (cmd === "library_add") return added;
+      return base(cmd);
+    });
+    try {
+      leaveLibrary();
+      show();
+      const tab = [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!;
+      if (tab.getAttribute("aria-expanded") !== "true") tab.click();
+      show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://new.example";
+      [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === "Add link")!.click();
+      await flush();
+      answerList();
+      await flush();
+      expect(show().textContent).toContain("new.example");
+    } finally {
+      call.mockImplementation(base);
     }
   });
 });
