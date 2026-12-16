@@ -6194,6 +6194,25 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         );
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Members(l))) if l[1].admitted));
         assert!(h.room.members[1].admitted, "the host's own Admit");
+        // Someone the host removed and who is back waiting: only the host may let them in.
+        h.room.members[1].admitted = false;
+        h.room.returned.push("m2".into());
+        let (id, _) = ask_through(
+            &mut h,
+            &mut g,
+            &relay,
+            OwnerAsk::Admit {
+                member: "m2".into(),
+            },
+            &mut seq,
+        );
+        let answer = g.answer(&id);
+        assert!(
+            matches!(&answer, Some(Err(e)) if e.starts_with(crate::room::HOST_READMITS)),
+            "{answer:?}"
+        );
+        assert!(!h.room.members[1].admitted);
+        h.admit("m2", &FakeSous::default(), &relay).1.unwrap();
         let (id, _) = ask_through(
             &mut h,
             &mut g,
