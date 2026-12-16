@@ -1,6 +1,7 @@
 import { Link2 } from "lucide";
-import { render, state } from "../app";
+import { render } from "../app";
 import { button } from "../dom";
+import { roleIn } from "../role";
 import { maskUrl } from "./icons";
 
 document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link2));
@@ -31,7 +32,7 @@ export function registerSecretItemPublisher(next: SecretItemPublisher): void {
 }
 
 export function canShareSecretItem(project: string): boolean {
-  return state.role === "host" && publisher?.canShare(project) === true;
+  return roleIn(project) === "host" && publisher?.canShare(project) === true;
 }
 
 export function secretLinkButton(
@@ -43,7 +44,7 @@ export function secretLinkButton(
   const control = button([], () => {
     // A kept row can outlive changes to the publisher or access to the room.
     const current = publisher;
-    if (state.role !== "host" || !current?.canShare(project)) return;
+    if (roleIn(project) !== "host" || !current?.canShare(project)) return;
     const target = read();
     const text = target.text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
     current.open({ ...target, text, project }, control);
