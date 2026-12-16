@@ -1,0 +1,35 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+import { autoscaleSection } from "./autoscale";
+vi.mock("./agents", () => ({ autoRetire: { kept: new Set<string>() } }));
+const flush = () => new Promise(r => setTimeout(r, 0));
+describe("automatic staffing settings", () => {
+  it("persists the opt-in and Undo switches it off", async () => {
+    let enabled = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "autoscale_set") enabled = !!args?.enabled;
+      if (cmd === "autoscale_undo") enabled = false;
+      return { enabled, note: "Added Finch (codex)", last: {}, pending: null };
+    });
+    const el = autoscaleSection(call as never); await flush();
+    const box = el.querySelector("input")!;
+    expect(box.checked).toBe(false);
+    box.checked = true; box.dispatchEvent(new Event("change")); await flush();
+    expect(call).toHaveBeenCalledWith("autoscale_set", { enabled: true });
+    expect(box.checked).toBe(true);
+    el.querySelector("button")!.click(); await flush();
+    expect(call).toHaveBeenCalledWith("autoscale_undo", undefined);
+    expect(box.checked).toBe(false);
+  });
+  it("restores a failed save and refuses Undo of an uncertain outcome", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "autoscale_set") throw Error("offline");
+      return { enabled: false, note: "Check staffing", last: {}, pending: {} };
+    });
+    const el = autoscaleSection(call as never); await flush();
+    expect(el.querySelector("button")!.disabled).toBe(true);
+    const box = el.querySelector("input")!; box.checked = true; box.dispatchEvent(new Event("change")); await flush();
+    expect(box.checked).toBe(false);
+    expect(el.textContent).toContain("could not be updated");
+  });
+});

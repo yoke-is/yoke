@@ -1,6 +1,7 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { capacitySection } from "./capacity";
+import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
@@ -479,6 +480,7 @@ export function settingsView(call: Call): HTMLElement {
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       capacity,
+      autoscaleSection(call),
       yourVoice,
       h(
         "section",
