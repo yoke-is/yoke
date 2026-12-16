@@ -562,6 +562,8 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
+      // Until the tasks load, a message shows a task's raw id where its pill goes.
+      await page.locator('main.chat .msg .task-id-pill').first().waitFor();
       const reply = page.locator('main.chat .msg:not(.them):not(.progress):not(:has(.message-media)):has(.msg-menu)').last();
       await reply.hover();
       await reply.locator('.msg-menu .more').click();
