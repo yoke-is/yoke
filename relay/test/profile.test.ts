@@ -110,8 +110,8 @@ describe("PATCH /api/account", () => {
     expect(seen[0].json).toEqual({ first_name: "Ada", last_name: null });
   });
 
-  it("refuses a name that is empty, too long, not text or holds control characters, without asking Clerk", async () => {
-    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", 7, null, undefined, ["Ada"]]) {
+  it("refuses a name that is empty, too long, not text or holds invisible characters, without asking Clerk", async () => {
+    for (const name of ["", "   ", "x".repeat(41), "😀".repeat(41), "Ada\u0000", "Ada\u001b[31m", "\u202eadA", "Ada\u200b", "\u2066Ada", 7, null, undefined, ["Ada"]]) {
       const r = await rename(name);
       expect(r.status, JSON.stringify(name)).toBe(400);
       expect(await r.text()).toBe('{"error":"bad_name"}');
@@ -120,13 +120,24 @@ describe("PATCH /api/account", () => {
     expect(seen).toEqual([]);
   });
 
-  it("says the name was refused when Clerk won't take it, or took it and kept another", async () => {
-    for (const how of [400, 422, "keeps the old name"] as const) {
+  it("takes the joiners that some scripts and emoji are written with", async () => {
+    for (const name of ["👩\u200d🔬", "می\u200cخواهم"]) expect((await rename(name)).status, JSON.stringify(name)).toBe(200);
+  });
+
+  it("says the name was refused when Clerk won't take it", async () => {
+    for (const how of [400, 422] as const) {
       clerk = how;
       const r = await rename("Adele");
       expect(r.status, String(how)).toBe(422);
       expect(await r.text()).toBe('{"error":"name_refused"}');
     }
+  });
+
+  it("answers with the name Clerk kept when that isn't the one it was sent, so nobody is told the wrong one", async () => {
+    clerk = "keeps the old name";
+    const r = await rename("Adele");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ name: "Ada Lovelace", photo: PHOTO });
   });
 });
 

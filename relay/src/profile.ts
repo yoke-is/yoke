@@ -3,6 +3,9 @@ import type { Env } from "./index";
 
 /** The longest name the app shows (`NAME_MAX` in src-tauri/src/chat.rs). */
 const NAME_MAX = 40;
+/** Control, bidi and other invisible characters, which could hide or reorder a name where others
+ *  read it. The two joiners stay: some scripts and emoji are written with them. */
+const INVISIBLE = /(?![\u200c\u200d])[\p{Cc}\p{Cf}]/u;
 /** The app sends a small square JPEG, far under this. */
 const PHOTO_MAX_BYTES = 1024 * 1024;
 
@@ -36,12 +39,10 @@ export async function ownProfile(request: Request, env: Env): Promise<Response> 
   if (method === "PATCH") {
     const sent = await request.json<{ name?: unknown } | null>().catch(() => null);
     const name = typeof sent?.name === "string" ? sent.name.trim().replace(/\s+/g, " ") : "";
-    if (!name || [...name].length > NAME_MAX || /\p{Cc}/u.test(name)) return refuse("bad_name", 400);
+    if (!name || [...name].length > NAME_MAX || INVISIBLE.test(name)) return refuse("bad_name", 400);
     // Clerk has two fields where the app has one; `nameOf` joins them back with the space.
     const [first_name, ...rest] = name.split(" ");
     kept = await ask(env, person.user, "", { method, body: JSON.stringify({ first_name, last_name: rest.join(" ") || null }) }, "name_refused");
-    // Clerk may ignore a field its settings switch off, and the app must not call that saved.
-    if (!(kept instanceof Response) && kept.name !== name) return refuse("name_refused", 422);
   } else if (method === "PUT") {
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
     const length = request.headers.get("content-length") ?? "";
