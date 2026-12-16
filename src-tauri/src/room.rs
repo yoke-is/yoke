@@ -1631,9 +1631,14 @@ impl HostRoom {
                         new.data = Some(base64::engine::general_purpose::STANDARD.encode(payload))
                     }
                 }
-                let item = lib
-                    .add_from_room(new, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                let item = Library::add_from_room_for(
+                    &self.store_dir,
+                    &self.room.project,
+                    new,
+                    &by,
+                    crate::chat::now_ms(),
+                )
+                .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
             Ask::Edit {
@@ -4090,6 +4095,8 @@ pub(crate) mod tests {
         use crate::library_room::{Ask, Reply};
         let dir = tempfile::tempdir().unwrap();
         let mut h = admitted(dir.path(), &FakeSous::default());
+        // A room's adds go to a project still in Yoke.
+        crate::store::keep_test_project(dir.path(), &h.room.project);
         let lib = Library::of(dir.path(), &h.room.project).unwrap();
         let host = lib
             .add(

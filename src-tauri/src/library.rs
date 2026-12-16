@@ -376,14 +376,24 @@ impl Library {
         by: &str,
         now: u64,
     ) -> io::Result<Item> {
-        let still = || match store.get_project(project) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-        };
+        let still = || in_yoke(store, project);
         Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
     }
 
+    /// `add_for`, for an item an invited person added from a room.
+    pub(crate) fn add_from_room_for(
+        store_dir: &Path,
+        project: &str,
+        new: NewItem,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        let store = Store::new(store_dir.to_path_buf());
+        let still = || in_yoke(&store, project);
+        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
         self.add_item(new, by, now, true, &|| Ok(true))
     }
@@ -1175,6 +1185,15 @@ fn quoted(s: &str) -> String {
 
 fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
+}
+
+/// Whether `project` is still in Yoke: Forget removes it before deleting its Library.
+fn in_yoke(store: &Store, project: &str) -> io::Result<bool> {
+    match store.get_project(project) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Deletes a removed project's Library, its files included. A project with none is fine.
@@ -2560,7 +2579,12 @@ mod tests {
         let forget = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::thread::scope(|scope| {
             let add = scope.spawn(|| Library::add_for(store, &project.id, file(), "Ada", 2));
-            while fs::read_dir(library.files()).unwrap().count() < 2 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fs::read_dir(library.files()).map_or(0, |d| d.count()) < 2 {
+                assert!(
+                    !add.is_finished() && std::time::Instant::now() < deadline,
+                    "the add never wrote its file"
+                );
                 std::thread::yield_now();
             }
             store.remove_project(&project.id).unwrap();
@@ -2571,8 +2595,9 @@ mod tests {
         });
         assert!(!library.dir.exists(), "no items.json or files come back");
 
-        // Nor does an add that starts after Forget.
+        // Nor does an add that starts after Forget, from this Mac or from a room.
         assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
+        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
         assert!(!library.dir.exists());
     }
 
