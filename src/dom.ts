@@ -24,7 +24,8 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
  * and give focus back to it, with a text field's caret, if it is still on the page
  * and nothing else took focus meanwhile. An element `f` replaced with a new one hands
  * focus to the one that carries the same `data-focus-key` (unique on the page: the first
- * match takes it).
+ * match takes it), or, when that one is gone or can't take focus (disabled), to the one
+ * keyed by its `data-focus-fallback`.
  */
 export function keepingFocus(f: () => void) {
   const el = document.activeElement;
@@ -35,16 +36,27 @@ export function keepingFocus(f: () => void) {
   // Focus that `f` moved on purpose stays where it went; only focus that was lost comes back.
   const now = document.activeElement;
   if (!(el instanceof HTMLElement) || el === document.body || (now && now !== document.body)) return;
-  const to = el.isConnected ? el : drawnAgain(el);
-  if (!to) return;
-  // It had focus where it is now: don't scroll to it.
-  to.focus({ preventScroll: true });
-  if (to === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+  const tries = el.isConnected ? [el] : [keyed(el.dataset.focusKey), keyed(el.dataset.focusFallback)];
+  for (const to of tries) {
+    if (!to) continue;
+    // It had focus where it is now: don't scroll to it.
+    to.focus({ preventScroll: true });
+    if (document.activeElement !== to) continue;
+    if (to === el && field && caret) field.setSelectionRange(caret[0], caret[1]);
+    return;
+  }
 }
 
-/** The element now on the page in place of `el`, matched by its `data-focus-key`. */
-function drawnAgain(el: HTMLElement): HTMLElement | null {
-  const key = el.dataset.focusKey;
+/** Mark `el` for keepingFocus: a redraw that replaces it hands focus to the new element keyed
+ *  `key`, or to the one keyed `fallback` when that one is gone or can't take focus. */
+export function focusKeyed<T extends HTMLElement>(el: T, key: string, fallback?: string): T {
+  el.dataset.focusKey = key;
+  if (fallback) el.dataset.focusFallback = fallback;
+  return el;
+}
+
+/** The element on the page now carrying `data-focus-key` `key`. */
+function keyed(key: string | undefined): HTMLElement | null {
   if (!key) return null;
   return [...document.querySelectorAll<HTMLElement>("[data-focus-key]")].find((x) => x.dataset.focusKey === key) ?? null;
 }
