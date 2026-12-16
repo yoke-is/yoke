@@ -7,6 +7,7 @@ import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } f
 import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
+import { ExportIcon, iconButton } from "../components/icons";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -43,7 +44,6 @@ const SHARED = "Shared live with the project. The project owner's Mac keeps the 
 const PICTURE_PX = 2400;
 /** A picture that takes longer is skipped: the canvas is kept without one. */
 const PICTURE_MS = 10_000;
-const NEW = "Draw, then add it to the task to keep it.";
 
 export interface CanvasOptions {
   /** Which of the bead's canvases this is. */
@@ -132,7 +132,7 @@ export class CanvasPanel {
     this.canvas = opts.canvas;
     this.attached = opts.attached;
     this.live = opts.live ?? null;
-    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : NEW;
+    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : "";
     this.unheard = this.live?.problems((m) => this.say(m)) ?? (() => {});
     this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
     this.add.hidden = this.attached;
@@ -148,8 +148,8 @@ export class CanvasPanel {
     });
     this.share.hidden = !this.shares();
     this.share.addEventListener("click", () => this.opts.onShare?.());
-    const exportButton = h("button", { type: "button", class: "export-canvas", "aria-haspopup": "menu" }, "Export");
-    exportButton.addEventListener("click", () => this.showExportMenu(this.exportMenu.hidden));
+    const exportButton = iconButton(ExportIcon, "Export", () => this.showExportMenu(this.exportMenu.hidden), "export-canvas");
+    exportButton.setAttribute("aria-haspopup", "menu");
     for (const [label, ext] of [["Picture (.png)", "png"], ["Excalidraw file (.excalidraw)", "excalidraw"]] as const) {
       const item = h("button", { type: "button", role: "menuitem" }, label);
       item.addEventListener("click", () => {
@@ -159,8 +159,8 @@ export class CanvasPanel {
       this.exportMenu.append(item);
     }
     this.exportBox = h("span", { class: "export" }, exportButton, this.exportMenu);
-    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox);
-    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools, this.add, this.send, this.discard), this.host);
+    const tools = h("span", { class: "canvas-tools" }, this.share, this.exportBox, this.add, this.send, this.discard);
+    this.el = h("aside", { class: "canvas-panel", "aria-label": `Canvas for ${bead}` }, head, h("div", { class: "canvas-bar" }, this.status, tools), this.host);
     window.addEventListener("pagehide", this.leaving);
     document.addEventListener("visibilitychange", this.hidden);
   }
