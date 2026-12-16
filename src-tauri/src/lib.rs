@@ -281,7 +281,9 @@ const HOST_ONLY: &[&str] = &[
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
-    // Sending a chat to Sparkle and its key are the host's choice.
+    // Sending chat or Library content to Sparkle is the host's choice.
+    "library_memory_available",
+    "library_make_memories",
     "memory_read",
     "memories_list",
     "memory_save",
@@ -1184,9 +1186,9 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, the
-/// files that preview left out because they look private, its history, and whether Roll back
-/// has an earlier upload to go to.
+/// What the Deploy tab shows for a preview, the project's own or a named product's: whether it has
+/// a site, its live URL, the files that preview left out because they look private, its history,
+/// and whether Roll back has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
     access: Option<String>,
@@ -1199,6 +1201,18 @@ struct SiteState {
     pack: Option<site_deploy::Pack>,
     history: Vec<site_deploy::Entry>,
     can_roll_back: bool,
+    /// With the project's own preview: its named products that are up.
+    products: Vec<site_deploy::Listed>,
+}
+
+fn preview_project(store: &Store, id: &str) -> R<Project> {
+    if !site_deploy::valid_id(id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This preview has an invalid ID.".into(),
+        });
+    }
+    Ok(store.get_project(site_deploy::project_of(id))?)
 }
 
 #[tauri::command]
@@ -1209,11 +1223,13 @@ async fn site_deploy_state(
 ) -> R<SiteState> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
+        let p = preview_project(b.store(), &id)?;
         let local = p.kitchen.host == "local";
+        let product = site_deploy::product_of(b.store(), &id);
         let site = local
-            .then(|| site_deploy::site_dir(std::path::Path::new(&p.folder)))
+            .then(|| site_deploy::source(&p, &id, product.as_ref()).ok())
             .flatten()
+            .and_then(|folder| site_deploy::site_of(&id, &folder))
             .map(|d| {
                 d.strip_prefix(&p.folder)
                     .unwrap_or(&d)
@@ -1237,38 +1253,74 @@ async fn site_deploy_state(
             pack,
             history: site_deploy::history(b.store(), &id),
             can_roll_back: site_deploy::can_roll_back(b.store(), &id),
+            products: if local && id == p.id {
+                site_deploy::named(b.store(), &id)
+            } else {
+                Vec::new()
+            },
         })
     })
     .await
 }
 
-/// Deploy a local project's static site to its preview URL, logged in `deploys.jsonl`.
+/// Deploy a static site of a local project to its preview URL, logged in `deploys.jsonl`: the one
+/// that preview `id` publishes, or, with `product`, a new named product of project `id`. A product
+/// that can't be added is refused before anything is sent or logged.
 #[tauri::command]
 async fn site_deploy(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
+    product: Option<site_deploy::Named>,
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let p = b.store().get_project(&id)?;
-        let outcome = if p.kitchen.host != "local" {
-            site_deploy::Outcome::Refused {
-                reason: "Deploy works for projects on this Mac for now.".into(),
+        let p = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&p.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
+            return Err(err);
+        }
+        let local = p.kitchen.host == "local";
+        let elsewhere = "Deploy works for projects on this Mac for now.";
+        let (id, product, source) = match product {
+            Some(picked) => {
+                let fail = |message| UiError {
+                    kind: "invalid".into(),
+                    message,
+                };
+                if !local {
+                    return Err(fail(elsewhere.into()));
+                }
+                let (id, product, source) =
+                    site_deploy::new_product(b.store(), &p, &picked).map_err(fail)?;
+                (id, Some(product), Ok(source))
             }
-        } else {
-            site_deploy::deploy_for_room_at(
+            None => {
+                let product = site_deploy::product_of(b.store(), &id);
+                let source = if local {
+                    site_deploy::source(&p, &id, product.as_ref())
+                } else {
+                    Err(elsewhere.into())
+                };
+                (id, product, source)
+            }
+        };
+        let outcome = match source {
+            Ok(folder) => site_deploy::deploy_for_room_at(
                 &relay::base(),
                 &relay::clerk_token(),
                 &id,
-                std::path::Path::new(&p.folder),
+                &folder,
                 &|| stop.is_stopped(),
                 deploy_room(b.store(), &id)?.as_deref(),
-            )
+            ),
+            Err(reason) => site_deploy::Outcome::Refused { reason },
         };
         let who = site_deploy::Who {
             by: deployer(),
             commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
+            product,
         };
         let entry = site_deploy::log_by(
             b.store(),
@@ -1367,13 +1419,10 @@ async fn products(
     .await
 }
 
-/// A project's live product screenshot for the Shipped page, as a `data:` URL.
+/// A live product's screenshot for the Shipped page, as a `data:` URL.
 #[tauri::command]
-async fn product_thumbnail(b: State<'_, Bridge>, project: String) -> R<Option<String>> {
-    blocking(&b, move |b| {
-        Ok(products::thumbnail_data(b.store(), &project))
-    })
-    .await
+async fn product_thumbnail(b: State<'_, Bridge>, id: String) -> R<Option<String>> {
+    blocking(&b, move |b| Ok(products::thumbnail_data(b.store(), &id))).await
 }
 
 /// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
@@ -1387,7 +1436,7 @@ fn deployer() -> Option<String> {
     .filter(|n| !n.is_empty())
 }
 
-/// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
+/// Re-point a preview to the upload before the live one. Rolling back again undoes it.
 #[tauri::command]
 async fn site_roll_back(
     b: State<'_, Bridge>,
@@ -1396,11 +1445,16 @@ async fn site_roll_back(
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        let project = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&project.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_roll_back") {
+            return Err(err);
+        }
         let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
         let who = site_deploy::Who {
             by: deployer(),
-            commit: None,
+            ..Default::default()
         };
         let entry = site_deploy::log_by(
             b.store(),
@@ -1508,8 +1562,10 @@ async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Ent
     .await
 }
 
+/// The sharing room of the project preview `id` belongs to, whose members may open it.
 fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
-    let saved = room::HostRoom::load(store.dir(), id).map_err(|_| UiError {
+    let project = site_deploy::project_of(id);
+    let saved = room::HostRoom::load(store.dir(), project).map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't read the project's sharing room.".into(),
     })?;
@@ -1526,7 +1582,7 @@ fn deploy_room(store: &Store, id: &str) -> R<Option<String>> {
 #[tauri::command]
 async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<()> {
     blocking(&b, move |b| {
-        let project = b.store().get_project(&id)?;
+        let project = preview_project(b.store(), &id)?;
         let fail = |message: String| UiError {
             kind: "failed".into(),
             message,
@@ -1551,7 +1607,7 @@ async fn site_access_set(b: State<'_, Bridge>, id: String, access: String) -> R<
 #[tauri::command]
 async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        preview_project(b.store(), &id)?;
         let fail = || UiError {
             kind: "failed".into(),
             message: "Couldn't open the preview. Sign in and try again.".into(),
@@ -1565,11 +1621,21 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
     .await
 }
 
-/// Take a project's preview down: the undo for a deploy.
+/// Take a preview down: the undo for a deploy.
 #[tauri::command]
-async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+async fn site_take_down(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        b.store().get_project(&id)?;
+        let project = preview_project(b.store(), &id)?;
+        let write = b.preview_write(&project.id);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
+            return Err(err);
+        }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
             b.store(),
@@ -2078,6 +2144,7 @@ async fn chat_agent_action(
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -2087,8 +2154,10 @@ async fn chat_poll(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(t.poll_with_activity(b, &id, since)?.refer_images(&id))
+        Ok(t.poll_with_activity(b, &id, since, &|| stop.is_stopped())?
+            .refer_images(&id))
     })
     .await
 }
@@ -2115,13 +2184,26 @@ async fn chat_outbox(
     let reviews = app
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
+    let (reader, bridge, halt, project) = (
+        Arc::clone(&t),
+        Arc::clone(b.inner()),
+        Arc::clone(&stop),
+        id.clone(),
+    );
+    // Apart from the outbox, so a slow Mac never holds up a delivery; what this adds arrives
+    // with the next poll.
+    // one-shot: one paced read of the project's agent activity
+    tauri::async_runtime::spawn_blocking(move || {
+        reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
+    });
     blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        Ok(
-            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-                .refer_images(&id),
-        )
+        let mut polled = t
+            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+            .refer_images(&id);
+        polled.errors.extend(t.activity_error(&id));
+        Ok(polled)
     })
     .await
 }
@@ -3396,6 +3478,92 @@ async fn library_restore(
 fn project_library(b: &KitchenBridge, id: &str) -> R<library::Library> {
     let p = b.store().get_project(id)?;
     Ok(library::Library::of(b.store().dir(), &p.id)?)
+}
+
+/// Whether the host has enabled AI and Memory for this project. The Library asks locally.
+#[tauri::command]
+fn library_memory_available(b: State<'_, Bridge>, id: String) -> bool {
+    let config = b.config();
+    !config.no_ai_enabled && config.sparkle_projects.contains(&id)
+}
+
+/// Send one explicitly selected Library item's text to Sparkle using funded Memory credits.
+#[tauri::command]
+async fn library_make_memories(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    item: String,
+    expected_file: String,
+) -> R<usize> {
+    let g = Arc::clone(g.inner());
+    let stop = Arc::clone(stop.inner());
+    blocking(&b, move |b| {
+        let available = || {
+            if stop.is_stopped() {
+                return Err("Everything is stopped. Resume to make memories.".into());
+            }
+            if g.mode() != guest::Mode::Host {
+                return Err("Only the host can send Library text to Memory.".into());
+            }
+            let config = b.config();
+            if config.no_ai_enabled {
+                return Err("AI Enabled is off on this Mac.".into());
+            }
+            if !config.sparkle_projects.contains(&id) {
+                return Err("Memory is off for this project.".into());
+            }
+            Ok(())
+        };
+        available().map_err(BridgeError::Invalid)?;
+        let lib = project_library(b, &id)?;
+        let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        let check = || {
+            available()?;
+            if auth::local_user() != who {
+                return Err(auth::READER_CHANGED.into());
+            }
+            Ok(())
+        };
+        let text = lib.memory_text(&item, &expected_file)?;
+        let input = sparkle::LibraryInput::new(&item, &text, chat::now_ms(), &b.host_author().name)
+            .map_err(BridgeError::Invalid)?;
+        let seconds =
+            match sparkle::library_progress(&dir, &id, &input).map_err(BridgeError::Invalid)? {
+                sparkle::LibraryProgress::Upload => input.seconds(),
+                sparkle::LibraryProgress::Collect => 1,
+                sparkle::LibraryProgress::Complete(count) => {
+                    check().map_err(BridgeError::Invalid)?;
+                    return Ok(count);
+                }
+            };
+        check().map_err(BridgeError::Invalid)?;
+        let enabled = || check().is_ok();
+        let funded =
+            memory_credits::Funded::authorize(seconds, &enabled).map_err(BridgeError::Invalid)?;
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, &mut || {
+                available()?;
+                change()
+            })
+            .map_err(|e| e.to_string())
+        };
+        let result = sparkle::classify_library_held(&funded, &dir, &id, &input, &check, &hold);
+        // Turning off Memory can delete the cache while a checkpoint is being written.
+        if !b.config().sparkle_projects.contains(&id) {
+            auth::while_user(&who, &mut || {
+                if !b.config().sparkle_projects.contains(&id) {
+                    sparkle::forget(&dir, &id);
+                }
+                Ok(())
+            })
+            .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        }
+        check().map_err(BridgeError::Invalid)?;
+        Ok(result.map_err(BridgeError::Invalid)?)
+    })
+    .await
 }
 
 /// The project's saved memories (`bd memories`).
@@ -5342,6 +5510,8 @@ pub fn run() {
             library_edit,
             library_remove,
             library_restore,
+            library_memory_available,
+            library_make_memories,
             memory_read,
             memories_list,
             memory_save,
@@ -5516,6 +5686,20 @@ mod tests {
         assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
         for bad in ["admin", "Viewer", ""] {
             assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_named_product_goes_to_the_people_its_project_is_shared_with() {
+        use crate::room::{new_room, HostRoom};
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let room = |id: &str| super::deploy_room(&store, id).map_err(|e| e.message);
+        assert_eq!(room("P.786b15ecd0f3da6e"), Ok(None), "not shared");
+        let relay = crate::relay::base();
+        HostRoom::new(dir.path(), new_room("P", &relay, "r1", "org_1", 0)).unwrap();
+        for id in ["P", "P.786b15ecd0f3da6e"] {
+            assert_eq!(room(id), Ok(Some("r1".into())), "{id}");
         }
     }
 

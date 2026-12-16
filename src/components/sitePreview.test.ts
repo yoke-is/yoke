@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+import { open } from "@tauri-apps/plugin-dialog";
 import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
@@ -182,10 +184,10 @@ it("stops saying who can open a preview when the read after a change fails", asy
   expect([access().selectedOptions[0].textContent, access().disabled]).toEqual(["Unknown", true]);
 });
 
-it("reads who can open a preview only once every change on its way is answered, or has failed", async () => {
+it("reads a project's previews only once every access change to any of them is answered", async () => {
   const answers: { ok: (v: null) => void; fail: (e: Error) => void }[] = [];
   vi.mocked(call).mockImplementation(() => new Promise((ok, fail) => { answers.push({ ok, fail }); }) as never);
-  const first = setAccess("site-two-changes", "public").catch(() => "failed");
+  const first = setAccess("site-two-changes.abcdef0123456789", "public").catch(() => "failed");
   void setAccess("site-two-changes", "permissioned");
   const ask = vi.fn(async () => "the setting");
   const read = readAccess("site-two-changes", ask);
@@ -194,6 +196,79 @@ it("reads who can open a preview only once every change on its way is answered, 
   expect(ask).not.toHaveBeenCalled();
   answers[0].fail(new Error("offline"));
   expect([await first, await read, ask.mock.calls.length]).toEqual(["failed", "the setting", 1]);
+});
+
+it("routes each Deploy section to its own preview and removes only the one taken down", async () => {
+  const p = { id: "two-sites", name: "Yoke" } as Project;
+  const named = { id: `${p.id}.abcdef0123456789`, name: "Metrics" };
+  const url = (id: string) => `https://ydp-${id}.example.test`;
+  let up = true;
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    const id = String(args?.id);
+    if (cmd === "site_deploy_state") return {
+      local: true, site: "dist", live: url(id), access: "public", can_roll_back: true,
+      history: [{ at: 1, action: "deploy", ok: true, url: url(id) }],
+      products: id === p.id && up ? [named] : [],
+    };
+    if (cmd === "site_preview_open" || cmd === "site_access_set") return null;
+    if (cmd === "site_take_down") up = false;
+    return { at: 2, project: id, action: cmd.slice(5), ok: true, url: url(id) };
+  });
+  const section = (title: string) => sitePreview(p)?.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
+  await vi.waitFor(() => expect(section(named.name)?.querySelector(".deploy-site")).toBeTruthy());
+  expect(section(p.name)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(p.id));
+  expect(section(named.name)?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(named.id));
+  const click = (selector: string) => section(named.name)!.querySelector<HTMLElement>(selector)!.click();
+  click(".deploy-live");
+  expect(call).toHaveBeenCalledWith("site_preview_open", { id: named.id });
+  pick(section(named.name)!, "permissioned");
+  const deployButton = () => section(named.name)?.querySelector<HTMLButtonElement>(".deploy-site");
+  await vi.waitFor(() => expect(deployButton()?.disabled).toBe(false));
+  expect(call).toHaveBeenCalledWith("site_access_set", { id: named.id, access: "permissioned" });
+  for (const [selector, command] of [[".deploy-roll-back", "site_roll_back"], [".deploy-site", "site_deploy"], [".deploy-take-down", "site_take_down"]]) {
+    click(selector);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith(command, { id: named.id }));
+    await vi.waitFor(() => expect(deployButton()?.disabled).toBe(command === "site_take_down" ? undefined : false));
+  }
+  expect(section(named.name)).toBeNull();
+  expect(section("Preview")?.querySelector(".deploy-live")?.getAttribute("href")).toBe(url(p.id));
+});
+
+it("keeps the picked name and folder after a refusal and shows the product after a successful retry", async () => {
+  const p = { id: "new-product", name: "Yoke", folder: "/code/yoke" } as Project;
+  const named = { id: `${p.id}.abcdef0123456789`, name: "Metrics" };
+  let deployed = false;
+  vi.mocked(open).mockResolvedValue("/code/yoke/dashboard");
+  vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
+    if (cmd === "site_deploy") {
+      if (!deployed) throw { kind: "invalid", message: "Pick a different product name." };
+      return { at: 2, project: named.id, action: "deploy", ok: true, url: "https://named.example.test" };
+    }
+    return {
+      local: true, site: "dist", live: args?.id === named.id ? "https://named.example.test" : null,
+      pack: { state: "none", price_credits: 5, paid_until: null }, products: deployed ? [named] : [],
+    };
+  });
+  const go = () => sitePreview(p)?.querySelector<HTMLButtonElement>(".deploy-add-product");
+  const form = () => sitePreview(p)?.querySelector<HTMLFormElement>(".deploy-product-form");
+  await vi.waitFor(() => expect(go()).toBeTruthy());
+  go()!.click();
+  expect(form()?.textContent).toContain("New previews are Permissioned. Costs 5 credits");
+  const name = form()!.querySelector("input")!;
+  name.value = named.name;
+  name.dispatchEvent(new Event("input"));
+  form()!.querySelector<HTMLButtonElement>('[aria-label="Choose folder"]')!.click();
+  await vi.waitFor(() => expect(form()?.textContent).toContain("dashboard"));
+  expect(open).toHaveBeenCalledWith({ directory: true, defaultPath: p.folder, title: "Choose a product folder" });
+  form()!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(form()?.querySelector('[role="alert"]')?.textContent).toBe("Pick a different product name."));
+  expect(call).toHaveBeenCalledWith("site_deploy", { id: p.id, product: { name: named.name, folder: `${p.folder}/dashboard` } });
+  expect(form()?.querySelector("input")?.value).toBe(named.name);
+  expect(form()?.textContent).toContain("dashboard");
+  deployed = true;
+  form()!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector('section[aria-label="Metrics"] .deploy-live')?.getAttribute("href")).toBe("https://named.example.test"));
+  expect(form()).toBeNull();
 });
 
 it.each([["down", false], ["down", true], ["paused", false], ["paused", true]] as const)("stops calling a preview %s once it is deployed again (read after it fails: %s)", async (state, fails) => {

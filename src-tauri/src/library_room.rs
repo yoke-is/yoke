@@ -3,8 +3,9 @@
 //! own member record and answers. Each message is a JSON header line, then the item's bytes
 //! if it carries any, base64'd and cut into parts that each fit one relay frame. The parts are
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
-//! passes presence only to members online and let in, and never stores it, so Library content
-//! never sits in the relay or pushes chat and canvas history out of its backlogs.
+//! passes a guest's parts only to the host and never stores presence. Host answers still go to
+//! admitted members online, who share the room key. A guest checks the sealed recipient of each
+//! answer before using it.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 /// The relay frame type the parts travel as.
 pub const KIND: &str = "presence";
-/// Every Library part's sealed id starts with this, so it is told from a cursor unopened.
+/// Every Library part's id starts with this. The relay uses it to route guest parts to the host.
 pub const PREFIX: &str = "lib-";
 /// Base64 characters in one part: with its JSON around it, well under a frame's plaintext.
 pub const PART_CHARS: usize = 160_000;
@@ -111,6 +112,9 @@ pub enum Reply {
 #[serde(deny_unknown_fields)]
 pub struct Part {
     pub req: String,
+    /// Who should receive the answer. Older guests omit it from their asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
     pub part: u32,
     pub parts: u32,
     pub data: String,
@@ -175,7 +179,8 @@ pub fn new_req() -> String {
     crate::store::new_id()
 }
 
-/// Seals `header` and `payload` as the parts of request `req`.
+/// Builds a legacy frame for testing, without a recipient.
+#[cfg(test)]
 pub fn seal(
     key: &RoomKey,
     sender: Sender,
@@ -183,6 +188,43 @@ pub fn seal(
     req: &str,
     header: &impl Serialize,
     payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, sender, room, req, header, payload, None)
+}
+
+/// Carries the expected recipient of the answer. Older hosts refuse the extra field before
+/// applying an ask that they couldn't confirm with an addressed reply.
+pub fn seal_ask(
+    key: &RoomKey,
+    room: &str,
+    req: &str,
+    member: &str,
+    ask: &Ask,
+    payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, Sender::Guest, room, req, ask, payload, Some(member))
+}
+
+/// Seals an answer to the authenticated asker. Older guests only understand the original part.
+pub fn seal_reply(
+    key: &RoomKey,
+    room: &str,
+    req: &str,
+    recipient: Option<&str>,
+    reply: &Reply,
+    payload: &[u8],
+) -> Result<Vec<Frame>, String> {
+    seal_parts(key, Sender::Host, room, req, reply, payload, recipient)
+}
+
+fn seal_parts(
+    key: &RoomKey,
+    sender: Sender,
+    room: &str,
+    req: &str,
+    header: &impl Serialize,
+    payload: &[u8],
+    recipient: Option<&str>,
 ) -> Result<Vec<Frame>, String> {
     let mut message = serde_json::to_vec(header).expect("serializable");
     if message.len() > HEADER_MAX {
@@ -206,6 +248,7 @@ pub fn seal(
         .map(|(i, d)| {
             let p = Part {
                 req: req.into(),
+                recipient: recipient.map(str::to_owned),
                 part: i as u32,
                 parts,
                 data: d.into(),
@@ -421,7 +464,7 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal(&key, Sender::Host, "r1", "q1", &header, &bytes).unwrap();
+        let frames = seal_reply(&key, "r1", &new_req(), Some("m1"), &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
             assert_eq!(f.kind, "presence");
@@ -432,6 +475,7 @@ mod tests {
         let mut a = Assembler::default();
         let now = Instant::now();
         let mut parts = parts_of(&key, Sender::Host, &frames);
+        assert!(parts.iter().all(|p| p.recipient.as_deref() == Some("m1")));
         // Out of order, and with a part repeated, it still comes back whole once.
         parts.reverse();
         let last = parts.pop().unwrap();
@@ -441,6 +485,9 @@ mod tests {
         let (h, payload) = a.take("host", last, now).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Reply>(&h).unwrap(), header);
         assert_eq!(payload, bytes);
+
+        let legacy = seal_reply(&key, "r1", "q1", None, &header, &[]).unwrap();
+        assert!(parts_of(&key, Sender::Host, &legacy)[0].recipient.is_none());
     }
 
     #[test]
@@ -455,6 +502,7 @@ mod tests {
         // Relabelled as another request's part.
         let p = Part {
             req: "q2".into(),
+            recipient: None,
             part: 0,
             parts: 1,
             data: "AAAA".into(),

@@ -72,7 +72,8 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
         s = { item: { ...base, title: n.title?.trim() || text.trim().split("\n")[0].slice(0, 80), mime: "text/plain", size: text.length, excerpt: text.trim().slice(0, 280), file: `${itemId}.txt` }, data: b64(text) };
       } else {
         const size = Math.floor(((n.data ?? "").length * 3) / 4);
-        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: itemId }, data: n.data };
+        const extension = /\.[a-z0-9]{1,8}$/i.exec(n.title ?? "")?.[0].toLowerCase() ?? "";
+        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}` }, data: n.data };
       }
       shelf.push(s);
       return s.item;

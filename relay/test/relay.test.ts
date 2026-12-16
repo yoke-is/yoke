@@ -7,6 +7,7 @@ import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from 
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
+  deliverable,
 } from "../src/room";
 
 const BASE = "https://relay.test";
@@ -747,22 +748,55 @@ describe("invites", () => {
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
   });
 
-  it("someone the host removed can't come back through a reusable link, only through an invite made after", async () => {
+  it("someone the host removed comes back only when the host admits them, never on a link alone", async () => {
     const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
     const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
     const ada = seat(r.org, "Ada");
     const tok = await token(ada);
+    const list = async () => ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg).members as Msg[];
     expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
     expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     const again = await redeem(r.room, link.secret, tok);
     expect(again.status).toBe(403);
     expect(await again.json()).toEqual({ error: "removed" });
     // Others still get in through it.
     expect((await redeem(r.room, link.secret, await token(seat(r.org, "Bo")))).status).toBe(201);
-    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
+    // A new invite lets them ask to come back: they wait for the host, marked as returning.
+    const back = await redeem(r.room, await invite(r), tok);
+    expect(back.status).toBe(201);
+    expect(await back.json()).toMatchObject({ admitted: false });
+    // Ada's join, Bo's, then Ada asking to come back.
+    const told = [await host.next(), await host.next(), await host.next()];
+    expect(told[0]).toMatchObject({ type: "member", member: ada, admitted: true });
+    expect(told[0]).not.toHaveProperty("returning");
+    expect(told[2]).toMatchObject({ type: "member", member: ada, returning: true });
+    expect(told[2]).not.toHaveProperty("admitted");
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
+    // Still removed until the host says otherwise: a reusable link doesn't let them in.
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(403);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}/admit`, { method: "POST", token: r.hostToken })).status).toBe(204);
+    expect((await list()).find((m) => m.id === ada)).toMatchObject({ admitted: true, returning: false });
     expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+  });
+
+  it("someone removed who leaves while waiting to come back is still removed", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
+    const refused = await redeem(r.room, link.secret, tok);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "removed" });
+    // A new invite still lets them wait, marked as returning.
+    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: true });
+    expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
   });
 
   it("lists single-use invites beside reusable links, with what each has let in", async () => {
@@ -1006,6 +1040,18 @@ describe("membership", () => {
 });
 
 describe("sockets", () => {
+  it("routes a guest's Library presence only to the host", () => {
+    const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
+    const remote = { ...host, role: "remote" } as const;
+    const peer = { deadline: 0, member: "viewer", role: "guest", admitted: true } as const;
+    const upload = { v: 1, from: "collaborator", type: "presence", body: "lib-request-0.sealed" } as const;
+    expect(deliverable(upload, host)).toBe(true);
+    expect(deliverable(upload, peer)).toBe(false);
+    expect(deliverable(upload, remote)).toBe(false);
+    expect(deliverable({ ...upload, body: "cursor.sealed" }, peer)).toBe(true);
+    expect(deliverable({ ...upload, from: host.member, device: "host" }, peer)).toBe(true);
+  });
+
   it("rejects a bad token", async () => {
     const { room } = await createRoom();
     const c = await connect(room);
