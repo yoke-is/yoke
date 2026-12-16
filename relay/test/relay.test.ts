@@ -852,6 +852,19 @@ describe("membership", () => {
     expect(clerk.calls).toBe(before + 1);
   });
 
+  it("a room from before people were kept by Clerk instance asks again once, then uses the cache", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("ALTER TABLE people DROP COLUMN issuer");
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const before = clerk.calls;
+    for (let i = 0; i < 2; i++) (await authed(r.room, g.token)).ws.close();
+    expect(clerk.calls).toBe(before + 1);
+  });
+
   it("closes an open socket once its cached membership expires and the person has left the org", async () => {
     const r = await createRoom();
     const stay = await guest(r, { name: "Stay" });

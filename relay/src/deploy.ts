@@ -397,7 +397,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
   if (action === "/grant") {
     if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
-    const token = await (await meterFor()).issueGrant(person.user);
+    const token = await (await meterFor()).issueGrant(person.user, new URL(request.url).searchParams.get("brief") === "1");
     return token ? json({ token, name: await scriptName(person.user, project), url: await (await meterFor()).previewUrl() }, 200) : json({ error: "nothing_live" }, 404);
   }
   // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
