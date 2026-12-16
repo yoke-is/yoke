@@ -1,0 +1,22 @@
+body { display: flex; flex-direction: column; height: 100dvh; }
+#app { flex: 1; min-height: 0; }
+#app.has-bar { height: auto; }
+.web-welcome { height: auto; min-height: 0; }
+
+.web-mac-banner {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  padding: .5rem 1rem;
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
+  font-size: .85rem;
+  text-align: center;
+}
+
+.web-mac-banner a { color: inherit; text-decoration: underline; }
+.web-start-notice { margin: 0; padding: .7rem 1rem; text-align: center; }
+.web-room-list { display: grid; gap: .5rem; padding: 0; list-style: none; }
+.vc-modes { display: none; }

@@ -2,6 +2,7 @@
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
   room: string; relay: string; key: string; name: string; secret?: string; member?: string;
+  projectName?: string; join_id?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
   outbox?: Pending[]; admitted?: boolean; access?: string;
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
@@ -9,6 +10,22 @@ export interface RoomRecord {
   key_token?: string; key_ask?: string; key_asked?: number;
 }
 export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; ack?: { status: string; error?: string; message?: string } }
+export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
+export class RoomChangedError extends Error {
+  constructor() { super('This browser no longer has this project open. Open it again or ask the host for a new link.'); }
+}
+const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
+  JSON.stringify({ record, rooms: rooms.map(r => [r.room, r.relay, r.join_id, r.secret, r.outbox]) });
+const unsent = (rooms: RoomRecord[]) =>
+  rooms.reduce((n, r) => n + (r.outbox ?? []).filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length, 0);
+function signedIn(record: BrowserRecord | undefined, sub: string) {
+  if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Sign in again.');
+}
+function currentJoin(rooms: RoomRecord[], expected: RoomRecord) {
+  const saved = rooms.find(room => sameJoin(room, expected));
+  if (!saved) throw new RoomChangedError();
+  return saved;
+}
 const request = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
 export class BrowserStore {
   constructor(readonly db: IDBDatabase) {}
@@ -25,13 +42,13 @@ export class BrowserStore {
       const result = await action(record, rooms, tx); await done; return result;
     } catch (e) { try { tx.abort(); } catch { /* already completed */ } await done.catch(() => {}); throw e; }
   }
-  async snapshot() { return this.transaction(async (record, rooms) => ({ record, rooms, unsent: rooms.reduce((n, r) => n + (r.outbox ?? []).filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length, 0) })); }
+  async snapshot() { return this.transaction(async (record, rooms) => ({ record, rooms, fingerprint: fingerprint(record, rooms), unsent: unsent(rooms) })); }
   async valid(sub: string) { return this.transaction(async r => !!sub && r?.sub === sub && r.signedIn); }
   async rooms(sub: string) { return this.transaction(async (r, rooms) => sub && r?.sub === sub && r.signedIn ? rooms : []); }
   async signIn(person: BrowserRecord, expected?: string) {
     return this.transaction(async (old, rooms, tx) => {
-      const fingerprint = JSON.stringify({ old, rooms: rooms.map(r => [r.room, r.secret, r.outbox]) });
-      if (old && old.sub !== person.sub && rooms.length && expected !== fingerprint) return { confirm: fingerprint, old, unsent: rooms.reduce((n, r) => n + (r.outbox?.filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length ?? 0), 0) };
+      const current = fingerprint(old, rooms);
+      if (old && old.sub !== person.sub && rooms.length && expected !== current) return { confirm: current, old, unsent: unsent(rooms) };
       if (old?.sub !== person.sub) tx.objectStore('rooms').clear();
       tx.objectStore('browser').put({ ...person, signedIn: true }, 'person');
       return { previous: old?.sub !== person.sub ? old?.sub : undefined };
@@ -45,37 +62,61 @@ export class BrowserStore {
   }
   async stageJoin(sub: string, pending: RoomRecord) {
     return this.transaction(async (r, rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Sign in again.');
+      signedIn(r, sub);
       // A repeated link must never replace a working room with an unredeemed invite.
       const existing = rooms.find(room => room.room === pending.room);
-      if (!existing) tx.objectStore('rooms').put(pending);
-      return existing;
+      if (existing) return { record: existing, existing: true };
+      const record = { ...pending, join_id: crypto.randomUUID() };
+      tx.objectStore('rooms').put(record);
+      return { record, existing: false };
     });
   }
   async removePending(sub: string, pending: RoomRecord) {
     return this.transaction(async (r, rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Sign in again.');
-      const current = rooms.find(room => room.room === pending.room);
-      if (current && !current.member && current.secret === pending.secret && current.key === pending.key && current.relay === pending.relay) tx.objectStore('rooms').delete(pending.room);
+      signedIn(r, sub);
+      const current = rooms.find(room => sameJoin(room, pending));
+      if (current && !current.member && current.secret === pending.secret) tx.objectStore('rooms').delete(pending.room);
     });
   }
-  async commitJoin(sub: string, joined: RoomRecord) {
+  /** Mutate the current incarnation with other tabs' edits already present. A read also fences a stale join. */
+  async updateRoom(sub: string, expected: RoomRecord, mutate?: (room: RoomRecord) => void) {
     return this.transaction(async (r, rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Sign in again.');
-      const current = rooms.find(room => room.room === joined.room);
-      const room = current?.key === joined.key && current.relay === joined.relay ? { ...current, ...joined } : { ...joined };
-      delete room.secret; tx.objectStore('rooms').put(room); return room;
+      signedIn(r, sub);
+      const room = currentJoin(rooms, expected);
+      if (mutate) { mutate(room); tx.objectStore('rooms').put(room); }
+      return room;
     });
   }
-  async signOut(sub: string, forget = false) {
+  async removeRoom(sub: string, expected: RoomRecord) {
     return this.transaction(async (r, rooms, tx) => {
-      if (!sub || r?.sub !== sub) return;
-      if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return; }
+      signedIn(r, sub);
+      const room = currentJoin(rooms, expected);
+      tx.objectStore('rooms').delete(room.room);
+      return room;
+    });
+  }
+  async commitJoin(sub: string, pending: RoomRecord, joined: Pick<RoomRecord, 'access' | 'admitted' | 'member' | 'name'>) {
+    return this.updateRoom(sub, pending, room => {
+      // A parallel hello can finish this join first. Keep its fresher membership in that case.
+      if (!room.secret && room.member) return;
+      if (!pending.secret || room.secret !== pending.secret) throw new RoomChangedError();
+      Object.assign(room, joined);
+      delete room.secret;
+    });
+  }
+  async signOut(sub: string, forget = false, expected?: string, beforePurge?: () => void): Promise<boolean> {
+    return this.transaction(async (r, rooms, tx) => {
+      if (expected !== undefined && fingerprint(r, rooms) !== expected) return false;
+      if (!r && !sub) { beforePurge?.(); return true; }
+      if (!sub || !r || r.sub !== sub) return false;
+      beforePurge?.();
+      if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return true; }
       tx.objectStore('browser').put({ ...r, signedIn: false }, 'person');
       for (const room of rooms) {
-        const { room: id, relay, key, member, name, secret, key_token, key_ask, key_asked } = room;
-        tx.objectStore('rooms').put({ room: id, relay, key, member, name, ...(secret ? { secret } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
+        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked } = room;
+        tx.objectStore('rooms').put({ room: id, relay, key, member, name, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
       }
+      return true;
     });
   }
 }

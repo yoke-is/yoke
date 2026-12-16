@@ -5,8 +5,9 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
-import { addOrJoin, becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
+import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
@@ -121,7 +122,7 @@ function renderWindow() {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
-  const top = [bar, limits].filter((x): x is HTMLElement => x !== null);
+  const top = [browserGuest ? browserMacBanner() : null, bar, limits].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
@@ -169,7 +170,7 @@ function draw(top: HTMLElement[]) {
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
       state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);
@@ -241,14 +242,14 @@ function draw(top: HTMLElement[]) {
   notePlace();
 }
 
-installCommandPalette(dismissGuestProjects);
+if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
 });
-installShortcuts();
+if (!browserGuest) installShortcuts();
 onBoardTask(notePlace);
 loadPanes();
 
@@ -267,7 +268,7 @@ function start() {
     void loaded.then(startAutoRetire);
     watchRooms();
   }
-  installDragToChat();
+  if (!browserGuest) installDragToChat();
   watchBanners(() => chat.threads.keys());
   return loaded;
 }
@@ -278,6 +279,17 @@ async function boot() {
   state.role = m.mode === "guest" ? "fresh" : m.mode;
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
   if (m.room) becomeGuest(m.room);
+  if (browserGuest) {
+    if (state.role === "fresh") {
+      state.projects = await call("list_projects");
+      render();
+    } else start();
+    await Promise.all([watchJoinLinks(), loadPerson()]);
+    if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    watchRelay();
+    setInterval(tickClocks, 1000);
+    return;
+  }
   window.addEventListener("focus", () => {
     // Back from Claude's sign-in in Terminal.
     if (state.setup) void refreshSetup();
