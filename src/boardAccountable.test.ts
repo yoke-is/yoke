@@ -13,11 +13,12 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>) {
+async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null) {
   let chosen: Record<string, string> = {};
+  const bead = { ...task, assignee };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...task }];
-    if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
+    if (cmd === "beads_list") return [{ ...bead }];
+    if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
     if (cmd === "accountable_list") return list ? list() : { ...chosen };
@@ -45,6 +46,13 @@ it("Accountable offers only people, defaulting to the host for an agent-made tas
   const { acc } = await setup();
   expect(texts(acc())).toEqual(["DROdio (project owner)", "DROdio", "Ana"]);
   expect(acc()!.value).toBe("");
+});
+
+it("shows the default project owner by role when Responsible already names them", async () => {
+  const { acc, resp } = await setup(false, false, undefined, undefined, "drodio");
+  expect(acc()!.selectedOptions[0].textContent).toBe("Project owner");
+  expect(resp()!.value).toBe("DROdio");
+  expect(acc()!.options[1].value).toBe("DROdio");
 });
 
 it("Responsible offers people, then the project's agents", async () => {

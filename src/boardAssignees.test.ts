@@ -51,15 +51,29 @@ describe("whose agent has a card", () => {
     }
   });
 
-  it("says in the card's detail which agent works on it and whose it is, beside bd's assignee", async () => {
+  it("shows working agents as pills and keeps owner details in the tooltip", async () => {
     const el = await draw(workers);
     await openBead("demo-3");
     const dl = el.querySelector(".drawer dl")!;
     const rows = [...dl.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
     expect(el.querySelector(".drawer .task-assignee")?.textContent).toContain("DROdio");
-    expect(rows).toContainEqual(["Agent", "Builder · DROdio's agent"]);
+    expect(rows).toContainEqual(["Agent", "Builder"]);
+    expect(dl.querySelector(".task-agent")?.getAttribute("title")).toBe("Builder · DROdio's agent");
     await openBead("demo-4");
     expect([...el.querySelectorAll(".drawer dt")].map((d) => d.textContent)).not.toContain("Agent");
+  });
+
+  it("shows additional workers once when Responsible is already a working agent", async () => {
+    const el = await draw(() => new Map([["demo-4", [
+      { agent: "PAT", owner: { name: "DROdio", this_mac: false } },
+      { agent: "Builder", owner: { name: "DROdio", this_mac: false } },
+    ]]]));
+    await openBead("demo-4");
+    expect(el.querySelector(".drawer .task-assignee .task-agent")?.textContent).toBe("Pat");
+    expect([...el.querySelectorAll(".drawer dl .task-agent")].map((pill) => pill.textContent)).toEqual(["Builder"]);
+
+    await openBead("demo-3");
+    expect(el.querySelector(".drawer dl .worker")).toBeNull();
   });
 
   it("without agents to go by, shows bd's assignee as before", async () => {

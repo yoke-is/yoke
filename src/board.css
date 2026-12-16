@@ -138,6 +138,7 @@
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
 .board-view .drawer dd { margin: 0; }
+.board-view .drawer dd[data-status="blocked"] { color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock { border: 1.5px solid var(--warn, #e07b00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--ink, #15140F); }
 /* Needs you is red like its dot: its person must act. A wait is amber, with an ink heading. */
@@ -173,8 +174,8 @@
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
-/* The pill shape, shared by the priority chiclet and the panel's size. */
-.board-view .prio, .bead-pill .prio, .board-view .size-pill {
+/* The pill shape, shared by the priority chiclet and task fields. */
+.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-risk, .board-view .task-agent {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
@@ -309,11 +310,21 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .mention-media .message-media { margin: 0; }
 .mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
-.board-view .risk-pill {
+.board-view .risk-pill:not(.task-risk) {
   display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
   font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F);
   background: #f3f2ee; border: 1px solid var(--b-rule);
 }
+.board-view .task-risk, .board-view .drawer .task-agent {
+  color: var(--ink, #15140F); background: transparent; border: 1px solid var(--field-border, var(--b-rule));
+}
+.board-view .task-risk[data-risk="low"] { --field-border: #2563eb; }
+.board-view .task-risk[data-risk="medium"] { --field-border: #7c3aed; }
+.board-view .task-risk[data-risk="high"] { --field-border: #d65e00; }
+.board-view .task-risk[data-risk="very-high"] { --field-border: var(--bad, #a61b1b); }
+.board-view .drawer dd.worker { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-view .drawer select.task-agent { border-radius: var(--radius-chip); }
+.board-view .drawer :is(.task-assignee, .unblock-actions) button { white-space: nowrap; }
 
 /* The standalone drawer and Canvas overlay the current view. Uncovered controls stay usable. */
 .window > .board-view.task-panel {
