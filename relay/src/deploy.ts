@@ -511,7 +511,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (env.DEPLOY_DISPATCH_NAMESPACE) {
       // Before anything is charged: delete what earlier failed uploads left past their lease, and
-      // stop adding more while an outage keeps Cloudflare from confirming or deleting them.
+      // stop adding more while an outage keeps Cloudflare from confirming or deleting them. Two
+      // overlapping deploys can both pass this check; the Mac sends one at a time, so that is accepted.
       for (const script of (await meter.namespaceLeftovers()).expired) {
         try { await takeDown(env, script); await meter.namespaceDeleted(script); }
         catch { console.error("leftover namespace upload cleanup failed"); }
