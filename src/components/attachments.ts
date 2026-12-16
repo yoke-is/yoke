@@ -18,14 +18,11 @@ import { CanvasIcon, iconButton } from "./icons";
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
 interface Note {
-  kind: "error" | "permission" | "denied";
+  kind: "error" | "denied";
   text: string;
 }
 const notes = new Map<string, Note>();
-const DENIED =
-  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke. If Yoke isn't in the list, click + and choose Yoke in Applications.";
-/** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
-export const EXPLAINED_KEY = "yoke.screenshot.explained";
+const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
 
@@ -83,28 +80,23 @@ export async function attachFile(p: Project) {
   for (const path of paths) await add(p, path);
 }
 
-/** Take a screenshot for `p`, first saying why macOS will ask for Screen Recording if it will. */
+/** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
+ *  lists Yoke in System Settings) and nothing is captured: it would be only the desktop picture. */
+let capturing = false;
 export async function screenshot(p: Project) {
-  const access = await call<string>("screenshot_access").catch(() => "unavailable");
-  if (access === "not_granted" && !localStorage.getItem(EXPLAINED_KEY)) {
-    notes.set(p.id, {
-      kind: "permission",
-      text: "To take a screenshot, Yoke needs Screen Recording permission. macOS will ask you once; Yoke only captures the part of the screen you drag out, and only when you click this button.",
-    });
+  // One crosshair at a time: ⌘⇧2 or the button pressed again while dragging does nothing.
+  if (capturing) return;
+  capturing = true;
+  try {
+    const access = await call<string>("screenshot_access").catch(() => "unavailable");
+    if (access !== "not_granted") return await capture(p);
+    const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
+    if (asked !== "not_granted") return await capture(p);
+    notes.set(p.id, { kind: "denied", text: DENIED });
     render();
-    return;
+  } finally {
+    capturing = false;
   }
-  if (access === "not_granted") await askThenCapture(p);
-  else await capture(p);
-}
-
-/** Ask macOS for Screen Recording, which puts Yoke in System Settings' list; capture only with it. */
-async function askThenCapture(p: Project) {
-  const access = await call<string>("screenshot_request_access").catch(() => "not_granted");
-  if (access !== "not_granted") return capture(p);
-  // Without the permission the capture is only the desktop picture: don't take it.
-  notes.set(p.id, { kind: "denied", text: DENIED });
-  render();
 }
 
 async function capture(p: Project) {
@@ -116,7 +108,10 @@ async function capture(p: Project) {
   } catch (e) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
-    notes.set(p.id, err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: `Couldn't take a screenshot: ${err.message}` });
+    notes.set(
+      p.id,
+      err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${err.message}` },
+    );
     render();
   }
 }
@@ -321,30 +316,8 @@ export function attachmentNote(p: Project): HTMLElement | null {
       "div",
       { class: "attach-note permission", role: "status" },
       h("p", {}, note.text),
-      h(
-        "div",
-        { class: "attach-actions" },
-        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
-        button("Not now", () => (notes.delete(p.id), render()), "btn"),
-      ),
-    );
-  }
-  if (note?.kind === "permission") {
-    const go = () => {
-      localStorage.setItem(EXPLAINED_KEY, "1");
-      void askThenCapture(p);
-    };
-    noteEl = h(
-      "div",
-      { class: "attach-note permission", role: "status" },
-      h("p", {}, note.text),
-      h(
-        "div",
-        { class: "attach-actions" },
-        button("Continue", go, "btn primary"),
-        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn"),
-        button("Not now", () => (notes.delete(p.id), render()), "btn"),
-      ),
+      button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
+      iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }
   return noteEl;

@@ -1071,6 +1071,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
     ("page_preview_open", "load a live page preview"),
+    ("screenshot_take", "take a screenshot"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage sharing"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -1257,7 +1258,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_attach",
     "screenshot_access",
     "screenshot_request_access",
-    "screenshot_take",
     "drawing_save",
     "sketch_draft",
     "screenshot_open_settings",
