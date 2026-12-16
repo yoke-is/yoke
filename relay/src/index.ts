@@ -179,7 +179,7 @@ const handler = {
 
     if (pathname === "/api/speech" || pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
-    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
+    if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);

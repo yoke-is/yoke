@@ -130,6 +130,14 @@ it('reads a pasted readable invite using the fragment project name', () => {
   });
   expect(() => parseLink(invite.replace('caf%C3%A9-tools', 'encoded%2Fpath'), relay, [relay])).toThrow('Yoke invite link');
 });
+it('reads the project and transport from a compact pasted invite', () => {
+  const staging = 'https://relay-staging.yoke.is';
+  const invite = `${relay}/join/caf%C3%A9-tools/editor/${room}#k=${encode(key)}&i=secret`;
+  expect(parseLink(invite, relay, [relay])).toEqual({
+    room, relay, key: encode(key), secret: 'secret', projectName: 'café tools',
+  });
+  expect(parseLink(`${invite}&relay=${staging}`, relay, [relay, staging]).relay).toBe(staging);
+});
 it('asks the host for the room key, waits for it, then opens what came meanwhile', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });
   const roomKey = parseKey(wrapped.key)!;

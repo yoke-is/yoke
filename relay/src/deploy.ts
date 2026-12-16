@@ -416,12 +416,35 @@ async function links(request: Request, env: Env, project: string, id?: string): 
   }
 }
 
+/** GET /api/deploys lists the caller's own previews that are up, each by its id with its address and
+ * billing. The relay never has a product's name or folder, so none is listed. A Mac that closed after
+ * the relay published a first upload, before it logged it, finds that preview here. */
+async function hosted(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  try {
+    const live = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).liveDeploys();
+    // One preview whose meter can't answer is left out, not every other one with it.
+    const read = await Promise.allSettled(live.map(async (id) => {
+      const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, id)));
+      return { id, url: await meter.previewUrl(), ...await meter.status() };
+    }));
+    if (read.some((r) => r.status === "rejected")) console.error("deploy list: a preview's meter failed");
+    return json({ previews: read.flatMap((r) => r.status === "fulfilled" ? [r.value] : []) }, 200);
+  } catch (e) {
+    console.error("deploy list failed", e instanceof Error ? e.message : e);
+    return json({ error: "status_unavailable" }, 502);
+  }
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
  * /api/deploys/<project>/rollback re-points it to the upload before. `<project>` is the project's
  * Yoke id for the project's own preview, or `<project>.<product>` for a named product: a preview
  * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
+  if (path === "") return hosted(request, env);
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];

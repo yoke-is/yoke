@@ -108,6 +108,74 @@ describe("the composer's attachments", () => {
   });
 });
 
+describe("a screenshot from the clipboard or Finder", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/J1sAAAAASUVORK5CYII=";
+  const picture = `data:image/png;base64,${png}`;
+  const saved = "/tmp/Drawing-new.png";
+
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockReset();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it.each([
+    ["host", "paste"],
+    ["host", "drop"],
+    ["guest", "paste"],
+    ["guest", "drop"],
+  ])("attaches and sends a PNG as %s through %s", async (role, method) => {
+    app.state.role = role;
+    call.mockImplementation(async (cmd, args) => {
+      if (cmd === "drawing_save") return saved;
+      if (cmd === "chat_attach") return { path: args?.path, name: "Drawing-new.png", thumb: picture, image: picture };
+      if (cmd === "chat_send" && role === "host") {
+        return { type: "sent", id: "m1", at: Date.now(), text: args?.text, to: p.id, label: "AD" };
+      }
+      return null;
+    });
+    try {
+      const { composer } = await import("./composer");
+      const { resetAttachments } = await import("./attachments");
+      const { observeStop } = await import("../stopSignal");
+      observeStop(false);
+      resetAttachments();
+      const draw = () => document.body.replaceChildren(composer(p as never));
+      app.render.mockImplementation(draw);
+      draw();
+
+      const file = new File([Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))], "Screen Shot.png", {
+        type: method === "paste" ? "image/png" : "",
+      });
+      const event = new Event(method, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, method === "paste" ? "clipboardData" : "dataTransfer", {
+        value: { files: [file], types: ["Files"], getData: () => "" },
+      });
+      document.querySelector("textarea")!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(document.querySelector("img.attach-thumb")?.getAttribute("src")).toBe(picture));
+
+      const send = document.querySelector<HTMLButtonElement>(".vc-send")!;
+      expect(send.disabled).toBe(false);
+      send.click();
+      const image = `![Screen Shot.png](${picture})`;
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({
+        id: p.id, text: role === "host" ? `Attached:\n- ${saved}\n\n${image}` : image,
+      })));
+      if (role === "host") {
+        expect(call).toHaveBeenCalledWith("drawing_save", { png });
+        expect(call).toHaveBeenCalledWith("chat_attach", { id: p.id, path: saved });
+      } else {
+        expect(call.mock.calls.filter(([cmd]) => cmd === "drawing_save" || cmd === "chat_attach")).toEqual([]);
+      }
+      await vi.waitFor(() => expect(document.querySelector(".attach-strip")).toBeNull());
+    } finally {
+      app.state.role = "host";
+    }
+  });
+});
+
 it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};

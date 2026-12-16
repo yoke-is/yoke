@@ -6,7 +6,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
-import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
+import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
@@ -412,7 +412,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
-  const tools = () => [copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text))];
+  const copyText = () => withImages(p.id, text);
+  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
@@ -634,12 +635,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
     const copySent = () => withImages(p.id, t.text);
-    const shareSent = messageSecretLink(p, t.id, authorName(t.author), () => {
+    const sentText = () => {
       if (!files) return body;
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
       return [body, ...names].filter(Boolean).join("\n\n");
-    });
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, shareSent)];
+    };
+    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+      share: messageSecretLink(p, t.id, authorName(t.author), sentText),
+      addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+    })];
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -691,8 +695,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
         reviewBadge(r.text),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display)),
-        keepReplyButton(p.id, replyKey, () => copyableReply(r.text))),
+        ...replyActions(replyKey, copyReply, replies, {
+          share: messageSecretLink(p, replyKey, who, () => display),
+          addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+        })),
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
