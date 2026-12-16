@@ -85,9 +85,13 @@ describe("Markdown tables", () => {
 });
 
 describe("ARCI letters in chat messages", () => {
-  it("draw [A], [R], [C] and [I] as coloured squares that say their role", async () => {
+  it("draw [A], [R], [C] and [I] as coloured squares, and the chat's own pills still find the mention", async () => {
     const { markdown } = await import("./markdownView");
-    const [p] = markdown("[A] @ana owns it, [R] @eng1 builds it. [C] Were you aware? [I] **[C]** not in `[R] code`");
+    const { withArci } = await import("./arciPill");
+    const { h } = await import("../dom");
+    // Stands in for the chat's decorator, which turns a known @handle into a mention.
+    const mentions = (t: string) => t.split(/(@ana)/).map((part) => (part === "@ana" ? h("span", { class: "mention" }, part) : part));
+    const [p] = markdown("[A] @ana owns it, [R] @eng1 builds it. [C] @ops were you aware? [I] @app **[C] @x** not in `[R] @code`, nor [A] ship [B] wait", withArci(mentions));
     const pills = [...p.querySelectorAll<HTMLElement>(".arci")];
     expect(pills.map((x) => [x.textContent, x.className, x.title])).toEqual([
       ["A", "arci arci-a", "Accountable"],
@@ -96,7 +100,15 @@ describe("ARCI letters in chat messages", () => {
       ["I", "arci arci-i", "Informed"],
       ["C", "arci arci-c", "Consulted"],
     ]);
-    expect(p.textContent).toContain("[R] code");
-    expect(p.textContent).toContain("@ana owns it");
+    expect(p.querySelector(".arci-a")?.nextSibling?.textContent).toBe(" ");
+    expect(p.querySelector(".mention")?.textContent).toBe("@ana");
+    expect(p.textContent).toContain("[R] @code");
+    expect(p.textContent).toContain("[A] ship [B] wait");
+  });
+
+  it("aren't drawn outside chat: markdown alone keeps the text", async () => {
+    const { markdown } = await import("./markdownView");
+    const [p] = markdown("[A] @ana in release notes");
+    expect(p.querySelector(".arci")).toBeNull();
   });
 });

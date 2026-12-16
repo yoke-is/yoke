@@ -68,6 +68,18 @@ describe("text contrast", () => {
     }
   }
 
+  // ARCI letter squares in chat: each letter on its square, white unless the square sets a colour.
+  for (const letter of ["a", "r", "c", "i"]) {
+    it(`the ${letter.toUpperCase()} letter square is at least 4.5:1`, () => {
+      const rule = (sel: string) => new RegExp(`\\.${sel}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+      const own = rule(`arci-${letter}`);
+      const bg = /background:\s*(#[0-9a-f]{6})/i.exec(own)?.[1];
+      const ink = /(?:^|[;\s])color:\s*(#[0-9a-f]{6})/i.exec(own)?.[1] ?? /(?:^|[;\s])color:\s*(#[0-9a-f]{6})/i.exec(rule("arci"))?.[1];
+      expect(bg && ink).toBeTruthy();
+      expect(contrast(ink!, bg!)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
   for (const { p, color } of PRIORITIES) {
     if (color === null) continue;
     it(`white P${p} on its priority colour is at least 4.5:1`, () => {
