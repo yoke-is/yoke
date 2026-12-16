@@ -1188,6 +1188,31 @@ mod failure_tests {
     }
 
     #[test]
+    fn an_old_abandoned_review_is_read_once_and_removed_in_the_same_sweep() {
+        let (rig, project, _, _) = setup();
+        let path = rig.bridge.store().dir().join("reply-reviews/old.json");
+        let review = Review {
+            id: "old".into(),
+            at: 1,
+            verdict: None,
+            sent: true,
+            retried: true,
+            project: project.id.clone(),
+            swept: false,
+        };
+        store::write_json(&path, &review).unwrap();
+        aged(&path, 30);
+        assert_eq!(
+            sweep(&rig.bridge, std::time::SystemTime::now(), &|| false).unwrap(),
+            Swept {
+                removed: 1,
+                polled: 1
+            }
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn past_the_cap_the_least_recently_read_settled_records_go_first() {
         let rig = reviewer_rig();
         let dir = rig.bridge.store().dir().join("reply-reviews");
@@ -1298,8 +1323,10 @@ pub(crate) fn sweep(
     };
     let queued = queued_hashes(bridge)?;
     let mut swept = Swept::default();
-    // A review whose read failed isn't read again in the same sweep.
+    // A project whose reviewer's Mac couldn't be read isn't tried again in the same sweep, and a
+    // review read in the first pass gets no second look in the second.
     let mut unreachable = std::collections::HashSet::new();
+    let mut looked = std::collections::HashSet::new();
     let mut settled = Vec::new();
     for entry in entries {
         let path = entry?.path();
@@ -1317,7 +1344,11 @@ pub(crate) fn sweep(
         if !review.settled() || queued.contains(&hash) {
             continue;
         }
-        if abandoned(&review) && !review.swept && swept.polled < POLLS_PER_SWEEP {
+        if abandoned(&review)
+            && !review.swept
+            && swept.polled < POLLS_PER_SWEEP
+            && !unreachable.contains(&review.project)
+        {
             if stopped() {
                 return Ok(swept);
             }
@@ -1325,7 +1356,9 @@ pub(crate) fn sweep(
             // A failed read (an unreachable Mac) leaves it for the next sweep.
             let late = collect_late(bridge, &hash, &review);
             if late.is_err() {
-                unreachable.insert(hash.clone());
+                unreachable.insert(review.project.clone());
+            } else {
+                looked.insert(hash.clone());
             }
             if let Ok(late) = late {
                 // Another poll may have stored a verdict meanwhile; never write over it.
@@ -1361,8 +1394,8 @@ pub(crate) fn sweep(
         }
         // One last look, so a late answer's files don't outlive their record. Without it (no reads
         // left this sweep, or the read failed) the record waits for a later sweep.
-        if abandoned(&review) {
-            if swept.polled >= POLLS_PER_SWEEP || unreachable.contains(&hash) {
+        if abandoned(&review) && !looked.contains(&hash) {
+            if swept.polled >= POLLS_PER_SWEEP || unreachable.contains(&review.project) {
                 continue;
             }
             if stopped() {
@@ -1370,6 +1403,7 @@ pub(crate) fn sweep(
             }
             swept.polled += 1;
             if collect_late(bridge, &hash, &review).is_err() {
+                unreachable.insert(review.project.clone());
                 continue;
             }
         }
@@ -1387,8 +1421,10 @@ fn abandoned(review: &Review) -> bool {
 /// Reads a late answer to `review` and moves every final reply file for it to `shown/`,
 /// returning the verdict if one matches. Nothing goes to a thread. `Err` when it couldn't look.
 fn collect_late(bridge: &KitchenBridge, hash: &str, review: &Review) -> Result<Option<Verdict>> {
-    // A project removed from Yoke has no reviewer left to read; its record just ages out.
-    let Ok(project) = bridge.store().get_project(&review.project) else {
+    // A project removed from Yoke has no reviewer left to read; its record just ages out. A
+    // project list that can't be read is an error, so nothing is dropped on its account.
+    let projects = bridge.store().load_projects()?.unwrap_or_default();
+    let Some(project) = projects.into_iter().find(|p| p.id == review.project) else {
         return Ok(None);
     };
     let replies = bridge.poll_replies(&project, &review.id)?;
