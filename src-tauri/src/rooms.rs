@@ -454,6 +454,7 @@ impl Rooms {
         &self,
         project: &str,
         bead: Option<&str>,
+        canvas: Option<&str>,
         role: crate::room::RoomRole,
         name: Option<&str>,
     ) -> Result<String, String> {
@@ -463,7 +464,7 @@ impl Rooms {
         self.with(project, |h, _, api| {
             let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
-                room::invite_link_on(&h.room, &secret, bead).map(|l| {
+                room::invite_link_on(&h.room, &secret, bead, canvas).map(|l| {
                     room::invite_link_named(
                         room::invite_link_role(l, role),
                         name.unwrap_or_default(),
