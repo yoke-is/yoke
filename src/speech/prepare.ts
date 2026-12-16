@@ -27,7 +27,12 @@ type Block = { text: string; src: Source[] };
 
 const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
 const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
-const URL_RUN = /https?:\/\/[^\s<>"'`]+/g;
+// A URL, or a schemeless address with a path or query (example.com/private?code=1) that starts
+// a word; a bare file name (README.md, src/app.ts) has no domain before its first slash.
+const URL_RUN = /https?:\/\/[^\s<>"'`]+|(?<![^\s(\[<"'`])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?[/?#][^\s<>"'`]+/gi;
+// Link words that are themselves an address: a URL with a scheme, or a bare domain such as
+// example.com/private?code=1 that chat turns into a link.
+const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?)$/i;
 const SENTENCE_END = /[.!?…:;]$/;
 
 function skipped(el: Element): boolean {
@@ -104,15 +109,27 @@ class Reader {
       const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
       const start = m.index;
       for (; at < start; at++) this.push(s[at], { node, offset: at });
-      const name = host(url);
+      const name = host(/^https?:\/\//i.test(url) ? url : `https://${url}`);
       this.say(name ? `link to ${name}` : "a link", { from: { node, offset: start }, to: { node, offset: start + url.length } });
       at = start + url.length;
     }
     for (; at < s.length; at++) this.push(s[at], { node, offset: at });
   }
 
+  /** Reads a link whose words are an address as "link to <host>", so its path and query are
+   *  never spoken or sent to a voice; returns false for a link with ordinary words. */
+  private address(el: Element): boolean {
+    const shown = (el.textContent ?? "").trim();
+    const span = textSpan(el);
+    if (!span || !ADDRESS.test(shown)) return false;
+    const name = host(/:\/\//.test(shown) ? shown : `https://${shown}`);
+    this.say(name ? `link to ${name}` : "a link", span);
+    return true;
+  }
+
   element(el: Element) {
     if (skipped(el)) return;
+    if (el.tagName === "A" && this.address(el)) return;
     if (el.tagName === "PRE") {
       this.close();
       const span = textSpan(el);
@@ -175,7 +192,7 @@ function pieces(src: Source[]): Piece[] {
 }
 
 /** The reply in `root` as spoken paragraphs of at most `max` characters, in reading order.
- *  Fenced code becomes "Code omitted.", a URL becomes "link to <host>", controls and images
+ *  Fenced code becomes "Code omitted.", a web address becomes "link to <host>", controls and images
  *  are left out, and list items and table cells are read as separate sentences. */
 export function prepareSpeech(root: Element, max = MAX_PARAGRAPH): SpokenParagraph[] {
   const reader = new Reader();
