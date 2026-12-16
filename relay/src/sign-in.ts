@@ -60,24 +60,27 @@ export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search =
   } });
 }
 
-/** Where the app sends the browser once sign-in has handed it the code, so the tab left open
- *  shows this one line rather than the app's loopback address. */
+/** Return to the Mac app after the loopback callback hands it the code. */
 export function signedInPage(): Response {
+  const app = "yoke://open";
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0; url=${app}">
 <title>Signed in to Yoke</title>
 <style>
   body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; background: #faf9f6; color: #1d1d1b; }
-  main { max-width: 34rem; margin: 20vh auto; padding: 0 1.5rem; display: flex; align-items: center; gap: .75rem; font-size: 1.2rem; }
+  main { max-width: 34rem; margin: 20vh auto; padding: 0 1.5rem; display: flex; align-items: flex-start; gap: .75rem; font-size: 1.2rem; }
   img { height: 2rem; width: auto; }
+  p { margin: 0; }
+  a { display: inline-block; margin-top: .75rem; padding: .5rem .9rem; border-radius: 6px; background: #ffb200; color: #15140f; font-size: 1rem; font-weight: 600; text-decoration: none; }
 </style>
 </head>
 <body>
-<main><img src="/auth-logo.svg" alt=""><p>Signed in. Back to Yoke.</p></main>
+<main><img src="/auth-logo.svg" alt=""><div><p>Signed in. Back to Yoke.</p><a href="${app}">Open Yoke</a></div></main>
 </body>
 </html>
 `;

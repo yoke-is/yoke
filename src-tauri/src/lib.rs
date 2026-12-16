@@ -1028,6 +1028,12 @@ async fn take_shared_item_link(
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
+    if let (true, Some(window)) = (
+        urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL),
+        app.get_webview_window("main"),
+    ) {
+        bring_forward(&window);
+    }
     keep_join_link(app, urls);
     if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
         *app.state::<SharedItemLink>()
