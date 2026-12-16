@@ -109,8 +109,10 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v.local) return null;
   const live = v.live;
   const paused = v.pack?.state === "paused";
-  // A preview that isn't up yet starts Permissioned; a live one whose access is unread claims neither.
-  const current = v.access === "ungated" ? "public" : v.access ?? (live ? "" : "permissioned");
+  // The relay's word over this Mac's log: taken down some other way, so nobody can open it.
+  const down = v.pack?.state === "down";
+  // A preview that isn't up starts Permissioned; a live one whose access is unread claims neither.
+  const current = v.access === "ungated" ? "public" : v.access ?? (live && !down ? "" : "permissioned");
   const select = h("select", { "aria-label": "Preview access" }, current ? null : h("option", { value: "" }, "Unknown"), h("option", { value: "permissioned" }, "Permissioned"), h("option", { value: "public" }, "Public"));
   select.value = current;
   select.disabled = !live || paused || !v.access || v.access === "ungated" || s.loading || !!s.busy || !!s.accessBusy;
@@ -146,7 +148,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     h("h3", {}, "Preview"),
     v.site === null
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, paused ? "Preview paused." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
+      : h("p", {}, paused ? "Preview paused." : live && down ? "This preview is down. Deploy again to bring it back as Permissioned." : live ? v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it." : `Publishes ${v.site ? `${v.site}/` : "the project folder"}. New previews are Permissioned.`),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

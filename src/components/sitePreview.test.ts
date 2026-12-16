@@ -57,6 +57,13 @@ it("never claims a preview is permissioned when its access could not be read", (
   const select = view.querySelector<HTMLSelectElement>("select")!;
   expect([select.selectedOptions[0].textContent, select.disabled]).toEqual(["Unknown", true]);
 });
+it("says a preview is down when the relay does, though this Mac's log has it up", () => {
+  const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: null, pack: { state: "down", paid_until: null, price_credits: 5 } } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("This preview is down. Deploy again to bring it back as Permissioned.");
+  expect(view.textContent).not.toContain("couldn't be read");
+  const select = view.querySelector<HTMLSelectElement>("select")!;
+  expect([select.value, select.disabled]).toEqual(["permissioned", true]);
+});
 import { call, render } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
