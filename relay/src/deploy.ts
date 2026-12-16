@@ -351,6 +351,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     return json({ error: "not_allowed" }, 403);
   }
   if (env.DEPLOY_ENABLED !== "1" || !env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
+  if (request.method === "POST" && (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN)) return json({ error: "access_not_configured" }, 503);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `deploy:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
   const name = await scriptName(person.user, project);
@@ -388,7 +389,8 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const body = await request.json<{ room?: unknown }>().catch(() => null);
     const room = body?.room;
-    if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room) || !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user))) return json({ error: "not_project_owner" }, 403);
+    if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room))) return json({ error: "invalid_room" }, 400);
+    if (typeof room === "string" && !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user)) return json({ error: "not_project_owner" }, 403);
     const parsed = await parseBundle(body);
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
@@ -410,6 +412,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     const made = { worker: false };
     try {
       url = await upload(env, name, parsed.files, made);
+      await meter.commitRoom(room as string | undefined);
       await meter.markGuarded(url);
     } catch (e) {
       // A first upload can fail after Cloudflare made the Worker. Take that down before giving the

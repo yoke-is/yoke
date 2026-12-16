@@ -98,6 +98,24 @@ function call(method: string, project: string, body?: unknown, auth: string | nu
 const metadataOf = () => (calls.find((c) => c.method === "PUT")!.body as { metadata: { assets: { jwt: string } } }).metadata;
 
 describe("access routes", () => {
+  it("keeps the old room and grants after a failed upload, then closes sharing on a successful redeploy", async () => {
+    const room = "a".repeat(32), next = "b".repeat(32);
+    for (const id of [room, next]) await settings.ROOMS.get(settings.ROOMS.idFromName(id)).init("org_deploy", subject, { role: "org:admin", name: "Owner", email: "" }, "project", id, true);
+    expect((await call("POST", "scope", { ...site(), room: 42 })).status).toBe(400);
+    expect(calls).toHaveLength(0);
+    expect((await call("POST", "scope", { ...site(), room })).status).toBe(200);
+    const name = await scriptName(subject, "scope");
+    const meter = settings.DEPLOY_METERS.get(settings.DEPLOY_METERS.idFromName(name));
+    const grant = await meter.issueGrant(subject);
+    fail = path => path.endsWith("/assets-upload-session") ? 500 : null;
+    expect((await call("POST", "scope", { ...site(), room: next })).status).toBe(502);
+    await runInDurableObject(meter, async (_, state) => { expect(await state.storage.get("access_room")).toBe(room); });
+    expect(await meter.checkAccess(grant!)).toBe(true);
+    fail = null;
+    expect((await call("POST", "scope", site())).status).toBe(200);
+    await runInDurableObject(meter, async (_, state) => { expect(await state.storage.get("access_room")).toBeUndefined(); });
+    expect(await meter.checkAccess(grant!)).toBe(false);
+  });
   it("reads and switches access, validates input, issues an owner grant, and respects a block", async () => {
     expect((await call("POST", "access-site", site())).status).toBe(200);
     expect(await (await call("GET", "access-site/access")).json()).toEqual({ access: "permissioned" });
@@ -106,6 +124,10 @@ describe("access routes", () => {
     expect((await call("PUT", "access-site/access", { access: ["public"] })).status).toBe(400);
     expect((await call("PUT", "access-site/access", { access: "permissioned", room: "f".repeat(32) })).status).toBe(403);
     expect((await call("POST", "access-site/grant")).status).toBe(200);
+    allow = false;
+    expect((await call("POST", "access-site/grant")).status).toBe(429);
+    expect((await worker.fetch(new Request(`https://relay.test/api/preview-grants/${await scriptName(subject, "access-site")}`, { method: "POST", headers: { authorization: `Bearer ${bearer}` } }), settings)).status).toBe(429);
+    allow = true;
     expect((await call("POST", "access-site/grant", undefined, null)).status).toBe(401);
     await settings.CREDITS.get(settings.CREDITS.idFromName(subject)).setDeployBlocked(true);
     expect((await call("PUT", "access-site/access", { access: "permissioned" })).status).toBe(403);
@@ -115,7 +137,10 @@ describe("access routes", () => {
     expect((await call("PUT", "legacy/access", { access: "public" })).status).toBe(409);
     expect(await (await call("GET", "legacy/access")).json()).toEqual({ access: null });
     settings.DEPLOY_ACCESS_SERVICE = undefined;
-    expect((await call("POST", "missing-config", site())).status).toBe(502);
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    const before = (await account.account()).balance_units;
+    expect((await call("POST", "missing-config", site())).status).toBe(503);
+    expect((await account.account()).balance_units).toBe(before);
     expect(calls).toHaveLength(0);
   });
 });

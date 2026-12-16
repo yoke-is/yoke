@@ -11,7 +11,7 @@ const dir = await mkdtemp(join(tmpdir(), "yoke-preview-access-"));
 let child;
 let log = "";
 try {
-  const bundle = await build({ entryPoints: ["src/deploy.ts"], bundle: true, platform: "neutral", format: "esm", write: false, loader: { ".svg": "text", ".html": "text" }, plugins: [{ name: "sign-in-text", setup(b) { b.onLoad({ filter: /sign-in-client\.js$/ }, async args => ({ contents: await readFile(args.path, "utf8"), loader: "text" })); } }] });
+  const bundle = await build({ entryPoints: ["src/deploy.ts"], bundle: true, platform: "neutral", format: "esm", write: false, loader: { ".svg": "text", ".html": "text" }, plugins: [{ name: "sign-in-text", setup(b) { b.onLoad({ filter: /(?:sign-in-client|preview-open-client)\.js$/ }, async args => ({ contents: await readFile(args.path, "utf8"), loader: "text" })); } }] });
   const { WORKER } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
   await writeFile(join(dir, "preview.mjs"), WORKER);
   await mkdir(join(dir, "assets"));
