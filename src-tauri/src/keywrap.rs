@@ -13,11 +13,11 @@
 //!
 //! What this does not stop: anyone who reads the link (the mail providers of an emailed one) can
 //! redeem it first and ask for the key; the host then sees a member they didn't expect waiting
-//! for Admit, and the real guest's single-use link fails. Only someone holding both the link and
-//! the relay could sit between the host and the real guest. For a link the relay emails, the relay
-//! is that someone: altered to do it, it could pass off its own key as the guest's while the host
-//! admits them, and pass the room key on, with nothing showing on either side. So the host's app
-//! wraps the key only at an Admit pressed after the ask (`HostRoom::on_key_ask`).
+//! for Admit, and the real guest's single-use link fails. Someone who runs the relay and has read
+//! a link that isn't used up yet can do more: ask in the name of anyone in the room, and get the
+//! key at the host's next Admit of them, with nothing to show for it on either side. A relay that
+//! emails a link has read it. So the host's app wraps the key only at an Admit pressed after the
+//! ask (`HostRoom::on_key_ask`).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;

@@ -29,6 +29,8 @@ export function toolbar(): HTMLElement {
     ), h("span", { class: "spacer" }), availabilityControl());
   }
   if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
+  if (state.mode.kind === "inbox") return h("header", { class: "app-bar" }, h("h1", {}, "Inbox"), h("span", { class: "spacer" }), availabilityControl());
+  if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });

@@ -171,9 +171,6 @@ pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
-/// Admitted, but the host's app hasn't handed over the room's key yet (it does when it's online).
-pub const WAITING_FOR_KEY: &str =
-    "Waiting for the host's Yoke to hand over this project's key. It will once the host is online.";
 /// The id the ask for the room key goes by in `outgoing`'s sent set.
 const KEY_ASK_ID: &str = "keyask";
 
@@ -649,10 +646,7 @@ impl GuestRoom {
             }
             .into());
         }
-        if !self.j.admitted {
-            return Err("Wait for the host to let you in first.".into());
-        }
-        self.has_key()?;
+        self.let_in()?;
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -822,6 +816,8 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        // The next socket starts from `last_seq` anyway: no second reconnect for the key.
+        self.rejoin = false;
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
         self.canvas_out.clear();
         self.cursor_out = None;
@@ -1025,12 +1021,14 @@ impl GuestRoom {
         std::mem::take(&mut self.rejoin)
     }
 
-    /// Err while the room key hasn't come yet, so nothing is sealed without it.
-    fn has_key(&self) -> Result<(), String> {
-        match self.key_ask {
-            Some(_) => Err(WAITING_FOR_KEY.into()),
-            None => Ok(()),
+    /// Err until the host lets this guest in. The relay's word isn't enough for one whose link had
+    /// no room key: the key comes only at an Admit pressed after their ask for it, and nothing is
+    /// sealed without it.
+    fn let_in(&self) -> Result<(), String> {
+        if self.j.admitted && self.key_ask.is_none() {
+            return Ok(());
         }
+        Err("Wait for the host to let you in first.".into())
     }
 
     /// Someone's cursor, as the host passed it on; our own comes back too and is dropped.
@@ -1069,7 +1067,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         c.check()?;
-        if self.connected && self.j.admitted && self.key_ask.is_none() {
+        if self.connected && self.let_in().is_ok() {
             self.cursor_out = Some(crate::canvas_room::seal_cursor(
                 &self.key,
                 Sender::Guest,
@@ -1128,10 +1126,13 @@ impl GuestRoom {
         {
             return Err(format!("{VIEWER_ONLY}."));
         }
-        if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
+        if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
+            return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
+        }
+        self.let_in()?;
+        if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
-        self.has_key()?;
         let req = crate::library_room::new_req();
         let frames =
             crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
@@ -1246,14 +1247,12 @@ impl GuestRoom {
             name: self.j.name.clone(),
             connected: self.connected,
             host_online: self.host_online(now),
-            admitted: self.j.admitted,
+            admitted: self.let_in().is_ok(),
             access: self.j.access,
             removed: self.j.removed,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
-            problem: self.problem.clone().or_else(|| {
-                (self.j.admitted && self.key_ask.is_some()).then(|| WAITING_FOR_KEY.to_string())
-            }),
+            problem: self.problem.clone(),
             omitted_beads: self
                 .j
                 .beads
@@ -2552,6 +2551,94 @@ mod tests {
     }
 
     #[test]
+    fn only_an_owner_by_the_hosts_record_edits_removes_and_brings_back_library_items() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply, OWNERS_EDIT};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let collab = role(RoomRole::Collaborator);
+        h.admit("m1", &sous, &collab).1.unwrap();
+        let lib = Library::of(&d.path().join("host"), "P").unwrap();
+        let note = NewItem {
+            kind: Some(Kind::Text),
+            text: Some("meeting notes".into()),
+            ..NewItem::default()
+        };
+        let kept = lib.add(note, "DROdio", 1).unwrap();
+        // The guest's own Yoke believes it is an Owner; the host's record and the relay say
+        // Collaborator, and those are what count.
+        g.hello(true, None, Some(RoomRole::Owner));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let edit = |title: &str| Ask::Edit {
+            item: kept.id.clone(),
+            title: Some(title.into()),
+            words: true,
+            expected: Default::default(),
+        };
+        let remove = Ask::Remove {
+            item: kept.id.clone(),
+        };
+        for (ask, payload) in [
+            (edit("Renamed"), &b"new words"[..]),
+            (remove.clone(), &[][..]),
+        ] {
+            let err = library_round(&mut h, &mut g, &collab, ask, payload).unwrap_err();
+            assert_eq!(err, OWNERS_EDIT);
+        }
+        assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
+        // Made an Owner: they rename it and replace its words, remove it, and bring it back.
+        let owner = role(RoomRole::Owner);
+        h.refresh(&owner).unwrap();
+        h.admit("m1", &sous, &owner).1.unwrap();
+        let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
+        let Reply::Changed { item: changed } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(changed.title, "Renamed");
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"new words");
+        let undo = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    file: kept.file.clone(),
+                    title: None,
+                },
+                expected: crate::library::EditVersion {
+                    file: changed.file,
+                    title: None,
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, undo, &[]).unwrap();
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
+        library_round(&mut h, &mut g, &owner, remove, &[]).unwrap();
+        assert!(lib.list().unwrap().is_empty());
+        let back = Ask::Restore {
+            item: kept.id.clone(),
+            edit: None,
+        };
+        library_round(&mut h, &mut g, &owner, back, &[]).unwrap();
+        assert_eq!(lib.list().unwrap()[0].title, "Renamed");
+        // Each change is logged under the guest's name.
+        let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 4);
+        assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
+        // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
+        // the relay's word as of now is what counts.
+        let err = library_round(&mut h, &mut g, &collab, edit("Again"), b"x").unwrap_err();
+        assert_eq!(err, OWNERS_EDIT);
+        assert_eq!(lib.list().unwrap()[0].title, "Renamed");
+        // A guest who knows they're a Collaborator isn't sent: their own Yoke says why.
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        let err = g.queue_library(&edit("x"), b"").unwrap_err();
+        assert_eq!(err, format!("{OWNERS_EDIT}."));
+    }
+
+    #[test]
     fn a_guest_sees_the_hosts_library_and_adds_to_it_only_as_their_role_allows() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
@@ -2956,14 +3043,29 @@ mod tests {
             }
         }
         assert!(g.thread().is_empty() && g.j.last_seq == 0, "not lost");
-        assert_eq!(g.view(now).problem.as_deref(), Some(WAITING_FOR_KEY));
+        // In, as far as the relay knows; but the key comes only when the host presses Admit.
+        let v = g.view(now);
+        assert!(!v.admitted && v.problem.is_none(), "{:?}", v.problem);
         assert_eq!(
             g.ask(OwnerAsk::Invite {
                 role: RoomRole::Viewer
             })
             .unwrap_err(),
-            WAITING_FOR_KEY
+            "Wait for the host to let you in first."
         );
+        assert_eq!(
+            g.queue_library(&crate::library_room::Ask::List {}, &[])
+                .unwrap_err(),
+            "Wait for the host to let you in first."
+        );
+        let pointer = crate::canvas_room::Cursor {
+            doc: None,
+            x: 0.0,
+            y: 0.0,
+            sel: Vec::new(),
+        };
+        g.queue_cursor(&pointer).unwrap();
+        assert!(g.take_canvas_out().is_empty(), "nothing to seal it with");
         let (frames, r) = h.admit("m1", &sous, &sam());
         r.unwrap();
         let frames = relayed(frames, HOST, &mut seq);
@@ -2974,9 +3076,15 @@ mod tests {
             g.on_frame(f, now);
         }
         assert_eq!(g.j.key, h.room.key);
-        assert!(g.view(now).problem.is_none());
+        assert!(g.view(now).admitted);
         // The socket reconnects, once, and the relay replays from where the guest was.
         assert!(g.take_rejoin() && !g.take_rejoin());
+        g.rejoin = true;
+        g.disconnected();
+        assert!(
+            !g.take_rejoin(),
+            "a socket that dropped meanwhile needs no second reconnect"
+        );
         assert_eq!(g.j.last_seq, 0);
         for f in said.into_iter().chain(frames) {
             g.on_frame(f, now);
@@ -3305,8 +3413,12 @@ mod tests {
         let guest = Arc::new(Mutex::new(g));
         let gstop = Arc::new(AtomicBool::new(false));
         let url = format!("{}/api/rooms/{room_id}/ws", base.replace("http", "ws"));
-        let (gr, gs) = (Arc::clone(&guest), Arc::clone(&gstop));
-        let gt = std::thread::spawn(move || run(&gr, &guest_token, &url, &gs, &|| {}));
+        let start_guest = |guest: &Arc<Mutex<GuestRoom>>, stop: &Arc<AtomicBool>| {
+            let (g, s) = (Arc::clone(guest), Arc::clone(stop));
+            let (url, token) = (url.clone(), guest_token.clone());
+            std::thread::spawn(move || run(&g, &token, &url, &s, &|| {}))
+        };
+        let gt = start_guest(&guest, &gstop);
         let hstop = Arc::new(AtomicBool::new(false));
         let (ht, tx) = start_host(Arc::clone(&hstop));
         let ack = |n: usize| {
@@ -3352,7 +3464,7 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let hstop = Arc::new(AtomicBool::new(false));
-        let (ht, _tx) = start_host(Arc::clone(&hstop));
+        let (ht, tx) = start_host(Arc::clone(&hstop));
         wait_for("delivery after the host is back", 40, || {
             guest.lock().unwrap().thread().iter().any(|e| matches!(e, Event::Reply { text, .. } if text.contains("while the host was away")))
         });
@@ -3385,6 +3497,38 @@ mod tests {
                 .iter()
                 .any(|m| m.id == member && m.role == crate::room::RoomRole::Viewer)
         });
+        // They leave, and join again by a Viewer's key-less link. The relay takes a Viewer's ask for
+        // the key, and the host, who had let them in, hands it over only at the next Admit.
+        gstop.store(true, Ordering::Relaxed);
+        gt.join().unwrap();
+        let (id, secret) = api.invite(crate::room::RoomRole::Viewer).unwrap();
+        let link = host.lock().unwrap().keyless_invite(&id, &secret);
+        let guest = Arc::new(Mutex::new(
+            GuestRoom::join(
+                &d.path().join("again"),
+                &link,
+                "Sam",
+                &base,
+                &RelayRedeem,
+                &guest_token,
+            )
+            .unwrap(),
+        ));
+        let gstop = Arc::new(AtomicBool::new(false));
+        let gt = start_guest(&guest, &gstop);
+        wait_for("the Viewer's ask for the key", 30, || {
+            let h = host.lock().unwrap();
+            h.room.members.iter().any(|m| m.id == member && !m.admitted)
+        });
+        assert!(guest.lock().unwrap().j.key.is_empty());
+        let (frames, r) = host.lock().unwrap().admit(&member, sous.as_ref(), &api);
+        r.unwrap();
+        frames.into_iter().for_each(|f| tx.send(f).unwrap());
+        wait_for("the project, opened with the key", 30, || {
+            guest.lock().unwrap().has_beads()
+        });
+        let key = host.lock().unwrap().room.key.clone();
+        assert_eq!(guest.lock().unwrap().j.key, key);
         hstop.store(true, Ordering::Relaxed);
         gstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();

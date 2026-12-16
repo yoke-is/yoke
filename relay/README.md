@@ -4,7 +4,9 @@ A Cloudflare Worker with one Durable Object per room. It passes sealed frames
 between the host's Yoke app and its guests, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in the invite link's fragment.
+which travels only in a reusable link's fragment, or wrapped so that only the guest
+the host admitted can open it. The two frames that hand it over, a guest's ask and
+the host's answer, are the only bodies not sealed with it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
 The apps authenticate the sender role (`host`, `guest`, or phone `remote`) along
@@ -102,8 +104,10 @@ Member ids are Clerk user ids. Names and emails come from Clerk, never from a
 client; the app still cleans a name before showing it. Invite secrets are
 stored as SHA-256 hashes; access tokens are not stored.
 
-Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
-page hands it to the app as `yoke://join/<room>#k=…&i=…`.
+A single-use invite's link is `https://yoke.is/join/<room>#i=<inviteSecret>&w=<token>`,
+where the token proves the guest's ask for the room key (below). A reusable link is
+`#k=<roomKey>&i=<inviteSecret>`. The page hands either to the app as
+`yoke://join/<room>#…`, with the same fragment.
 
 ## Control rooms
 
@@ -209,7 +213,7 @@ in a `send` frame whose body isn't sealed: `keyask.k1.<public key>.<MAC>`
 (`src-tauri/src/keywrap.rs`). A Viewer may send one too, and it must have exactly
 that shape. The relay takes at most 20 a day from one member, counted apart from
 their messages, and answers `held_full` past that. The host's app answers with an
-`ack` frame that only that guest can open.
+`ack` frame that only that guest can open. Both go in the backlog like any other frame.
 
 Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
 `yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
@@ -299,8 +303,8 @@ From the repository root, rerun the rendered join/CSP check with
 
 ### Read-aloud charges
 
-Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply
-starts playing, the app asks the relay to charge for it:
+For the default Mac voice, speech is made locally. Before a reply starts
+playing, the app asks the relay to charge for it:
 
 - `POST /api/speech/charge` takes `{ "operation": "<ULID>", "chars": 603 }`, with a
   Clerk OAuth bearer token whose subject selects the account. `chars` is the
@@ -316,6 +320,10 @@ starts playing, the app asks the relay to charge for it:
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
+
+With Google natural voice enabled in the desktop app, `POST /api/speech` accepts
+prepared text and returns metered audio and word timing. See the
+[Google speech contract](../docs/google-speech.md) for limits and settings.
 
 ### Static site deploys (allowlisted)
 

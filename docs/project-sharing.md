@@ -18,7 +18,7 @@ A live verification must check the actual OAuth access token org_id, signature a
 
 People run these steps; agents never launch the app. Host and guest need two Yoke sign-ins (two email addresses): the relay refuses to let a project's host join it as a guest, and Yoke says "This is your own project: open it from your projects instead."
 
-The simplest route is a second macOS user. It has its own Keychain, browser, data folder and `yoke://` link handling, and runs the same installed Yoke.app. The clipboard doesn't cross users, and the invite link carries the room key, so send it privately to the guest email and open it there, never through a shared folder. In the guest user, choose Join with a link, not Host on this Mac.
+The simplest route is a second macOS user. It has its own Keychain, browser, data folder and `yoke://` link handling, and runs the same installed Yoke.app. The clipboard doesn't cross users, and an invite link works for whoever opens it first (a secret link carries the room key too), so send it privately to the guest email and open it there, never through a shared folder. In the guest user, choose Join with a link, not Host on this Mac.
 
 The other route is a dev build beside the installed app, in the same user (see [README.md](../README.md), "A dev build …"):
 
