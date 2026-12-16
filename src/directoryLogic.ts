@@ -56,8 +56,9 @@ export interface PersonAgent {
 export interface Person {
   name: string;
   you: boolean;
-  /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed in. */
-  mac: boolean;
+  /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed
+   *  in. Names that Mac ("this Mac", or the remote's name); null for a person. */
+  mac: string | null;
   /** Where they are and what they may do there, one line per project. */
   roles: { project: string; projectName: string; role: string; can: string }[];
   agents: PersonAgent[];
@@ -91,7 +92,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   const people: Person[] = [];
   // The host's entry is theirs alone, and a Mac account's never merges with a person's: someone
   // else by the same name gets an entry of their own.
-  const person = (name: string, you = false, mac = false): Person => {
+  const person = (name: string, you = false, mac: string | null = null): Person => {
     let p = people.find((q) => q.you === you && q.mac === mac && same(q.name, name));
     if (!p) people.push((p = { name: name.trim(), you, mac, roles: [], agents: [] }));
     return p;
@@ -114,7 +115,8 @@ export function directory(host: string, viewer: string | null, projects: readonl
       // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
       // account's name, or the host's name, only while nobody is signed in.
       const mine = !owner || (o?.user_id ? o.user_id === viewer : !viewer && ((!!o?.this_mac && p.local) || same(owner, me.name)));
-      const to = mine ? me : person(owner!, false, !o?.user_id);
+      // Each Mac's account is its own: the same name on two Macs is two accounts.
+      const to = mine ? me : person(owner!, false, o?.user_id ? null : p.local ? "this Mac" : p.name);
       const now = status(a);
       to.agents.push({
         key: a.name,
