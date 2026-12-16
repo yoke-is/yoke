@@ -322,6 +322,8 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
 const emailDrafts = new Map<string, string>();
+/** Email invites opened in the mail app, per project, newest last; the relay keeps no addresses. */
+const emailed = new Map<string, { email: string; role: RoomRole }[]>();
 
 /** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
 function emailInvite(p: Project, bead?: string): HTMLElement {
@@ -345,11 +347,17 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
       void runSignedIn(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
-        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
+        emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email !== email), { email, role }]);
       }),
     );
   });
   return form;
+}
+
+/** The last email invite opened in the mail app, which stays until the next one. */
+function emailSent(p: Project): HTMLElement | null {
+  const last = emailed.get(p.id)?.at(-1);
+  return last ? h("span", { class: "share-copied share-sent", role: "status" }, icon(Check, 14), `Mail opened for ${last.email}`) : null;
 }
 
 function rolePicker(p: Project): HTMLSelectElement {
@@ -473,8 +481,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead))),
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
-    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead))),
-    r.members.length
+    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead), emailSent(p))),
+    r.members.length || emailed.get(p.id)?.length
       ? section(
           Users,
           "People",
@@ -486,6 +494,15 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+            ),
+          ),
+          ...(emailed.get(p.id) ?? []).map((x) =>
+            h(
+              "div",
+              { class: "share-person invited" },
+              h("span", { class: "share-person-name" }, x.email),
+              h("span", { class: "share-person-role" }, roleLabel(x.role)),
+              h("span", { class: "share-person-role" }, "Invited"),
             ),
           ),
         )
