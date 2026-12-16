@@ -1832,14 +1832,15 @@ mockIPC(async (cmd, args) => {
       return mockVoices();
     case "voices_set": {
       const v = mockVoices();
-      const c = a.change as unknown as { kind: string; source?: string; agent?: string | null; voice?: string | null; speed?: number | null };
-      const pick = <T,>(m: { default?: T | null; agents: Record<string, T> }, value: T | null | undefined) => {
-        if (!c.agent) m.default = value ?? null;
-        else if (value == null) delete m.agents[c.agent];
-        else m.agents[c.agent] = value;
-      };
-      if (c.kind === "voice") pick((v.voices[c.source!] ??= { agents: {} }), c.voice);
-      else pick(v.speed, c.speed);
+      // A change sets a default and drops any agent's own choice, as the app does.
+      const c = a.change as unknown as { kind: string; source?: string; voice?: string | null; speed?: number | null };
+      if (c.kind === "voice") (v.voices[c.source!] ??= { agents: {} }).default = c.voice ?? null;
+      else v.speed.default = c.speed ?? null;
+      v.speed.agents = {};
+      for (const [k, src] of Object.entries(v.voices)) {
+        src.agents = {};
+        if (src.default == null) delete v.voices[k];
+      }
       localStorage.setItem(VOICES_KEY, JSON.stringify(v));
       return v;
     }
@@ -2090,8 +2091,8 @@ mockIPC(async (cmd, args) => {
     }
     case "capacity_estimate":
       if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
-      // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
-      if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
+      // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
+      if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
     case "autoscale_kept":
       return null;

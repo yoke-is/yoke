@@ -17,7 +17,7 @@ import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { accountableFor, accountablePeople, defaultLabel, sentDefaults, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
-import { arciKey, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
+import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -1887,6 +1887,18 @@ class Board {
         : typeof p !== "string" && p.id === entry.id);
       if (!exists) everyone.push(entry);
     }
+    // People who share a name are told apart by their role, so each option names who it saves;
+    // someone saved on a list who is no longer in the project counts too, as having left.
+    const roles = new Map(p.members.map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const saved = [...(this.lists[b.id]?.consulted ?? []), ...(this.lists[b.id]?.informed ?? [])];
+    const gone: ArciEntry[] = [];
+    for (const e of saved) if (typeof e !== "string" && !resolveArci(e, everyone) && !gone.some((g) => arciKey(g) === arciKey(e))) gone.push(e);
+    const label = arciLabeller([...everyone, ...gone], (entry) => {
+      if (entry === host) return "project owner";
+      if (typeof entry === "string") return undefined;
+      const role = roles.get(entry.id);
+      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+    });
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
     const row = (which: "consulted" | "informed", title: string) => {
@@ -1894,13 +1906,13 @@ class Board {
       const busy = this.listing.has(b.id);
       const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
       const left = everyone.filter((entry) => !selected.includes(entry));
-      const labels = names.map((entry, i) => arciName(selected[i] ?? entry));
+      const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
       if (which === "consulted") {
         const key = `consulted-pick:${b.id}`;
         const pick = taskPeoplePicker({
           key, label: title, inputClass: "consulted-pick", names: labels, busy,
-          choices: left.map((entry) => ({ name: arciName(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
+          choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
           remove: (_, index) => remove(index),
         });
         return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
@@ -1912,7 +1924,7 @@ class Board {
         return h("span", { class: "arci-chip" }, n, x);
       });
       const add = left.length
-        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, arciName(entry))))
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;
       if (add) {
         add.disabled = busy;
