@@ -48,7 +48,7 @@ function linksOf(product: string) {
   if (!productLinks.has(product)) productLinks.set(product, some);
   return productLinks.get(product)!;
 }
-/** Each project's secret links, as `room_links` lists them. */
+/** Each project's secret links, as `room_invites` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
 // (as a Viewer with `&waiting=viewer`).
@@ -1575,8 +1575,21 @@ mockIPC(async (cmd, args) => {
       }
       return link;
     }
-    case "room_links":
-      return mockLinks.get(a.id) ?? [];
+    // The secret links, and the invite history: those links, and with ?members=N a past that
+    // shows each state.
+    case "room_invites": {
+      const day = 86_400_000;
+      const now = Date.now();
+      const open = (mockLinks.get(a.id) ?? []).map((l) => ({ id: l.id, role: l.role, reusable: true, created: l.created, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }));
+      const past = params.has("members") && a.id === "01SEEDLOCAL"
+        ? [
+            { id: "h1", role: "owner", reusable: false, created: now - 2 * day, expires: now + 5 * day, status: "used", revoked: null, by: "host", revoked_by: null, people: ["mw"] },
+            { id: "h2", role: "collaborator", reusable: true, created: now - 4 * day, expires: null, status: "revoked", revoked: now - day, by: { owner: "m0" }, revoked_by: { owner: "m0" }, people: ["m1", "m2"] },
+            { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
+          ]
+        : [];
+      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created) };
+    }
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
       return false;
