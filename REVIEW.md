@@ -23,7 +23,11 @@ command per block; flag such a step where an in-app button would do.
   graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
   itself, or that calls a model API, is in the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
-  and automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`).
+  automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
+  and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
+  swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
+  retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
+  records changes with Undo. Yoke still does not call model APIs.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.

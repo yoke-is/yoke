@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 pub const EVENT: &str = "voice://event";
 
@@ -490,17 +490,10 @@ fn voice_open_settings() -> Result<(), UiError> {
         })
 }
 
-/// Append one line to `~/Library/Logs/is.yoke.app/voice.log` (see [`timeline`]).
+/// Append one line to `voice.log` beside the app's log (see [`timeline`], [`crate::applog::dir`]).
 #[tauri::command]
-fn voice_log(
-    app: AppHandle,
-    kind: String,
-    data: std::collections::BTreeMap<String, f64>,
-) -> Result<(), UiError> {
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| err("failed", e.to_string()))?;
+fn voice_log(kind: String, data: std::collections::BTreeMap<String, f64>) -> Result<(), UiError> {
+    let dir = crate::applog::dir();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())

@@ -1562,7 +1562,11 @@ impl KitchenBridge {
     pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
         self.no_guest()?;
         let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
-        let out = self.run_script(host, &script)?;
+        let out = if host == LOCAL {
+            self.run_script(host, &script)?
+        } else {
+            self.ssh(host, &script, PRESENCE_TIMEOUT)?
+        };
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "writing presence: {}",
@@ -2067,6 +2071,9 @@ for f in "$c"/*.md; do
 done
 "#;
 
+/// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// Replaced whole (temporary file, then rename), so an agent never reads half of it.
 const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
 t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
@@ -2465,7 +2472,7 @@ fn pause_reason<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-fn parse_status(stdout: &str) -> Result<KitchenStatus> {
+pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
         #[serde(default)]
@@ -3314,7 +3321,9 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
-  list) [ -e {dir}/list.json ] && exec cat {dir}/list.json
+  # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
+  list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
+    [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
@@ -5096,6 +5105,20 @@ esac
             crate::beads::list(&rig.bridge, &down),
             Err(BridgeError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn a_bead_list_that_takes_45s_is_waited_for_not_killed_at_the_call_timeout() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "45").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        let beads = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(45));
+        assert!(started.elapsed() > CALL_TIMEOUT);
+        assert_eq!(beads[0].title, "Remote bead");
     }
 
     #[test]
