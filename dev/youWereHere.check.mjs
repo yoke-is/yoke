@@ -25,7 +25,7 @@ try {
     const t = document.querySelector('.thread');
     const box = t.getBoundingClientRect();
     const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > box.top);
-    return { fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, offset: Math.round(m.getBoundingClientRect().top - box.top) };
+    return { fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight), msg: m?.dataset.msg, offset: m ? Math.round(m.getBoundingClientRect().top - box.top) : null };
   });
   const scrollUp = async (px) => {
     await page.evaluate((px) => { const t = document.querySelector('.thread'); t.scrollTop = t.scrollHeight - t.clientHeight - px; }, px);

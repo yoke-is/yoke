@@ -277,7 +277,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       backEl = null;
       if (next) {
         const label = "Back to where you were reading";
-        backEl = button(null, () => backMark?.open(), "rail-back");
+        // A tab that held back the timer can leave the faded button in place: it no longer goes back.
+        backEl = button(null, () => backMark && Date.now() < backMark.at + backMark.stay + backMark.fade && backMark.open(), "rail-back");
         backEl.setAttribute("aria-label", label);
         backEl.title = label;
         backEl.style.animationDuration = `${next.fade}ms`;

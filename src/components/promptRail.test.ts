@@ -327,6 +327,11 @@ describe("the place a send left", () => {
     r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
     expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
     expect(r.el.querySelector(".rail-back")).not.toBe(dot);
+    // Faded, its button no longer goes back, even before it is taken away.
+    let late = 0;
+    r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(late).toBe(0);
     r.back(null);
     expect(r.el.querySelector(".rail-back")).toBeNull();
   });
