@@ -2,6 +2,8 @@
  *  person it belongs to. Built from what Yoke already knows: the host, each project room's members
  *  and their roles, and each project's agents with their recorded owner. */
 import type { AgentOwner } from "./ownerLogic";
+import { stateWord } from "./agentLogic";
+import type { AgentState } from "./logic";
 
 export interface DirMember {
   name: string;
@@ -15,8 +17,6 @@ export interface DirAgent {
   name: string;
   /** As the agents panel shows it (the Concierge by its project's name for it); else `name`. */
   shown?: string;
-  /** What its state says in a word (see `stateWord`): working, idle, stopped, blocked, … */
-  word?: string;
   role: string;
   state: string;
   active?: string | null;
@@ -72,9 +72,10 @@ export const CAN: Record<string, string> = {
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** What an agent is doing in a word, as the agents panel says it; idle reads as free. */
 function status(a: DirAgent): string {
   if (a.paused) return "paused";
-  const word = a.word ?? (a.state === "busy" ? "working" : a.blocked ? "blocked" : a.state);
+  const word = stateWord(a as AgentState);
   return word === "idle" ? "free" : word;
 }
 
@@ -98,8 +99,9 @@ export function directory(host: string, viewer: string | null, projects: readonl
   for (const p of projects) {
     if (p.remote) continue;
     me.roles.push({ project: p.id, projectName: p.name, role: "host", can: CAN.host });
+    // Members are guests: the host is never one, so a member with the host's name is someone else.
     for (const m of p.members) {
-      if (!m.admitted || !m.name.trim() || same(m.name, me.name)) continue;
+      if (!m.admitted || !m.name.trim()) continue;
       const role = m.role && m.role in CAN ? m.role : "collaborator";
       person(m.name).roles.push({ project: p.id, projectName: p.name, role, can: CAN[role] });
     }
@@ -108,9 +110,9 @@ export function directory(host: string, viewer: string | null, projects: readonl
     for (const a of p.agents) {
       const o = a.owner;
       const owner = o?.name?.trim();
-      // An owner signed in as someone else isn't the host, whatever their name.
-      const other = !!viewer && !!o?.user_id && o.user_id !== viewer;
-      const mine = !owner || (!!viewer && o?.user_id === viewer) || (!other && (same(owner, me.name) || (!!o?.this_mac && p.local)));
+      // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
+      // account's name, or the host's name, only while nobody is signed in.
+      const mine = !owner || (o?.user_id ? o.user_id === viewer : !viewer && ((!!o?.this_mac && p.local) || same(owner, me.name)));
       const to = mine ? me : person(owner);
       to.agents.push({
         key: a.name,
@@ -120,7 +122,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
         does: a.role === "sous" ? "Concierge" : a.role,
         model: a.model ?? null,
         status: status(a),
-        on: a.state === "busy" ? a.on ?? null : null,
+        on: status(a) === "working" ? a.on ?? null : null,
       });
     }
   }

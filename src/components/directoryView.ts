@@ -1,5 +1,5 @@
 import { call, render, state } from "../app";
-import { agentName, stateWord, taskBead } from "../agentLogic";
+import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
 import { isRemoteAgent } from "../logic";
@@ -42,19 +42,22 @@ export function currentDirectory(): Person[] {
       const known = chat.beadIds.get(p.id) ?? new Set<string>();
       const agents = list.map((a) => {
         const bead = taskBead(a, tickets, known, chat.beadClaims.get(p.id));
-        return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), word: stateWord(a), on: bead ? beadTitle(p.id, bead) ?? null : null };
+        return { ...a, shown: agentName(p, a, agentsState.aliases[p.id]), on: bead ? beadTitle(p.id, bead) ?? null : null };
       });
       return { id: p.id, name: p.name, members: members.get(p.id) ?? [], agents, local: p.kitchen.host === "local", remote: isRemoteAgent(p) };
     }),
   );
 }
 
+/** States where the agent needs a person before it can go on. */
+const NEEDS = new Set(["blocked", "not taking tickets", "paused"]);
+
 /** "not taking tickets" → "Not taking tickets". */
 const said = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
 
 function agentLine(a: PersonAgent): HTMLElement {
   const row = button([
-    h("span", { class: `dir-status${a.status === "working" ? " dir-working" : ""}`, title: said(a.status) }, said(a.status)),
+    h("span", { class: `dir-status${a.status === "working" ? " dir-working" : NEEDS.has(a.status) ? " dir-needs" : ""}`, title: said(a.status) }, said(a.status)),
     h("span", { class: "dir-agent-name" }, a.name),
     h("span", { class: "dir-does" }, [a.does, a.model].filter(Boolean).join(" · ")),
     h("span", { class: "dir-where muted" }, a.on ? `${a.projectName}: ${a.on}` : a.projectName),
