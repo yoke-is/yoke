@@ -13,15 +13,19 @@ import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
 import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
+import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 import type { AgentRequestState } from "../src/agentRequestLogic";
+import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
+// `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
+if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 /** Each project's secret links, as `room_links` lists them. */
@@ -322,6 +326,8 @@ let ownerGuests = [
   { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
+/** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
+let joined = false;
 const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
@@ -849,10 +855,20 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
-      if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
+      if (params.get("mode") === "guest" || joined) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
     case "guest_view":
-      return params.get("mode") === "guest" ? guestView() : null;
+      return params.get("mode") === "guest" || joined ? guestView() : null;
+    // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
+    case "guest_join": {
+      await new Promise((r) => setTimeout(r, 400));
+      const code = params.get("joinerror");
+      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
+      joined = true;
+      // A first run that joins sees the host's projects.
+      if (firstRun) firstRun = [...seed];
+      return guestView();
+    }
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
       const link = params.has("invite") && !inviteTaken ? `yoke://join/${"a".repeat(32)}#k=mock-key&i=mock-secret` : null;
@@ -870,7 +886,7 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      if (params.get("mode") === "guest")
+      if (params.get("mode") === "guest" || joined)
         return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
       return p;
     }
@@ -1029,6 +1045,16 @@ mockIPC(async (cmd, args) => {
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
       if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
+      if (a.steer) {
+        if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can steer an agent. Your message can go to the Concierge instead." };
+        if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
+        const agent = status.agents.find((x) => x.name === cook);
+        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
+        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS") };
+        record(a.id, s);
+        return s;
+      }
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
