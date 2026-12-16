@@ -16,6 +16,7 @@ import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
@@ -55,6 +56,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
+    secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
 }
