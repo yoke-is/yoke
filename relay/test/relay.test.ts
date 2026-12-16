@@ -1144,6 +1144,8 @@ describe("sockets", () => {
     for (let i = 0; i < HELD_MAX; i++) gc.send(ask);
     for (let i = 0; i < HELD_MAX; i++) expect((await host.next()).body).toBe(keyAsk.body);
     expect((await redeem(r.room, await invite(r), g.token)).status).toBe(201);
+    // Through another invite: the host hears which, for its invite history.
+    expect(await host.next()).toMatchObject({ type: "member", member: g.member });
     gc.send(ask);
     expect((await host.next()).body).toBe(keyAsk.body);
     // Only their own older asks went: not their message, nor anyone else's ask.
