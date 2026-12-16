@@ -1,0 +1,220 @@
+use super::*;
+use crate::{reply_review, risk, store};
+
+#[derive(Serialize, Deserialize)]
+enum Anchor {
+    Reply {
+        id: String,
+        file: String,
+        is_final: bool,
+    },
+    Post {
+        id: String,
+        file: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    thread: String,
+    anchor: Anchor,
+    text: String,
+    at: u64,
+    sender: Option<String>,
+    owner: bool,
+}
+
+impl Anchor {
+    fn source(&self, project: &str) -> String {
+        match self {
+            Self::Reply { file, .. } => format!("~/.yoke/replies/{file}"),
+            Self::Post { file, .. } => format!("~/.yoke/outbox/{project}/claimed/{file}"),
+        }
+    }
+
+    fn is_current(&self, events: &[Event]) -> bool {
+        match self {
+            Self::Reply { id, file, .. } => events.iter().any(|e| {
+                matches!(e, Event::Reply { id: old, file: name, .. } if old == id && name == file)
+            }),
+            Self::Post { id, file } => events.iter().rev().find_map(|e| match e {
+                Event::Posted { id: old, file: name, .. } if name == file => Some(old == id),
+                _ => None,
+            }) == Some(true),
+        }
+    }
+
+    fn follow_up(&self, hash: &str, text: String) -> Event {
+        let file = format!("review-{hash}.md");
+        match self {
+            Self::Reply { id, is_final, .. } => Event::Reply {
+                id: id.clone(),
+                at: now_ms(),
+                file,
+                seq: None,
+                is_final: *is_final,
+                text,
+            },
+            Self::Post { id, .. } => Event::Posted {
+                id: format!("review{}", &hash[..20]),
+                at: now_ms(),
+                file,
+                text: format!("{text}\n\nReply check for msg-{id}."),
+            },
+        }
+    }
+}
+
+fn directory(bridge: &KitchenBridge, project: &str) -> PathBuf {
+    bridge
+        .store()
+        .dir()
+        .join("reply-review-pending")
+        .join(project)
+}
+
+pub(super) fn stage(
+    bridge: &KitchenBridge,
+    thread: &str,
+    project: &Project,
+    event: &Event,
+    text: &str,
+    sender: Option<&str>,
+    owner: bool,
+) -> Result<()> {
+    if !reply_review::enabled(bridge) {
+        return Ok(());
+    }
+    let anchor = match event {
+        Event::Reply {
+            id, file, is_final, ..
+        } => Anchor::Reply {
+            id: id.clone(),
+            file: file.clone(),
+            is_final: *is_final,
+        },
+        Event::Posted { id, file, .. } => Anchor::Post {
+            id: id.clone(),
+            file: file.clone(),
+        },
+        _ => return Ok(()),
+    };
+    let source = anchor.source(&project.id);
+    let policy = risk::for_ticket(bridge.store().dir())
+        .map_err(BridgeError::Invalid)?
+        .preamble();
+    let hash = reply_review::key(&project.id, &source, text, &policy);
+    let pending = Pending {
+        thread: thread.into(),
+        anchor,
+        text: text.into(),
+        at: now_ms(),
+        sender: sender.map(str::to_owned),
+        owner,
+    };
+    store::write_json(
+        &directory(bridge, &project.id).join(format!("{hash}.json")),
+        &pending,
+    )?;
+    Ok(())
+}
+
+impl Threads {
+    /// Runs independently of reply publication. A final reply stops its own poll, so the
+    /// project's continuing outbox poll wakes this worker even after the thread is answered.
+    pub(crate) fn check_ready_replies(&self, bridge: &KitchenBridge, project: &str) -> Result<()> {
+        crate::bridge::check_id(project)?;
+        let lock = self
+            .reply_checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(project.into())
+            .or_default()
+            .clone();
+        let Ok(_running) = lock.try_lock() else {
+            return Ok(());
+        };
+        let entries = match fs::read_dir(directory(bridge, project)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let project = bridge.store().get_project(project)?;
+        let mut failure = None;
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                if let Err(error) = self.check_ready_reply(bridge, &project, &path) {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn check_ready_reply(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        path: &Path,
+    ) -> Result<()> {
+        let Some(pending) = store::read_json::<Pending>(path)? else {
+            return Ok(());
+        };
+        let thread = &pending.thread;
+        let source = pending.anchor.source(&project.id);
+        let policy = risk::for_ticket(bridge.store().dir())
+            .map_err(BridgeError::Invalid)?
+            .preamble();
+        let hash = reply_review::key(&project.id, &source, &pending.text, &policy);
+        if path.file_stem().and_then(|name| name.to_str()) != Some(hash.as_str()) {
+            fs::remove_file(path)?;
+            return Ok(());
+        }
+        let expired = now_ms().saturating_sub(pending.at) >= reply_review::WAIT_MS;
+        if !reply_review::enabled(bridge) || !pending.anchor.is_current(&self.load(thread)?) {
+            if expired {
+                fs::remove_file(path)?;
+            }
+            return Ok(());
+        }
+        let sender = pending.sender.as_deref();
+        let candidate = reply_review::Candidate {
+            source: &source,
+            text: &pending.text,
+            policy: &policy,
+            hash: &hash,
+            sender,
+            can_dispatch: !expired,
+        };
+        let verdict = match reply_review::check_in_background(bridge, self, project, candidate) {
+            Ok(Some(verdict)) => verdict,
+            _ if expired => return fs::remove_file(path).map_err(Into::into),
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(thread)?;
+        let file = format!("review-{hash}.md");
+        if !reply_review::enabled(bridge) {
+            return Ok(());
+        }
+        if risk::for_ticket(bridge.store().dir())
+            .map_err(BridgeError::Invalid)?
+            .preamble()
+            != policy
+        {
+            fs::remove_file(path)?;
+            return Ok(());
+        }
+        if pending.anchor.is_current(&events)
+            && !events.iter().any(|e| matches!(e, Event::Reply { file: old, .. } | Event::Posted { file: old, .. } if old == &file))
+        {
+            if let Some(text) = reply_review::follow_up(bridge, &hash, &project.id, &source, &pending.text, pending.owner, verdict) {
+                self.append(thread, &[pending.anchor.follow_up(&hash, text)])?;
+            }
+        }
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}

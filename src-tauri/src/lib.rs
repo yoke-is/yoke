@@ -2366,7 +2366,9 @@ async fn chat_outbox(
     tauri::async_runtime::spawn_blocking(move || {
         reader.poll_every_activity(&bridge, &project, &|| halt.is_stopped())
     });
-    blocking(&b, move |b| {
+    let (review_threads, review_bridge, review_thread) =
+        (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
+    let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
         let mut polled = t
@@ -2375,7 +2377,13 @@ async fn chat_outbox(
         polled.errors.extend(t.activity_error(&id));
         Ok(polled)
     })
-    .await
+    .await;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = review_threads.check_ready_replies(&review_bridge, &review_thread) {
+            crate::report::record(&format!("checking published replies: {error}"));
+        }
+    });
+    result
 }
 
 #[tauri::command]
