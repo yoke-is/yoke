@@ -2,7 +2,7 @@
 // reply, Stop or Escape ends the current one. Its state (which reply, which paragraph, which
 // word) drives the Listen buttons and the follow-along highlight.
 import { prepareSpeech, type SpokenParagraph } from "./prepare";
-import type { MeterReason, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
+import type { MeterReason, MeterRefusal, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
 import { PLAY_FAILED_NOTICE, TOO_LONG_NOTICE } from "./charge";
 
@@ -33,7 +33,7 @@ export const NOTICES: Record<MeterReason | "failed", string> = {
 export type Voice = { voice: string | null; rate: number };
 /** `voice` is read before each paragraph, so a voice or speed changed mid-reply applies from the
  *  next one. Without it, the speaker's default voice at normal speed. */
-export type PlayOptions = { voice?: () => Voice };
+export type PlayOptions = { voice?: () => Voice; knownNoCredits?: boolean };
 const DEFAULT_VOICE = (): Voice => ({ voice: null, rate: 1 });
 
 export type Player = {
@@ -65,6 +65,10 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     if (state.status === "playing" || state.status === "charging") speaker.stop();
   };
 
+  function refuse(refusal: MeterRefusal) {
+    set({ ...state, status: "refused", word: null, notice: refusal.reason === "stopped" ? refusal.notice : NOTICES[refusal.reason] });
+  }
+
   function speakFrom(gen: number, index: number, voiceOf: () => Voice) {
     if (gen !== generation) return;
     if (index >= state.paragraphs.length) {
@@ -85,6 +89,12 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       done: () => {
         if (gen === generation && state.paragraph === index) speakFrom(gen, index + 1, voiceOf);
       },
+      refused: (refusal) => {
+        if (gen !== generation) return;
+        generation++;
+        speaker.stop();
+        refuse(refusal);
+      },
       error: (message) => {
         console.error("read aloud", message);
         fail();
@@ -93,7 +103,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     try {
       const last = index === state.paragraphs.length - 1;
       const { voice, rate } = voiceOf();
-      speaker.speak({ text: state.paragraphs[index].text, voice, rate, reply: state.key ?? "", last }, on);
+      const { text, naturalText } = state.paragraphs[index];
+      speaker.speak({ text, naturalText, voice, rate, reply: state.key ?? "", last }, on);
     } catch (err) {
       console.error("read aloud", err);
       fail();
@@ -113,6 +124,10 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
         return;
       }
       set({ ...IDLE, key, status: "charging", paragraphs });
+      if (options.knownNoCredits) {
+        refuse({ ok: false, reason: "no_credits" });
+        return;
+      }
       let reply;
       try {
         reply = await meter.authorize({ speaker: speaker.id, operation: "read_reply", chars: chars(paragraphs), reply: key });
@@ -122,7 +137,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       }
       if (gen !== generation) return;
       if (!reply.ok) {
-        set({ ...state, status: "refused", notice: reply.reason === "stopped" ? reply.notice : NOTICES[reply.reason] });
+        refuse(reply);
         return;
       }
       speakFrom(gen, 0, options.voice ?? DEFAULT_VOICE);

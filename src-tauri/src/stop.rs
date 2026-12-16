@@ -1018,7 +1018,10 @@ impl Stop {
 pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
+    ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
+    ("site_access_set", "change preview access"),
+    ("site_preview_open", "open a preview"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
@@ -1026,6 +1029,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("chat_interrupt", "interrupt an agent"),
     ("agent_answer", "send to an agent"),
     ("agent_paste_image", "send to an agent"),
     ("canvas_send", "send a canvas to agents"),
@@ -1038,6 +1042,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
+    // Draws pages with osascript, a process Stop would have to end.
+    ("pdf_pages", "show a PDF's pages"),
+    ("reveal_file", "show a file in Finder"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
@@ -1062,6 +1069,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("memory_read", "update Memory"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
+    ("tts_natural", "read a reply aloud"),
     ("tts_preview", "preview a voice"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
@@ -1071,6 +1079,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
     ("page_preview_open", "load a live page preview"),
+    ("screenshot_take", "take a screenshot"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage sharing"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -1086,24 +1095,37 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Add agent's model list reads a local file and starts nothing.
+    "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_list",
     "library_add",
     "library_content",
+    "library_open",
+    "library_add_attachment",
+    "library_download",
+    "library_edit",
     "library_remove",
     "library_restore",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",
+    "tts_natural_preference",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
     "site_deploy_state",
+    // Reads deploys.jsonl and the thumbnails beside it.
+    "products",
+    "product_thumbnail",
     "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
+    "autoscale_state",
+    "autoscale_set",
+    "autoscale_kept",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "presence_state",
     "presence_set",
@@ -1134,6 +1156,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "has_beads",
     "kitchens_overview",
     "team_offer",
+    "claude_pointer_offer",
+    // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
+    "point_claude_md",
     "last_project_action",
     "team_shared_choice",
     "undo_project_action",
@@ -1150,6 +1175,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "accountable_list",
+    "accountable_set",
+    "arci_lists",
+    "arci_list_set",
     "canvas_load",
     "canvas_save",
     "canvas_picture",
@@ -1171,6 +1200,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_guidelines",
     "set_allocation",
     "set_risk_levels",
+    "set_autonomy_instructions",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "set_replacements",
@@ -1207,6 +1237,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_signin_cancel",
     "set_auto_update",
     "set_switch_at",
+    "set_backlog_sweep",
     "app_version",
     "report_preview",
     "report_send",
@@ -1252,7 +1283,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_attach",
     "screenshot_access",
     "screenshot_request_access",
-    "screenshot_take",
     "drawing_save",
     "sketch_draft",
     "screenshot_open_settings",

@@ -19,6 +19,9 @@ export interface LibraryItem {
   added_at: number;
 }
 
+export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file">;
+export type UndoEdit = { before: EditVersion; expected: EditVersion };
+
 export type Density = "compact" | "normal" | "expanded";
 export const DENSITIES: { key: Density; label: string }[] = [
   { key: "compact", label: "Compact" },
@@ -99,6 +102,27 @@ export function webAddress(typed: string): string | null {
   }
 }
 
+/** How long a removed item's file is kept, so Undo can bring it back (the core's KEEP_REMOVED_MS). */
+export const KEEP_REMOVED_MS = 24 * 60 * 60 * 1000;
+
+/** An item taken out of the Library, and when. */
+export interface Removal {
+  item: LibraryItem;
+  at: number;
+}
+
+/** The removals Undo can still bring back, oldest first: each within the day its file is kept.
+ *  Undo brings back the last, then the one before it. */
+export function undoable(removals: readonly Removal[], now: number): Removal[] {
+  return removals.filter((r) => now - r.at < KEEP_REMOVED_MS);
+}
+
+/** After a failed Undo of `id`: it goes behind the others, so Undo reaches them first and tries it last. */
+export function setAside(removals: readonly Removal[], id: string): Removal[] {
+  const failed = removals.filter((r) => r.item.id === id);
+  return [...failed, ...removals.filter((r) => r.item.id !== id)];
+}
+
 /** mm:ss for a recording's length. */
 export function clock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -111,9 +135,56 @@ export function recordingTitle(at: Date): string {
 }
 
 /** What someone may do in a project's Library: the host everything; a guest as their role
- *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
- *  The host's app checks the role again on every guest add. */
-export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
-  if (role === "host") return { add: true, remove: true };
-  return { add: access === "owner" || access === "collaborator", remove: false };
+ *  allows: Owners add, edit and remove; Collaborators only add; Viewers only look.
+ *  The host's app checks the role again on every guest add, edit and removal. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
+  if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
+  return { add: access === "collaborator", edit: false, remove: false };
+}
+
+/** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
+ *  the one before when it was last; null when it was the only one (or isn't shown). */
+export function focusAfterRemove(shown: string[], removed: string): string | null {
+  const at = shown.indexOf(removed);
+  if (at < 0) return null;
+  return shown[at + 1] ?? shown[at - 1] ?? null;
+}
+
+/** A title for a reply kept in the Library: its first line of words, without Markdown's
+ *  heading, quote or list marks, at most 80 characters. */
+export function replyTitle(text: string): string {
+  const line =
+    text
+      .split("\n")
+      // A code fence or a rule isn't words.
+      .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
+      .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
+      .find((l) => l) ?? "";
+  if (!line) return "Agent reply";
+  const chars = [...line];
+  return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
+}
+
+/** Where the editor's read of a text item's words stands. */
+export type WordsRead = "loading" | { saved: string } | { failed: string };
+
+/** What the editor decides from: the item it edits, which read it waits for, and what came back. */
+export interface EditState {
+  id: string;
+  /** The read started when this editor opened; a text item only. */
+  read?: number;
+  words?: WordsRead;
+  saving: boolean;
+}
+
+/** Whether read `read` of item `id` still answers the open editor: not closed, reopened or answered. */
+export function readAnswers(e: EditState | undefined, id: string, read: number): boolean {
+  return !!e && e.id === id && e.read === read && e.words === "loading";
+}
+
+/** Whether Save can be pressed: never while saving, and for a text item only once its words are read. */
+export function canSaveEdit(e: EditState): boolean {
+  if (e.saving) return false;
+  if (e.read === undefined) return true;
+  return typeof e.words === "object" && "saved" in e.words;
 }

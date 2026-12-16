@@ -58,6 +58,7 @@ describe("route", () => {
     expect(route("@codex-1:\n", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", body: ":" });
     expect(route("  @Codex-1 hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "codex-1" });
     expect(route("@grok hi", yoke, all, bots, cooks)).toMatchObject({ kind: "cook", cook: "grok" });
+    expect(route("@codex-1's review", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // Only mentioned along the way: the Concierge gets it.
     expect(route("ask @codex-1 to fix it", yoke, all, bots, cooks)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
     // A Concierge's handle still wins.
@@ -257,7 +258,7 @@ describe("answers marked as room conversation", () => {
   it("hides the marker and leaves other text alone", () => {
     expect(isRoomConversation(marked)).toBe(true);
     expect(stripMarkers(marked)).toBe("Sounds like a phone call; ignoring it.");
-    expect(stripMarkers("Done. " + ROOM_MARKER)).toBe("Done. " + ROOM_MARKER);
+    expect(stripMarkers("Done. " + ROOM_MARKER)).toBe("Done. ");
     expect(isRoomConversation("Done.")).toBe(false);
   });
 
@@ -416,6 +417,17 @@ describe("messages that wait on the person's answer", () => {
     expect(needsAnswer("Done. " + NEEDS_ANSWER_MARKER)).toBe(false);
   });
 
+  it("strips every internal marker after a paused review notice or between words", () => {
+    const text = `_Unreviewed: reply review is paused._\n\nBody\n${ROOM_MARKER}\ntext\n<!-- yoke:agent-chat -->\n${NEEDS_ANSWER_MARKER}`;
+    expect(needsAnswer(text)).toBe(true);
+    expect(isRoomConversation(text)).toBe(true);
+    expect(stripMarkers(text)).toBe("Body\n\ntext\n\n");
+    expect(needsAnswer("```html\n" + NEEDS_ANSWER_MARKER + "\n```")).toBe(false);
+    expect(stripMarkers("Body\n<!-- yoke:agent-chat\nKeep this message.")).toBe("Body\n<!-- yoke:agent-chat\nKeep this message.");
+    for (const example of ["`" + NEEDS_ANSWER_MARKER + "`", "~~~\n" + NEEDS_ANSWER_MARKER + "\n~~~", "```\n" + NEEDS_ANSWER_MARKER, "`example` " + NEEDS_ANSWER_MARKER]) expect(needsAnswer(example)).toBe(false);
+    expect(needsAnswer("```\nexample\n```\n" + NEEDS_ANSWER_MARKER)).toBe(true);
+  });
+
   it("names which agent each waiting question came from: the cook asked, else the Concierge", () => {
     const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
     const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
@@ -428,6 +440,30 @@ describe("messages that wait on the person's answer", () => {
     expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
     expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
+  });
+
+  it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {
+    // Each agent pill in the chat asks about the same thread; a long one is thousands of events.
+    let reads = 0;
+    const track = (events: ChatEvent[]) => new Proxy(events, { get: (t, k, r) => (typeof k === "string" && /^\d+$/.test(k) && reads++, Reflect.get(t, k, r)) });
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const thread = track([toCook, reply("c", 2, ask)]);
+    expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    const first = reads;
+    expect(first).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    expect(reads).toBe(first);
+    // A changed thread (polls set a new array), viewer or roster is read again.
+    const answered = track([toCook, reply("c", 2, ask), sent("n", 3)]);
+    expect(askersWaiting(answered, HOST, new Set(["app"])).size).toBe(0);
+    const guest: Author = { id: "g", name: "Guest", role: "guest" };
+    expect([...askersWaiting(answered, guest, new Set(["app"]))]).toEqual(["app"]);
+    const before = reads;
+    expect([...askersWaiting(thread, HOST, new Set())]).toEqual(["app"]);
+    expect(reads).toBeGreaterThan(before);
+    // Grown in place, it is read again too.
+    thread.push(sent("n", 3));
+    expect(askersWaiting(thread, HOST, new Set()).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {

@@ -311,6 +311,17 @@ pub fn deploy_at(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
+    deploy_for_room_at(base, token, id, folder, stopped, None)
+}
+
+pub fn deploy_for_room_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    folder: &Path,
+    stopped: &dyn Fn() -> bool,
+    room: Option<&str>,
+) -> Outcome {
     let Some(dir) = site_dir(folder) else {
         return refused(if CODE_MARKERS.iter().any(|m| folder.join(m).exists()) {
             "This is a code project: build it into dist, build, out or public, then deploy."
@@ -332,9 +343,12 @@ pub fn deploy_at(
         return refused("Everything is stopped. Resume to deploy a preview.");
     }
     let b64 = base64::engine::general_purpose::STANDARD;
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "files": files.iter().map(|(p, b)| serde_json::json!({ "path": p, "data": b64.encode(b) })).collect::<Vec<_>>(),
     });
+    if let Some(room) = room {
+        body["room"] = room.into();
+    }
     match agent()
         .post(&url)
         .set("Authorization", &format!("Bearer {token}"))
@@ -354,6 +368,146 @@ pub fn deploy_at(
         }
         Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
     }
+}
+
+/// Read and change preview access through the caller's own deploy endpoint.
+pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
+    let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .redirects(0)
+        .build()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", token().ok()?))
+        .call()
+        .ok()?;
+    let value: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 1024)).ok()?;
+    value
+        .get("access")?
+        .as_str()
+        .filter(|v| ["public", "permissioned"].contains(v))
+        .map(str::to_owned)
+}
+
+pub fn set_access_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    access: &str,
+    room: Option<&str>,
+) -> Result<String, String> {
+    if !["public", "permissioned"].contains(&access) {
+        return Err("Choose Public or Permissioned.".into());
+    }
+    let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access"))
+        .map_err(|_| "Untrusted relay address.")?;
+    let mut body = serde_json::json!({ "access": access });
+    if let Some(room) = room {
+        body["room"] = room.into();
+    }
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .redirects(0)
+        .build()
+        .put(&url)
+        .set(
+            "Authorization",
+            &format!(
+                "Bearer {}",
+                token().map_err(|_| "Sign in to change preview access.")?
+            ),
+        )
+        .send_json(body)
+        .map_err(|_| "Couldn't change preview access. Refresh and try again.".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 1024))
+            .map_err(|_| "Couldn't read the access change receipt.")?;
+    value
+        .get("before")
+        .and_then(|v| v.as_str())
+        .filter(|v| ["public", "permissioned"].contains(v))
+        .map(str::to_owned)
+        .ok_or_else(|| "Couldn't read the access change receipt.".into())
+}
+
+/// The grant stays in the backend and is handed straight to the browser, never to a log or UI.
+pub fn open_access_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    preview: &str,
+) -> Result<String, String> {
+    let fail = || "Couldn't open the preview. Sign in and try again.".to_string();
+    let mut url = tauri::Url::parse(preview).map_err(|_| fail())?;
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(fail());
+    }
+    if access_at(base, token, id).as_deref() == Some("public") {
+        return Ok(preview.into());
+    }
+    let endpoint =
+        crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/grant")).map_err(|_| fail())?;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .redirects(0)
+        .build()
+        .post(&endpoint)
+        .set(
+            "Authorization",
+            &format!("Bearer {}", token().map_err(|_| fail())?),
+        )
+        .call()
+        .map_err(|_| fail())?;
+    let value: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 2048))
+            .map_err(|_| fail())?;
+    let grant = value
+        .get("token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(fail)?;
+    let name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(fail)?;
+    let host = url.host_str().ok_or_else(fail)?;
+    let same_preview = value
+        .get("url")
+        .and_then(|v| v.as_str())
+        .and_then(|s| tauri::Url::parse(s).ok())
+        .map(|canonical| canonical.scheme() == "https" && canonical.origin() == url.origin())
+        .unwrap_or_else(|| host.ends_with(".workers.dev") && host.split('.').next() == Some(name));
+    if !same_preview
+        || grant.len() != 129
+        || !grant.chars().all(|c| c.is_ascii_hexdigit() || c == '.')
+    {
+        return Err(fail());
+    }
+    url.set_path("/__yoke/access");
+    url.set_query(None);
+    url.set_fragment(None);
+    url.query_pairs_mut().append_pair("grant", grant);
+    Ok(url.into())
+}
+
+pub fn log_access(
+    store: &Store,
+    project: &str,
+    from: &str,
+    to: &str,
+    by: Option<String>,
+) -> Result<(), String> {
+    let _guard = store.lock();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.dir().join("deploy-access.jsonl"))
+        .map_err(|_| "Couldn't write the access log.")?;
+    writeln!(file, "{}", serde_json::json!({ "project": project, "at": crate::limit_move::now_secs(), "from": from, "to": to, "by": by, "undo": from })).map_err(|_| "Couldn't write the access log.".into())
 }
 
 /// What the relay bills for a project's preview (`GET /api/deploys/<id>`): whether it is live or
@@ -536,6 +690,22 @@ pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     (last.action != "take_down").then_some(last)
 }
 
+/// Every project `deploys.jsonl` names, newest first, each once.
+pub fn logged_projects(store: &Store) -> Vec<String> {
+    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
+    let mut seen: Vec<String> = Vec::new();
+    for e in text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+    {
+        if !seen.contains(&e.project) {
+            seen.push(e.project);
+        }
+    }
+    seen
+}
+
 /// How many of the project's log lines the Deploy tab lists.
 const HISTORY: usize = 20;
 
@@ -569,6 +739,76 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+    #[test]
+    fn reads_access_and_sends_only_the_chosen_mode_and_saved_room() {
+        let (base, seen) = relay(vec![
+            ("200 OK", r#"{"access":"permissioned"}"#),
+            ("200 OK", r#"{"access":"public","before":"permissioned"}"#),
+        ]);
+        assert_eq!(
+            access_at(&base, &token(), "p").as_deref(),
+            Some("permissioned")
+        );
+        set_access_at(
+            &base,
+            &token(),
+            "p",
+            "public",
+            Some("0123456789abcdef0123456789abcdef"),
+        )
+        .unwrap();
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests[0].0, "GET /api/deploys/p/access HTTP/1.1");
+        assert_eq!(requests[1].0, "PUT /api/deploys/p/access HTTP/1.1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&requests[1].1).unwrap(),
+            serde_json::json!({"access":"public", "room":"0123456789abcdef0123456789abcdef"})
+        );
+        assert!(set_access_at(&base, &token(), "p", "unknown", None).is_err());
+    }
+
+    #[test]
+    fn opens_public_previews_without_a_grant_and_never_guesses_unreadable_access() {
+        let (base, _) = relay(vec![("200 OK", r#"{"access":"public"}"#)]);
+        assert_eq!(
+            open_access_at(&base, &token(), "p", "https://ydp-test.example.workers.dev").unwrap(),
+            "https://ydp-test.example.workers.dev"
+        );
+        let (base, _) = relay(vec![("503 Unavailable", "{}"), ("403 Forbidden", "{}")]);
+        assert!(
+            open_access_at(&base, &token(), "p", "https://ydp-test.example.workers.dev").is_err()
+        );
+        assert!(open_access_at(&base, &token(), "p", "http://example.test").is_err());
+    }
+
+    #[test]
+    fn sends_a_grant_only_to_the_canonical_user_content_origin() {
+        let grant = "a".repeat(64) + "." + &"b".repeat(64);
+        let receipt: &'static str = Box::leak(serde_json::json!({"token":grant,"name":"ydp-aaaaaaaaaaaaaaaaaaaa","url":"https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test"}).to_string().into_boxed_str());
+        let answers = || {
+            vec![
+                ("200 OK", r#"{"access":"permissioned"}"#),
+                ("200 OK", receipt),
+            ]
+        };
+        let (base, _) = relay(answers());
+        let opened = open_access_at(
+            &base,
+            &token(),
+            "p",
+            "https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test",
+        )
+        .unwrap();
+        let parsed = tauri::Url::parse(&opened).unwrap();
+        assert_eq!(
+            parsed.host_str(),
+            Some("project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test")
+        );
+        assert_eq!(parsed.path(), "/__yoke/access");
+        let (base, _) = relay(answers());
+        assert!(open_access_at(&base, &token(), "p", "https://attacker.example").is_err());
+    }
 
     /// A fake relay answering each request in turn, recording its request line and body.
     fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {

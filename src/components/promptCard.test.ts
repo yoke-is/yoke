@@ -57,6 +57,34 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never)).toEqual([]);
   });
 
+  it("shows a multi-select question with no options, says why, and offers the live view", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [{ ...ask, question: "Which colours do you like?", options: undefined, multi_select: true }]);
+    const [card] = promptCards(p as never);
+    expect(card.textContent).toContain("This question takes several answers");
+    expect(card.textContent).not.toContain("off the agent's screen");
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open live view"]);
+  });
+
+  it("shows a cut-off prompt with no options, and opens the agent's live view instead", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    const { liveCook, closeLive } = await import("./liveView");
+    prompts.open.set("p", [{ ...ask, options: undefined }]);
+    const [card] = promptCards(p as never);
+    expect(card.querySelector(".about")!.textContent).toContain("git push origin main");
+    expect(card.textContent).toContain("The start of this prompt is off the agent's screen");
+    const buttons = [...card.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Open live view"]);
+    buttons[0].click();
+    expect(liveCook()).toEqual({ project: "p", cook: "sous" });
+    buttons[0].click();
+    expect(liveCook()).toEqual({ project: "p", cook: "sous" });
+    expect(app.call).not.toHaveBeenCalledWith("agent_answer", expect.anything());
+    closeLive();
+  });
+
   it("says so when the prompt had already gone, and never shows to a guest", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");

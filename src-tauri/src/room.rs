@@ -1,12 +1,10 @@
-//! The host's side of a room (multiplayer). The host app is the room's only
-//! authority: guests reach the sous only through `send` frames, which this turns
-//! into tickets as that guest (with the guest preamble) on the room's own
-//! project, and it broadcasts the thread, beads and agents back.
+//! The host's side of a room (multiplayer). The host app turns `send` frames
+//! into tickets for the room project's Concierge or an agent in that project.
+//! It carries the member's identity on the ticket and broadcasts the thread, beads and agents back.
 //!
 //! Identity comes from the relay, never the frame: `from` is the member id the
 //! relay authenticated, and the name is the host's own record of that member.
-//! A guest can ask for nothing but a message: other frame types, and any field
-//! in a `send` beyond its text and context, are refused.
+//! The host checks membership and role before sending a message or carrying out a room action.
 
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
@@ -14,7 +12,7 @@ use crate::seal::{valid_id, RoomKey, Sender};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -124,6 +122,9 @@ pub struct Held {
     /// A guest's Send to agents: the canvas the host's window snapshots, in place of a ticket of `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<CanvasRef>,
+    /// The project's agent the guest asked by name; none means the Concierge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cook: Option<String>,
 }
 
 /// One canvas of one bead, as a guest's Send to agents names it.
@@ -294,7 +295,24 @@ pub trait Sous {
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
-    fn agents(&self) -> Result<serde_json::Value, String>;
+    /// `send` to `cook`, one of the project's agents other than its Concierge.
+    fn send_to(
+        &self,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        let _ = (text, context, author);
+        Err(format!("{cook} can't be asked by name here"))
+    }
+    /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
+    /// agent's ticket can name its task by one of them.
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    /// `text` typed into `cook`'s live session for `author`, with the host's checks.
+    fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
+        Err("The host's Yoke can't steer agents".into())
+    }
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -313,8 +331,9 @@ pub trait Members {
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
-/// and ignored: a room is bound to its project's sous, and who sent it is the
-/// relay's to say (D14). Anything else refuses the message.
+/// and ignored: a room is bound to its project, and who sent it is the relay's
+/// to say (D14). `cook` names one of the project's agents, which the host checks;
+/// without it the message goes to the Concierge. Anything else refuses the message.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GuestSend {
@@ -323,6 +342,8 @@ struct GuestSend {
     context: Option<String>,
     #[serde(default)]
     canvas: Option<CanvasRef>,
+    #[serde(default)]
+    cook: Option<String>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -335,6 +356,12 @@ struct GuestSend {
 
 /// What an Owner guest asks the host's app to do for them. The host's app does it with its own
 /// sign-in, so the relay's invite and member routes stay the host's alone.
+///
+/// Every ask here is safe to repeat, so when the host doesn't answer in time the guest
+/// (`GuestRoom::ask_host`) says "try again". The host may still have done the ask after the
+/// guest gave up. An ask that acts and isn't safe to repeat (typing into an agent, sending
+/// something) must either map that timeout to "it may have gone through; check before trying
+/// again", or carry a client id the host uses to skip a repeat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerAsk {
@@ -360,6 +387,11 @@ pub enum OwnerAsk {
     RevokeLink {
         link: String,
     },
+    /// Type `text` into `cook`'s live session now, mid-task, as the host's own steer does.
+    Steer {
+        cook: String,
+        text: String,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -379,6 +411,8 @@ pub enum Answer {
     Members(Vec<Member>),
     /// The host's secret links: each url carries the room key.
     Links(Vec<LinkView>),
+    /// The steer as the host recorded it in the thread.
+    Steered(Box<Event>),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -397,6 +431,11 @@ pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
+/// Why the host turns down a steer from anyone but an admitted Owner.
+pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
+/// Why the host turns down a steer while it holds guests' messages for approval.
+pub const STEER_HELD: &str =
+    "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
 
 pub struct HostRoom {
     pub room: Room,
@@ -430,65 +469,6 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
-    /// Items guests asked to open, read and sealed away from the frame handler.
-    library_work: Vec<LibraryWork>,
-    /// Each guest's opens queued or still being sent, on this connection.
-    library_open: std::collections::HashMap<String, usize>,
-}
-
-/// Opens a guest may have queued or going out at once: what waits in the host's memory is
-/// a few items per guest, whatever their budget allows over time.
-const OPENS_AT_ONCE: usize = 2;
-/// Why an open beyond `OPENS_AT_ONCE` is refused.
-pub const OPENS_WAIT: &str = "Your other items are still opening; try again once they're in";
-/// Why an open of an item that isn't listed is refused.
-pub const NOT_IN_LIBRARY: &str = "That item isn't in the Library any more";
-
-/// A guest's open of a Library item, checked and charged: reading and sealing up to 25 MB
-/// waits for a worker, so the room's frame handler goes on with chat, canvas and cursors.
-pub struct LibraryWork {
-    /// The guest who asked.
-    pub member: String,
-    key: RoomKey,
-    room: String,
-    store_dir: PathBuf,
-    project: String,
-    req: String,
-    item: String,
-}
-
-impl LibraryWork {
-    /// The answer's sealed parts: the item's content, or why it couldn't be read.
-    pub fn run(self) -> Vec<Frame> {
-        use crate::library_room::{self as lr, Reply};
-        let read = crate::library::Library::of(&self.store_dir, &self.project)
-            .and_then(|lib| lib.bytes(&self.item))
-            .map_err(|e| e.to_string());
-        let sealed = read.and_then(|(mime, bytes)| {
-            lr::seal(
-                &self.key,
-                Sender::Host,
-                &self.room,
-                &self.req,
-                &Reply::Content { mime },
-                &bytes,
-            )
-        });
-        sealed.unwrap_or_else(|error| {
-            lr::seal(
-                &self.key,
-                Sender::Host,
-                &self.room,
-                &self.req,
-                &Reply::Refused { error },
-                &[],
-            )
-            .unwrap_or_else(|e| {
-                eprintln!("yoke: a Library refusal couldn't be sealed, so the guest's open goes unanswered: {e}");
-                Vec::new()
-            })
-        })
-    }
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -540,40 +520,7 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_budget: std::collections::HashMap::new(),
-            library_work: Vec::new(),
-            library_open: std::collections::HashMap::new(),
         })
-    }
-
-    /// Guests' item opens that are waiting to be read and sealed.
-    pub fn take_library_work(&mut self) -> Vec<LibraryWork> {
-        std::mem::take(&mut self.library_work)
-    }
-
-    /// One of `member`'s opens was sent, or dropped.
-    pub fn library_sent(&mut self, member: &str) {
-        if let Some(n) = self.library_open.get_mut(member) {
-            *n -= 1;
-            if *n == 0 {
-                self.library_open.remove(member);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn opening(&self, member: &str) -> usize {
-        self.library_open.get(member).copied().unwrap_or(0)
-    }
-
-    /// A new connection: opens of the last one were never sent, and their guests stopped waiting.
-    pub fn forget_library_opens(&mut self) {
-        self.library_open.clear();
-    }
-
-    /// Whether `member` is let in and not removed: who may use the Library.
-    pub fn lets_in(&self, member: &str) -> bool {
-        self.member(member)
-            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member))
     }
 
     /// The saved room, read without writing anything.
@@ -837,6 +784,7 @@ impl HostRoom {
             text: msg.text,
             context: msg.context,
             canvas: msg.canvas,
+            cook: msg.cook,
         };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -909,17 +857,19 @@ impl HostRoom {
         } else {
             Ok(())
         };
+        let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !owner(self) {
-            (Vec::new(), Err(OWNERS_ONLY.to_string()))
+            let why = if steer { OWNERS_STEER } else { OWNERS_ONLY };
+            (Vec::new(), Err(why.to_string()))
         } else {
             match &a.ask {
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
                         self.add_invite(&invite);
-                        Answer::Link(invite_link(&self.room, &secret))
+                        Answer::Link(invite_link_role(invite_link(&self.room, &secret), *role))
                     }),
                 ),
                 // Only someone in the room's list, as the relay gave it: the id goes into a
@@ -960,6 +910,18 @@ impl HostRoom {
                 OwnerAsk::Links => {
                     let links = members.links().expect("checked above");
                     (Vec::new(), self.links(links).map(Answer::Links))
+                }
+                // A steer is a message to an agent: Hold, which holds those for the host's
+                // approval, refuses it rather than letting it skip the line.
+                OwnerAsk::Steer { .. } if self.room.hold => (Vec::new(), Err(STEER_HELD.into())),
+                OwnerAsk::Steer { cook, text } => {
+                    let name = self.member(member).map_or("", |m| m.name.as_str());
+                    let author = Author::guest(member, name);
+                    (
+                        Vec::new(),
+                        sous.steer(cook, text, &author)
+                            .map(|e| Answer::Steered(Box::new(e))),
+                    )
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -1088,7 +1050,10 @@ impl HostRoom {
     /// or Collaborator may add, confirmed with the relay as Owner asks are.
     fn on_library(&mut self, member: &str, body: &str, members: &dyn Members) -> Vec<Frame> {
         use crate::library_room::{self as lr, Reply};
-        if !self.lets_in(member) {
+        let let_in = self
+            .member(member)
+            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
+        if !let_in {
             self.library_in.forget(member);
             self.library_budget.remove(member);
             return Vec::new();
@@ -1107,13 +1072,8 @@ impl HostRoom {
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("not a Library ask: {e}"))?;
-            self.library_answer(member, &req, ask, payload, members)
+            self.library_answer(member, ask, payload, members)
         });
-        let answer = match answer {
-            Ok(None) => return Vec::new(),
-            Ok(Some(a)) => Ok(a),
-            Err(e) => Err(e),
-        };
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
         let room = &self.room.room;
@@ -1130,40 +1090,27 @@ impl HostRoom {
         })
     }
 
-    /// The answer to a guest's ask, or None when an open was queued as `LibraryWork`.
     fn library_answer(
         &mut self,
         member: &str,
-        req: &str,
         ask: crate::library_room::Ask,
         payload: Vec<u8>,
         members: &dyn Members,
-    ) -> Result<Option<(crate::library_room::Reply, Vec<u8>)>, String> {
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
-        // Charged before the work: what answering costs the host, not what the ask weighs. A
-        // refusal costs a list too (the least any ask costs), so none is free to repeat.
-        let (cost, refusal) = match &ask {
-            Ask::List {} => (crate::library_room::LIST_COST, None),
-            Ask::Get { item } => {
-                // Refused here, never handed to a worker: what waits is bounded per guest.
-                let size = lib
-                    .list()
-                    .map_err(|e| e.to_string())?
-                    .iter()
-                    .find(|i| &i.id == item)
-                    .map(|i| i.size);
-                let opening = self.library_open.get(member).copied().unwrap_or(0);
-                match size {
-                    None => (crate::library_room::LIST_COST, Some(NOT_IN_LIBRARY)),
-                    Some(_) if opening >= OPENS_AT_ONCE => {
-                        (crate::library_room::LIST_COST, Some(OPENS_WAIT))
-                    }
-                    Some(size) => (size, None),
-                }
-            }
-            Ask::Add { .. } => (payload.len() as u64, None),
+        // Charged before the work: what answering costs the host, not what the ask weighs.
+        let cost = match &ask {
+            Ask::List {} => crate::library_room::LIST_COST,
+            Ask::Get { item } => lib
+                .list()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find(|i| &i.id == item)
+                .map_or(0, |i| i.size),
+            Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
+            Ask::Remove { .. } | Ask::Restore { .. } => 0,
         };
         if !self
             .library_budget
@@ -1173,28 +1120,28 @@ impl HostRoom {
         {
             return Err(crate::library_room::TOO_MUCH.into());
         }
-        if let Some(why) = refusal {
-            return Err(why.into());
+        // After the charge, so a refused ask still costs what checking it does.
+        if ask.owners_only() {
+            self.confirm_role(
+                member,
+                members,
+                |r| r == RoomRole::Owner,
+                crate::library_room::OWNERS_EDIT,
+            )?;
         }
+        let by = self
+            .member(member)
+            .map_or_else(|| member.to_string(), |m| m.name.clone());
         match ask {
-            Ask::List {} => Ok(Some((
+            Ask::List {} => Ok((
                 Reply::Items {
                     items: lib.list().map_err(|e| e.to_string())?,
                 },
                 Vec::new(),
-            ))),
+            )),
             Ask::Get { item } => {
-                *self.library_open.entry(member.to_string()).or_default() += 1;
-                self.library_work.push(LibraryWork {
-                    member: member.to_string(),
-                    key: self.key.clone(),
-                    room: self.room.room.clone(),
-                    store_dir: self.store_dir.clone(),
-                    project: self.room.project.clone(),
-                    req: req.to_string(),
-                    item,
-                });
-                Ok(None)
+                let (mime, bytes) = lib.bytes(&item).map_err(|e| e.to_string())?;
+                Ok((Reply::Content { mime }, bytes))
             }
             Ask::Add {
                 kind,
@@ -1202,28 +1149,14 @@ impl HostRoom {
                 mime,
                 url,
             } => {
-                let may = |h: &HostRoom| {
-                    h.member(member).is_some_and(|m| {
-                        m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator)
-                    })
-                };
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
-                // Checked with the relay's word as of now, in case they were made a Viewer since.
-                self.refresh(members).map_err(|e| {
-                    eprintln!("yoke: checking a guest's role with the relay: {e}");
-                    ROLE_UNCHECKED.to_string()
-                })?;
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
-                let held = lib.list().map_err(|e| e.to_string())?;
-                crate::library_room::room_for_guest_add(&held, payload.len())?;
-                let by = self
-                    .member(member)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_default();
+                self.confirm_role(
+                    member,
+                    members,
+                    |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
+                    VIEWER_ONLY,
+                )?;
+                let (held, kept) = lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                crate::library_room::room_for_guest_add(&held, kept, payload.len())?;
                 let mut new = NewItem {
                     kind: Some(kind),
                     title,
@@ -1245,11 +1178,83 @@ impl HostRoom {
                     }
                 }
                 let item = lib
-                    .add(new, &by, crate::chat::now_ms())
+                    .add_from_room(new, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
-                Ok(Some((Reply::Added { item }, Vec::new())))
+                Ok((Reply::Added { item }, Vec::new()))
+            }
+            Ask::Edit {
+                item,
+                title,
+                words,
+                expected,
+            } => {
+                let text = if words {
+                    Some(
+                        String::from_utf8(payload)
+                            .map_err(|_| "That text isn't readable.".to_string())?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(t) = &text {
+                    // New words count against the cap guests' adds keep under, all of them: the
+                    // old words stay on disk a day for Undo.
+                    let (held, kept) =
+                        lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                    crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
+                }
+                let change = crate::library::Edit {
+                    title,
+                    text,
+                    expected,
+                };
+                let item = lib
+                    .edit_from_room(&item, change, &by, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Remove { item } => {
+                let item = lib
+                    .remove(&item, &by, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Restore { item, edit } => {
+                let now = crate::chat::now_ms();
+                let item = match edit {
+                    Some(edit) => lib.undo_edit(&item, edit, &by, now, true),
+                    None => lib.restore(&item, &by, now),
+                }
+                .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
             }
         }
+    }
+
+    /// Whether `member` may ask for something only some roles may: by the host's own record
+    /// (admitted, a role `allowed` takes), then by the relay's word as of now, in case the
+    /// host changed their role since, then by the record again. Refused with `refusal`.
+    fn confirm_role(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+        allowed: fn(RoomRole) -> bool,
+        refusal: &str,
+    ) -> Result<(), String> {
+        let may = |m: &Member| m.admitted && allowed(m.role);
+        if !self.member(member).is_some_and(may) {
+            return Err(refusal.into());
+        }
+        let roster = members.list().map_err(|e| {
+            eprintln!("yoke: checking a guest's role with the relay: {e}");
+            ROLE_UNCHECKED.to_string()
+        })?;
+        let confirmed = roster.iter().find(|m| m.id == member).is_some_and(may);
+        self.merge(roster);
+        if !confirmed || !self.member(member).is_some_and(may) {
+            return Err(refusal.into());
+        }
+        Ok(())
     }
 
     /// A guest's cursor: kept for the window and passed on to every guest, named
@@ -1405,6 +1410,7 @@ impl HostRoom {
                     text: canvas_ticket(bead, &dir, picture),
                     context: None,
                     canvas: None,
+                    cook: None,
                     ..h
                 };
                 match self.deliver(&m, &ticket, sous) {
@@ -1541,7 +1547,7 @@ impl HostRoom {
         LinkView {
             id: l.id.clone(),
             role: l.role,
-            url: invite_link(&self.room, &l.secret),
+            url: invite_link_role(invite_link(&self.room, &l.secret), l.role),
             created: l.created,
             joined,
         }
@@ -1593,11 +1599,12 @@ impl HostRoom {
             }
             return Ok(None);
         }
-        match sous.send(
-            &h.text,
-            h.context.as_deref(),
-            &Author::guest(&m.id, &m.name),
-        )? {
+        let author = Author::guest(&m.id, &m.name);
+        let sent = match &h.cook {
+            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
+            None => sous.send(&h.text, h.context.as_deref(), &author),
+        };
+        match sent? {
             Event::Sent { id, .. } => {
                 Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
             }
@@ -1807,6 +1814,11 @@ impl HostRoom {
         }
     }
 
+    /// How many thread events were already broadcast.
+    pub fn shown(&self) -> usize {
+        self.room.shown
+    }
+
     /// Thread events not yet broadcast, as `event` frames.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         let from = self.room.shown.min(events.len());
@@ -1864,11 +1876,7 @@ impl HostRoom {
         let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
         for (kind, v) in g.snapshots {
             if kind == "beads" {
-                self.beads = v.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|b| b["id"].as_str().map(str::to_string))
-                        .collect()
-                });
+                self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
             }
             out.extend(self.snapshot(kind, &v));
         }
@@ -1888,6 +1896,27 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
 }
 
+impl Gathered {
+    /// Make the images in events from `from` on smaller where an event is too big for a frame
+    /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
+    /// so it stops, and what is still too big gets `fit_event`'s notice.
+    pub fn shrink(&mut self, from: usize, give_up: &dyn Fn() -> bool) {
+        let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
+        for e in self.events.iter_mut().flatten().skip(from) {
+            let excess = size(e).saturating_sub(MAX_PLAIN);
+            if let Event::Sent { text, .. }
+            | Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::Bot { text, .. } = e
+            {
+                if excess > 0 && !give_up() {
+                    *text = crate::chat::shrink_images(text, excess, give_up);
+                }
+            }
+        }
+    }
+}
+
 pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let events = sous
         .thread()
@@ -1895,7 +1924,10 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .ok();
     let mut snaps = Vec::new();
     if snapshots {
-        for (kind, v) in [("beads", sous.beads()), ("agents", sous.agents())] {
+        let beads = sous.beads();
+        let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
+        let agents = sous.agents(&ids);
+        for (kind, v) in [("beads", beads), ("agents", agents)] {
             match v {
                 Ok(v) => snaps.push((kind, v)),
                 Err(e) => eprintln!("yoke: room {kind} snapshot: {e}"),
@@ -1930,9 +1962,23 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"beads": beads, "omitted": omitted})
 }
 
-/// An event small enough for one frame: an oversized context is left out,
-/// then an overlong text cut, each saying so. None if even that won't fit.
+/// An event as the room gets it, small enough for one frame: an oversized context is left
+/// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
+/// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
 fn fit_event(mut e: Event) -> Option<Event> {
+    if let Event::Posted { file, text, .. } = &mut e {
+        // Saved delivery notes from earlier builds may still contain host diagnostics.
+        if let Some((label, _)) = text
+            .strip_prefix("Yoke couldn't confirm that ")
+            .and_then(|status| status.split_once(" got this message ("))
+            .filter(|_| file.starts_with("send-unconfirmed-"))
+        {
+            *text = crate::chat::unconfirmed_note(label);
+        }
+    }
+    if let Event::Sent { ticket, .. } = &mut e {
+        *ticket = None;
+    }
     let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -2010,6 +2056,8 @@ pub struct AppSous<'a> {
     pub bridge: &'a crate::bridge::KitchenBridge,
     pub threads: &'a crate::chat::Threads,
     pub project: String,
+    /// The first word of each active ticket, kept while the ticket is active.
+    pub tickets: std::sync::Mutex<TicketWords>,
 }
 
 impl AppSous<'_> {
@@ -2019,14 +2067,38 @@ impl AppSous<'_> {
             .get_project(&self.project)
             .map_err(|e| e.to_string())
     }
+
+    fn send_in_room(
+        &self,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        let report_failure = |detail: String| {
+            eprintln!("yoke: room message failed: {detail}");
+            "The host's Yoke couldn't send this message. Try again.".to_string()
+        };
+        let p = self.project().map_err(report_failure)?;
+        let sent = match cook {
+            Some(cook) => {
+                self.threads
+                    .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
+            }
+            None => self
+                .threads
+                .send_with(self.bridge, &p.id, &p, text, context, author),
+        };
+        sent.map_err(|error| match error {
+            crate::bridge::BridgeError::Refused(detail) => detail,
+            other => report_failure(other.to_string()),
+        })
+    }
 }
 
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
-        let p = self.project()?;
-        self.threads
-            .send_with(self.bridge, &p.id, &p, text, context, author)
-            .map_err(|e| e.to_string())
+        self.send_in_room(None, text, context, author)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -2038,7 +2110,16 @@ impl Sous for AppSous<'_> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
-    fn agents(&self) -> Result<serde_json::Value, String> {
+    fn send_to(
+        &self,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        self.send_in_room(Some(cook), text, context, author)
+    }
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
         let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
         // Guests see whose agent each one is: the host's record, never a guest's say.
@@ -2046,8 +2127,103 @@ impl Sous for AppSous<'_> {
             crate::owners::current(self.bridge)
         })
         .map_err(|e| e.to_string())?;
-        Ok(shared_agents(st, &p.chief))
+        // The tickets stay the host's; only the task a ticket names leaves, by its id.
+        let active: Vec<&str> = st
+            .agents
+            .iter()
+            .filter_map(|a| a.active.as_deref())
+            .collect();
+        let mut words = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        words.refresh(&active, || {
+            // With no Board to name a task from, there's nothing to read the tickets for.
+            if beads.is_empty() {
+                return Err(());
+            }
+            crate::agents::brief(self.bridge, &p)
+                .map(|b| b.tickets)
+                .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
+        });
+        let tasks = task_beads(&st.agents, &words, beads);
+        drop(words);
+        Ok(shared_agents(st, &p.chief, &tasks))
     }
+    fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::{Invalid, Refused};
+        self.threads
+            .steer_cook_as(self.bridge, &p.id, &p, cook, text, author)
+            .map_err(|e| match e {
+                // Written for a person: the guest reads it as is, so steer_cook_as's Invalid and
+                // Refused texts name only the project's agents, never the host's machines.
+                Invalid(d) | Refused(d) => d,
+                // The rest can name the host's machines and commands.
+                other => {
+                    eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
+                    format!("The host's Yoke couldn't reach {cook} right now; try again")
+                }
+            })
+    }
+}
+
+/// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
+/// room asks again only while an active ticket's word isn't known (a new ticket, or one
+/// the brief didn't list yet), and a failed or partial read keeps the words already known.
+/// A ticket keeps its word while it stays active.
+#[derive(Default)]
+pub struct TicketWords(BTreeMap<String, String>);
+
+impl TicketWords {
+    fn refresh<E>(
+        &mut self,
+        active: &[&str],
+        read: impl FnOnce() -> Result<BTreeMap<String, String>, E>,
+    ) {
+        self.0.retain(|t, _| active.contains(&t.as_str()));
+        if active.iter().all(|t| self.0.contains_key(*t)) {
+            return;
+        }
+        let Ok(tickets) = read() else { return };
+        for t in active {
+            if let (false, Some(line)) = (self.0.contains_key(*t), tickets.get(*t)) {
+                self.0.insert((*t).to_string(), first_word(line));
+            }
+        }
+    }
+}
+
+/// The ids in a beads list.
+fn bead_ids(list: &serde_json::Value) -> BTreeSet<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The id-like word a ticket starts with ("yoke-131: Build it" gives yoke-131). The UI's
+/// `leadingBead` (agentLogic.ts) reads the host's own panel the same way.
+fn first_word(ticket: &str) -> String {
+    let word: String = ticket
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    word.trim_end_matches('.').to_string()
+}
+
+/// Agent name to the bead its active ticket starts with, when that is one of `beads`.
+fn task_beads(
+    agents: &[crate::bridge::AgentState],
+    words: &TicketWords,
+    beads: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    agents
+        .iter()
+        .filter_map(|a| {
+            let word = words.0.get(a.active.as_deref()?)?;
+            beads.contains(word).then(|| (a.name.clone(), word.clone()))
+        })
+        .collect()
 }
 
 /// The agents snapshot guests see. It holds nothing that changes while an
@@ -2055,7 +2231,12 @@ impl Sous for AppSous<'_> {
 /// relay's backlog stays room for the thread.
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
-fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_json::Value {
+/// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
+fn shared_agents(
+    mut st: crate::bridge::KitchenStatus,
+    chief: &str,
+    tasks: &BTreeMap<String, String>,
+) -> serde_json::Value {
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
         // Only the host uses the account id to hide its own local attribution.
@@ -2064,6 +2245,14 @@ fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_jso
         }
     });
     let mut v = serde_json::to_value(st).unwrap_or_default();
+    if let Some(list) = v["agents"].as_array_mut() {
+        for a in list {
+            let task = a["name"].as_str().and_then(|n| tasks.get(n)).cloned();
+            if let (Some(task), Some(o)) = (task, a.as_object_mut()) {
+                o.insert("task".into(), task.into());
+            }
+        }
+    }
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
     }
@@ -2094,12 +2283,21 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
 }
 
 /// The invite link a guest opens: the key and invite secret ride in the
-/// fragment, which never reaches a server.
+/// fragment, which never reaches a server. A room on Yoke's staging relay gets a
+/// link on yoke.is, whose join page is the same, with `&relay=` naming the relay the
+/// room is on so the guest's Yoke goes there.
 pub fn invite_link(room: &Room, secret: &str) -> String {
-    format!(
-        "{}/join/{}#k={}&i={secret}",
-        room.relay, room.room, room.key
-    )
+    let relay = room.relay.trim_end_matches('/');
+    if relay.eq_ignore_ascii_case(crate::relay::STAGING_RELAY) {
+        return format!(
+            "{}/join/{}#k={}&i={secret}&relay={}",
+            crate::relay::PRODUCTION_RELAY,
+            room.room,
+            room.key,
+            crate::relay::STAGING_RELAY
+        );
+    }
+    format!("{relay}/join/{}#k={}&i={secret}", room.room, room.key)
 }
 
 /// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
@@ -2112,6 +2310,11 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
         }
         None => Ok(link),
     }
+}
+
+/// A display hint for the join page. Admission still uses the relay's stored role.
+pub fn invite_link_role(link: String, role: RoomRole) -> String {
+    format!("{link}&r={}", role.label().to_ascii_lowercase())
 }
 
 /// `link` with the project's display name (`&n=`), for the join page to show.
@@ -2151,13 +2354,32 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
+        /// What `send_to` got: the agent, the text and who sent it.
+        pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
         pub beads: RefCell<serde_json::Value>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
+        /// Each steer: its cook, text and author.
+        pub steered: RefCell<Vec<(String, String, Author)>>,
     }
 
     impl Sous for FakeSous {
+        fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
+            self.steered
+                .borrow_mut()
+                .push((cook.into(), text.into(), author.clone()));
+            Ok(Event::Steered {
+                id: "S0".into(),
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: cook.into(),
+                cook: cook.into(),
+                entered: true,
+                author: author.clone(),
+            })
+        }
         fn send(&self, text: &str, _: Option<&str>, author: &Author) -> Result<Event, String> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(e);
@@ -2165,6 +2387,7 @@ pub(crate) mod tests {
             let n = self.sent.borrow().len();
             self.sent.borrow_mut().push((text.into(), author.clone()));
             Ok(Event::Sent {
+                ticket: None,
                 id: format!("T{n}"),
                 at: 0,
                 text: text.into(),
@@ -2181,8 +2404,35 @@ pub(crate) mod tests {
         fn beads(&self) -> Result<serde_json::Value, String> {
             Ok(self.beads.borrow().clone())
         }
-        fn agents(&self) -> Result<serde_json::Value, String> {
+        fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
+        }
+        /// The project has one agent besides its Concierge: `app`.
+        fn send_to(
+            &self,
+            cook: &str,
+            text: &str,
+            _: Option<&str>,
+            author: &Author,
+        ) -> Result<Event, String> {
+            if cook != "app" {
+                return Err(format!("{cook} isn't an agent in P any more."));
+            }
+            let n = self.to_cook.borrow().len();
+            self.to_cook
+                .borrow_mut()
+                .push((cook.into(), text.into(), author.clone()));
+            Ok(Event::Sent {
+                id: format!("C{n}"),
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: cook.into(),
+                cook: Some(cook.into()),
+                context: None,
+                author: author.clone(),
+                ticket: None,
+            })
         }
     }
 
@@ -2334,6 +2584,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn owners_and_collaborators_reach_the_named_agent_and_viewers_cannot_send() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        h.room.members[0].role = RoomRole::Collaborator;
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        // Held for the host's approval, it still goes to the agent asked.
+        h.room.members[0].role = RoomRole::Owner;
+        h.room.hold = true;
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@app again", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let (out, _) = h.approve("m1", "c2", &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let to_cook: Vec<_> = sous
+            .to_cook
+            .borrow()
+            .iter()
+            .map(|(c, t, a)| (c.clone(), t.clone(), a.name.clone(), a.role))
+            .collect();
+        let from_sam = |text: &str| {
+            (
+                "app".to_string(),
+                text.to_string(),
+                "Sam".to_string(),
+                Role::Guest,
+            )
+        };
+        assert_eq!(to_cook, [from_sam("@app hi"), from_sam("@app again")]);
+        assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
+        // An agent the project doesn't have: the guest is told, and nobody gets it.
+        h.room.hold = false;
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c3", ask("@ghost hi", "ghost")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Failed {
+                error: "ghost isn't an agent in P any more.".into()
+            }]
+        );
+        h.room.members[0].role = RoomRole::Viewer;
+        let out = h.on_frame(
+            send(&h, 4, "m1", "c4", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Refused {
+                error: VIEWER_ONLY.into()
+            }]
+        );
+        assert_eq!(sous.to_cook.borrow().len(), 2);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
     fn a_message_held_before_its_sender_became_a_viewer_is_not_sent() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -2405,8 +2724,8 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        assert_eq!(shared_agents(st(), " AD ")["chief"], "AD");
-        assert_eq!(shared_agents(st(), "")["chief"], "");
+        assert_eq!(shared_agents(st(), " AD ", &BTreeMap::new())["chief"], "AD");
+        assert_eq!(shared_agents(st(), "", &BTreeMap::new())["chief"], "");
     }
 
     #[test]
@@ -2423,10 +2742,118 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "");
+        let v = shared_agents(st, "", &BTreeMap::new());
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
+    }
+
+    fn words(tickets: &[(&str, &str)]) -> TicketWords {
+        let mut w = TicketWords::default();
+        let active: Vec<&str> = tickets.iter().map(|(t, _)| *t).collect();
+        w.refresh(&active, || {
+            Ok::<_, ()>(
+                tickets
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
+        });
+        w
+    }
+
+    #[test]
+    fn guests_see_the_task_a_ticket_names_by_its_bead_id_and_nothing_else_of_the_ticket() {
+        let agent = |name: &str, active: Option<&str>| crate::bridge::AgentState {
+            name: name.into(),
+            state: "busy".into(),
+            active: active.map(str::to_string),
+            ..Default::default()
+        };
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                agent("app", Some("T1")),
+                agent("mock", Some("T2")),
+                agent("ops", Some("T3")),
+                agent("idle", None),
+            ],
+        };
+        let words = words(&[
+            ("T1", "yoke-7k2.4: Detect when speech starts and stops"),
+            (
+                "T2",
+                "Write the mock data for the board, secret plan inside",
+            ),
+            ("T3", "yoke-gone: a bead the board doesn't have"),
+        ]);
+        let beads: BTreeSet<String> = ["yoke-7k2.4", "yoke-7k2.7"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let tasks = task_beads(&st.agents, &words, &beads);
+        assert_eq!(
+            tasks.iter().collect::<Vec<_>>(),
+            vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
+            "only a bead id the board knows"
+        );
+        let v = shared_agents(st, "", &tasks);
+        assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
+        for i in 1..4 {
+            assert!(v["agents"][i].get("task").is_none());
+        }
+        let sent = v.to_string();
+        assert!(
+            !sent.contains("Detect when") && !sent.contains("secret"),
+            "no ticket text: {sent}"
+        );
+    }
+
+    #[test]
+    fn a_ticket_names_a_bead_only_by_a_whole_leading_id() {
+        assert_eq!(first_word("  yoke-131: Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131. Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131.2 — child"), "yoke-131.2");
+        assert_eq!(first_word("yoke-131.md has the plan"), "yoke-131.md");
+        assert_eq!(first_word("Fix yoke-131"), "Fix");
+        assert_eq!(first_word(""), "");
+    }
+
+    #[test]
+    fn the_brief_is_read_once_per_new_ticket_and_a_failed_read_keeps_what_is_known() {
+        let reads = std::cell::Cell::new(0);
+        let brief = |answer: Result<Vec<(&str, &str)>, ()>| {
+            reads.set(reads.get() + 1);
+            answer.map(|l| {
+                l.into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+        };
+        let mut w = TicketWords::default();
+        w.refresh(&["T1"], || brief(Ok(vec![("T1", "yoke-1: a")])));
+        w.refresh(&["T1"], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 1, "a ticket already read isn't read again");
+        w.refresh(&["T1", "T2"], || brief(Err(())));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            w.0.get("T1").map(String::as_str),
+            Some("yoke-1"),
+            "kept through a failed read"
+        );
+        assert!(!w.0.contains_key("T2"), "asked again next time");
+        // The brief doesn't list T2 yet and leaves T1 out: T1 keeps its word, T2 is asked again.
+        w.refresh(&["T1", "T2"], || brief(Ok(vec![("T1", "changed")])));
+        assert_eq!(w.0.get("T1").map(String::as_str), Some("yoke-1"));
+        assert!(!w.0.contains_key("T2"));
+        w.refresh(&["T2"], || {
+            brief(Ok(vec![("T2", "yoke-2 next"), ("T1", "changed")]))
+        });
+        assert_eq!(reads.get(), 4);
+        assert_eq!(w.0.get("T2").map(String::as_str), Some("yoke-2"));
+        assert!(!w.0.contains_key("T1"), "a finished ticket is forgotten");
+        w.refresh(&[], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 4, "nothing active, nothing to read");
     }
 
     #[test]
@@ -2435,6 +2862,25 @@ pub(crate) mod tests {
             serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
                 .unwrap();
         assert_eq!(a.owner, None);
+    }
+
+    #[test]
+    fn a_messages_ticket_id_stays_off_the_room() {
+        let e = Event::Sent {
+            id: "01M".into(),
+            at: 5,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+        };
+        let Some(Event::Sent { ticket, text, .. }) = fit_event(e) else {
+            panic!("expected the message")
+        };
+        assert_eq!((ticket, text.as_str()), (None, "hi"));
     }
 
     #[test]
@@ -2460,9 +2906,12 @@ pub(crate) mod tests {
                 agents: vec![a],
             }
         };
-        assert!(h.snapshot("agents", &shared_agents(busy(10), "")).is_some());
+        assert!(h
+            .snapshot("agents", &shared_agents(busy(10), "", &BTreeMap::new()))
+            .is_some());
         assert!(
-            h.snapshot("agents", &shared_agents(busy(70), "")).is_none(),
+            h.snapshot("agents", &shared_agents(busy(70), "", &BTreeMap::new()))
+                .is_none(),
             "only the clock moved"
         );
     }
@@ -2590,134 +3039,6 @@ pub(crate) mod tests {
         HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap()
     }
 
-    /// A guest's Library ask as the relay passes it to the host.
-    pub(crate) fn library_ask(
-        h: &HostRoom,
-        from: &str,
-        req: &str,
-        ask: &crate::library_room::Ask,
-    ) -> Vec<Frame> {
-        crate::library_room::seal(&h.key, Sender::Guest, &h.room.room, req, ask, &[])
-            .unwrap()
-            .into_iter()
-            .map(|mut f| {
-                f.from = Some(from.into());
-                f
-            })
-            .collect()
-    }
-
-    #[test]
-    fn an_open_is_read_and_sealed_by_a_worker_not_the_frame_handler() {
-        use crate::library::{Kind, Library, NewItem};
-        use crate::library_room::{Ask, Reply};
-        let d = tempfile::tempdir().unwrap();
-        let sous = FakeSous::default();
-        let mut h = host_room(d.path());
-        h.admit("m1", &sous, &sam()).1.unwrap();
-        let lib = Library::of(d.path(), "P").unwrap();
-        let item = lib
-            .add(
-                NewItem {
-                    kind: Some(Kind::Text),
-                    text: Some("notes".into()),
-                    ..NewItem::default()
-                },
-                "DROdio",
-                1,
-            )
-            .unwrap();
-        let get = Ask::Get {
-            item: item.id.clone(),
-        };
-        for f in library_ask(&h, "m1", "q1", &get) {
-            assert!(h.on_frame(f, &sous, &sam()).is_empty(), "answered inline");
-        }
-        let work = h.take_library_work();
-        assert_eq!(work.len(), 1);
-        assert!(h.take_library_work().is_empty(), "taken once");
-        let key = h.key.clone();
-        let room = h.room.room.clone();
-        let answer = |parts: Vec<Frame>| {
-            let mut asm = crate::library_room::Assembler::default();
-            let mut whole = None;
-            for f in parts {
-                let p = crate::library_room::open(
-                    &key,
-                    Sender::Host,
-                    &room,
-                    f.body.as_deref().unwrap(),
-                )
-                .unwrap();
-                whole = asm.take("host", p, std::time::Instant::now());
-            }
-            let (header, bytes) = whole.expect("whole").unwrap();
-            (serde_json::from_slice::<Reply>(&header).unwrap(), bytes)
-        };
-        let first = work.into_iter().next().unwrap();
-        assert_eq!(first.member, "m1");
-        assert_eq!(
-            answer(first.run()),
-            (
-                Reply::Content {
-                    mime: "text/plain".into()
-                },
-                b"notes".to_vec()
-            )
-        );
-        // Not yet sent, it still counts: a guest has at most two opens waiting at once, and
-        // a third is refused without reading anything.
-        let mut ask = |req: &str, ask: &Ask| -> Vec<Frame> {
-            library_ask(&h, "m1", req, ask)
-                .into_iter()
-                .flat_map(|f| h.on_frame(f, &sous, &sam()))
-                .collect()
-        };
-        assert!(ask("q2", &get).is_empty());
-        let refused = |error: &str| {
-            (
-                Reply::Refused {
-                    error: error.into(),
-                },
-                Vec::new(),
-            )
-        };
-        assert_eq!(answer(ask("q3", &get)), refused(OPENS_WAIT));
-        // An item that isn't listed is refused at once, never handed to a worker.
-        let gone = Ask::Get {
-            item: "nope".into(),
-        };
-        assert_eq!(answer(ask("q4", &gone)), refused(NOT_IN_LIBRARY));
-        // Refusals are charged too: a stream of them runs out of budget like anything else.
-        let mut too_much = false;
-        for n in 0..2_000 {
-            if answer(ask(&format!("r{n}"), &gone)) == refused(crate::library_room::TOO_MUCH) {
-                too_much = true;
-                break;
-            }
-        }
-        assert!(too_much, "refusals were free");
-        assert_eq!(
-            h.take_library_work().len(),
-            1,
-            "no refusal reached a worker"
-        );
-        // Once one is sent, there's room for another (with the budget full again).
-        h.library_budget.remove("m1");
-        h.library_sent("m1");
-        let mut ask = |req: &str| -> Vec<Frame> {
-            library_ask(&h, "m1", req, &get)
-                .into_iter()
-                .flat_map(|f| h.on_frame(f, &sous, &sam()))
-                .collect()
-        };
-        assert!(ask("q5").is_empty());
-        assert_eq!(h.take_library_work().len(), 1);
-        // A new connection: what the last one was sending is gone, and so is its count.
-        h.forget_library_opens();
-        assert!(h.library_open.is_empty());
-    }
-
     pub(crate) fn send(
         h: &HostRoom,
         seq: u64,
@@ -2759,6 +3080,164 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cached_owner_must_be_admitted_on_the_current_relay_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        h.room.members[0].role = RoomRole::Owner;
+        let is_owner = |role| role == RoomRole::Owner;
+        let current = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+        }]);
+        assert_eq!(
+            h.confirm_role("m1", &current, is_owner, "Only Owners"),
+            Err("Only Owners".into())
+        );
+    }
+
+    #[test]
+    fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let lib = Library::of(dir.path(), &h.room.project).unwrap();
+        let host = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    title: "Host note".into(),
+                    text: Some("Host meeting minutes".into()),
+                    ..NewItem::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        let refer = |id: &str| lib.with_refs(&format!("Read lib-{id}"));
+        assert!(refer(&host.id).contains("Host meeting minutes"));
+
+        let (Reply::Added { item: shared }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Add {
+                    kind: Kind::Text,
+                    title: "Room note".into(),
+                    mime: String::new(),
+                    url: None,
+                },
+                b"Collaborator meeting minutes".to_vec(),
+                &sam(),
+            )
+            .unwrap()
+        else {
+            panic!("expected a Library item");
+        };
+        let assert_path = |item: &crate::library::Item, words: &str| {
+            let prompt = refer(&item.id);
+            assert!(prompt.contains(item.file.as_deref().unwrap()), "{prompt}");
+            assert!(!prompt.contains(words), "{prompt}");
+        };
+        assert_path(&shared, "Collaborator meeting minutes");
+
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        h.room.members[0].role = RoomRole::Owner;
+        let (Reply::Changed { item: edited }, _) = h
+            .library_answer(
+                "m1",
+                Ask::Edit {
+                    item: host.id,
+                    title: None,
+                    words: true,
+                    expected: Default::default(),
+                },
+                b"Owner meeting minutes".to_vec(),
+                &owner,
+            )
+            .unwrap()
+        else {
+            panic!("expected an edited Library item");
+        };
+        assert_path(&edited, "Owner meeting minutes");
+        let resaved = lib
+            .edit(
+                &edited.id,
+                crate::library::Edit {
+                    title: None,
+                    text: Some("Owner meeting minutes".into()),
+                    ..Default::default()
+                },
+                "AD",
+                crate::chat::now_ms(),
+            )
+            .unwrap();
+        assert_path(&resaved, "Owner meeting minutes");
+    }
+
+    #[test]
+    fn an_owners_steer_is_typed_as_theirs_and_hides_the_hosts_machine_in_errors() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let sam = Author::guest("m1", "Sam");
+        let e = sous.steer("eng1", "use v2", &sam).unwrap();
+        assert!(
+            matches!(&e, Event::Steered { author, .. } if author.id == "m1" && author.name == "Sam"),
+            "{e:?}"
+        );
+        assert_eq!(threads.load(&p.id).unwrap(), vec![e]);
+        // Words written for a person reach the guest as they are...
+        let gone = sous.steer("ghost", "hi", &sam).unwrap_err();
+        assert_eq!(
+            gone,
+            format!("ghost isn't an agent in {} any more.", p.name)
+        );
+        // The Concierge and lines a steer can't be are refused on the host, whatever the guest sent.
+        let typed = |rig: &crate::bridge::tests::Rig| {
+            rig.calls()
+                .iter()
+                .filter(|c| c.iter().any(|a| a == "type"))
+                .count()
+        };
+        let before = typed(&rig);
+        assert!(before > 0, "the steer above was typed");
+        for (cook, text, why) in [
+            (
+                "sous",
+                "hi",
+                format!("sous isn't an agent in {} any more.", p.name),
+            ),
+            ("", "hi", r#"bad agent name: """#.to_string()),
+            (
+                "eng1",
+                "two\nlines",
+                "Type one line of at most 500 characters.".to_string(),
+            ),
+        ] {
+            assert_eq!(sous.steer(cook, text, &sam), Err(why), "{cook:?} {text:?}");
+        }
+        assert_eq!(typed(&rig), before, "nothing typed");
+        assert_eq!(threads.load(&p.id).unwrap().len(), 1);
+        // ...a failure from the swarm runtime doesn't.
+        let failed = sous.steer("eng1", "FAILTYPE now", &sam).unwrap_err();
+        assert_eq!(
+            failed,
+            "The host's Yoke couldn't reach eng1 right now; try again"
+        );
+    }
+
+    #[test]
     fn a_guest_send_becomes_a_ticket_with_the_guest_preamble_on_the_rooms_project() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
@@ -2767,6 +3246,7 @@ pub(crate) mod tests {
             bridge: &rig.bridge,
             threads: &threads,
             project: p.id.clone(),
+            tickets: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -2801,6 +3281,128 @@ pub(crate) mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { author, .. }] if author.id == "m1" && author.role == Role::Guest)
         );
+    }
+
+    #[test]
+    fn a_guest_naming_an_agent_tickets_that_agent_with_the_guest_preamble() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"app","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let mut h = HostRoom::new(
+            rig.bridge.store().dir(),
+            new_room(&p.id, "https://relay.test", "r1", "t", 0),
+        )
+        .unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let body = serde_json::json!({"text": "@app make it blue", "cook": "app"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let calls = rig.calls();
+        let argv = calls.iter().find(|c| c[0] == "ticket").unwrap();
+        assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "app"]);
+        assert!(
+            argv[5].contains("from the guest \"Sam\"")
+                && argv[5].contains("They are a guest in this room"),
+            "{}",
+            argv[5]
+        );
+        let thread = threads.load(&p.id).unwrap();
+        assert!(matches!(
+            &thread[..],
+            [Event::Sent { author, cook: Some(c), .. }] if author.role == Role::Guest && c == "app"
+        ));
+    }
+
+    #[test]
+    fn a_legacy_delivery_note_shares_the_status_without_its_private_details() {
+        let event = Event::Posted {
+            id: "m1".into(),
+            at: 1,
+            file: "send-unconfirmed-m1.md".into(),
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(),
+        };
+        assert!(matches!(
+            fit_event(event),
+            Some(Event::Posted { text, .. })
+                if text == "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again."
+        ));
+    }
+
+    #[test]
+    fn a_room_send_names_an_agent_that_has_left() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
+        assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_room_send_explains_when_remote_delivery_is_stopped() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        std::fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send("Please check the chart.", None, &Author::guest("m1", "Sam"))
+            .unwrap_err();
+        assert_eq!(error, "Yoke is stopped. The message was not delivered.");
+        assert!(threads.load(&p.id).unwrap().is_empty());
+        assert!(rig.calls().iter().all(|call| call[0] != "ticket"));
+    }
+
+    #[test]
+    fn a_room_send_hides_host_transport_diagnostics_when_the_roster_is_unreachable() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "The host's Yoke couldn't send this message. Try again."
+        );
+        assert!(threads.load(&p.id).unwrap().is_empty());
     }
 
     #[test]
@@ -2919,6 +3521,18 @@ pub(crate) mod tests {
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn an_invite_role_hint_preserves_the_invite_secret_and_key() {
+        let key = RoomKey::random().encode();
+        let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            let link = invite_link_role(plain.clone(), role);
+            assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
+            let invite = crate::guest::parse_link(&link, "").unwrap();
+            assert_eq!((&invite.key, invite.secret.as_str()), (&key, "abc"));
+        }
     }
 
     #[test]
@@ -3114,6 +3728,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let sent = |text: String| Event::Sent {
+            ticket: None,
             id: "U".into(),
             at: 2,
             text,
@@ -3196,6 +3811,92 @@ pub(crate) mod tests {
         };
         assert!(text.contains("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
+    }
+
+    #[test]
+    fn a_full_window_screenshot_reaches_the_room_smaller() {
+        use base64::Engine;
+        // A real 2400x1350 screenshot of the board: about 194 KB as a data URL.
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let event = Event::Posted {
+            id: "M".into(),
+            at: 1,
+            file: "M.md".into(),
+            text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
+        };
+        assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
+        let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
+        assert!(serde_json::to_string(&fitted).unwrap().len() <= MAX_PLAIN);
+        let Event::Posted { text, .. } = fitted else {
+            panic!("posted event");
+        };
+        assert!(
+            !text.contains("[Image not shown"),
+            "{}",
+            &text[..200.min(text.len())]
+        );
+        assert!(text.starts_with("Here is the board.\n\n![Board](data:image/"));
+        assert!(text.ends_with(")\n\nDone."));
+        let url = &text[text.find("data:").unwrap()..text.rfind(')').unwrap()];
+        let (w, h) = crate::chat::image_size(url).expect("a readable image");
+        assert!(w >= 1280 && w * 1350 / 2400 == h, "{w}x{h}");
+
+        // With text leaving it a few kilobytes, no size fits: the guest is told plainly.
+        let crowded = Event::Posted {
+            id: "N".into(),
+            at: 1,
+            file: "N.md".into(),
+            text: format!(
+                "{}\n\n![Board](data:image/png;base64,{data})",
+                "a".repeat(MAX_PLAIN - 5_000)
+            ),
+        };
+        let crowded = shrunk(vec![crowded], &|| false).remove(0);
+        let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
+            panic!("posted event");
+        };
+        assert!(text.ends_with("[Image not shown: too large to share]"));
+        assert!(!text.contains("base64,"));
+    }
+
+    /// `events` after `Gathered::shrink` from the first.
+    fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
+        let mut g = Gathered {
+            events: Some(events),
+            snapshots: Vec::new(),
+        };
+        g.shrink(0, give_up);
+        g.events.unwrap()
+    }
+
+    #[test]
+    fn shrinking_screenshots_stops_at_its_deadline_and_the_rest_get_the_notice() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let shot = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: format!("![Board](data:image/png;base64,{data})"),
+        };
+        let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
+        // A deadline already spent (or a stop already pressed) starts no conversion at all.
+        assert_eq!(shrunk(events.clone(), &|| true), events);
+        // One that runs out mid-batch cuts the conversion short.
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_millis(150);
+        let out = shrunk(events, &|| std::time::Instant::now() >= deadline);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(800),
+            "{:?}",
+            start.elapsed()
+        );
+        let Event::Posted { text, .. } = fit_event(out[4].clone()).unwrap() else {
+            panic!("posted event");
+        };
+        assert_eq!(text, "[Image not shown: too large to share]");
     }
 
     #[test]
@@ -3637,7 +4338,10 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         let (first, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(made);
-        assert_eq!(first.url, invite_link(&h.room, "secret0"));
+        assert_eq!(
+            first.url,
+            invite_link_role(invite_link(&h.room, "secret0"), first.role)
+        );
         assert_eq!(
             (first.id.as_str(), first.created, first.joined),
             ("l0", 100, Some(0))

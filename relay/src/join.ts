@@ -3,27 +3,41 @@
 // clears it from the address bar and history, and hands it to the app. It loads
 // no analytics or other outside script, and its CSP forbids any network request.
 
-export const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
+const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg";
 
 interface JoinWindow {
   location: { hash: string; pathname: string; origin: string };
   history: { replaceState(data: unknown, unused: string, url: string): void };
-  document: { getElementById(id: string): { hidden: boolean; href: string; textContent: string | null } | null };
+  document: { getElementById(id: string): { hidden: boolean; href: string; className: string; textContent: string | null } | null };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
-export function joinPage(w: JoinWindow): void {
+export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   var frag = w.location.hash.replace(/^#/, "");
   var path = w.location.pathname;
   if (w.location.hash) w.history.replaceState(null, "", path);
   var room = (path.match(/^\/join\/([0-9a-f]{32})\/?$/) || [])[1];
   var ok = !!room && /(^|&)k=[^&]+/.test(frag) && /(^|&)i=[^&]+/.test(frag);
   var d = w.document;
+  var download = d.getElementById("download")!;
   if (!ok) {
     d.getElementById("missing")!.hidden = false;
+    download.hidden = false;
     return;
   }
-  d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
+  // The app reaches the room on the relay the link names, else on the one serving this page.
+  if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
+  var mac = d.getElementById("mac")!;
+  mac.href = "yoke://join/" + room + "#" + frag;
+  // r= already carries the role hint; relay= keeps the original transport unambiguous.
+  var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
+  // The deployed web app must be ready on the relay named in the invitation.
+  var app = relay === webRelay ? webApp : "";
+  var open = d.getElementById("open")!;
+  open.hidden = !app;
+  download.hidden = !!app;
+  if (app) open.href = app + "/join/" + room + "#" + frag;
+  else mac.className = "button";
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
   // characters the app drops from display names are dropped here too, so a name
@@ -55,13 +69,17 @@ export function joinPage(w: JoinWindow): void {
   mark.textContent = name ? parts[0].toUpperCase() : "";
   mark.hidden = !name;
   d.getElementById("name")!.textContent = name || "a Yoke project";
+  // This hint describes the invitation; the relay still enforces the stored role.
+  var role = (frag.match(/(?:^|&)r=([^&]*)/) || [])[1];
+  var action = role === "viewer" ? "view" : role === "owner" || role === "collaborator" ? "collaborate on" : "join";
+  d.getElementById("invitation")!.textContent = "You're invited to " + action;
   d.getElementById("invite")!.hidden = false;
 }
 
-const script = `(${joinPage.toString()})(window);`;
+const script = `(${joinPage.toString()})(window, document.documentElement.dataset.webJoinRelay, document.documentElement.dataset.webJoinApp);`;
 
-const html = `<!DOCTYPE html>
-<html lang="en">
+const render = (relay = "", app = "") => `<!DOCTYPE html>
+<html lang="en" data-web-join-relay="${relay}" data-web-join-app="${app}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -72,7 +90,8 @@ const html = `<!DOCTYPE html>
   main { max-width: 34rem; margin: 12vh auto; padding: 0 1.5rem; }
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
-  a.button.secondary { background: transparent; color: #1d1d1b; border: 1px solid #1d1d1b; }
+  a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
+  a.button[hidden], a.mac[hidden] { display: none; }
   .lede { font-size: 1.1rem; margin: 0 0 .6rem; color: #6b6b66; }
   .project { display: flex; align-items: center; gap: .75rem; font-size: 1.8rem; font-weight: 600; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
   .mark { flex: none; display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .6rem; background: #1d1d1b; color: #faf9f6; font-size: 1.3rem; }
@@ -82,16 +101,16 @@ const html = `<!DOCTYPE html>
 <body>
 <main>
   <section id="invite" hidden>
-    <p class="lede">You're invited to:</p>
+    <p class="lede" id="invitation">You're invited to join</p>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
-    <a class="button" id="open" href="#">Open in Yoke</a>
-    <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
+    <a class="button" id="open" href="#">Open in browser</a>
+    <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
   </section>
   <section id="missing" hidden>
     <h1>This invite link is incomplete</h1>
     <p>Open the full link from your invitation again. If you reloaded this page, that's why: the page forgets the secret part of the link as soon as it reads it.</p>
-    <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
   </section>
+  <a class="mac" id="download" href="${DOWNLOAD_URL}" hidden>Download Yoke for Mac</a>
 </main>
 <script>${script}</script>
 </body>
@@ -99,6 +118,11 @@ const html = `<!DOCTYPE html>
 `;
 
 let csp: Promise<string> | undefined;
+const JOIN_HTML = render();
+const browserPages = new Map([
+  ["https://yoke.is", "https://app.yoke.is"],
+  ["https://relay-staging.yoke.is", "https://app-staging.yoke.is"],
+].map(([relay, app]) => [relay, render(relay, app)]));
 
 async function policy(): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
@@ -115,9 +139,9 @@ async function policy(): Promise<string> {
   ].join("; ");
 }
 
-export async function joinResponse(): Promise<Response> {
+export async function joinResponse(webRelay?: string): Promise<Response> {
   csp ??= policy();
-  return new Response(html, {
+  return new Response(browserPages.get(webRelay ?? "") ?? JOIN_HTML, {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": await csp,
@@ -128,4 +152,4 @@ export async function joinResponse(): Promise<Response> {
   });
 }
 
-export { html as JOIN_HTML };
+export { JOIN_HTML };

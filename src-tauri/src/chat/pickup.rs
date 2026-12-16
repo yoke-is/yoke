@@ -1,0 +1,1215 @@
+//! Whether the agent a message went to has taken it up, by its swarm's own record. A message with
+//! nothing ahead of it and nobody on it after `PICKUP_MS` gets one note that needs the person. If
+//! its agent takes it up after all, another line takes the note back.
+
+use super::*;
+use std::collections::BTreeMap;
+use std::sync::TryLockError;
+
+/// How long a message may wait with nothing ahead of it.
+const PICKUP_MS: u64 = 5 * 60 * 1000;
+/// How often a thread's waiting messages are looked up; polls in between ask the swarm nothing.
+const LOOK_MS: u64 = 30 * 1000;
+
+/// What the ids of Yoke's lines about a message start with; the message's id follows. A note whose
+/// ticket is over stands until the message is answered: nothing the swarm says later can show that
+/// an agent went back to it.
+const NOT_PICKED_UP: &str = "not-picked-up-";
+const CUT_SHORT: &str = "cut-short-";
+const PICKED_UP: &str = "picked-up-";
+
+pub(super) fn can_be_taken_back(line: &str) -> bool {
+    line.starts_with(NOT_PICKED_UP)
+}
+
+#[derive(Default)]
+pub(super) struct Looks {
+    last: u64,
+    /// When Stop was last seen on. Agents take nothing up under it, so no wait counts from before.
+    stopped: u64,
+    waits: HashMap<String, Wait>,
+}
+
+#[derive(Default)]
+struct Wait {
+    /// The current kitchen ticket for this message.
+    ticket: String,
+    /// When other work was last ahead of it, or it was sent.
+    since: u64,
+    /// Nobody was on it at the last look either: a single look can fall between two tickets.
+    stuck: bool,
+    /// When its swarm stopped answering.
+    unread: Option<u64>,
+    taken: bool,
+}
+
+/// An open message old enough to look up, with nothing in the thread to show its agent has it.
+struct Waiting {
+    id: String,
+    at: u64,
+    to: String,
+    ticket: Option<String>,
+    replacement: Option<String>,
+    noted: bool,
+}
+
+impl OpenIndex {
+    fn waiting(&self, now: u64) -> Vec<Waiting> {
+        self.asked
+            .iter()
+            .filter(|m| {
+                // One look early, so that the second can fall on the five minutes.
+                let age = now.saturating_sub(m.at);
+                (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
+                    && !self.answered.contains(&m.id)
+                    && !self.settled.contains(&m.id)
+            })
+            .map(|m| Waiting {
+                id: m.id.clone(),
+                at: m.at,
+                to: m.to.clone(),
+                ticket: m.ticket.clone(),
+                replacement: None,
+                noted: self.noted.contains(&m.id),
+            })
+            .collect()
+    }
+}
+
+/// `kitchen status --full` for some tickets: those, and every agent.
+#[derive(Default, Deserialize)]
+struct Record {
+    agents: Vec<View>,
+    tickets: Vec<Ticket>,
+}
+#[derive(Deserialize)]
+struct View {
+    agent: Agent,
+}
+#[derive(Deserialize)]
+struct Agent {
+    name: String,
+    #[serde(default)]
+    active: Option<String>,
+    #[serde(default)]
+    busy: bool,
+    #[serde(default)]
+    blocked: Option<serde_json::Value>,
+    #[serde(default)]
+    paused: Option<serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct Ticket {
+    id: String,
+    cook: String,
+    status: String,
+}
+
+enum Pickup {
+    /// Its agent has it.
+    Taken,
+    /// Other work is ahead of it.
+    Behind,
+    /// Nobody is known to be on it. `over`: its ticket ended, so it won't start by itself.
+    Stuck { why: Why, over: bool },
+}
+
+enum Why {
+    /// Its agent is free and hasn't taken it.
+    Idle,
+    /// Its agent is "blocked" or "paused".
+    Held(&'static str),
+    /// Its agent is no longer in the swarm.
+    Left,
+    /// The swarm can't be read, or doesn't say whether the agent took it.
+    Unclear,
+}
+
+impl Record {
+    fn pickup(&self, ticket: &str) -> Pickup {
+        let unclear = |over| Pickup::Stuck {
+            why: Why::Unclear,
+            over,
+        };
+        let Some(t) = self.tickets.iter().find(|t| t.id == ticket) else {
+            return unclear(true);
+        };
+        let agent = self
+            .agents
+            .iter()
+            .map(|v| &v.agent)
+            .find(|a| a.name == t.cook);
+        let hindered = match agent {
+            None => Some(Why::Left),
+            Some(a) if a.blocked.is_some() => Some(Why::Held("blocked")),
+            Some(a) if a.paused.is_some() => Some(Why::Held("paused")),
+            _ => None,
+        };
+        // Being handed this very ticket isn't other work. The lead agent's turn names no ticket.
+        let elsewhere =
+            agent.is_some_and(|a| a.active.as_ref().map_or(a.busy, |active| *active != t.id));
+        match (t.status.as_str(), hindered) {
+            ("queued" | "delivering", None) if elsewhere => Pickup::Behind,
+            // Held because nothing confirmed the delivery: the message may have gone through.
+            ("delivering", Some(_)) => unclear(false),
+            ("queued" | "delivering", why) => Pickup::Stuck {
+                why: why.unwrap_or(Why::Idle),
+                over: false,
+            },
+            // The lead agent's ticket completes when its turn starts, so a turn that then failed,
+            // as a signed-out one does, shows only as the pause.
+            ("completed", Some(why)) if t.cook == "sous" => Pickup::Stuck { why, over: true },
+            ("delivered" | "completed", _) => Pickup::Taken,
+            // The swarm doesn't try these again.
+            ("paused" | "failed" | "interrupted", Some(why)) => Pickup::Stuck { why, over: true },
+            _ => unclear(true),
+        }
+    }
+}
+
+/// What the project's swarm says of `tickets`, less any it doesn't have.
+fn record(bridge: &KitchenBridge, project: &Project, mut tickets: Vec<String>) -> Result<Record> {
+    let k = bridge.kitchen_of(project)?;
+    while !tickets.is_empty() {
+        let args = ["status", "--full", "--tickets", &tickets.join(",")];
+        match bridge.kitchen_call(&k.host, &k.name, &args) {
+            Ok(text) => {
+                return serde_json::from_str(&text)
+                    .map_err(|e| BridgeError::Parse(format!("kitchen status --tickets: {e}")))
+            }
+            Err(e) => {
+                // One ticket it doesn't have fails the whole read: ask again without that one.
+                let why = e.to_string();
+                let unknown = |id: &String| why.contains(&format!("No ticket with ID {id} "));
+                let Some(i) = tickets.iter().position(unknown) else {
+                    return Err(e);
+                };
+                tickets.remove(i);
+            }
+        }
+    }
+    Ok(Record::default())
+}
+
+impl Threads {
+    /// Looks up the thread's messages that nobody seems to be on, and says so in the thread when
+    /// that has lasted. `unanswered`: projects whose Mac didn't answer this poll already, so it
+    /// isn't waited for a second time.
+    pub(super) fn check_picked_up(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        unanswered: &HashSet<String>,
+        now: u64,
+    ) -> Result<()> {
+        let looks = {
+            let mut all = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(all.entry(thread.to_string()).or_default())
+        };
+        // The window, a phone and a shared room each poll the thread. One look at a time is enough.
+        let mut looks = match looks.try_lock() {
+            Ok(looks) => looks,
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let looks = &mut *looks;
+        if crate::remote_recovery::running(bridge).is_err() {
+            looks.stopped = now;
+            return Ok(());
+        }
+        let waiting = self.open_index(thread, |index| index.waiting(now))?;
+        looks
+            .waits
+            .retain(|id, _| waiting.iter().any(|m| m.id == *id));
+        if waiting.is_empty() || now.saturating_sub(looks.last) < LOOK_MS {
+            return Ok(());
+        }
+        looks.last = now;
+        let mut swarms: BTreeMap<String, Vec<(Waiting, String)>> = BTreeMap::new();
+        for mut m in waiting {
+            // Without a ticket (sent before Yoke kept them) there is nothing to look up.
+            let Some(mut ticket) = m.ticket.take().or_else(|| self.dispatch_ticket(&m.id)) else {
+                continue;
+            };
+            if let Some(route) = crate::limit_move::ticket_route(bridge.store(), &m.to, &ticket) {
+                ticket = route.ticket;
+                m.at = m.at.max(route.at);
+                m.replacement = Some(route.cook);
+            }
+            let wait = looks.waits.entry(m.id.clone()).or_default();
+            if wait.ticket != ticket {
+                *wait = Wait {
+                    ticket: ticket.clone(),
+                    since: m.at,
+                    ..Default::default()
+                };
+            }
+            if !wait.taken {
+                swarms.entry(m.to.clone()).or_default().push((m, ticket));
+            }
+        }
+        for (to, messages) in swarms {
+            // Removed from Yoke: its swarm is no longer Yoke's to ask.
+            let Ok(project) = bridge.store().get_project(&to) else {
+                continue;
+            };
+            let record = if unanswered.contains(&to) {
+                None
+            } else {
+                let tickets = messages.iter().map(|(_, ticket)| ticket.clone()).collect();
+                record(bridge, &project, tickets)
+                    .inspect_err(|e| eprintln!("yoke: checking what {to} picked up: {e}"))
+                    .ok()
+            };
+            for (m, ticket) in messages {
+                let Some(wait) = looks.waits.get_mut(&m.id) else {
+                    continue;
+                };
+                let lasting = |from: u64| now.saturating_sub(from.max(looks.stopped)) >= PICKUP_MS;
+                let Some(record) = &record else {
+                    if lasting(*wait.unread.get_or_insert(now)) && !m.noted {
+                        self.not_picked_up(thread, &m, now, Why::Unclear, false)?;
+                    }
+                    continue;
+                };
+                wait.unread = None;
+                match record.pickup(&ticket) {
+                    Pickup::Taken => {
+                        wait.taken = true;
+                        if m.noted {
+                            self.pickup_line(thread, &m, now, PICKED_UP, |agent, message| {
+                                format!("{agent} has now picked up {message}.")
+                            })?;
+                        }
+                    }
+                    Pickup::Behind => {
+                        wait.since = now;
+                        wait.stuck = false;
+                    }
+                    Pickup::Stuck { why, over } => {
+                        let again = std::mem::replace(&mut wait.stuck, true);
+                        if again && lasting(wait.since) && !m.noted {
+                            self.not_picked_up(thread, &m, now, why, over)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
+    fn not_picked_up(
+        &self,
+        thread: &str,
+        m: &Waiting,
+        now: u64,
+        why: Why,
+        over: bool,
+    ) -> Result<()> {
+        let (id, label) = if over {
+            // Its agent may have started on it before the ticket ended.
+            (CUT_SHORT, "")
+        } else {
+            (NOT_PICKED_UP, "Not picked up: ")
+        };
+        self.pickup_line(thread, m, now, id, |agent, message| {
+            let screen = format!("Check {agent}'s live screen.");
+            let text = match why {
+                Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
+                Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
+                Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
+                Why::Unclear => format!("Can't tell whether {agent} picked up {message}. {screen}"),
+            };
+            format!("{NEEDS_ANSWER}\n{text}")
+        })
+    }
+
+    /// Adds Yoke's line about message `m`, in the words `say` gives for its agent and the message.
+    /// It is addressed to the agent that sent the message, or else to the person reading.
+    fn pickup_line(
+        &self,
+        thread: &str,
+        m: &Waiting,
+        now: u64,
+        id: &str,
+        say: impl FnOnce(&str, &str) -> String,
+    ) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Cancelled, or noted by another process, since the swarm was asked.
+        let still = self.open_index(thread, |index| index.waiting(now))?;
+        if !still.iter().any(|w| w.id == m.id && w.noted == m.noted) {
+            return Ok(());
+        }
+        let events = self.load(thread)?;
+        let about = events.iter().find_map(|e| match e {
+            Event::Sent {
+                id,
+                text,
+                label,
+                author,
+                ..
+            } if *id == m.id => {
+                let peer = AgentPeer {
+                    name: "you".into(),
+                    project: thread.into(),
+                    mac: None,
+                };
+                let whose = match (author.role, author.name.as_str()) {
+                    (Role::Host, _) => "your message".into(),
+                    (_, "") => "a guest's message".into(),
+                    (_, name) => format!("{name}'s message"),
+                };
+                Some((label, whose, text, peer))
+            }
+            Event::AgentChat {
+                id, from, to, text, ..
+            } if *id == m.id => {
+                let whose = format!("{}'s request", from.name);
+                Some((&to.name, whose, text, from.clone()))
+            }
+            _ => None,
+        });
+        let Some((agent, whose, text, to)) = about else {
+            return Ok(());
+        };
+        let cut = if text.chars().nth(NAME_MAX).is_some() {
+            "…"
+        } else {
+            ""
+        };
+        let message = format!("{whose} “{}{cut}”", display_name(text));
+        self.append(
+            thread,
+            &[Event::AgentChat {
+                id: format!("{id}{}", m.id),
+                at: now,
+                from: AgentPeer {
+                    name: "Yoke".into(),
+                    project: thread.into(),
+                    mac: None,
+                },
+                to,
+                text: say(m.replacement.as_deref().unwrap_or(agent), &message),
+                file: None,
+                reply_to: Some(m.id.clone()),
+                // The message still waits for its answer.
+                is_final: false,
+                request_hash: None,
+                activity: None,
+                observed: None,
+                resend_of: None,
+            }],
+        )?;
+        Ok(())
+    }
+}
+
+/// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
+const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::store::LOCAL;
+
+    const MINUTE: u64 = 60_000;
+
+    /// A thread whose project AP leads, in a swarm that answers `status` from a file the test
+    /// rewrites. Like the real runtime, it refuses a read that names a ticket it doesn't have.
+    struct Swarm {
+        rig: Rig,
+        project: Project,
+        threads: Threads,
+        /// When the first message was sent.
+        sent: u64,
+    }
+
+    impl Swarm {
+        fn on(host: &str) -> Swarm {
+            let rig = Rig::new();
+            let script = rig.dir.path().join("kitchen");
+            let text = fs::read_to_string(&script).unwrap();
+            let dir = rig.dir.path().display();
+            let live = text.replace(
+                "  status) ",
+                &format!(
+                    r#"  status)
+    [ -e {dir}/on-status ] && sh {dir}/on-status
+    [ -e {dir}/status-fails ] && {{ cat {dir}/status-fails >&2; exit 1; }}
+    ids=; for a; do [ "$ids" = next ] && ids=$a; [ "$a" = --tickets ] && ids=next; done
+    for id in $(echo "$ids" | tr , ' '); do
+      grep -q "\"id\":\"$id\"" {dir}/status.json || {{ echo "ERR_KITCHEN No ticket with ID $id in this kitchen. Run \`kitchen status --full\` to find ticket IDs." >&2; exit 1; }}
+    done
+    exec cat {dir}/status.json; "#
+                ),
+            );
+            assert_ne!(live, text);
+            fs::write(&script, live).unwrap();
+            let project = rig.project(host, "k", "/");
+            let project = rig.bridge.store().set_chief(&project.id, "AP").unwrap();
+            let threads = Threads::new(rig.bridge.store().dir());
+            let swarm = Swarm {
+                rig,
+                project,
+                threads,
+                sent: now_ms() - 60 * MINUTE,
+            };
+            swarm.says(&[], &[]);
+            swarm
+        }
+
+        /// What `status` prints: each agent as (name, its fields), each ticket as (id, agent, status).
+        fn says(&self, agents: &[(&str, serde_json::Value)], tickets: &[(&str, &str, &str)]) {
+            let agents: Vec<_> = agents
+                .iter()
+                .map(|(name, fields)| {
+                    let mut agent = serde_json::json!({"name": name, "role": name, "ready": true,
+                        "busy": false, "active": null, "blocked": null, "paused": null});
+                    for (key, value) in fields.as_object().unwrap() {
+                        agent[key] = value.clone();
+                    }
+                    serde_json::json!({"agent": agent, "alive": true, "delivering_seconds": null})
+                })
+                .collect();
+            let tickets: Vec<_> = tickets
+                .iter()
+                .map(|(id, cook, status)| {
+                    serde_json::json!({"id": id, "full_id": id, "cook": cook, "status": status,
+                        "text": "x", "from": null, "origin": null, "reply_to": null, "queued_at": 1})
+                })
+                .collect();
+            let status = serde_json::json!({"kitchen_id": "i1", "agents": agents,
+                "tickets": tickets, "reports": []});
+            fs::write(self.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+        }
+
+        fn unreadable(&self, yes: bool) {
+            let path = self.rig.dir.path().join("status-fails");
+            if yes {
+                fs::write(path, "supervisor did not answer").unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
+
+        fn add(&self, event: Event) {
+            self.threads.append(&self.project.id, &[event]).unwrap();
+        }
+
+        /// The person's message `id`, which the swarm holds as `ticket`.
+        fn message(&self, id: &str, ticket: &str) {
+            self.message_to(&self.project, id, ticket);
+        }
+
+        fn message_to(&self, to: &Project, id: &str, ticket: &str) {
+            self.add(Event::Sent {
+                id: id.into(),
+                at: self.sent,
+                text: "Fix the login page".into(),
+                to: to.id.clone(),
+                label: "AP".into(),
+                cook: None,
+                context: None,
+                author: Author::default(),
+                ticket: Some(ticket.into()),
+            });
+        }
+
+        /// Looks `seconds` after the first message was sent.
+        fn look(&self, seconds: u64) {
+            self.look_unanswered(seconds, &HashSet::new());
+        }
+
+        fn look_unanswered(&self, seconds: u64, unanswered: &HashSet<String>) {
+            self.threads
+                .check_picked_up(
+                    &self.rig.bridge,
+                    &self.project.id,
+                    unanswered,
+                    self.sent + seconds * 1000,
+                )
+                .unwrap();
+        }
+
+        /// A look every 30 s from `from` through `to` seconds after the message was sent.
+        fn looks(&self, from: u64, to: u64) {
+            (from..=to).step_by(30).for_each(|s| self.look(s));
+        }
+
+        fn restart(&mut self) {
+            self.threads = Threads::new(self.rig.bridge.store().dir());
+        }
+
+        /// The text of each line Yoke itself added, oldest first.
+        fn notes(&self) -> Vec<String> {
+            self.threads
+                .load(&self.project.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::AgentChat { from, text, .. } if from.name == "Yoke" => Some(text),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn status_reads(&self) -> usize {
+            self.rig.calls().iter().filter(|c| c[0] == "status").count()
+        }
+    }
+
+    fn idle() -> serde_json::Value {
+        serde_json::json!({})
+    }
+    fn paused() -> serde_json::Value {
+        serde_json::json!({"paused": "authentication_failed: Please run /login"})
+    }
+    fn blocked() -> serde_json::Value {
+        serde_json::json!({"blocked": {"id": "b", "reason": "Needs approval: Bash", "since": 1, "reported": true}})
+    }
+
+    #[test]
+    fn a_requeued_message_waits_for_the_replacement_and_cancels_to_it() {
+        let s = Swarm::on(LOCAL);
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: s.sent,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "eng".into(),
+            cook: Some("eng".into()),
+            context: None,
+            author: Author::default(),
+            ticket: Some("t1".into()),
+        });
+        s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
+        s.look(270);
+        assert_eq!(s.status_reads(), 1);
+
+        crate::limit_move::record_ticket_move(
+            s.rig.bridge.store(),
+            &s.project.id,
+            "t1",
+            crate::limit_move::TicketRoute {
+                ticket: "t2".into(),
+                cook: "eng-moved".into(),
+                at: s.sent + 6 * MINUTE,
+            },
+        )
+        .unwrap();
+        s.says(
+            &[("eng-moved", idle())],
+            &[("t1", "eng", "interrupted"), ("t2", "eng-moved", "queued")],
+        );
+        s.looks(360, 630);
+        assert!(s.notes().is_empty());
+        s.look(660);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("eng-moved isn't working"), "{notes:?}");
+        s.threads
+            .cancel(&s.rig.bridge, &s.project.id, "m1")
+            .unwrap();
+        let calls = s.rig.calls();
+        let notice = calls.last().unwrap().last().unwrap();
+        assert!(notice.contains("to your cook eng-moved"), "{notice}");
+    }
+
+    #[test]
+    fn a_message_left_waiting_by_an_idle_agent_is_called_out_once_after_five_minutes() {
+        for host in [LOCAL, "box"] {
+            let mut s = Swarm::on(host);
+            s.message("m1", "t1");
+            s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+            s.looks(0, 299);
+            assert_eq!(s.notes(), Vec::<String>::new(), "{host}");
+            s.looks(300, 600);
+            s.restart();
+            s.looks(630, 900);
+            let events = s.threads.load(&s.project.id).unwrap();
+            let [Event::Sent { .. }, Event::AgentChat {
+                at,
+                from,
+                to,
+                text,
+                reply_to,
+                is_final,
+                ..
+            }] = &events[..]
+            else {
+                panic!("one message and one note on {host}: {events:?}")
+            };
+            assert_eq!(
+                (from.name.as_str(), to.name.as_str(), reply_to.as_deref()),
+                ("Yoke", "you", Some("m1"))
+            );
+            assert!((s.sent + 5 * MINUTE..s.sent + 6 * MINUTE).contains(at));
+            assert!(text.starts_with("<!-- yoke:needs-answer -->\nNot picked up: AP"));
+            assert!(text.contains("“Fix the login page”"), "{text}");
+            assert_eq!(crate::preamble::kitchen_words(text), Vec::<String>::new());
+            // The message still waits for its answer.
+            assert!(!is_final);
+        }
+    }
+
+    #[test]
+    fn a_message_behind_other_work_is_left_alone_until_that_work_is_five_minutes_past() {
+        // The lead agent's own turn shows only as busy; any other agent's names its ticket.
+        for (cook, other) in [
+            ("sous", serde_json::json!({"busy": true})),
+            ("basil", serde_json::json!({"busy": true, "active": "t0"})),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[(cook, other)], &[("t1", cook, "queued")]);
+            s.looks(270, 2400);
+            s.says(&[(cook, idle())], &[("t1", cook, "queued")]);
+            s.looks(2430, 2670);
+            assert_eq!(s.notes(), Vec::<String>::new(), "{cook}");
+            s.looks(2700, 2730);
+            assert_eq!(s.notes().len(), 1, "{cook}");
+        }
+    }
+
+    #[test]
+    fn one_look_between_two_tickets_is_not_taken_for_a_stuck_message() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        // The work ahead ended a moment ago and the message goes out next.
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
+        s.look(400);
+        s.says(
+            &[("basil", serde_json::json!({"busy": true, "active": "t1"}))],
+            &[("t1", "basil", "delivered")],
+        );
+        s.looks(430, 900);
+        assert_eq!(s.notes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_held_agent_is_called_out_whatever_became_of_the_ticket() {
+        let on_another =
+            serde_json::json!({"busy": true, "active": "t0", "blocked": blocked()["blocked"]});
+        for (cook, agent, status, says) in [
+            ("sous", paused(), "queued", "Not picked up: AP is paused"),
+            ("basil", blocked(), "queued", "Not picked up: AP is blocked"),
+            (
+                "basil",
+                on_another,
+                "queued",
+                "Not picked up: AP is blocked",
+            ),
+            // The lead agent's ticket is over once its turn starts, so a turn that fails at once,
+            // as a signed-out one does, shows only as the pause. One that failed later looks the
+            // same, so the note can't say the message wasn't picked up.
+            ("sous", paused(), "completed", "AP is paused"),
+            ("basil", paused(), "paused", "AP is paused"),
+            ("basil", paused(), "failed", "AP is paused"),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[(cook, agent)], &[("t1", cook, status)]);
+            s.looks(270, 600);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{cook} {status}: {notes:?}");
+            let says =
+                format!("<!-- yoke:needs-answer -->\n{says}, so it isn't working on your message");
+            assert!(notes[0].starts_with(&says), "{cook} {status}: {notes:?}");
+            assert_eq!(
+                crate::preamble::kitchen_words(&notes[0]),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_handed_over_again_and_again_counts_as_waiting() {
+        // An agent at a sign-in screen never takes the ticket: it goes back to the queue every
+        // two minutes, and in between the agent looks busy, with that same ticket.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        for seconds in (270..=330).step_by(30) {
+            if seconds == 300 {
+                s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+            } else {
+                s.says(
+                    &[("sous", serde_json::json!({"busy": true, "active": "t1"}))],
+                    &[("t1", "sous", "delivering")],
+                );
+            }
+            s.look(seconds);
+        }
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_message_its_agent_took_up_is_not_looked_up_again() {
+        for (cook, agent, status) in [
+            ("sous", serde_json::json!({"busy": true}), "completed"),
+            ("sous", idle(), "completed"),
+            (
+                "basil",
+                serde_json::json!({"busy": true, "active": "t1"}),
+                "delivered",
+            ),
+            // Waiting for an approval in the middle of it: it was picked up.
+            (
+                "basil",
+                serde_json::json!({"busy": true, "active": "t1", "blocked": blocked()["blocked"]}),
+                "delivered",
+            ),
+            ("basil", paused(), "completed"),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[(cook, agent)], &[("t1", cook, status)]);
+            s.looks(270, 1200);
+            assert_eq!(s.notes(), Vec::<String>::new(), "{cook} {status}");
+            assert_eq!(s.status_reads(), 1, "{cook} {status}");
+        }
+    }
+
+    #[test]
+    fn a_reply_of_any_kind_shows_the_message_was_picked_up() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", paused())], &[("t1", "sous", "completed")]);
+        s.add(Event::Reply {
+            id: "m1".into(),
+            at: s.sent + MINUTE,
+            file: "m1.1.md".into(),
+            seq: Some(1),
+            is_final: false,
+            text: "On it".into(),
+        });
+        s.looks(270, 900);
+        assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+    }
+
+    #[test]
+    fn a_note_is_taken_back_once_the_agent_picks_the_message_up() {
+        let mut s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
+        s.looks(270, 600);
+        s.restart();
+        s.says(
+            &[("sous", serde_json::json!({"busy": true}))],
+            &[("t1", "sous", "completed")],
+        );
+        s.looks(630, 900);
+        s.restart();
+        let reads = s.status_reads();
+        s.looks(930, 1200);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[1].starts_with("AP has now picked up your message"),
+            "{notes:?}"
+        );
+        assert_eq!(
+            crate::preamble::kitchen_words(&notes[1]),
+            Vec::<String>::new()
+        );
+        assert_eq!(s.status_reads(), reads, "nothing is left to look up");
+    }
+
+    #[test]
+    fn a_message_a_paused_agent_dropped_is_never_said_to_be_picked_up() {
+        // Its ticket was over before the note, so the agent running again proves nothing.
+        let mut s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", paused())], &[("t1", "sous", "completed")]);
+        s.looks(270, 600);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        s.looks(630, 900);
+        s.restart();
+        s.looks(930, 1200);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_swarm_that_stays_unreadable_is_said_to_be_unknown() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.unreadable(true);
+        s.looks(270, 540);
+        assert_eq!(s.notes(), Vec::<String>::new(), "a short outage isn't news");
+        s.looks(570, 900);
+        let notes = s.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with(
+            "<!-- yoke:needs-answer -->\nCan't tell whether AP picked up your message"
+        ));
+        assert_eq!(
+            crate::preamble::kitchen_words(&notes[0]),
+            Vec::<String>::new()
+        );
+        s.unreadable(false);
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        s.looks(930, 1200);
+        assert_eq!(s.notes().len(), 2, "taken back once it can be read");
+    }
+
+    #[test]
+    fn a_ticket_that_does_not_show_whether_it_was_taken_up_is_unknown() {
+        let unconfirmed = serde_json::json!({"busy": true, "active": "t1", "blocked": {"id": "t1",
+            "reason": "Kitchen could not confirm delivery of ticket t1 after two minutes.", "since": 1, "reported": true}});
+        for (cook, agent, status) in [
+            ("sous", idle(), "interrupted"),
+            ("basil", idle(), "interrupted"),
+            ("basil", idle(), "paused"),
+            ("basil", idle(), "failed"),
+            ("basil", unconfirmed, "delivering"),
+            ("basil", idle(), "a status newer than this Yoke"),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[(cook, agent)], &[("t1", cook, status)]);
+            s.looks(270, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{cook} {status}: {notes:?}");
+            assert!(
+                notes[0].contains("Can't tell whether AP picked up your message"),
+                "{status}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_to_an_agent_that_left_says_so_and_is_never_said_to_be_picked_up() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "basil", "interrupted")]);
+        s.looks(270, 600);
+        let notes = s.notes();
+        assert!(
+            notes[0].starts_with("<!-- yoke:needs-answer -->\nAP has left the swarm"),
+            "{notes:?}"
+        );
+        assert!(
+            !notes[0].contains("live screen"),
+            "it has none now: {notes:?}"
+        );
+        assert_eq!(
+            crate::preamble::kitchen_words(&notes[0]),
+            Vec::<String>::new()
+        );
+
+        // One that was called out first, and then left: its ticket ending isn't it being taken up.
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("basil", blocked())], &[("t1", "basil", "queued")]);
+        s.looks(270, 600);
+        s.says(&[("sous", idle())], &[("t1", "basil", "interrupted")]);
+        s.looks(630, 1200);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn a_guests_message_is_named_as_theirs() {
+        for (name, whose) in [("Sam", "Sam's message"), ("", "a guest's message")] {
+            let s = Swarm::on(LOCAL);
+            s.add(Event::Sent {
+                id: "m1".into(),
+                at: s.sent,
+                text: "Fix the login page, then tell the whole team about it".into(),
+                to: s.project.id.clone(),
+                label: "AP".into(),
+                cook: None,
+                context: None,
+                author: Author {
+                    id: "u1".into(),
+                    name: name.into(),
+                    role: Role::Guest,
+                },
+                ticket: Some("t1".into()),
+            });
+            s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+            s.looks(270, 330);
+            let notes = s.notes();
+            // A long message is quoted by its opening words.
+            let quoted = format!("working on {whose} “Fix the login page, then tell the whole…”.");
+            assert!(notes[0].contains(&quoted), "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn short_outages_do_not_add_up() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        let on_another = serde_json::json!({"busy": true, "active": "t0"});
+        s.says(&[("basil", on_another)], &[("t1", "basil", "queued")]);
+        for start in [270, 600] {
+            s.unreadable(true);
+            s.looks(start, start + 270);
+            s.unreadable(false);
+            s.look(start + 300);
+        }
+        assert_eq!(s.notes(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_message_cancelled_while_its_swarm_is_asked_gets_no_note() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.look(270);
+        let thread = s.threads.path(&s.project.id);
+        let line = serde_json::to_string(&Event::Cancelled {
+            id: "m1".into(),
+            at: s.sent,
+        })
+        .unwrap();
+        let cancels = format!("echo '{line}' >> {}", thread.display());
+        fs::write(s.rig.dir.path().join("on-status"), cancels).unwrap();
+        s.look(300);
+        assert_eq!((s.status_reads(), s.notes().len()), (2, 0));
+    }
+
+    #[test]
+    fn a_message_to_a_project_removed_from_yoke_is_left_alone() {
+        let s = Swarm::on(LOCAL);
+        let other = s.rig.project("box", "k2", "/other");
+        s.message_to(&other, "m1", "t1");
+        s.rig.bridge.store().remove_project(&other.id).unwrap();
+        s.looks(270, 900);
+        assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+    }
+
+    #[test]
+    fn a_mac_that_did_not_answer_for_replies_counts_as_unreadable_without_being_asked_again() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        let unanswered = HashSet::from([s.project.id.clone()]);
+        (270..=600)
+            .step_by(30)
+            .for_each(|at| s.look_unanswered(at, &unanswered));
+        assert_eq!(s.status_reads(), 0);
+        assert!(
+            s.notes()[0].contains("Can't tell whether"),
+            "{:?}",
+            s.notes()
+        );
+    }
+
+    #[test]
+    fn a_ticket_the_swarm_does_not_have_hides_no_other() {
+        let s = Swarm::on("box");
+        for (id, ticket) in [("m1", "gone1"), ("m2", "t2"), ("m3", "gone3")] {
+            s.message(id, ticket);
+        }
+        s.says(&[("sous", idle())], &[("t2", "sous", "queued")]);
+        s.looks(270, 330);
+        let about: Vec<_> = s
+            .threads
+            .load(&s.project.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::AgentChat {
+                    reply_to: Some(m),
+                    text,
+                    ..
+                } => Some((m, text.contains("Not picked up"))),
+                _ => None,
+            })
+            .collect();
+        let want = [("m1", false), ("m2", true), ("m3", false)];
+        assert_eq!(about, want.map(|(m, known)| (m.to_string(), known)));
+    }
+
+    #[test]
+    fn time_under_stop_does_not_count() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let stop = s.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        s.looks(60, 1800);
+        assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+        fs::remove_file(&stop).unwrap();
+        s.looks(1830, 2070);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        s.looks(2100, 2130);
+        assert_eq!(s.notes().len(), 1);
+    }
+
+    #[test]
+    fn an_agents_request_is_noted_to_its_sender_and_stays_open() {
+        let s = Swarm::on(LOCAL);
+        let peer = |name: &str| AgentPeer {
+            name: name.into(),
+            project: s.project.id.clone(),
+            mac: None,
+        };
+        s.add(Event::AgentChat {
+            id: "r1".into(),
+            at: s.sent,
+            from: peer("basil"),
+            to: peer("AP"),
+            text: "@AP Review the relay".into(),
+            file: Some("ask.md".into()),
+            reply_to: None,
+            is_final: false,
+            request_hash: Some("h".into()),
+            activity: None,
+            observed: None,
+            resend_of: None,
+        });
+        crate::store::write_json(
+            &s.threads.dispatch_path("r1"),
+            &serde_json::json!({"ticket": "t1"}),
+        )
+        .unwrap();
+        s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
+        s.looks(270, 600);
+        let events = s.threads.load(&s.project.id).unwrap();
+        let Some(Event::AgentChat {
+            to, text, reply_to, ..
+        }) = events.last()
+        else {
+            panic!("expected the note")
+        };
+        assert_eq!(
+            (to.name.as_str(), reply_to.as_deref()),
+            ("basil", Some("r1"))
+        );
+        assert!(text.contains("Not picked up: AP is paused"), "{text}");
+        assert!(
+            text.contains("basil's request “@AP Review the relay”"),
+            "{text}"
+        );
+        let request = &s.threads.agent_requests(&s.project.id).unwrap()[0];
+        assert_eq!((request.id.as_str(), request.state), ("r1", "open"));
+    }
+
+    #[test]
+    fn a_message_without_a_ticket_or_no_longer_open_is_not_looked_up() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.add(Event::Cancelled {
+            id: "m1".into(),
+            at: s.sent + MINUTE,
+        });
+        s.add(Event::Sent {
+            id: "m2".into(),
+            at: s.sent,
+            text: "Sent before Yoke kept tickets".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::default(),
+            ticket: None,
+        });
+        s.looks(270, 900);
+        assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+    }
+
+    #[test]
+    fn looks_that_overlap_ask_once_and_lose_nothing() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        let busy = serde_json::json!({"busy": true});
+        s.says(&[("sous", busy)], &[("t1", "sous", "queued")]);
+        s.looks(270, 570);
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        let before = s.status_reads();
+        // Hold each read of the swarm until the test lets it go on.
+        let dir = s.rig.dir.path();
+        let hold = "cd \"$(dirname \"$0\")\"; mkdir a 2>/dev/null && n=a || n=b
+            touch asking-$n; until [ -e go-$n ]; do sleep 0.02; done";
+        fs::write(dir.join("on-status"), hold).unwrap();
+        let wait = |done: &dyn Fn() -> bool| {
+            while !done() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        std::thread::scope(|scope| {
+            let window = scope.spawn(|| s.look(600));
+            wait(&|| dir.join("asking-a").exists());
+            let phone = scope.spawn(|| s.look(600));
+            wait(&|| phone.is_finished() || dir.join("asking-b").exists());
+            fs::write(dir.join("go-a"), "").unwrap();
+            window.join().unwrap();
+            fs::write(dir.join("go-b"), "").unwrap();
+        });
+        s.look(630);
+        // Both looks fell within five minutes of the work ahead of it.
+        assert_eq!((s.status_reads() - before, s.notes()), (2, vec![]));
+    }
+
+    #[test]
+    fn a_poll_makes_the_check_and_asks_the_swarm_no_more_than_every_thirty_seconds() {
+        let mut s = Swarm::on(LOCAL);
+        s.sent = now_ms() - 5 * MINUTE;
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
+        s.look(270);
+        let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        assert!(
+            matches!(polled.events.last(), Some(Event::AgentChat { text, .. }) if text.contains("Not picked up")),
+            "{:?}",
+            polled.events
+        );
+        for _ in 0..3 {
+            s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        }
+        let asked: Vec<_> = s
+            .rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] == "status")
+            .collect();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(
+            asked[0],
+            ["status", "--kitchen", "k", "--full", "--tickets", "t1"]
+        );
+    }
+
+    #[test]
+    fn a_poll_does_not_wait_twice_for_a_mac_that_does_not_answer() {
+        let mut s = Swarm::on("down");
+        s.sent = now_ms() - 5 * MINUTE;
+        s.message("m1", "t1");
+        let dir = s.rig.dir.path();
+        let ssh = fs::read_to_string(dir.join("ssh")).unwrap();
+        let counts = format!("= down ]; then echo >> {}/tries; ", dir.display());
+        let counted = ssh.replace("= down ]; then ", &counts);
+        assert_ne!(counted, ssh);
+        fs::write(dir.join("ssh"), counted).unwrap();
+        let tries = || fs::read(dir.join("tries")).unwrap().len();
+        s.rig.bridge.poll_replies(&s.project, "m1").unwrap_err();
+        let once = tries();
+        s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert_eq!(tries() - once, once);
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_shown_does_not_make_its_swarm_unreadable() {
+        let mut s = Swarm::on("box");
+        s.sent = now_ms() - 5 * MINUTE;
+        s.message("m1", "t1");
+        s.says(&[("sous", idle())], &[("t1", "sous", "completed")]);
+        let replies = s.rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join("m1.1.md"), "On it").unwrap();
+        let settings = s
+            .rig
+            .bridge
+            .store()
+            .dir()
+            .join("autonomy-instructions.json");
+        fs::write(settings, "not JSON").unwrap();
+        s.rig.review_replies();
+        let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert_eq!(polled.errors.len(), 1, "{:?}", polled.errors);
+        assert_eq!(s.status_reads(), 1);
+    }
+}

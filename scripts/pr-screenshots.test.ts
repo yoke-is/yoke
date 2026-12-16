@@ -13,11 +13,30 @@ function run(cwd: string, remote: string, ...args: string[]) {
   return runWith({}, cwd, remote, ...args);
 }
 
+// A `gh` that knows the PRs in FAKE_PRS (comma-separated), as `gh pr view N --json number` answers.
+const ghBin = mkdtempSync(join(tmpdir(), "pr-shots-gh-"));
+writeFileSync(
+  join(ghBin, "gh"),
+  `#!/bin/sh\necho "A new release of gh is available" >&2\n[ -n "$FAKE_GH_ERROR" ] && { echo "$FAKE_GH_ERROR" >&2; exit 1; }\ncase ",$FAKE_PRS," in *",$3,"*) echo "$3" ;; *) echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1 ;; esac\n`,
+);
+chmodSync(join(ghBin, "gh"), 0o755);
+
+// The first bytes of a PNG, enough for the script's image check.
+const png = (rest: string) => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(rest)]);
+
 function runWith(env: Record<string, string>, cwd: string, remote: string, ...args: string[]) {
   return execFileSync("bash", [script, ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, ...identity, PR_SCREENSHOTS_REMOTE: remote, PR_SCREENSHOTS_REPO: "o/r", ...env },
+    env: {
+      ...process.env,
+      ...identity,
+      PR_SCREENSHOTS_REMOTE: remote,
+      PR_SCREENSHOTS_REPO: "o/r",
+      FAKE_PRS: "1,2,12,34",
+      ...env,
+      PATH: `${ghBin}:${env.PATH ?? process.env.PATH}`,
+    },
   });
 }
 
@@ -28,8 +47,8 @@ it("adds images under the PR's folder on one branch, keeping earlier folders, an
   execFileSync("git", ["init", "-q", "--bare", remote]);
   execFileSync("git", ["init", "-q", work]);
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
-  writeFileSync(join(dir, "before.png"), "B");
-  writeFileSync(join(dir, "after.png"), "A");
+  writeFileSync(join(dir, "before.png"), png("B"));
+  writeFileSync(join(dir, "after.png"), png("A"));
 
   const first = run(work, remote, "12", join(dir, "before.png"));
   expect(first).toContain("![before](https://raw.githubusercontent.com/o/r/pr-screenshots/12/before.png)");
@@ -62,8 +81,8 @@ it("builds on the remote tip without reading FETCH_HEAD, which another fetch in 
   );
   chmodSync(join(bin, "git"), 0o755);
   const env = { PATH: `${bin}:${process.env.PATH}` };
-  writeFileSync(join(dir, "one.png"), "1");
-  writeFileSync(join(dir, "two.png"), "2");
+  writeFileSync(join(dir, "one.png"), png("1"));
+  writeFileSync(join(dir, "two.png"), png("2"));
 
   runWith(env, work, remote, "1", join(dir, "one.png"));
   runWith(env, work, remote, "2", join(dir, "two.png"));
@@ -74,6 +93,67 @@ it("builds on the remote tip without reading FETCH_HEAD, which another fetch in 
 
 it("refuses a PR number that isn't a number", () => {
   expect(() => run(tmpdir(), "/nonexistent", "../x", "a.png")).toThrow(expect.objectContaining({ status: 2 }));
+});
+
+function emptyRemote() {
+  const dir = mkdtempSync(join(tmpdir(), "pr-shots-"));
+  const remote = join(dir, "remote.git");
+  const work = join(dir, "work");
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", work]);
+  git(work, "commit", "-q", "--allow-empty", "-m", "main");
+  return { dir, remote, work };
+}
+
+it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "shot.png"), png("x"));
+  for (const pr of ["0", "012", "999"]) {
+    expect(() => run(work, remote, pr, join(dir, "shot.png"))).toThrow(expect.objectContaining({ status: 2 }));
+  }
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("says gh failed, not that the PR is missing, when gh can't answer", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "shot.png"), png("x"));
+  expect(() => runWith({ FAKE_GH_ERROR: "HTTP 401: Bad credentials" }, work, remote, "12", join(dir, "shot.png"))).toThrow(
+    expect.objectContaining({ status: 1, stderr: expect.stringContaining("couldn't check PR #12 with gh:\n  A new release of gh is available\n  HTTP 401: Bad credentials\n") }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("names both identical screenshots and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  const narrow = join(dir, "after-760.png");
+  const wide = join(dir, "after-1440.png");
+  writeFileSync(narrow, png("same screenshot"));
+  writeFileSync(wide, png("same screenshot"));
+
+  expect(() => run(work, remote, "12", narrow, wide)).toThrow(
+    expect.objectContaining({ status: 2, stderr: expect.stringContaining(`${narrow} and ${wide}`) }),
+  );
+  expect(git(remote, "branch", "--list")).toBe("");
+});
+
+it("accepts JPEG, GIF and WebP as well as PNG", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "a.jpg"), Buffer.from("ffd8ffe000104a464946000101", "hex"));
+  writeFileSync(join(dir, "b.gif"), Buffer.from("GIF89a\x01\x00\x01\x00", "latin1"));
+  writeFileSync(join(dir, "c.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.from("24000000", "hex"), Buffer.from("WEBPVP8 ")]));
+  run(work, remote, "12", join(dir, "a.jpg"), join(dir, "b.gif"), join(dir, "c.webp"));
+  expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots").split("\n")).toEqual(["12/a.jpg", "12/b.gif", "12/c.webp"]);
+});
+
+it("refuses a file that isn't an image, and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "notes.png"), "not an image");
+  writeFileSync(join(dir, "sound.webp"), Buffer.concat([Buffer.from("RIFF"), Buffer.from("24000000", "hex"), Buffer.from("WAVEfmt ")]));
+  writeFileSync(join(dir, "short.png"), Buffer.from("89504e47", "hex"));
+  for (const file of ["/dev/null", join(dir, "notes.png"), join(dir, "missing.png"), join(dir, "sound.webp"), join(dir, "short.png")]) {
+    expect(() => run(work, remote, "12", file)).toThrow(expect.objectContaining({ status: 2 }));
+  }
+  expect(git(remote, "branch", "--list")).toBe("");
 });
 
 it("refuses a file name that would break the link", () => {
