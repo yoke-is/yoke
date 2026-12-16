@@ -312,6 +312,28 @@ describe("a message whose image loaded by reference", () => {
   });
 });
 
+describe("an agent citing its earlier message", () => {
+  it("shows the msg id as a pill that opens that message", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const first = "01M9YHTR0XYR33CZX85Q80BES1";
+    chat.threads.set("p", [
+      { type: "posted", id: first, at: 1, file: "research.md", text: "Research finished." },
+      { type: "posted", id: "01M9YHTR0XYR33CZX85Q80BES2", at: 2, file: "follow-up.md", text: `As I said in msg-${first}, it's done.` },
+    ]);
+    app.setView.mockClear();
+    const view = chatView(p as never);
+    const pill = [...view.querySelectorAll<HTMLButtonElement>(".msg-pill")].find((b) => b.textContent === `msg-${first.slice(-7)}`);
+    expect(pill).toBeDefined();
+    pill!.click();
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    // The next draw lands on the message the pill names: a posted message is drawn as its reply.
+    const again = chatView(p as never);
+    expect(again.querySelector(`[data-msg="${first}#0"]`)?.classList.contains("shown")).toBe(true);
+  });
+});
+
 describe("reply controls", () => {
   it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
     const { chat } = await import("../chat");
