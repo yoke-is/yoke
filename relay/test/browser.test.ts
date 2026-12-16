@@ -29,6 +29,14 @@ it("adds CORS to actual responses, including authentication failures", async () 
     expect(`${path} ${r.status}`).toBe(`${path} ${statuses[path]}`);
   }
 });
+it("grants a route's own method only, so a page that may delete the account can't read or rename it", async () => {
+  for (const method of ["GET", "PATCH"]) {
+    const r = await SELF.fetch("https://relay.test/api/account", { method, headers: { origin: origins[0] } });
+    expect(r.status).toBe(401);
+    expect(r.headers.get("access-control-allow-origin"), method).toBeNull();
+    expect(r.headers.get("vary")).toContain("Origin");
+  }
+});
 it("never grants CORS to lookalikes, http, null or absent origins", async () => {
   for (const origin of ["https://evil.example", "https://app.yoke.is.evil.example", "http://app.yoke.is", "null", ""]) {
     const r = await SELF.fetch("https://relay.test/api/health", { headers: origin ? { origin } : {} });
@@ -38,7 +46,7 @@ it("never grants CORS to lookalikes, http, null or absent origins", async () => 
   }
 });
 it("leaves other routes and token exchange outside CORS", async () => {
-  for (const path of ["/api/credits", "/api/oauth/token", `/api/rooms/${room}/members`, `/api/rooms/${room}/leave/extra`, `/api/rooms/${room}x/leave`, `/join/${room}`, "/api/health/extra"]) {
+  for (const path of ["/api/credits", "/api/oauth/token", `/api/rooms/${room}/members`, `/api/rooms/${room}/leave/extra`, `/api/rooms/${room}x/leave`, `/join/${room}`, "/api/health/extra", "/api/account/photo"]) {
     const plain = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS" });
     const web = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: { origin: origins[0] } });
     expect(web.status).toBe(plain.status);

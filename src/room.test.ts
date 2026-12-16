@@ -119,6 +119,27 @@ describe("member avatars in the project header", () => {
     const circles = [...row.querySelectorAll(".member-avatar")];
     expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
   });
+
+  it("shows a member's photo in place of their initials, there and in Invite people, also while they wait to be let in", async () => {
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string, { photo }: { photo?: string } = {}) => {
+      if (cmd === "person_photo") return photo === "https://img.clerk.com/gone" ? null : `data:${photo}`;
+      if (cmd === "room_view") return { online: true, hold: false, held: [], members: [
+        { id: "a", name: "Sam Ortiz", admitted: true, photo: "https://img.clerk.com/sam" }, { id: "b", name: "Wren Ito", admitted: false, photo: "https://img.clerk.com/wren" },
+        { id: "c", name: "Priya Nair", admitted: true, photo: "https://img.clerk.com/gone" }, { id: "d", name: "Bo Chen", admitted: true, photo: null },
+      ] };
+      return [];
+    });
+    app.state.relayUp = true;
+    const q = { id: "photos", name: "Site" } as Parameters<typeof memberAvatars>[0];
+    const face = (el: ParentNode) => el.querySelector(".member-avatar img")?.getAttribute("src") ?? el.querySelector(".member-avatar")!.textContent;
+    const header = () => [...memberAvatars(q)!.querySelectorAll(".member-avatar")].map((c) => [c.getAttribute("aria-label"), c.querySelector("img")?.getAttribute("src") ?? c.textContent]);
+    const people = () => [...roomFacts(q).querySelectorAll(".share-person")].map((r) => [r.querySelector(".share-person-name")!.textContent, face(r)]);
+    await vi.waitFor(() => expect(header()).toEqual([["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Priya Nair", "PN"], ["Bo Chen", "BC"]]));
+    await vi.waitFor(() => expect(people()).toEqual([
+      ["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Wren Ito", "data:https://img.clerk.com/wren"], ["Priya Nair", "PN"], ["Bo Chen", "BC"],
+    ]));
+  });
 });
 
 it("a header read refused while the swarm is being prepared is tried again at the next redraw", async () => {
@@ -185,12 +206,14 @@ it("the header's read never holds off a room change's read", async () => {
 
 it("someone waiting to join is a card in the host's chat with Admit and Remove, gone once handled", async () => {
   const p = { id: "waiting", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
-  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", admitted, role: "viewer" }] });
+  const photo = "https://img.clerk.com/waiting";
+  const room = (admitted: boolean) => ({ online: true, hold: false, held: [], members: [{ id: "u1", name: "Sam Ortiz", admitted: true }, { id: "u2", name: "Wren Ito", photo, admitted, role: "viewer" }] });
   app.call.mockReset();
-  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "room_act" ? room(true) : room(false)));
+  app.call.mockImplementation((cmd: string) => Promise.resolve(cmd === "person_photo" ? "data:waiting" : cmd === "room_act" ? room(true) : room(false)));
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
-  expect(cards.map((c) => c.querySelector("h3")?.textContent)).toEqual(["Wren Ito is waiting to join"]);
+  expect(cards.map((c) => c.querySelector("h3")?.lastChild?.textContent)).toEqual(["Wren Ito is waiting to join"]);
+  await vi.waitFor(() => expect(waitingCards(p)[0].querySelector("h3 .member-avatar img")?.getAttribute("src")).toBe("data:waiting"));
   const buttons = [...cards[0].querySelectorAll("button")];
   expect(buttons.map((b) => b.textContent)).toEqual(["Admit Wren Ito", "Remove"]);
   buttons[0].click();
