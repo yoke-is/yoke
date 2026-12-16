@@ -150,7 +150,14 @@ export function focusAfterRemove(shown: string[], removed: string): string | nul
 /** A title for a reply kept in the Library: its first line of words, without Markdown's
  *  heading, quote or list marks, at most 80 characters. */
 export function replyTitle(text: string): string {
-  const line = text.split("\n").map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/[*_`]/g, "").trim()).find((l) => l) ?? "";
+  const line =
+    text
+      .split("\n")
+      // A code fence or a rule isn't words.
+      .filter((l) => !/^\s*(```|~~~|([-*_])\s*\2\s*\2)/.test(l))
+      .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/\*\*|`/g, "").trim())
+      .find((l) => l) ?? "";
   if (!line) return "Agent reply";
-  return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+  const chars = [...line];
+  return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
 }

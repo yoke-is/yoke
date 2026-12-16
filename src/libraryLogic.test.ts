@@ -114,5 +114,8 @@ describe("replyTitle", () => {
     expect(replyTitle("> - 1. `fix` it")).toBe("fix it");
     expect(replyTitle("x".repeat(90))).toBe(`${"x".repeat(79)}…`);
     expect(replyTitle("  \n ")).toBe("Agent reply");
+    expect(replyTitle("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
+    expect(replyTitle("---\nFixed my_file_name.ts")).toBe("Fixed my_file_name.ts");
+    expect(replyTitle(`${"x".repeat(78)}😀😀😀`)).toBe(`${"x".repeat(78)}😀…`);
   });
 });
