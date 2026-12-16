@@ -121,6 +121,32 @@ export function nextCookName(taken: Iterable<string>): string {
   }
 }
 
+/** What `agent_models` offers for one runtime: the swarm runtime's model names, the efforts,
+ *  and what this project's last agent of that runtime started with. */
+export interface ModelOffer {
+  models: string[];
+  efforts: string[];
+  saved: { model?: string; effort?: string };
+}
+
+const EFFORT_WORDS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
+/** "opus" → "Opus"; a full model id stays as kitchen gave it. */
+export function modelLabel(id: string): string {
+  return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
+}
+
+export function effortLabel(id: string): string {
+  return EFFORT_WORDS[id] ?? id;
+}
+
+/** "Opus, high effort", "Opus" or "High effort"; "" when the runtime chooses both. */
+export function modelText(model?: string | null, effort?: string | null): string {
+  const e = effort ? `${effortLabel(effort).toLowerCase()} effort` : "";
+  if (!model) return e ? e[0].toUpperCase() + e.slice(1) : "";
+  return e ? `${modelLabel(model)}, ${e}` : modelLabel(model);
+}
+
 /** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };

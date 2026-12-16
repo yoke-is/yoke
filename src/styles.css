@@ -137,30 +137,29 @@ input, select { font: inherit; color: inherit; }
 /* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
-@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } .app-bar .view-toggle .build-seg svg { display: inline; } }
+@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
-.view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
+.build-bar .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
-.view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
+.build-bar .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
 /* The red count is its own button after the Board tab: it steps through the tasks that need you. */
-.app-bar .view-toggle button.badge.needs-step { align-self: center; margin: 0 4px 0 2px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
-.app-bar .view-toggle button.badge.needs-step:hover { background: #8a1616; color: #fff; }
-.view-toggle { position: relative; }
-/* Open, Build's segment stacks its name over its own Chat | Board toggle: words only (no icons, to stay
-   short), until the words give way to icons. */
-.view-toggle .build-seg svg { display: none; }
-.view-toggle .build-seg { display: inline-flex; flex-direction: column; gap: 1px; padding: 2px 3px 3px; border-radius: var(--radius-chip); background: var(--white); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
-.app-bar .view-toggle .build-seg > button { justify-content: center; padding: 0 6px; font-size: 11px; line-height: 13px; background: transparent; box-shadow: none; color: var(--ink); font-weight: 600; }
-.view-toggle .build-views { display: flex; align-items: center; padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-chip); }
-.app-bar .view-toggle .build-views button { flex: 1; justify-content: center; padding: 0 8px; font-size: 11px; line-height: 16px; }
-.app-bar .view-toggle .build-views button[aria-pressed="true"] { background: var(--side-sel); box-shadow: none; font-weight: 600; }
-/* Below the tabs, out of the bar's row, so stepping never widens the bar. */
-.needs-you-stepper { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
-.needs-you-stepper button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; color: var(--ink); }
-.needs-you-stepper .review-step { display: inline-flex; padding: 3px 5px; }
+.build-bar button.badge.needs-step { margin-left: -4px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
+.build-bar button.badge.needs-step:hover { background: #8a1616; color: #fff; }
+/* A view's own bar under the app bar (Build's Chat | Board, Memory's History filters): one slim row
+   whose controls are all the select's height. */
+.sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
+.sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
+/* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
+.sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.sub-seg button { display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border-radius: var(--radius-chip); color: var(--muted); }
+.sub-seg button:not([aria-pressed="true"]):hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.sub-seg button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
+.needs-you-stepper { display: flex; align-items: center; gap: 6px; }
+.needs-you-stepper button { box-sizing: border-box; height: var(--sub-h); padding: 0 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; color: var(--ink); }
+.needs-you-stepper .review-step { display: inline-flex; align-items: center; padding: 0 5px; }
 .needs-you-stepper button[aria-disabled="true"], .needs-you-stepper button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; }
 .needs-you-stepper .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
@@ -536,9 +535,22 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .attach-x { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
 .attach-x:hover { background: var(--side-sel); color: var(--ink); }
 .attach-x svg { width: 13px; height: 13px; }
-/* An image: its thumbnail, with the remove button over its corner. */
-.attach-chip.attach-image { position: relative; padding: 0; width: 48px; height: 48px; overflow: hidden; }
-.attach-thumb { width: 100%; height: 100%; object-fit: contain; display: block; background: var(--white); }
+/* An image or a PDF: a square thumbnail that opens it large, the remove button over its top right
+   corner, a PDF tag at the bottom left, and the bottom right kept for the attachment's actions. */
+.attach-chip.attach-image { --tile: 76px; position: relative; padding: 0; width: var(--tile); height: var(--tile); max-width: none; overflow: hidden; border-radius: 6px; background: var(--white); }
+.attach-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rule); pointer-events: none; }
+.attach-strip.sent { padding: 8px 0 0; gap: 8px; }
+.attach-strip.sent .attach-image { --tile: 120px; }
+.attach-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: zoom-in; }
+.attach-open:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.attach-thumb { width: 100%; height: 100%; object-fit: cover; display: block; background: var(--white); }
+.attach-tile.pdf .attach-thumb { object-position: top; }
+.attach-tile.loading .attach-thumb, .attach-tile.missing .attach-thumb { background: var(--rule); }
+.attach-kind { position: absolute; left: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px var(--rule); font: 600 11px/1.5 system-ui, sans-serif; letter-spacing: 0.02em; color: var(--ink); pointer-events: none; }
+.attach-actions-slot { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
+.attach-actions-slot:empty { display: none; }
+.attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
+.attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
 /* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */
 .draw-dialog { width: min(960px, calc(100vw - 40px)); height: min(680px, calc(100vh - 80px)); max-height: none; }
 .draw-host { position: relative; flex: 1; min-height: 0; border-radius: 6px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rule); }
@@ -547,9 +559,8 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .attach-image .attach-x { position: absolute; top: 2px; right: 2px; background: rgba(255, 255, 255, 0.9); }
 .attach-note { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .attach-note.error { color: var(--danger); }
-.attach-note.permission { padding: 10px 12px; border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); }
-.attach-note.permission p { margin: 0 0 8px; }
-.attach-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.attach-note.permission { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); }
+.attach-note.permission p { flex: 1; margin: 0; }
 
 /* Terminal drawer: under the composer, the person's own shell in tabs */
 .term-drawer { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--rule); background: var(--white); min-height: 120px; }
@@ -634,8 +645,19 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .image-reactions .icon + span { margin-right: 4px; }
 .image-reactions span:last-child { margin-right: 0; }
 .image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: #15140fcc; padding: 24px; }
-.image-dialog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; max-height: 100%; }
-.image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }
+.image-dialog { display: flex; flex-direction: column; align-items: stretch; gap: 10px; max-width: 100%; max-height: 100%; min-width: min(320px, 100%); }
+.image-dialog > img { align-self: center; max-width: 100%; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 6px; background: white; }
+.viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
+.viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
+.viewer-close { flex: none; }
+/* A PDF: its pages one under another, scrolled inside the viewer. */
+.image-dialog.pdf { width: min(900px, 100%); height: calc(100vh - 48px); }
+.viewer-pages { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 2px; border-radius: 6px; }
+.viewer-pages:focus-visible { outline: 2px solid #f4f3ef; }
+.viewer-pages img { display: block; width: 100%; height: auto; border-radius: 4px; background: white; box-shadow: 0 1px 4px #0006; }
+.viewer-more { flex: none; width: 100%; height: 40vh; border-radius: 4px; background: #ffffff14; }
+.viewer-note { margin: 0; color: #f4f3ef; font-size: 12.5px; }
 
 .side .person-welcome { margin: 0; padding: 4px 10px; font-size: 13px; font-weight: 600; }
 
@@ -644,24 +666,32 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .projects li > .alloc-badge { position: absolute; top: 7px; right: 30px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); background: rgba(21, 20, 15, 0.05); }
 .projects li > .alloc-badge:hover { color: var(--ink); background: rgba(21, 20, 15, 0.1); }
 .projects li:has(> .alloc-badge) > .proj { padding-right: 72px; }
-.dialog.alloc { width: min(560px, calc(100vw - 48px)); }
+.dialog.alloc { width: min(640px, calc(100vw - 48px)); }
+.alloc-capacity { min-height: 1.4em; margin: -4px 0 16px; color: var(--muted); }
 /* The bar doesn't clip, so a divider beside a 0% share, on the bar's edge, stays whole and grabbable;
    the end segments carry the bar's rounding instead. */
-.alloc-bar { display: flex; height: 40px; margin: 14px 0 12px; border-radius: 6px; background: var(--side); user-select: none; touch-action: none; }
+.alloc-bar { display: flex; height: 44px; margin: 8px 0 0; border-radius: 6px; background: var(--side); user-select: none; touch-action: none; }
 .alloc-seg:first-child { border-radius: 6px 0 0 6px; }
 .alloc-seg:last-child { border-radius: 0 6px 6px 0; }
-.alloc-seg { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; font: 600 12px/1 var(--display); color: var(--ink); white-space: nowrap; }
-.alloc-divider { flex: 0 0 4px; margin: 0 -2px; position: relative; z-index: 1; background: var(--white); cursor: col-resize; }
+.alloc-seg { flex: 0 0 auto; min-width: 0; display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; overflow: hidden; font: 600 12px/1 var(--display); color: var(--ink); white-space: nowrap; }
+.alloc-seg small { flex-basis: 100%; margin-top: 2px; text-align: center; font: 400 11px/1.2 var(--display); }
+/* A divider is a dark pull-bar: a line reaching past the bar's edges, with a tab at its foot. */
+.alloc-divider { flex: 0 0 2px; margin: 0 -1px; position: relative; z-index: 1; cursor: col-resize; }
 .alloc-divider::before { content: ""; position: absolute; inset: 0 -6px; }
-.alloc-divider:hover, .alloc-divider:focus-visible { background: var(--ink); outline: none; }
-.alloc-legend { list-style: none; margin: 0 0 14px; padding: 0; }
-.alloc-legend li { display: grid; grid-template-columns: 12px 1fr 44px 110px; align-items: center; gap: 8px; padding: 3px 0; }
-.alloc-legend b { text-align: right; font-variant-numeric: tabular-nums; }
-.alloc-swatch { width: 12px; height: 12px; border-radius: 3px; }
-.alloc-note { color: var(--muted); font-size: 12px; }
-.alloc-total-row { display: block; margin: 0 0 10px; }
-.alloc-total { width: 56px; margin: 0 4px; padding: 3px 6px; font: inherit; border: 1px solid var(--line); border-radius: 5px; }
-.alloc-pending { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.alloc-divider::after { content: ""; position: absolute; top: -7px; bottom: -9px; left: 0; width: 2px; border-radius: 1px; background: var(--ink); }
+.alloc-tab { position: absolute; left: 50%; bottom: -15px; width: 10px; height: 7px; transform: translateX(-50%); background: var(--ink); clip-path: polygon(50% 0, 100% 100%, 0 100%); pointer-events: none; }
+.alloc-divider:hover::after, .alloc-divider:focus-visible::after { left: -1px; width: 4px; }
+.alloc-divider:hover .alloc-tab, .alloc-divider:focus-visible .alloc-tab { width: 12px; height: 8px; }
+.alloc-divider:focus-visible { outline: none; }
+/* Percents are buttons: click one to type the share. */
+.alloc-pct { padding: 2px 3px; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; cursor: text; }
+.alloc-pct:hover, .alloc-pct:focus-visible { background: rgba(255, 255, 255, 0.6); outline: none; box-shadow: 0 0 0 1px rgba(21, 20, 15, 0.35); }
+.alloc-edit { width: 4ch; padding: 1px 2px; font: inherit; text-align: center; color: var(--ink); background: var(--white); border: 1px solid var(--ink); border-radius: 4px; outline: none; }
+/* Names sit under their segments; a thin slice's name drops a row rather than collide. */
+.alloc-names { position: relative; margin: 22px 0 4px; }
+.alloc-name { position: absolute; white-space: nowrap; font: 600 12px/18px var(--display); color: var(--ink); }
+.alloc-name .alloc-pct { padding: 0 1px; margin: 0 -1px; }
+.alloc-tick { position: absolute; top: -20px; width: 1px; margin-left: -0.5px; background: var(--faint); }
 /* Wide reply tables scroll inside their message instead of widening the chat. */
 .markdown-table { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .markdown-table table { border-collapse: collapse; width: max-content; min-width: 100%; }
@@ -691,7 +721,7 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 /* A project row's pill sits on its subtitle line, under the trash button. */
 .side .proj[data-shortcut]::after { right: 8px; bottom: 7px; }
 .side .add-proj[data-shortcut]::after { right: calc(100% + 6px); top: 50%; transform: translateY(-50%); }
-.app-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }
+.app-bar [data-shortcut]::after, .sub-bar [data-shortcut]::after { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); z-index: 20; }
 .view-toggle button:not([aria-pressed="true"]):hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .shortcut-sheet section { display: grid; gap: 6px; margin-top: 12px; }
 .shortcut-sheet h3 { margin: 0; font: 600 11px/1 var(--text); color: var(--muted); }
@@ -749,6 +779,7 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }
+.dialog .hire .model-pick > label { flex: 1; min-width: 0; }
 
 /* Shipped: a project's products as tiles, the open one's details in a side panel. */
 .window > main.shipped { display: flex; min-height: 0; overflow: hidden; }

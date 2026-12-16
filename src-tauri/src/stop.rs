@@ -1038,6 +1038,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
+    // Draws pages with osascript, a process Stop would have to end.
+    ("pdf_pages", "show a PDF's pages"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
@@ -1071,6 +1073,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
     ("page_preview_open", "load a live page preview"),
+    ("screenshot_take", "take a screenshot"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage sharing"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -1086,6 +1089,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Add agent's model list reads a local file and starts nothing.
+    "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_list",
     "library_add",
@@ -1256,7 +1261,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_attach",
     "screenshot_access",
     "screenshot_request_access",
-    "screenshot_take",
     "drawing_save",
     "sketch_draft",
     "screenshot_open_settings",
