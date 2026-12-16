@@ -5,6 +5,7 @@
 import { listen } from "@tauri-apps/api/event";
 import logoUrl from "./assets/yoke-logo.svg";
 import { call, render, state, type GuestView, type Pending } from "./app";
+import { tellGuest } from "./arciTell";
 import { chat, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
@@ -178,6 +179,8 @@ export function welcome(start: () => void): HTMLElement {
 /** Keep the room's view, thread and snapshots current as frames arrive. */
 export function watchGuest() {
   void listen("guest-changed", () => void refreshGuest());
+  // A browser tells nothing while the guest is at another tab, so look again when they're back.
+  window.addEventListener("focus", () => void refreshGuest());
   // Canvas parts come on their own event: the canvas code takes them in, not the whole view.
   // A take that fails leaves the parts in Rust for the next one.
   void listen("guest-canvas", () => void import("./canvas/live").then((m) => m.guestTake(call)).catch(() => {}));
@@ -187,6 +190,9 @@ export function watchGuest() {
 let hostWasOnline = true;
 /** Whether the guest was a Viewer at the last refresh. */
 let wasViewer = false;
+let telling: ReturnType<typeof setTimeout> | undefined;
+/** When the guest is told of tasks at the latest, while that is waiting; else 0. */
+let tellBy = 0;
 
 async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
@@ -205,6 +211,16 @@ async function refreshGuest() {
   if (thread.status === "fulfilled") replaceThread(v.room, thread.value);
   if (status.status === "fulfilled") state.status.set(v.room, status.value);
   render();
+  // What was missed while away comes in frame by frame, and only the last says what still holds. A
+  // busy room is never quiet, though, so this waits 10 s at most.
+  clearTimeout(telling);
+  // Their copy still has what changed before the host removed them.
+  if (v.removed) return void (tellBy = 0);
+  tellBy ||= Date.now() + 10_000;
+  telling = setTimeout(() => {
+    tellBy = 0;
+    void tellGuest(v.room, v.member);
+  }, Math.min(2_000, tellBy - Date.now()));
 }
 
 /** The line above a guest's thread when something stands between them and the host. */

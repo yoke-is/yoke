@@ -482,6 +482,48 @@ impl Threads {
 /// Marks a line as waiting on the person (`NEEDS_ANSWER_MARKER` in src/thread.ts).
 const NEEDS_ANSWER: &str = "<!-- yoke:needs-answer -->";
 
+/// `note` as a text to the person's phone, when it is Yoke's own line in `thread`, needs them, and
+/// is the last word on the message it's about (as `waitingAsks` in src/thread.ts has it). What that
+/// message said stays in Yoke.
+pub(crate) fn phone_text(thread: &str, events: &[Event], note: &Event) -> Option<String> {
+    // Only Yoke's own lines about a message name no file. An agent can be called Yoke too.
+    let Event::AgentChat {
+        id,
+        from,
+        text,
+        reply_to: Some(about),
+        file: None,
+        activity: None,
+        ..
+    } = note
+    else {
+        return None;
+    };
+    let text = text.strip_prefix(NEEDS_ANSWER)?.trim_start();
+    let last = events.iter().rev().find(|e| match e {
+        Event::Reply { id, .. }
+        | Event::Cancelled { id, .. }
+        | Event::AgentChat {
+            reply_to: Some(id), ..
+        } => id == about,
+        _ => false,
+    });
+    if from.name != "Yoke"
+        || from.project != thread
+        || from.mac.is_some()
+        || !matches!(last, Some(Event::AgentChat { id: last, .. }) if last == id)
+    {
+        return None;
+    }
+    Some(match text.split_once(" “") {
+        Some((before, quoted)) => {
+            let after = quoted.rsplit_once('”').map_or("", |(_, after)| after);
+            format!("{before}{after}")
+        }
+        None => text.into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,6 +948,31 @@ mod tests {
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));
+    }
+
+    #[test]
+    fn a_note_reaches_the_phone_without_the_message_until_something_more_is_said_on_it() {
+        let s = Swarm::on(LOCAL);
+        s.message("m1", "t1");
+        s.says(&[("basil", idle())], &[("t1", "basil", "queued")]);
+        s.looks(270, 600);
+        let texts = || {
+            let events = s.threads.load(&s.project.id).unwrap();
+            let text = |e| phone_text(&s.project.id, &events, e);
+            events.iter().filter_map(text).collect::<Vec<_>>()
+        };
+        assert!(s.notes()[0].contains("“Fix the login page”"));
+        assert_eq!(
+            texts(),
+            ["Not picked up: AP isn't working on your message. Check AP's live screen."]
+        );
+        s.says(
+            &[("basil", serde_json::json!({"busy": true, "active": "t1"}))],
+            &[("t1", "basil", "delivered")],
+        );
+        s.looks(630, 700);
+        assert_eq!(s.notes().len(), 2, "it has been picked up");
+        assert!(texts().is_empty());
     }
 
     #[test]

@@ -25,6 +25,7 @@ export default defineConfig({
           CLERK_SECRET_KEY: "sk_test_not_a_real_key",
           CLERK_API_URL: "https://api.clerk.test",
           TEST_JWT_PRIVATE: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          RESEND_API_KEY: "re_test_fake",
           APNS_KEY: apns.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           APNS_KEY_ID: "KEYID12345",
           APNS_TEAM_ID: "TEAMID1234",
