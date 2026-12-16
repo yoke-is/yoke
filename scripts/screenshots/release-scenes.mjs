@@ -330,6 +330,50 @@ export const SCENES = {
       return { selector: 'aside.panel ul.agents', pad: 16 };
     },
   },
+  attachments: {
+    alt: 'Attachments in the message box as thumbnails, one open in the viewer',
+    query: 'attach',
+    steps: [
+      { text: 'Attached files show as thumbnails.', at: '.composer-wrap .attach-tile' },
+      { text: 'Click one to open it in a viewer.', at: '.composer-wrap .attach-tile .attach-open' },
+    ],
+    run: async ({ page }) => {
+      const tiles = page.locator('.composer-wrap .attach-tile');
+      await tiles.nth(1).waitFor();
+      await page.locator('.composer-wrap .attach-thumb').first().evaluate((img) => img.decode?.().catch(() => {}));
+      return { selector: '.composer-wrap', pad: 24 };
+    },
+  },
+  'capture-anywhere': {
+    alt: 'A screenshot taken with Command-Shift-2, attached to the message box',
+    steps: [
+      { text: 'Press ⌘⇧2 in any app and drag out part of the screen.', at: '.composer-wrap .attach-tile' },
+      { text: 'The screenshot lands in this project’s message box.', at: '.composer-wrap textarea' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.composer-wrap textarea').waitFor();
+      await page.evaluate(() => window.__captureAnywhere());
+      await page.locator('.composer-wrap .attach-thumb').waitFor();
+      return { selector: '.composer-wrap', pad: 24 };
+    },
+  },
+  'agent-model': {
+    alt: 'Add agent, with the new agent’s model and effort',
+    steps: [
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"] select[aria-label="Model"], [role="dialog"] label:has-text("Model")' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"] select[aria-label="Effort"], [role="dialog"] label:has-text("Effort")' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
+      const model = dialog.getByLabel('Model', { exact: true });
+      await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
+      await model.selectOption('opus');
+      await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
+      return { selector: await frame(dialog) };
+    },
+  },
   'account-usage': {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
