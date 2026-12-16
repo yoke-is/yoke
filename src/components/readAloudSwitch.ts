@@ -44,12 +44,12 @@ let subscribed = false;
 let toggle: HTMLButtonElement | null = null;
 
 export const readAloudOn = () => on;
-let speakMode = false, speakBlocked = false;
-const automatic = () => on || (speakMode && !speakBlocked);
+let speakMode = false, blockedByStop = false, blockedByAi = false;
+const automatic = () => on || (speakMode && !blockedByStop && !blockedByAi);
 onSpeakMode(active => {
   speakMode = active;
   queue.length = 0;
-  if (active && state.role !== "guest") { speakBlocked = false; since = Date.now(); watch(); }
+  if (active && state.role !== "guest") { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
 });
 
 function set(next: boolean) {
@@ -127,15 +127,15 @@ function watch() {
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped && (was || !speakMode)) {
-      speakBlocked = true;
+      blockedByStop = true;
       // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
       set(false);
       render();
       return;
     }
     if (was && s.status === "refused" && s.key === mine && automatic()) {
-      // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
-      speakBlocked = true;
+      // The charge refused (no credits, AI Enabled off): stop reading new replies until the status recovers.
+      blockedByAi = true;
       set(false);
       say(s.notice, true);
       render();
@@ -146,15 +146,16 @@ function watch() {
   });
   onStop(() => {
     if (!automatic()) return;
-    speakBlocked = true;
+    blockedByStop = true;
     set(false);
     render();
   });
   onAiStatus((s) => {
+    if (s && !refusal(s)) blockedByAi = false;
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
     // An unreadable status is no answer: only AI Enabled off or no credits turn the switch off.
     if (automatic() && s && refusal(s)) {
-      speakBlocked = true;
+      blockedByAi = true;
       set(false);
       say(refusal(s));
       render();

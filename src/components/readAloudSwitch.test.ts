@@ -536,3 +536,12 @@ it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   expect(spoken()).toHaveLength(2);
   playback.setSpeakMode(false);
 });
+
+it("recovers from AI refusal without undoing an explicit stop", async () => {
+  saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
+  const mod = await load(), playback = await import("../speech/playback"); playback.setSpeakMode(true);
+  status = { ...ON, enabled: false }; statusChanged(); await flush();
+  status = ON; statusChanged(); await flush();
+  mod.readNewReply("p:recovered", Date.now() + 1, "p:recovered#0", () => body("AI is available again.")); await flush();
+  expect(spoken()).toHaveLength(1); playback.setSpeakMode(false);
+});
