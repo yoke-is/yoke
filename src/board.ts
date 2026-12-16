@@ -538,8 +538,15 @@ class Board {
     } catch (e) {
       if (!latest()) return;
       // The last good copy stays while bd is slow or out of reach; the next poll tries again.
-      // Any other failure may mean the task is gone, so it isn't offered on the next open.
-      if (!isUnreachable(asUiError(e))) forgetDetail(this.project, id);
+      // Any other failure may mean the task is gone, so it isn't offered on the next open, and
+      // a panel with no copy of bd's shows bd's answer rather than the list's copy.
+      const err = asUiError(e);
+      if (isUnreachable(err)) return;
+      forgetDetail(this.project, id);
+      if (this.detail?.id === id && (this.detail.data === null || "kind" in this.detail.data)) {
+        this.detail.data = err;
+        this.render();
+      }
     }
   }
 
@@ -604,6 +611,8 @@ class Board {
     const ok = (await this.write(b.id, { kind: "title", title })) !== null;
     this.renaming = false;
     if (ok && this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.title = title.trim();
+    // A panel drawn from the list's copy shows the new title too.
+    if (ok) this.beads = this.beads?.map((x) => (x.id === b.id ? { ...x, title: title.trim() } : x));
     this.reread();
     this.render();
   }
@@ -1454,6 +1463,17 @@ class Board {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
     let body: Node[];
+    // A task with no read yet, or whose read bd was too slow for, is drawn from the Board's list.
+    // Its comments aren't known, so neither is what depends on them; each poll reads it again.
+    const failed = data && "kind" in data ? data : null;
+    const listed = !this.room && (data === null || (failed && isUnreachable(failed))) ? this.beads?.find((x) => x.id === id) : undefined;
+    let fromList: HTMLElement | null = null;
+    if (listed) {
+      fromList = failed
+        ? h("p", { class: "muted task-from-list", role: "status", title: failed.message }, `Couldn't read this task's comments (${refreshReason(failed, this.project.kitchen.host)}). Trying again.`)
+        : h("p", { class: "muted task-from-list", role: "status" }, "Reading this task's comments…");
+      data = { bead: listed, comments: [] };
+    }
     if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
     else if ("kind" in data) body = [h("p", { class: "error" }, data.message)];
     else {
@@ -1487,7 +1507,7 @@ class Board {
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         )),
-        this.unblockSection(known, byId, data.comments),
+        this.unblockSection(known, byId, data.comments, !!fromList),
         b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
@@ -1499,9 +1519,9 @@ class Board {
           pill.title = `${child.title}\n${pill.title}`;
           return pill;
         }) : null,
-        this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
+        this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
         )),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1516,7 +1536,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const held = !this.room && data && !("kind" in data);
+    const held = !this.room && !fromList && data && !("kind" in data);
     const note = held && this.detailError ? this.taskRefreshNote(id, this.detailError)
       : held && this.readingDetails.has(id) ? h("p", { class: "task-updating", role: "status" }, "Updating…")
       : null;
@@ -1564,9 +1584,11 @@ class Board {
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
    *  Its text may hold a code block, so it sits in divs, not paragraphs. */
-  private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
+  private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"], unread = false): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
+    // Blockers come from the list; instructions and approval come from comments not read yet.
+    if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
       const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
