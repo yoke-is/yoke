@@ -168,6 +168,11 @@ impl Library {
         self.dir.join("items.json")
     }
 
+    /// The index's path once someone has kept an item: before that there is nothing to read.
+    pub fn index_file(&self) -> Option<PathBuf> {
+        Some(self.index_path()).filter(|p| p.is_file())
+    }
+
     fn files(&self) -> PathBuf {
         self.dir.join("files")
     }
@@ -241,7 +246,43 @@ impl Library {
         self.add_item(new, by, now, true)
     }
 
+    /// Keep link `url`, titled `title`, unless the Library already has it or has had it
+    /// removed within the day: an address an app action produces again and again (a project's
+    /// preview, deployed each time it changes) stays one item, and one a person took out stays out.
+    pub fn keep_link(
+        &self,
+        url: &str,
+        title: &str,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Option<Item>> {
+        let new = NewItem {
+            kind: Some(Kind::Url),
+            title: title.into(),
+            url: Some(url.into()),
+            ..Default::default()
+        };
+        let url = url.trim();
+        self.add_unless(new, by, now, false, |index| {
+            let same = |i: &Item| i.url.as_deref() == Some(url);
+            index.items.iter().any(same) || index.removed.iter().any(|r| same(&r.item))
+        })
+    }
+
     fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
+        self.add_unless(new, by, now, from_room, |_| false)?
+            .ok_or_else(|| invalid("That item is already in the Library."))
+    }
+
+    /// Adds the item unless `skip` says the index, read under the lock, already covers it.
+    fn add_unless(
+        &self,
+        new: NewItem,
+        by: &str,
+        now: u64,
+        from_room: bool,
+        skip: impl Fn(&Index) -> bool,
+    ) -> io::Result<Option<Item>> {
         let id = crate::store::new_id();
         let kind = new
             .kind
@@ -338,12 +379,16 @@ impl Library {
                 return Err(e);
             }
         };
+        if skip(&index) {
+            self.drop_file(&item);
+            return Ok(None);
+        }
         index.items.push(item.clone());
         if let Err(e) = self.write(index, now) {
             self.drop_file(&item);
             return Err(e);
         }
-        Ok(item)
+        Ok(Some(item))
     }
 
     fn drop_file(&self, item: &Item) {
@@ -1104,6 +1149,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let l = Library::of(dir.path(), "01PROJECT").unwrap();
         (dir, l)
+    }
+
+    #[test]
+    fn a_link_kept_again_stays_one_item_and_one_taken_out_stays_out() {
+        let (_d, l) = lib();
+        let url = "https://p1.preview.yoke.is/";
+        let kept = l.keep_link(url, "Preview", "Yoke", 1).unwrap().unwrap();
+        assert_eq!((kept.kind, kept.title.as_str()), (Kind::Url, "Preview"));
+        assert_eq!(kept.url.as_deref(), Some(url));
+        assert_eq!(l.keep_link(url, "Preview", "Yoke", 2).unwrap(), None);
+        assert_eq!(l.list().unwrap().len(), 1);
+        l.remove(&kept.id, "AD", 3).unwrap();
+        assert_eq!(l.keep_link(url, "Preview", "Yoke", 4).unwrap(), None);
+        assert!(l.list().unwrap().is_empty());
+        let other = l
+            .keep_link("https://p2.preview.yoke.is/", "", "Yoke", 5)
+            .unwrap();
+        assert_eq!(other.unwrap().title, "p2.preview.yoke.is");
+        assert!(l.keep_link("file:///etc/passwd", "x", "Yoke", 6).is_err());
     }
 
     fn b64(bytes: &[u8]) -> String {

@@ -1184,10 +1184,35 @@ async fn site_deploy(
             limit_move::now_secs(),
             &who,
         );
+        keep_preview(b.store(), &p, &entry);
         screenshot(b.store(), &entry, &stop);
         Ok(entry)
     })
     .await
+}
+
+/// Keep the preview a deploy put live in the project's Library, once, so its agents and people
+/// find it with the project's other material.
+fn keep_preview(store: &Store, project: &Project, entry: &site_deploy::Entry) {
+    let Some(url) = entry
+        .url
+        .as_deref()
+        .filter(|_| entry.ok && entry.action == "deploy")
+    else {
+        return;
+    };
+    let by = entry.by.as_deref().unwrap_or("Yoke");
+    let kept = library::Library::of(store.dir(), &project.id).and_then(|l| {
+        l.keep_link(
+            url,
+            &format!("{} preview", project.name),
+            by,
+            chat::now_ms(),
+        )
+    });
+    if let Err(e) = kept {
+        eprintln!("yoke: couldn't keep the preview in the Library: {e}");
+    }
 }
 
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
