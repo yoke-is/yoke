@@ -216,7 +216,7 @@ fn refused_before_queueing(detail: &str) -> bool {
 
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
-fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
+pub(crate) fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
     const QUOTE: usize = 300;
     let mut quoted: String = text.trim().chars().take(QUOTE).collect();
     if text.trim().chars().count() > QUOTE {
@@ -2456,7 +2456,7 @@ fn title_case(s: &str) -> String {
     }
 }
 
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
         Ok(())
     } else {
