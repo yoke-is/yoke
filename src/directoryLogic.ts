@@ -3,7 +3,6 @@
  *  and their roles, and each project's agents with their recorded owner. */
 import type { AgentOwner } from "./ownerLogic";
 import { stateWord } from "./agentLogic";
-import type { AgentState } from "./logic";
 
 export interface DirMember {
   name: string;
@@ -57,6 +56,8 @@ export interface PersonAgent {
 export interface Person {
   name: string;
   you: boolean;
+  /** A Mac's account, not a person signed in to Yoke: who added those agents before anyone signed in. */
+  mac: boolean;
   /** Where they are and what they may do there, one line per project. */
   roles: { project: string; projectName: string; role: string; can: string }[];
   agents: PersonAgent[];
@@ -75,7 +76,7 @@ const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLow
 /** What an agent is doing in a word, as the agents panel says it; idle reads as free. */
 function status(a: DirAgent): string {
   if (a.paused) return "paused";
-  const word = stateWord(a as AgentState);
+  const word = stateWord(a);
   return word === "idle" ? "free" : word;
 }
 
@@ -88,11 +89,11 @@ function status(a: DirAgent): string {
  */
 export function directory(host: string, viewer: string | null, projects: readonly DirProject[]): Person[] {
   const people: Person[] = [];
-  // The host's entry is theirs alone: someone else by the same name gets an entry of their own.
-  const find = (name: string, you: boolean) => people.find((p) => p.you === you && same(p.name, name));
-  const person = (name: string, you = false): Person => {
-    let p = find(name, you);
-    if (!p) people.push((p = { name: name.trim(), you, roles: [], agents: [] }));
+  // The host's entry is theirs alone, and a Mac account's never merges with a person's: someone
+  // else by the same name gets an entry of their own.
+  const person = (name: string, you = false, mac = false): Person => {
+    let p = people.find((q) => q.you === you && q.mac === mac && same(q.name, name));
+    if (!p) people.push((p = { name: name.trim(), you, mac, roles: [], agents: [] }));
     return p;
   };
   const me = person(host.trim() || "You", true);
@@ -113,7 +114,8 @@ export function directory(host: string, viewer: string | null, projects: readonl
       // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
       // account's name, or the host's name, only while nobody is signed in.
       const mine = !owner || (o?.user_id ? o.user_id === viewer : !viewer && ((!!o?.this_mac && p.local) || same(owner, me.name)));
-      const to = mine ? me : person(owner);
+      const to = mine ? me : person(owner!, false, !o?.user_id);
+      const now = status(a);
       to.agents.push({
         key: a.name,
         name: a.shown ?? a.name,
@@ -121,8 +123,8 @@ export function directory(host: string, viewer: string | null, projects: readonl
         projectName: p.name,
         does: a.role === "sous" ? "Concierge" : a.role,
         model: a.model ?? null,
-        status: status(a),
-        on: status(a) === "working" ? a.on ?? null : null,
+        status: now,
+        on: now === "working" ? a.on ?? null : null,
       });
     }
   }
