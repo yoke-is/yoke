@@ -79,7 +79,7 @@ define_class!(
         #[unsafe(method(speechSynthesizer:didFinishSpeechUtterance:))]
         fn did_finish(&self, _s: &AVSpeechSynthesizer, u: &AVSpeechUtterance) {
             if let Some(output) = self.ivars().output(u) {
-                output.finish();
+                output.synthesis_finished();
                 return;
             }
             if let Some(sink) = self.ivars().take(u) {
