@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -184,5 +184,21 @@ describe("the item editor", () => {
     // Already answered, whether the words came or the read failed.
     expect(readAnswers({ ...open, words: { saved: "x" } }, "a", 2)).toBe(false);
     expect(readAnswers({ ...open, words: { failed: "x" } }, "a", 2)).toBe(false);
+  });
+});
+
+describe("a list read that started before local changes", () => {
+  const named = (id: string, title = id) => item({ id, title });
+  it("keeps adds, edits and removals confirmed after the read started, and drops older ones", () => {
+    const list = [named("a"), named("b"), named("t", "teammate's")];
+    const changes = [
+      { turn: 1, put: named("old") },
+      { turn: 2, put: named("n") },
+      { turn: 2, put: named("a", "renamed") },
+      { turn: 3, gone: "b" },
+    ];
+    const { items, pending } = withLocalChanges(list, changes, 2);
+    expect(items.map((i) => `${i.id}:${i.title}`)).toEqual(["n:n", "a:renamed", "t:teammate's"]);
+    expect(pending).toEqual(changes.slice(1));
   });
 });

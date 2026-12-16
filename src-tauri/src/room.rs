@@ -79,6 +79,20 @@ pub struct Frame {
 /// Why a Viewer's message goes nowhere.
 pub const VIEWER_ONLY: &str = "Viewers can only look";
 
+/// What a guest is told when the host's Library files can't be parsed: the parser's message
+/// names the file's path on the host's Mac.
+const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't be read right now.";
+
+/// A Library error as a guest may see it. The Library's own messages pass; a file that can't
+/// be parsed is logged on the host and answered without its path.
+fn guest_library_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::InvalidData {
+        eprintln!("yoke: answering a guest's Library ask: {e}");
+        return LIBRARY_UNREADABLE.into();
+    }
+    e.to_string()
+}
+
 /// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1598,13 +1612,13 @@ impl HostRoom {
     ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
-        let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
+        let lib = Library::of(&self.store_dir, &self.room.project).map_err(guest_library_error)?;
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
             Ask::List {} => crate::library_room::LIST_COST,
             Ask::Get { item } => lib
                 .list()
-                .map_err(|e| e.to_string())?
+                .map_err(guest_library_error)?
                 .iter()
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
@@ -1634,12 +1648,12 @@ impl HostRoom {
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
-                    items: lib.list().map_err(|e| e.to_string())?,
+                    items: lib.list().map_err(guest_library_error)?,
                 },
                 Vec::new(),
             )),
             Ask::Get { item } => {
-                let (mime, bytes) = lib.bytes(&item).map_err(|e| e.to_string())?;
+                let (mime, bytes) = lib.bytes(&item).map_err(guest_library_error)?;
                 Ok((Reply::Content { mime }, bytes))
             }
             Ask::Add {
@@ -1654,7 +1668,9 @@ impl HostRoom {
                     |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
                     VIEWER_ONLY,
                 )?;
-                let (held, kept) = lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                let (held, kept) = lib
+                    .held(crate::chat::now_ms())
+                    .map_err(guest_library_error)?;
                 crate::library_room::room_for_guest_add(&held, kept, payload.len())?;
                 let mut new = NewItem {
                     kind: Some(kind),
@@ -1683,7 +1699,7 @@ impl HostRoom {
                     &by,
                     crate::chat::now_ms(),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(guest_library_error)?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
             Ask::Edit {
@@ -1703,8 +1719,9 @@ impl HostRoom {
                 if let Some(t) = &text {
                     // New words count against the cap guests' adds keep under, all of them: the
                     // old words stay on disk a day for Undo.
-                    let (held, kept) =
-                        lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
+                    let (held, kept) = lib
+                        .held(crate::chat::now_ms())
+                        .map_err(guest_library_error)?;
                     crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
                 }
                 let change = crate::library::Edit {
@@ -1714,13 +1731,13 @@ impl HostRoom {
                 };
                 let item = lib
                     .edit_from_room(&item, change, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Remove { item } => {
                 let item = lib
                     .remove(&item, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Restore { item, edit } => {
@@ -1729,7 +1746,7 @@ impl HostRoom {
                     Some(edit) => lib.undo_edit(&item, edit, &by, now, true),
                     None => lib.restore(&item, &by, now),
                 }
-                .map_err(|e| e.to_string())?;
+                .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
         }
@@ -4196,6 +4213,30 @@ pub(crate) mod tests {
             h.confirm_role("m1", &current, is_owner, "Only Owners"),
             Err("Only Owners".into())
         );
+    }
+
+    #[test]
+    fn a_guest_never_sees_the_hosts_library_path_or_parser_message() {
+        use crate::library_room::Ask;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        let index = dir
+            .path()
+            .join("library")
+            .join(&h.room.project)
+            .join("items.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, b"{ not json").unwrap();
+        let error = h
+            .library_answer("m1", Ask::List {}, Vec::new(), &sam())
+            .unwrap_err();
+        assert!(!error.contains("items.json"), "{error}");
+        assert!(
+            !error.contains(&dir.path().display().to_string()),
+            "{error}"
+        );
+        assert!(!error.contains("line 1"), "{error}");
+        assert_eq!(error, LIBRARY_UNREADABLE);
     }
 
     #[test]
