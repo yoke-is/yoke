@@ -633,11 +633,11 @@ impl HostRoom {
     }
 
     /// A guest's ask for the room key. It counts only with a MAC under the token of one of this
-    /// room's outstanding invites; it pins that key, in place of one before, and uses up the
-    /// token. The room key goes to it only when the host presses Admit after that, so someone
-    /// already let in waits for Admit again: a relay that has seen an invite's link (as one it
-    /// emails) could ask in their name. The same ask later, from a guest who missed the answer, is
-    /// answered again.
+    /// room's outstanding invites; it pins that key, in place of one before (they were invited
+    /// again after leaving, or for a second Mac), and uses up the token. The room key goes to it
+    /// only when the host presses Admit after that, so someone already let in waits for Admit
+    /// again: a relay that has seen an invite's link (as one it emails) could ask in their name.
+    /// The same ask later, from a guest who missed the answer, is answered again.
     fn on_key_ask(&mut self, member: &str, ask: ([u8; 32], [u8; 32])) -> Vec<Frame> {
         let room = self.room.room.clone();
         let pk = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, ask.0);
