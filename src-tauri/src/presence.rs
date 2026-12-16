@@ -5,6 +5,7 @@ use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
 use crate::store;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -45,6 +46,10 @@ struct Job {
     error: Option<String>,
 }
 impl Job {
+    /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
+    fn feedback<'a>(&self, events: &'a [Event]) -> Option<Feedback<'a>> {
+        feedback(&self.project, events, events.get(self.index)?).filter(|f| f.key == self.key)
+    }
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
     }
@@ -395,6 +400,12 @@ impl Presence {
                             }
                         }
                     }
+                    // What has been said since can settle a note: it's then no reason to text the
+                    // person, or to go Away.
+                    for job in s.jobs.iter_mut().filter(|j| j.project == p.id) {
+                        job.dismissed |=
+                            job.key.starts_with(NOTE_KEY) && job.feedback(&events).is_none();
+                    }
                 } else {
                     s.problem = Some(format!(
                         "{}'s chat history changed; old updates were not sent again.",
@@ -462,13 +473,9 @@ impl Presence {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
             }
-            // Stop the digest at the first pending attention note so it goes out in full
-            // before later updates.
-            let jobs: Vec<Job> = s
-                .jobs
-                .iter()
-                .take_while(|j| !(j.pending() && j.key.starts_with(ATTENTION_KEY)))
-                .filter(|j| untouched(j))
+            // A note of Yoke's own is a text of its own, sent before the updates after it.
+            let jobs: Vec<Job> = (s.jobs.iter().filter(|j| untouched(j)))
+                .take_while(|j| !j.key.starts_with(NOTE_KEY))
                 .cloned()
                 .collect();
             Ok(s.recipient
@@ -494,14 +501,10 @@ impl Presence {
                 loaded.insert(job.project.clone(), events);
             }
             let events = &loaded[&job.project];
-            let Some(item) = events
-                .get(job.index)
-                .and_then(|e| feedback(&job.project, events, e))
-                .filter(|f| f.key == job.key)
-            else {
+            let Some(item) = job.feedback(events) else {
                 continue;
             };
-            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+            let Ok(media) = Media::from_markdown(&self.dir, &item.text) else {
                 continue;
             };
             let first = media
@@ -623,26 +626,11 @@ impl Presence {
                 }
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
-                let item = events
-                    .get(job.index)
-                    .and_then(|e| feedback(&job.project, &events, e))
-                    .filter(|f| f.key == job.key)
-                    .ok_or_else(|| {
-                        BridgeError::Invalid("This update is no longer in the saved chat.".into())
-                    })?;
-                let media;
-                let plain;
-                let (body, files) = if job.key.starts_with(ATTENTION_KEY) {
-                    plain = crate::chat::text_with_image_notice(
-                        item.text,
-                        "[Image data omitted from text]",
-                    );
-                    (plain.as_str(), &[][..])
-                } else {
-                    media = Media::from_markdown(&self.dir, item.text)?;
-                    (media.text.as_str(), media.files.as_slice())
-                };
-                let parts = files.len().div_ceil(4).max(1);
+                let item = job.feedback(&events).ok_or_else(|| {
+                    BridgeError::Invalid("This update is no longer in the saved chat.".into())
+                })?;
+                let media = Media::from_markdown(&self.dir, &item.text)?;
+                let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
                         // Untouched parts are re-laid: a retry after a failure that came
@@ -663,10 +651,10 @@ impl Presence {
                     if !pending {
                         continue;
                     }
-                    let attachments =
-                        &files[(part * 4).min(files.len())..((part + 1) * 4).min(files.len())];
+                    let files = &media.files[(part * 4).min(media.files.len())
+                        ..((part + 1) * 4).min(media.files.len())];
                     let text = if part == 0 {
-                        format!("{} · Yoke\n{body}", job.name)
+                        format!("{} · Yoke\n{}", job.name, media.text)
                     } else {
                         format!(
                             "{} · Yoke — more screenshots ({}/{})",
@@ -675,7 +663,7 @@ impl Presence {
                             parts
                         )
                     };
-                    let result = plow.notify_files(&dest.id, &text, attachments, || {
+                    let result = plow.notify_files(&dest.id, &text, files, || {
                         self.edit(now, |s| {
                             if !allowed()
                                 || s.mode != Mode::Away
@@ -752,10 +740,10 @@ fn clip(text: &str, max: usize) -> String {
 struct Feedback<'a> {
     key: String,
     at: u64,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
-const ATTENTION_KEY: &str = "attention:";
-
+/// What the key of a note of Yoke's own starts with.
+const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
@@ -809,14 +797,13 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
-        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
-        Event::AgentChat { id, at, .. } => e.delivery_attention(project).map(|text| Feedback {
-            key: format!("{ATTENTION_KEY}{id}"),
-            at: *at,
-            text,
-        }),
-        Event::Reply { id, file, at, text, .. } if host_request(id) && !has_marker(text, ROOM_MARKER) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
+        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        Event::AgentChat { id, at, .. } => {
+            let text = crate::chat::phone_text(project, events, e)?;
+            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
+        }
+        Event::Reply { id, file, at, text, .. } if host_request(id) && !has_marker(text, ROOM_MARKER) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
         _ => None,
     }
 }
@@ -1041,6 +1028,22 @@ mod tests {
         // Inline code can't span a line break, so the marker on the next line still counts.
         assert!(!copied(&format!("a ` that never closes\n{marker}")));
         assert!(copied("Done."));
+    }
+
+    #[test]
+    fn plows_answer_is_copied_when_the_host_asked_and_not_when_a_guest_did() {
+        let line = |role: &str, asker: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type": "bot", "id": "b1", "at": 2, "alias": "plow", "role": role,
+                "from": "Plow", "text": "Done.", "author": {"role": asker},
+            }))
+            .unwrap()
+        };
+        for (asker, copied) in [("host", true), ("guest", false)] {
+            let events = [line("me", asker), line("bot", "host")];
+            let answer = feedback("p", &events, &events[1]);
+            assert_eq!(answer.is_some(), copied, "{asker}");
+        }
     }
 
     fn failures(outcomes: Vec<(String, Result<()>)>) -> Vec<String> {
@@ -1548,41 +1551,55 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         );
     }
 
+    /// A line of Yoke's own about message `about`, as the thread file has it.
+    fn yokes_line(s: &Setup, kind: &str, about: &str, at: u64, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "agent_chat", "id": format!("{kind}-{about}"), "at": at,
+            "from": {"name": "Yoke", "project": s.project, "mac": null},
+            "to": {"name": "AP", "project": s.project},
+            "reply_to": about, "text": text, "file": null,
+        })
+    }
+
     #[test]
-    fn away_sends_delivery_attention_once_through_the_private_plow_chat() {
+    fn away_texts_each_of_yokes_notes_once_without_what_the_message_said() {
         use serde_json::{json, Value};
 
         let s = setup();
-        let note = |kind: &str, request: &str, text: &str| {
-            json!({
-                "type": "agent_chat", "id": format!("{kind}-{request}"), "at": 2_000,
-                "from": {"name": "Yoke", "project": s.project, "mac": null},
-                "to": {"name": "AP", "project": s.project},
-                "reply_to": request, "text": text, "file": null,
-            })
-        };
         let save = |event| add(&s, &serde_json::from_value(event).unwrap());
-        let pickup =
-            "Not picked up: AP isn't working on your message “Ship it”. Check AP's live screen.";
-        let delivery = "Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.";
         let marked = |text: &str| format!("<!-- yoke:needs-answer -->\n{text}");
-        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let note =
+            |kind: &str, about: &str, text: &str| yokes_line(&s, kind, about, 2_000, &marked(text));
+        let undelivered = "Agent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.";
         save(note(
             "not-picked-up",
-            "original",
-            &marked(&format!("{pickup}\n![shot](data:image/png;base64,{img})")),
+            "sams",
+            "Not picked up: AP isn't working on Sam's message “Ship it”. Check AP's live screen.",
         ));
-        save(note("not-delivered", "request", &marked(delivery)));
-        save(note("not-delivered", "stopped", delivery));
-        for (request, field, value) in [
+        // What Yoke says when the Concierge is signed out.
+        save(note(
+            "cut-short",
+            "yours",
+            "AP is paused, so it isn't working on your message “Ship it”. Check AP's live screen.",
+        ));
+        save(note("not-delivered", "request", undelivered));
+        save(yokes_line(
+            &s,
+            "not-delivered",
+            "stopped",
+            2_000,
+            undelivered,
+        ));
+        for (about, field, value) in [
             ("peer", "/from/name", json!("AP")),
             ("foreign", "/from/project", json!("other-project")),
             ("remote", "/from/mac", json!("other-mac")),
             ("file", "/file", json!("agent-reply.md")),
+            ("report", "/activity", json!("report")),
             ("missing", "/reply_to", Value::Null),
-            ("wrong", "/reply_to", json!("another-request")),
         ] {
-            let mut other = note("not-delivered", request, &marked("Private agent line"));
+            let mut other = note("not-delivered", about, "Private agent line");
+            other["activity"] = Value::Null;
             *other.pointer_mut(field).unwrap() = value;
             save(other);
         }
@@ -1595,31 +1612,53 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert!(tick(&s, 5_000, false).stopped);
         assert!(sends(&s.plow).is_empty(), "Stop sends nothing");
 
-        tick(&s, 6_000, true);
-        tick(&s, 7_000, true);
-        let sent = sends(&s.plow);
+        for now in [6_000, 7_000, 8_000] {
+            tick(&s, now, true);
+        }
+        let text = |t: &str| {
+            (
+                "chat|send|cht_me|-|".to_string(),
+                format!("Yoke · Yoke\n{t}"),
+            )
+        };
         assert_eq!(
-            sent,
+            sends(&s.plow),
             [
-                (
-                    "chat|send|cht_me|-|".into(),
-                    format!("Yoke · Yoke\n{pickup}\n[Image data omitted from text]")
-                ),
-                (
-                    "chat|send|cht_me|-|".into(),
-                    format!("Yoke · Yoke\n{delivery}")
-                ),
+                text("Not picked up: AP isn't working on Sam's message. Check AP's live screen."),
+                text("AP is paused, so it isn't working on your message. Check AP's live screen."),
+                text(undelivered),
             ],
         );
         let restarted = Setup {
             presence: Presence::new(s.rig.bridge.store().dir().to_path_buf()),
             ..s
         };
-        assert_eq!(tick(&restarted, 8_000, true).pending, 0);
-        tick(&restarted, 9_000, true);
+        assert_eq!(tick(&restarted, 9_000, true).pending, 0);
+        tick(&restarted, 10_000, true);
         let msgs = sends(&restarted.plow);
-        assert_eq!(msgs.len(), 3, "{msgs:?}");
-        assert!(msgs[2].1.contains("2 updates while you were away"));
+        assert_eq!(msgs.len(), 4, "{msgs:?}");
+        assert!(msgs[3].1.contains("2 updates while you were away"));
+    }
+
+    #[test]
+    fn a_note_settled_before_it_goes_out_is_no_text_and_no_reason_to_go_away() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        let save = |event| add(&s, &serde_json::from_value(event).unwrap());
+        let stuck = "<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “Ship it”. Check AP's live screen.";
+        let picked_up = "AP has now picked up your message “Ship it”.";
+        save(yokes_line(&s, "not-picked-up", "m1", MINUTE, stuck));
+        assert_eq!(tick(&s, 2 * MINUTE, true).pending, 1);
+        save(yokes_line(&s, "picked-up", "m1", 3 * MINUTE, picked_up));
+        let later = tick(&s, 20 * MINUTE, true);
+        assert_eq!((later.mode, later.pending), (Mode::Here, 0));
+        assert!(sends(&s.plow).is_empty());
+
+        // One that still stands after ten minutes is both.
+        save(yokes_line(&s, "not-picked-up", "m2", 20 * MINUTE, stuck));
+        assert_eq!(tick(&s, 21 * MINUTE, true).mode, Mode::Here);
+        assert!(tick(&s, 31 * MINUTE, true).automatic);
+        assert_eq!(sends(&s.plow).len(), 1);
     }
 
     #[test]
