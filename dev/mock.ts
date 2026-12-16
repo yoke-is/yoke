@@ -1777,7 +1777,18 @@ mockIPC(async (cmd, args) => {
       }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
+      // A PDF: a picture of its first page, as sips draws one.
+      if (/\.pdf$/i.test(path)) return { path, name: path.split("/").pop(), thumb: mockPdfPage(0, 160), image: mockPdfPage(0, 792) };
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
+    }
+    // Every PDF in the mock has MOCK_PDF_PAGES pages; ?pdf=fail: none can be read on this Mac.
+    case "pdf_pages": {
+      if (params.get("pdf") === "fail") throw { kind: "invalid", message: `${a.path} isn't on this Mac.` };
+      const from = Number(a.from), count = Math.min(4, Number(a.count));
+      await new Promise((r) => setTimeout(r, 250));
+      const pages = [];
+      for (let i = from; i < Math.min(MOCK_PDF_PAGES, from + count); i++) pages.push(mockPdfPage(i, 1400));
+      return { total: MOCK_PDF_PAGES, pages };
     }
     // `?nocapacity`: the estimate can't tell, so the person types the total.
     case "capacity_estimate":
@@ -1898,6 +1909,34 @@ else await import("../src/main");
 // page.goto resolves on load, before mock.html's dynamic import reaches mockIPC above.
 // Headless checks wait for this mark; a command sent earlier fails and the view shows its error state.
 document.documentElement.dataset.mockReady = "";
+
+const MOCK_PDF_PAGES = 7;
+
+/** A stand-in for a PDF page as PDFKit draws it: a letter-size page of headings and text lines,
+ *  `size` pixels tall. */
+function mockPdfPage(index: number, size: number): string {
+  const c = document.createElement("canvas");
+  c.height = size;
+  c.width = Math.round((size * 612) / 792);
+  const g = c.getContext("2d")!;
+  g.scale(size / 792, size / 792);
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 612, 792);
+  g.fillStyle = "#15140f";
+  g.font = "600 30px system-ui, sans-serif";
+  g.fillText(index === 0 ? "Design review" : `Section ${index}`, 60, 96);
+  g.font = "400 15px system-ui, sans-serif";
+  g.fillStyle = "#6b675d";
+  g.fillText(index === 0 ? "Attachments, thumbnails and the viewer" : `Page ${index + 1} of ${MOCK_PDF_PAGES}`, 60, 126);
+  g.fillStyle = "#ffb200";
+  if (index === 0) g.fillRect(60, 156, 492, 180);
+  g.fillStyle = "#c9c6bd";
+  for (let y = index === 0 ? 372 : 170; y < 720; y += 22) g.fillRect(60, y, 492 - ((y * 7) % 5) * 40, 9);
+  g.fillStyle = "#6b675d";
+  g.font = "400 12px system-ui, sans-serif";
+  g.fillText(String(index + 1), 300, 760);
+  return c.toDataURL("image/png");
+}
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {

@@ -1038,6 +1038,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
+    // Draws pages with osascript, a process Stop would have to end.
+    ("pdf_pages", "show a PDF's pages"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
