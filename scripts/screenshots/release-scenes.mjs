@@ -334,7 +334,7 @@ export const SCENES = {
     alt: 'Attachments in the message box, shown as thumbnails',
     query: 'attach',
     steps: [
-      { text: 'Attached files show as thumbnails.', at: '.composer-wrap .attach-tile' },
+      { text: 'Attached files show as thumbnails.', at: '.composer-wrap .attach-tile:not(.pdf)' },
       { text: 'Click a thumbnail to open it in a viewer.', at: '.composer-wrap .attach-tile.pdf' },
     ],
     run: async ({ page }) => {
