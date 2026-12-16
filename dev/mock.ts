@@ -1460,9 +1460,18 @@ mockIPC(async (cmd, args) => {
       agent.state = "idle";
       return e;
     }
-    case "chat_cancel":
-      record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
-      return referImages(a.id, thread(a.id));
+    case "chat_cancel": {
+      const message = (args as { message: string }).message;
+      // In a joined project the host's app cancels only the asker's own message, for an Owner or Collaborator.
+      if (guestIn(a.id)) {
+        if (cutOff) throw CUT_OFF;
+        if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Owner or Collaborator can cancel a message." };
+        const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+        if (!sent || sent.type !== "sent" || sent.author?.id !== "user_sam") throw { kind: "invalid", message: "you can cancel only your own messages" };
+      }
+      record(a.id, { type: "cancelled", id: message, at: Date.now() });
+      return referImages(a.id, asRead(a.id, thread(a.id)));
+    }
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;

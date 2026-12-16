@@ -534,6 +534,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
     "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
+const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
@@ -760,7 +761,9 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } => matches!(self.j.access, Owner | Collaborator),
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+                matches!(self.j.access, Owner | Collaborator)
+            }
             _ => self.j.access == Owner,
         };
         if !may {
@@ -771,6 +774,7 @@ impl GuestRoom {
                 OwnerAsk::Accountable { .. } => {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
+                OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 _ => "Only an Owner can invite or admit people.",
             }
             .into());
@@ -2172,6 +2176,21 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Cancel `message`, unanswered, which this Owner or Collaborator sent, done by the host's
+    /// app. Cancelling it again changes nothing, so an unanswered ask just says to try again.
+    pub fn cancel(&self, room: &str, message: &str) -> Result<(), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(CANCEL_STOPPED.into());
+        }
+        let ask = OwnerAsk::Cancel {
+            message: message.into(),
+        };
+        match self.ask_host(room, ask, ASK_WAIT)? {
+            Answer::Cancelled => Ok(()),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -5752,6 +5771,49 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_owner_or_collaborator_cancels_through_the_hosts_app_and_a_viewer_cannot() {
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let cancel = || OwnerAsk::Cancel {
+            message: "01MSG".into(),
+        };
+        for role in [Owner, Collaborator] {
+            let relay = people(role, Collaborator);
+            h.refresh(&relay).unwrap();
+            h.admit("m1", &sous, &relay).1.unwrap();
+            g.hello(true, None, Some(role));
+            let (id, _) = ask_with(&mut h, &mut g, &relay, cancel(), &mut seq, &sous);
+            assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)), "{role:?}");
+        }
+        // The host's app is told who asked, from its own member list, and checks the message is theirs.
+        assert_eq!(
+            sous.cancelled.borrow().clone(),
+            vec![("01MSG".to_string(), "m1".to_string()); 2]
+        );
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(log.contains(r#""do":"cancel""#), "{log}");
+        // A Viewer's window doesn't ask...
+        g.hello(true, None, Some(Viewer));
+        assert_eq!(
+            g.ask(cancel()),
+            Err("Only an Owner or Collaborator can cancel a message.".into())
+        );
+        // ...and a Viewer, as the host knows them, is refused whatever their window thinks.
+        g.hello(true, None, Some(Collaborator));
+        let relay = people(Viewer, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, cancel(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
+        );
+        assert_eq!(sous.cancelled.borrow().len(), 2);
     }
 
     /// A host whose room has Sam (a Collaborator) and Kim (a Viewer), and Sam's Yoke. Sam is

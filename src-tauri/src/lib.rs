@@ -194,7 +194,6 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_open_settings",
     "drawing_save",
     "sketch_draft",
-    "chat_cancel",
     "chat_record",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_image",
@@ -420,6 +419,8 @@ const GUEST_SAFE: &[&str] = &[
     "chat_send",
     "chat_poll",
     "chat_outbox",
+    // An Owner's or Collaborator's own message: the host's app checks both.
+    "chat_cancel",
     "agent_aliases",
     // This Mac's own window, settings, logs, updates and dictation.
     "set_badge",
@@ -2348,14 +2349,24 @@ async fn chat_record(
     .await
 }
 
-/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread. In a
+/// joined project the host's app cancels it, if this person sent it.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     message: String,
 ) -> R<Vec<Event>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.cancel(&id, &message))?;
+            from_room(g.with(&id, |r| r.thread()))
+        })
+        .await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }

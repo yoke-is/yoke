@@ -502,6 +502,10 @@ pub trait Sous {
     fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
+    /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
+    fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
+        Err("The project owner's Yoke can't cancel messages".into())
+    }
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -583,6 +587,11 @@ pub enum OwnerAsk {
         cook: String,
         text: String,
     },
+    /// Cancel `message`, unanswered, which the asker sent. An Owner's or a Collaborator's;
+    /// cancelling it again changes nothing.
+    Cancel {
+        message: String,
+    },
     /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
     /// Collaborator's, unlike the rest; setting the same name twice changes nothing.
     Accountable {
@@ -618,6 +627,8 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
+    /// The message is cancelled; the thread's `cancelled` line reaches the room as usual.
+    Cancelled,
     /// The host's Accountable picks after a change: what a host from before `AccountableChange`
     /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
@@ -660,6 +671,9 @@ pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
 pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+/// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
+pub const CANCEL_ROLE: &str =
+    "Only an Owner or Collaborator who has been let in can cancel a message";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
     "The host is approving messages from invited people first, so a steer can't go. Send it as a message instead";
@@ -1212,12 +1226,14 @@ impl HostRoom {
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
-        // Who is Accountable is a Collaborator's to change too; every other ask is an Owner's.
+        let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        // Who is Accountable is a Collaborator's to change too, and so is cancelling their own
+        // message; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || (accountable && m.role == RoomRole::Collaborator))
+                        || ((accountable || cancel) && m.role == RoomRole::Collaborator))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -1235,6 +1251,8 @@ impl HostRoom {
         } else if !allowed(self) {
             let why = if accountable {
                 ACCOUNTABLE_ROLE
+            } else if cancel {
+                CANCEL_ROLE
             } else if steer {
                 OWNERS_STEER
             } else {
@@ -1309,6 +1327,11 @@ impl HostRoom {
                             .map(|e| Answer::Steered(Box::new(e))),
                     )
                 }
+                // Only the asker's own message: the host's thread says who sent it.
+                OwnerAsk::Cancel { message } => (
+                    Vec::new(),
+                    sous.cancel(message, member).map(|()| Answer::Cancelled),
+                ),
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
@@ -2949,6 +2972,21 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::Invalid;
+        self.threads
+            .cancel_by(self.bridge, &p.id, message, Some(member))
+            .map(drop)
+            .map_err(|e| match e {
+                // cancel_by's Invalid texts say only what is wrong with the message.
+                Invalid(d) => d,
+                other => {
+                    eprintln!("yoke: a member's cancel failed: {other}");
+                    "The project owner's Yoke couldn't cancel it right now; try again".into()
+                }
+            })
+    }
 }
 
 /// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
@@ -3239,6 +3277,8 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Each cancel: the message and the member who asked.
+        pub cancelled: RefCell<Vec<(String, String)>>,
         /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
         pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
@@ -3271,6 +3311,12 @@ pub(crate) mod tests {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
             crate::accountable::set(&dir, "P", bead, name, by, people, expect)
                 .map_err(|e| e.to_string())
+        }
+        fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
+            self.cancelled
+                .borrow_mut()
+                .push((message.into(), member.into()));
+            Ok(())
         }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered
@@ -4222,6 +4268,56 @@ pub(crate) mod tests {
             failed,
             "The host's Yoke couldn't reach eng1 right now; try again"
         );
+    }
+
+    #[test]
+    fn a_member_cancels_only_their_own_unanswered_message() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let id = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        let sams = id(sous
+            .send("make it blue", None, &Author::guest("m1", "Sam"))
+            .unwrap());
+        let kims = id(sous
+            .send("make it red", None, &Author::guest("m2", "Kim"))
+            .unwrap());
+        let hosts = id(threads
+            .send(&rig.bridge, &p.id, &p, "make it green")
+            .unwrap());
+        let cancelled = || -> Vec<String> {
+            threads
+                .load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Cancelled { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Someone else's message, or the project owner's, stays as it is.
+        for other in [&kims, &hosts] {
+            assert_eq!(
+                sous.cancel(other, "m1"),
+                Err("you can cancel only your own messages".to_string())
+            );
+        }
+        assert!(cancelled().is_empty());
+        assert_eq!(sous.cancel(&sams, "m1"), Ok(()));
+        assert_eq!(cancelled(), vec![sams.clone()]);
+        // An ask that went unanswered can be sent again: the second changes nothing.
+        assert_eq!(sous.cancel(&sams, "m1"), Ok(()));
+        assert_eq!(cancelled(), vec![sams]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { STEER_MAX, steerRefusal } from "./steerLogic";
+import { STEER_MAX, mayCancel, steerRefusal } from "./steerLogic";
 import type { Target } from "./thread";
 
 const cook = (body: string): Target => ({ kind: "cook", project: "p", cook: "eng1", label: "Builder", body });
@@ -45,5 +45,28 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("go"), "  ")).toMatchObject({ body: "go" });
     expect(steerRefusal("host", cook("one\ntwo"))).toMatch(/one line/);
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX + 1)))).toMatch(/one line/);
+  });
+});
+
+describe("mayCancel", () => {
+  const room = { access: "collaborator", admitted: true, removed: false, deleted: false, left_org: false };
+  it("offers Cancel in a project this Mac runs", () => {
+    expect(mayCancel("host", null)).toBe(true);
+  });
+  it.each(["owner", "collaborator"])("offers it to an admitted %s in a joined project", (access) => {
+    expect(mayCancel("guest", { ...room, access })).toBe(true);
+  });
+  it.each([
+    ["a Viewer", { access: "viewer" }],
+    ["someone without a role from an older Yoke", { access: undefined }],
+    ["someone not let in yet", { admitted: false }],
+    ["someone removed", { removed: true }],
+    ["someone out of the organization", { removed: true, left_org: true }],
+    ["someone whose project stopped being shared", { removed: true, deleted: true }],
+  ])("doesn't offer it to %s", (_, change) => {
+    expect(mayCancel("guest", { ...room, ...change })).toBe(false);
+  });
+  it("doesn't offer it before the Mac has chosen to host or join", () => {
+    expect(mayCancel("fresh", room)).toBe(false);
   });
 });
