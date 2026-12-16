@@ -842,6 +842,8 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // boardLogic.ts unblockPlan reads a comment that starts with this.
         assert!(t.contains(r#"comment on it with "Unblock: ""#));
+        // boardLogic.ts splitComments files a comment that starts with this in the audit log.
+        assert!(t.contains(r#"with "Log: " and Yoke files it in the task's"#));
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
     }
 
