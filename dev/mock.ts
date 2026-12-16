@@ -2256,6 +2256,8 @@ mockIPC(async (cmd, args) => {
     }
     case "selection_capture":
       return mockThumb();
+    case "share_image":
+      return null;
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
