@@ -83,11 +83,11 @@ const held = new Map<string, Held>();
 /** Who sent message `id` in the project's thread, when a person did: a message or a steer. Lines
  *  to Plow agents don't count: the Concierge's own handoffs are recorded the same way. Null when
  *  it isn't there. */
-export function messageAuthor(projectId: string, id: string): { name: string; host: boolean } | null {
+export function messageAuthor(projectId: string, id: string): { name: string; host: boolean; id?: string } | null {
   const e = chat.threads.get(projectId)?.find((x) => x.id === id);
   if (!e || (e.type !== "sent" && e.type !== "steered")) return null;
   const author = e.author ?? HOST;
-  return { name: author.name, host: author.role === "host" };
+  return { name: author.name, host: author.role === "host", ...(author.id ? { id: author.id } : {}) };
 }
 
 /** Each project's latest backend copy of its thread, before lines only shown are merged in. */

@@ -452,8 +452,13 @@ const sessionMembers = new Map<string, { name: string; by: string; at: number }[
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd). */
 const accountable = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
-const arciLists = new Map<string, { consulted?: string[]; informed?: string[] }>();
+const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null }[] = [];
+/** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
+type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
+const jobs = new Map<string, MockJob>();
+const jobChanges = new Map<string, MockJob[]>();
+const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEntries([...jobChanges].map(([k, v]) => [k, v.length])) });
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Log: Mic prompt wired behind the Talk button; tests pass.", created_at: "2026-12-12T08:40:00Z" }, { author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -1110,7 +1115,7 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), guest };
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -1596,7 +1601,7 @@ mockIPC(async (cmd, args) => {
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
-      const { list, names } = args as { list: "consulted" | "informed"; names: string[] };
+      const { list, names } = args as { list: "consulted" | "informed"; names: import("../src/arciPeople").ArciEntry[] };
       arciLists.set(a.bead, { ...arciLists.get(a.bead), [list]: names });
       return "Me";
     }
@@ -1620,6 +1625,24 @@ mockIPC(async (cmd, args) => {
       else accountable.delete(a.bead);
       if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
       return { changed: before !== (name || null), before: before ?? "" };
+    }
+    case "jobs_list":
+      return jobsView();
+    case "jobs_start_over":
+      return null;
+    case "jobs_set": {
+      const { job, after, expect } = args as { job: string; after: MockJob | null; expect: number };
+      const log = jobChanges.get(job) ?? [];
+      if (log.length !== expect) throw { kind: "refused", message: "Someone changed this job since you opened it. Its current rules are shown now" };
+      const before = jobs.get(job);
+      const next = after ?? log[log.length - 1];
+      if (!next) throw { kind: "refused", message: "There's no change to undo" };
+      let n = Math.max(0, ...[...jobs.values()].flatMap((j) => (j.rules ?? []).map((r) => Number(r.id.slice(1)) || 0)));
+      const rules = (next.rules ?? []).map((r) => ({ ...r, id: r.id || `r${++n}` }));
+      const same = JSON.stringify(before?.rules ?? []) === JSON.stringify(rules);
+      jobs.set(job, { ...next, rules, version: (before?.version ?? 0) + (same ? 0 : 1) });
+      jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
+      return jobsView();
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
@@ -2421,9 +2444,14 @@ mockIPC(async (cmd, args) => {
       mockKwInstalled = true;
       return { ready: true, installed: true, missing: [] };
     // The note the person typed in the Deploy tab, as .yoke/deploy.md would hold it.
-    case "deploy_note_save":
-      mockDeployNote = String(a.text).trim();
+    // With `previous`, the note shown, it replaces that note or, with empty text, clears it.
+    case "deploy_note_save": {
+      const text = String(a.text).trim();
+      const previous = (args as { previous?: string }).previous;
+      if (previous === undefined ? mockDeployNote !== null : previous !== mockDeployNote) throw { kind: "invalid", message: "The deployment note changed since it was shown here, so it was left as it is. Refresh to see it." };
+      mockDeployNote = text ? `${text}\n` : null;
       return null;
+    }
     case "deploy_merged_count":
       return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_inspect":

@@ -108,6 +108,7 @@ function crumbBar(page: string, availability: HTMLElement | null): HTMLElement {
 function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
+  if (view === "library") return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }

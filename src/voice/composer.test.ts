@@ -445,7 +445,7 @@ describe("marked words in the draft", () => {
       onEvent: async () => () => {},
     };
     const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "send" : null), set: () => {} };
-    const marks = (t: string) => t.split(/(@improver\b)/).filter(Boolean).map((text) => ({ text, mark: text === "@improver" }));
+    const marks = (t: string) => t.split(/(@improver\b)/).filter(Boolean).map((text) => ({ text, mark: text === "@improver" ? ("pill" as const) : undefined }));
     const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
     document.body.append(vc.el);
     await vc.controller.init();
@@ -463,6 +463,40 @@ describe("marked words in the draft", () => {
     await type("@improve please look");
     expect(draft().querySelectorAll(".vc-mark")).toHaveLength(0);
     expect(draft().textContent).toBe("@improve please look");
+    vc.destroy();
+    vc.el.remove();
+  });
+
+  it("draws code runs in code colours with dim backticks, and draws the words itself so the box can't show them plain", async () => {
+    const backend: VoiceBackend = {
+      status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+      prepare: async () => {},
+      start: async () => "MacBook Microphone",
+      stop: async () => "",
+      openSettings: async () => {},
+      onEvent: async () => () => {},
+    };
+    const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "send" : null), set: () => {} };
+    const marks = (t: string) => t.split(/(`)/).filter(Boolean).map((text, i, all) => ({ text, mark: text === "`" ? ("tick" as const) : all[i - 1] === "`" && all[i + 1] === "`" ? ("code" as const) : undefined }));
+    const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
+    document.body.append(vc.el);
+    await vc.controller.init();
+    const text = vc.el.querySelector("textarea")!;
+    const field = vc.el.querySelector(".vc-field")!;
+    const draft = () => vc.el.querySelector(".vc-ghost-draft")!;
+    text.value = "run `npm test` now";
+    text.dispatchEvent(new Event("input"));
+    await flush();
+    const code = [...draft().querySelectorAll(".vc-code")];
+    expect(code.map((c) => c.textContent)).toEqual(["`npm test`"]);
+    expect([...code[0].querySelectorAll(".vc-tick")].map((t) => t.textContent)).toEqual(["`", "`"]);
+    expect(draft().textContent).toBe("run `npm test` now");
+    expect(field.classList.contains("vc-coded")).toBe(true);
+    text.value = "run npm test now";
+    text.dispatchEvent(new Event("input"));
+    await flush();
+    expect(draft().querySelectorAll(".vc-code")).toHaveLength(0);
+    expect(field.classList.contains("vc-coded")).toBe(false);
     vc.destroy();
     vc.el.remove();
   });
