@@ -516,8 +516,13 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     // Read at each draw, so the note goes with Resume.
-    const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", role: "status" }, connectionPauseReason("recording"));
-    return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close, paused);
+    const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", id: "lib-rec-paused" }, connectionPauseReason("recording"));
+    const start = button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary");
+    if (paused) {
+      start.disabled = true;
+      start.setAttribute("aria-describedby", "lib-rec-paused");
+    }
+    return h("div", { class: "lib-panel lib-panel-row" }, start, close, paused);
   }
   return null;
 }
