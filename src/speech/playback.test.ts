@@ -15,15 +15,14 @@ it("saves the reply mute choice for the next window", async () => {
   const p = await import("./playback"); p.setRepliesMuted(true);
   vi.resetModules(); expect((await import("./playback")).repliesMuted()).toBe(true);
 });
-it("tracks reported word activity while muted and clears it when playback ends", async () => {
+it("does not turn word callbacks into audio levels, including while muted", async () => {
   const p = await import("./playback"); let latest = { active: false, muted: false, levels: [] as number[] };
   p.onSpeechOutput(state => { latest = state; });
   const playing = { ...IDLE, key: "reply", status: "playing" as const, word: { start: 0, len: 4 } };
   p.updateSpeechOutput(playing); p.updateSpeechOutput(playing);
-  expect(latest.levels).toHaveLength(1);
+  expect(latest.levels).toHaveLength(0);
   p.updateSpeechOutput({ ...playing, muted: true, word: { start: 5, len: 6 } });
-  expect(latest.muted).toBe(true); expect(latest.levels).toHaveLength(2);
-  expect(latest.levels.every(height => height > 0 && height <= 1)).toBe(true);
+  expect(latest.muted).toBe(true); expect(latest.levels).toHaveLength(0);
   p.updateSpeechOutput(IDLE); expect(latest).toEqual({ active: false, muted: false, levels: [] });
 });
 
@@ -34,4 +33,19 @@ it("releases a controller whose automatic preparation rejects", async () => {
   expect(await p.prepareAutomaticReply()).toBeNull();
   expect(release).toHaveBeenCalledOnce();
   p.setSpeakMode(false, source);
+});
+
+it('draws measured pre-mute samples, without inventing amplitudes from words', async () => {
+  const p = await import('./playback'); let latest = { active: false, muted: false, levels: [] as number[] };
+  p.onSpeechOutput(state => { latest = state; });
+  const playing = { ...IDLE, key: 'measured', status: 'playing' as const, word: { start: 0, len: 12 } };
+  p.updateSpeechOutput(playing); expect(latest.levels).toEqual([]);
+  const sample = { ...playing, level: { sequence: 1, value: .2 } };
+  p.updateSpeechOutput(sample); p.updateSpeechOutput(sample);
+  expect(latest.levels).toEqual([.2]);
+  p.updateSpeechOutput({ ...sample, muted: true, level: { sequence: 2, value: .7 } });
+  expect(latest).toMatchObject({ muted: true, levels: [.2, .7] });
+  p.updateSpeechOutput({ ...sample, level: { sequence: 3, value: 0 } });
+  expect(latest.levels).toEqual([.2, .7, 0]);
+  p.updateSpeechOutput(IDLE); expect(latest.levels).toEqual([]);
 });
