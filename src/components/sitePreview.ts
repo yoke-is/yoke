@@ -13,7 +13,10 @@ export type { DeployEntry };
  * gate, which anyone with the address can open, and null is unread. `history`: the project's deploys,
  * rollbacks and takedowns, newest first. */
 interface NamedPreview { id: string; name: string }
-export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[] }
+/** A preview the relay has up for this account that this Mac never logged: Yoke stopped after the
+ * relay published its first deploy and before writing it down. Its name and folder were never sent. */
+export interface Unlisted extends Pack { id: string; url: string | null }
+export interface SiteState { local: boolean; site: string | null; live: string | null; access?: "public" | "permissioned" | "ungated" | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null; products?: NamedPreview[]; unlisted?: Unlisted[] }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -199,6 +202,46 @@ function addProduct(p: Project, state: Preview): HTMLElement {
   return form;
 }
 
+type Removal = { busy: boolean; error?: string };
+const removals = new Map<string, Removal>();
+
+async function takeDownUnlisted(state: Preview, id: string) {
+  if (removals.get(id)?.busy) return;
+  const removal: Removal = { busy: true };
+  removals.set(id, removal);
+  render();
+  try {
+    const entry = await call<DeployEntry>("site_take_down", { id });
+    if (!entry.ok) removal.error = entry.reason ?? "That didn't go through. Try again.";
+    else {
+      removals.delete(id);
+      if (state.value) state.value = { ...state.value, unlisted: state.value.unlisted?.filter(u => u.id !== id) };
+    }
+  } catch (e) {
+    const err = e as { kind?: string; message?: string } | null;
+    removal.error = err?.kind === "stopped" && err.message ? err.message : "That didn't go through. Try again.";
+  } finally { removal.busy = false; render(); }
+}
+
+/** Kept apart from loading so it renders without a backend. */
+export function unlistedSection(projectId: string, preview: Unlisted, removal: Removal | undefined, takeDown: () => void): HTMLElement {
+  const own = preview.id === projectId;
+  const title = own ? "Preview missing from this Mac" : "Product missing from this Mac";
+  const address = preview.url?.replace(/^https:\/\//, "");
+  const link = preview.url && address ? h("a", { href: preview.url, class: "deploy-live" }, address) : null;
+  link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: preview.url }).catch(() => {}); });
+  const down = button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down");
+  down.disabled = !!removal?.busy;
+  const line = packLine(preview, true);
+  return h("section", { class: "deploy-note deploy-preview deploy-unlisted", "aria-label": address ? `${title}: ${address}` : title },
+    h("h3", {}, title),
+    h("p", {}, `It's up for your account, but Yoke stopped before recording its deploy, so it renews until it's taken down. ${own ? "Deploy preview above to keep it." : "To keep it, add a product with its old name."}`),
+    link ? h("p", {}, link) : null,
+    h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack" }, line.text),
+    h("div", { class: "deploy-actions" }, down),
+    removal?.error ? h("p", { role: "alert" }, removal.error) : null);
+}
+
 export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement | null {
   const state = previewFor(p.id);
   const products = state.value?.products ?? [];
@@ -206,6 +249,7 @@ export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement
   if (!first) return null;
   return h("div", {}, first,
     ...products.map(({ id, name }) => productSection(id, previewFor(id), name, checks)),
+    ...(state.value?.unlisted ?? []).map(u => unlistedSection(p.id, u, removals.get(u.id), () => void takeDownUnlisted(state, u.id))),
     state.value?.local ? addProduct(p, state) : null);
 }
 
