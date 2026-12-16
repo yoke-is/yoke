@@ -1837,6 +1837,11 @@ mod tests {
         ] {
             assert_eq!(parse_link(&both, "https://yoke.is").unwrap(), staging, "{both}");
         }
+        // The link as the host's app builds it, with its role hint, reads the same.
+        let with_role =
+            crate::room::invite_link_role(invite_link(&room, "abc"), crate::room::RoomRole::Viewer);
+        assert!(with_role.ends_with("&relay=https://relay-staging.yoke.is&r=viewer"));
+        assert_eq!(parse_link(&with_role, "https://yoke.is").unwrap(), staging);
         // A room on any other relay keeps its link on that relay.
         room.relay = "https://yoke.is".into();
         assert_eq!(
