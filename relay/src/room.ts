@@ -205,7 +205,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    return member?.admitted === 1 && !!await this.person(user);
+    // A preview session keeps no issuer: the first instance (yoke-cz1.18.15).
+    return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
   async deployOrganization(owner: string): Promise<string | null> {
@@ -213,7 +214,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
-  private async person(user: string, issuer?: string): Promise<Person | null> {
+  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
     const row = this.sql
@@ -535,7 +536,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
         shut(ws, 4002, "token expired");
-      } else if (att.exp) recheck.set(att.member, att.issuer);
+      } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
     for (const [user, issuer] of recheck) {
       try {

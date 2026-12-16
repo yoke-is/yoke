@@ -70,7 +70,7 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(asked).toEqual([`GET /v1/users/user_next4 ${ALT.CLERK_ALT_SECRET_KEY}`, `GET /v1/organizations/org_next/memberships ${ALT.CLERK_ALT_SECRET_KEY}`]);
     // A socket from before issuers were kept names none: the first instance, as always.
     asked.length = 0;
-    expect(await profile(settings, "user_next4")).toBeNull();
+    expect(await profile(settings, "user_next4", undefined)).toBeNull();
     expect(asked).toEqual([`GET /v1/users/user_next4 ${MAIN_SECRET}`]);
   });
 
