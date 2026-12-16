@@ -1020,6 +1020,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("capacity_estimate", "estimate available room"),
     ("autoscale_undo", "undo the latest staffing change"),
     ("site_deploy", "deploy a preview"),
+    ("page_preview_share", "share a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
     ("site_take_down", "take a preview down"),
