@@ -39,7 +39,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     b.dataset.app = app;
     b.setAttribute("role", "menuitem");
     b.setAttribute("aria-label", `Draft in ${MENU_NAME[app]}`);
-    b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
+    b.title = "Prepares this message in the desktop app, for you to send there. Long messages go on your clipboard to paste there.";
     return b;
   };
   // The id row is built on first open: a long thread has a menu per message.

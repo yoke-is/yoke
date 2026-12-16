@@ -27,6 +27,8 @@ it("heads the apps 'Draft in…', each with its icon, and says nothing more abou
   expect(apps.map(b => b.getAttribute("aria-label"))).toEqual(["Draft in Grok", "Draft in Codex"]);
   expect(apps.map(b => [b.textContent, b.querySelector(".product-icon svg") !== null])).toEqual([["Grok", true], ["Codex", true]]);
   expect(menu.textContent).not.toContain("About drafting");
+  // The tooltip still says the draft is sent from the other app, not from here.
+  expect(apps.every((b) => b.getAttribute("title")?.includes("for you to send there"))).toBe(true);
   expect(menu.querySelector("details details, .draft-help")).toBeNull();
   // Opening again adds nothing twice.
   menu.open = false; menu.open = true; menu.dispatchEvent(new Event("toggle"));
