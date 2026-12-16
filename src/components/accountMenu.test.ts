@@ -105,6 +105,32 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
 
+  it("moves focus into the menu on open, steps with the arrow keys, and returns focus to the row on Escape", () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    // The app redraws on render(); here each render puts the new block in the page.
+    app.render.mockImplementation(() => void draw());
+    try {
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      const focused = () => document.activeElement?.textContent;
+      expect(focused()).toBe("DDROdiod@example.com");
+      const key = (k: string) => document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      key("ArrowDown");
+      expect(focused()).toBe("Settings");
+      key("ArrowUp");
+      key("ArrowUp");
+      expect(focused()).toBe("Sign out");
+      key("ArrowDown");
+      expect(focused()).toBe("DDROdiod@example.com");
+      expect(escapeAccountMenu()).toBe(true);
+      expect(document.activeElement?.className).toBe("account-row");
+    } finally { app.render.mockReset(); }
+  });
+
+  it("takes a whole character for the avatar, so an emoji name isn't cut in half", () => {
+    signin.person = { user_id: "u1", name: "🦊 Fox", email: "f@example.com", org: null, org_name: null };
+    expect(draw().querySelector(".avatar")!.textContent).toBe("🦊");
+  });
+
   it("marks the row while an update is ready", () => {
     expect(draw().querySelector(".update-dot")).toBeNull();
     updates.ready = true;

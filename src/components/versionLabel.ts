@@ -26,6 +26,12 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let unlistenReady: (() => void) | null = null;
 const unavailable: UpdateSafety = { draft: true, recording: true, dialog: true, replying: true, editing: true, focused: false };
 let readSafety: () => UpdateSafety = () => unavailable;
+/** Install updates automatically: restart into a ready update once agents are at a good stopping point. */
+function setAutomatic(on: boolean) {
+  automatic = on;
+  lastActivity = Date.now();
+  try { localStorage.setItem(AUTO_RESTART_KEY, String(on)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
+}
 function readPreference() {
   try { automatic = localStorage.getItem(AUTO_RESTART_KEY) === "true"; } catch { automatic = false; }
 }
@@ -190,11 +196,7 @@ export function updatePrompt(): HTMLElement | null {
   };
   const checkbox = h("input", { type: "checkbox" });
   checkbox.checked = automatic;
-  checkbox.addEventListener("change", () => {
-    automatic = checkbox.checked;
-    lastActivity = Date.now();
-    try { localStorage.setItem(AUTO_RESTART_KEY, String(automatic)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
-  });
+  checkbox.addEventListener("change", () => setAutomatic(checkbox.checked));
   return h(
     "div",
     { class: "update-prompt", role: "dialog", "aria-label": "Update ready" },
@@ -215,9 +217,7 @@ export function updateMenuItems(close: () => void): HTMLElement[] {
   if (!updates.version) return [];
   const note = updateNote(updates.state);
   const auto = button([h("span", { class: "tick" }, automatic ? icon(Check, 14) : null), "Install updates automatically"], () => {
-    automatic = !automatic;
-    lastActivity = Date.now();
-    try { localStorage.setItem(AUTO_RESTART_KEY, String(automatic)); } catch { /* Keep the choice for this launch if storage is unavailable. */ }
+    setAutomatic(!automatic);
     render();
   }, "item check-item");
   auto.setAttribute("role", "menuitemcheckbox");
@@ -227,7 +227,7 @@ export function updateMenuItems(close: () => void): HTMLElement[] {
     menuItem(`What's new in ${updates.version}`, () => { close(); updates.dismissed = null; void showWhatsNew(true); }),
     note.restart
       ? menuItem("Update now", () => { close(); void restartToUpdate(); })
-      : menuItem("Check for updates", () => void checkForUpdate()),
+      : menuItem("Check for updates", () => { updates.dismissed = null; void checkForUpdate(); }),
     auto,
   ];
 }
