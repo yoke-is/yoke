@@ -91,13 +91,20 @@ describe("followAlong", () => {
     const thread = document.createElement("div");
     thread.style.overflowY = "auto";
     document.body.append(thread);
+    Object.defineProperty(thread, "scrollHeight", { value: 5000 });
+    Object.defineProperty(thread, "clientHeight", { value: 800 });
+    // The reply sits in a box that scrolls only sideways (it computes overflow-y: auto too).
+    const wide = document.createElement("div");
+    wide.style.overflowX = "auto";
+    wide.style.overflowY = "auto";
+    thread.append(wide);
     const root = reply("<p>One two.</p><p>Three four.</p><p>Five six.</p><p>Seven.</p>");
-    thread.append(root);
+    wide.append(root);
     const [p1, p2, p3, p4] = [...root.querySelectorAll("p")];
     // The thread shows 0–800px; the reply is far below it, at the end of the thread.
     const box = (el: Element, top: number) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ top, bottom: top + 40 } as DOMRect);
     box(thread, 0).mockReturnValue({ top: 0, bottom: 800 } as DOMRect);
-    for (const [i, el] of [root, p1, p2, p3, p4].entries()) box(el, 2000 + i * 40);
+    for (const [i, el] of [root, wide, p1, p2, p3, p4].entries()) box(el, 2000 + i * 40);
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     const follow = followAlong(() => root, recorder().painter);
