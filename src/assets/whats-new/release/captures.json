@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "ebb93850d44574f1ea8a3360381e9b3ce5b4d833",
+  "source": "e8c3aefa0a96f1b4181eaa78a711838007e9025f",
   "images": [
     {
       "id": "inbox",
@@ -48,7 +48,7 @@
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 34.8,
+          "x": 34.7,
           "y": 63.8
         }
       ]
@@ -237,6 +237,23 @@
           "text": "This line says what it did last, or why it’s paused.",
           "x": 30.1,
           "y": 56.4
+        }
+      ]
+    },
+    {
+      "id": "backlog-sweep",
+      "file": "backlog-sweep.png",
+      "alt": "Settings → Idle agents, with the review of blocked tasks turned on",
+      "steps": [
+        {
+          "text": "Tick this, and the Concierge goes over blocked tasks and gives ready tasks to idle agents.",
+          "x": 4.6,
+          "y": 57.7
+        },
+        {
+          "text": "It covers projects with Keep improving on, and follows your Autonomy settings.",
+          "x": 46.4,
+          "y": 64.3
         }
       ]
     },
