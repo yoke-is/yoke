@@ -136,6 +136,7 @@ const HOST_ONLY: &[&str] = &[
     "worker_folders",
     "deploy_inspect",
     "deploy_note_save",
+    "deploy_merged_count",
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
@@ -1315,6 +1316,20 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         Ok(deploy::inspect(b, &p))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn deploy_merged_count(
+    b: State<'_, Bridge>,
+    id: String,
+    repository: String,
+    since: String,
+) -> R<Option<u64>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::merged_count(b, &p, &repository, &since))
     })
     .await
 }
@@ -5793,6 +5808,7 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             deploy_inspect,
             deploy_note_save,
+            deploy_merged_count,
             site_deploy_state,
             site_access_set,
             site_preview_open,
@@ -6812,6 +6828,7 @@ mod tests {
         for cmd in [
             "remove_project",
             "deploy_inspect",
+            "deploy_merged_count",
             "chat_interrupt",
             "chat_agent_action",
             "library_make_memories",

@@ -1,4 +1,5 @@
 import canvas from "./assets/canvas.svg?raw";
+import exportIcon from "./assets/export.svg?raw";
 import memory from "./assets/memory.svg?raw";
 import swarm from "./assets/swarm.svg?raw";
 import antigravity from "./assets/kinds/antigravity.svg?raw";
@@ -60,7 +61,7 @@ const svgElement = (markup: string) => {
 };
 const bundled = new Map(
   [
-    canvas, memory, swarm, antigravity, claude, codex, gemini, grok, muse, plow,
+    canvas, exportIcon, memory, swarm, antigravity, claude, codex, gemini, grok, muse, plow,
     DemoPointer, DemoPen, DemoDrawing, ...Object.values(BANNERS), ...Object.values(SKETCHES).map((s) => s.svg),
   ].map((markup) => [markup, svgElement(markup)]),
 );

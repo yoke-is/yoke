@@ -2,8 +2,9 @@
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::quote::{sh_join, sh_quote};
 use crate::store::Project;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Serialize)]
 pub struct Method {
@@ -19,8 +20,96 @@ pub struct Discovery {
     pub warnings: Vec<String>,
     pub needs_instructions: bool,
     pub knightwatch: Vec<crate::knightwatch_reviews::Review>,
+    pub open_pulls: Option<Vec<OpenPull>>,
     /// GitHub check runs on the commit the project folder has checked out.
     pub head_checks: Option<HeadChecks>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OpenPull {
+    pub number: u64,
+    pub title: String,
+    pub author: Option<String>,
+    pub created_at: String,
+    #[serde(skip_serializing)]
+    head: String,
+}
+
+fn open_pulls(
+    read: &dyn Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+) -> Option<Vec<OpenPull>> {
+    let endpoint = format!("repos/{repo}/pulls?state=open&per_page=100");
+    // Project Macs need return only the fields Deploy uses, not full PR bodies.
+    let raw = read(&[
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--paginate",
+        "--jq",
+        "[.[]|{number,title,author:.user.login,created_at,head:.head.sha}]",
+        &endpoint,
+    ])
+    .ok()?;
+    let mut pages = serde_json::Deserializer::from_str(&raw)
+        .into_iter::<Vec<OpenPull>>()
+        .peekable();
+    pages.peek()?;
+    let mut seen = HashSet::new();
+    let mut pulls = Vec::new();
+    for page in pages {
+        pulls.extend(
+            page.ok()?
+                .into_iter()
+                .filter(|pull| seen.insert(pull.number)),
+        );
+    }
+    Some(pulls)
+}
+
+fn count_merged(
+    read: &dyn Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+    since: &str,
+) -> Option<u64> {
+    // Only the UTC timestamp sent by Deploy can become a search qualifier.
+    if since.len() != 20
+        || !since
+            .bytes()
+            .zip(b"0000-00-00T00:00:00Z")
+            .all(|(b, pattern)| {
+                if *pattern == b'0' {
+                    b.is_ascii_digit()
+                } else {
+                    b == *pattern
+                }
+            })
+    {
+        return None;
+    }
+    let query = format!("q=repo:{repo} is:pr is:merged merged:>={since}");
+    let raw = read(&[
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "search/issues",
+        "-f",
+        &query,
+        "-f",
+        "per_page=1",
+        "--jq",
+        "{total_count,incomplete_results}",
+    ])
+    .ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    if value["incomplete_results"] != false {
+        return None;
+    }
+    value["total_count"].as_u64()
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -284,6 +373,7 @@ fn discover(
             let statuses = get("status?per_page=100");
             head_checks(sha, runs.as_ref(), statuses.as_ref())
         });
+        out.open_pulls = open_pulls(read, &repo);
         let saved =
             read(&["sh", "-c", &crate::knightwatch_reviews::script(&repo)]).unwrap_or_else(|_| {
                 out.warnings
@@ -291,18 +381,12 @@ fn discover(
                 String::new()
             });
         if !saved.trim().is_empty() {
-            let pulls = format!("repos/{repo}/pulls?state=open&per_page=100");
-            let heads = read(&[
-                "gh",
-                "api",
-                "--hostname",
-                "github.com",
-                "--paginate",
-                &pulls,
-            ])
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| crate::knightwatch_reviews::open_heads(&v));
+            let heads = out.open_pulls.as_ref().map(|pulls| {
+                pulls
+                    .iter()
+                    .map(|pull| (pull.number, pull.head.clone()))
+                    .collect()
+            });
             if heads.is_none() {
                 out.warnings.push(
                     "Could not read open pull requests, so Knightwatch verdicts are shown unchecked.".into(),
@@ -321,20 +405,40 @@ fn discover(
     out
 }
 
+fn project_read(
+    bridge: &KitchenBridge,
+    project: &Project,
+    args: &[&str],
+) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|s| (*s).into()).collect();
+    let script = format!("cd {} && {}", sh_quote(&project.folder), sh_join(&args));
+    let result = bridge
+        .run_script(&project.kitchen.host, &script)
+        .map_err(|e| e.to_string())?;
+    if result.success() {
+        Ok(result.stdout)
+    } else {
+        Err("read failed".into())
+    }
+}
+
+pub fn merged_count(
+    bridge: &KitchenBridge,
+    project: &Project,
+    repository: &str,
+    since: &str,
+) -> Option<u64> {
+    let read = |args: &[&str]| project_read(bridge, project, args);
+    let origin = read(&["git", "remote", "get-url", "origin"]).ok()?;
+    let repo = github_repo(&origin)?;
+    if repo != repository {
+        return None;
+    }
+    count_merged(&read, &repo, since)
+}
+
 pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
     let cwd = sh_quote(&project.folder);
-    let run = |args: &[&str]| -> Result<String, String> {
-        let args: Vec<String> = args.iter().map(|s| (*s).into()).collect();
-        let script = format!("cd {cwd} && {}", sh_join(&args));
-        let result = bridge
-            .run_script(&project.kitchen.host, &script)
-            .map_err(|e| e.to_string())?;
-        if result.success() {
-            Ok(result.stdout)
-        } else {
-            Err("read failed".into())
-        }
-    };
     // Never execute the note; keep it bounded and don't follow either symlink out of the project.
     let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c 32769 .yoke/deploy.md; fi");
     let note = bridge
@@ -347,7 +451,7 @@ pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
             }
         })
         .map_err(|e| e.to_string());
-    discover(&run, note)
+    discover(&|args| project_read(bridge, project, args), note)
 }
 
 /// The longest deployment note the person can write here: `inspect` reads no more than this.
@@ -476,6 +580,54 @@ mod tests {
         assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1)).is_err());
     }
     use serde_json::json;
+
+    #[test]
+    fn open_pulls_read_every_page_without_repeating_a_pull() {
+        let raw = r#"[{"number":42,"title":"Add tests","author":"alice","created_at":"2026-12-10T08:00:00Z","head":"a"}]
+[{"number":42,"title":"Add tests","author":"alice","created_at":"2026-12-10T08:00:00Z","head":"a"},{"number":41,"title":"Update docs","author":null,"created_at":"2026-12-09T08:00:00Z","head":"b"}]"#;
+        let read = |args: &[&str]| {
+            assert!(args.contains(&"--paginate"));
+            assert_eq!(
+                args.last(),
+                Some(&"repos/team/repo/pulls?state=open&per_page=100")
+            );
+            Ok(raw.into())
+        };
+        let pulls = open_pulls(&read, "team/repo").unwrap();
+        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [42, 41]);
+        assert_eq!(pulls[0].author.as_deref(), Some("alice"));
+        assert!(pulls[1].author.is_none());
+        assert!(open_pulls(&|_| Ok("[]".into()), "team/repo")
+            .unwrap()
+            .is_empty());
+        assert!(open_pulls(&|_| Ok("[]\n{}".into()), "team/repo").is_none());
+    }
+
+    #[test]
+    fn merged_counts_use_the_repo_and_cutoff_and_distinguish_zero_from_unknown() {
+        let since = "2026-12-01T00:00:00Z";
+        let read = |args: &[&str]| {
+            assert!(args.contains(&"GET"));
+            assert!(
+                args.contains(&"q=repo:team/repo is:pr is:merged merged:>=2026-12-01T00:00:00Z")
+            );
+            Ok(r#"{"total_count": 1042, "incomplete_results": false}"#.into())
+        };
+        assert_eq!(count_merged(&read, "team/repo", since), Some(1042));
+        let zero = |_: &[&str]| Ok(r#"{"total_count":0,"incomplete_results":false}"#.into());
+        assert_eq!(count_merged(&zero, "team/repo", since), Some(0));
+        let incomplete = |_: &[&str]| Ok(r#"{"total_count":4,"incomplete_results":true}"#.into());
+        assert_eq!(count_merged(&incomplete, "team/repo", since), None);
+        assert_eq!(
+            count_merged(
+                &|_| panic!("invalid cutoff made a request"),
+                "team/repo",
+                "yesterday"
+            ),
+            None
+        );
+    }
+
     #[test]
     fn parses_only_credential_free_github_origins() {
         for s in [
