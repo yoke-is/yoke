@@ -1,6 +1,7 @@
 // Invite email: the host's Yoke asks the relay to email one invite link to one address, and the
-// relay sends it through Resend. The relay keeps neither the address nor the link; the only
-// thing it stores is when each send happened, for the rate limits.
+// relay sends it through Resend. The link never carries the room key, so neither of them can read
+// the room with it. The relay keeps neither the address nor the link; the only thing it stores is
+// when each send happened, for the rate limits. (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
 
@@ -33,20 +34,18 @@ export function isEmail(s: string): boolean {
   return labels.length > 1 && labels.every((l) => l.length > 0);
 }
 
-/** The invite secret (`i=`) of a link to `room`, when the link is an https join link on an
- *  allowed origin with a key (`k=`) and a secret; else null. The link goes into the email as
- *  given, so it must be visible ASCII only: no spaces or line breaks to carry the sender's words. */
+/** What may follow the `#` of an emailed link: the invite secret, the relay the room is on, the task
+ *  it opens on, the role and the project's name, each as the app writes it. Any other field is
+ *  refused, above all the room key (`k=`), and so is room for the sender's own words. */
+const FRAGMENT = /^(?:i|relay|b|r|n)=[\w.~%:/-]*(?:&(?:i|relay|b|r|n)=[\w.~%:/-]*)*$/;
+
+/** The invite secret (`i=`) of a link to `room` on one of `origins` that carries nothing but what
+ *  `FRAGMENT` allows; else null. The link goes into the email exactly as given. */
 export function linkSecret(link: string, room: string, origins: string[]): string | null {
-  let u: URL;
-  try {
-    u = new URL(link);
-  } catch {
-    return null;
-  }
-  if (link.length > 2048 || !/^[\x21-\x7e]+$/.test(link) || !origins.includes(u.origin) || u.search || u.pathname.replace(/\/$/, "") !== `/join/${room}`) return null;
-  const fields = new URLSearchParams(u.hash.slice(1));
-  const secret = fields.get("i");
-  return fields.get("k") && secret ? secret : null;
+  const at = link.indexOf("#");
+  const fragment = link.slice(at + 1);
+  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`) || !FRAGMENT.test(fragment)) return null;
+  return /(?:^|&)i=([^&]+)/.exec(fragment)?.[1] ?? null;
 }
 
 /** Each send in `sends` (ms timestamps) still inside the day, or null when `now` is over a limit. */
@@ -59,16 +58,15 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
 const ROLE_LABELS: Record<string, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
 
 /** The email: plain text, naming who invited them, to what, as which role. */
-export function inviteMail(i: { inviter: string; project: string; role: string; reusable: boolean; link: string }) {
+export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {
   const inviter = cleanName(i.inviter) || "Someone";
   const project = cleanName(i.project) || "a Yoke project";
   const role = ROLE_LABELS[i.role] ?? "Collaborator";
-  const works = i.reusable ? "works until it's turned off" : "works once, within 7 days";
   return {
     subject: `${inviter} invited you to ${project} on Yoke`,
     text:
       `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
-      `Open this on your Mac (${works}):\n${i.link}\n\n` +
+      `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
       `Whoever opens it first can join, so don't forward it.\n` +
       `Not expecting this? You can ignore it.\n`,
   };

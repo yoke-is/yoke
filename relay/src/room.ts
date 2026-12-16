@@ -297,7 +297,9 @@ export class Room extends DurableObject<RoomEnv> {
         id, await sha256(secret), expires, role, reusable ? 1 : 0, created,
       );
       await this.schedule();
-      return json({ id, secret, expires: reusable ? null : expires, role, reusable, created }, 201);
+      // So the app knows whether to ask for an email before it has handed over anyone's address.
+      const email = !reusable && !!this.env.RESEND_API_KEY;
+      return json({ id, secret, expires: reusable ? null : expires, role, reusable, created, email }, 201);
     }
     if (pathname === "/invites" && method === "GET") {
       const invites = this.sql
@@ -358,8 +360,8 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
-  /** Email one of this room's live invite links to one address, through Resend. The address and
-   *  the link are used for this send only; the room keeps when it sent, for its limits. */
+  /** Email one of this room's live single-use invite links to one address, through Resend. The
+   *  address and the link are used for this send only; the room keeps when it sent, for its limits. */
   private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
     if (!this.env.RESEND_API_KEY) return error("email_unavailable", 503);
     const body = await request.json<{ to?: unknown; link?: unknown; project?: unknown }>().catch(() => null);
@@ -369,10 +371,11 @@ export class Room extends DurableObject<RoomEnv> {
     const origins = [...LINK_ORIGINS, new URL(request.url).origin];
     const secret = linkSecret(link, this.meta("room")!, origins);
     if (!secret) return error("bad_link", 400);
-    // Only a live invite of this room goes out: the relay can't be made to email other links.
+    // Only a live invite of this room goes out: the relay can't be made to email other links. A
+    // reusable one needs the room key in its link, so it never goes by email.
     const invite = this.sql
-      .exec<{ role: string; reusable: number }>(
-        "SELECT role, reusable FROM invites WHERE hash = ? AND used = 0 AND expires > ?",
+      .exec<{ role: string }>(
+        "SELECT role FROM invites WHERE hash = ? AND reusable = 0 AND used = 0 AND expires > ?",
         await sha256(secret),
         Date.now(),
       )
@@ -394,7 +397,6 @@ export class Room extends DurableObject<RoomEnv> {
       inviter: person.name,
       project: typeof body?.project === "string" ? body.project : "",
       role: invite.role,
-      reusable: invite.reusable === 1,
       link,
     });
     const sent = await sendInviteEmail(this.env, { to, replyTo: person.email, ...mail });

@@ -19,12 +19,12 @@ describe("invite email", () => {
       sent = JSON.parse(String(init?.body));
       return new Response("ada@example.com is bounced", { status: 422 });
     });
-    const r = await sendInviteEmail({ RESEND_API_KEY: "re_x" }, { to: "ada@example.com", replyTo: "x\n@y", subject: "s", text: "https://yoke.is/join/x#k=K&i=I" });
+    const r = await sendInviteEmail({ RESEND_API_KEY: "re_x" }, { to: "ada@example.com", replyTo: "x\n@y", subject: "s", text: "https://yoke.is/join/x#i=I" });
     expect(r).toEqual({ ok: false, error: "email_failed", status: 502 });
     expect(sent.reply_to).toBeUndefined();
     const logged = warn.mock.calls.flat().join(" ");
     expect(logged).toContain("422");
-    expect(logged).not.toMatch(/ada@|k=K|i=I/);
+    expect(logged).not.toMatch(/ada@|i=I/);
   });
 
   it("reads addresses strictly", () => {
@@ -33,20 +33,38 @@ describe("invite email", () => {
       expect(isEmail(bad), bad).toBe(false);
   });
 
-  it("takes only an https join link to this room with a key and a secret", () => {
+  it("takes only a join link to this room with an invite secret, and never one with the room key", () => {
     const o = ["https://yoke.is"];
-    expect(linkSecret(`https://yoke.is/join/${ROOM}#k=K&i=S&n=x&relay=https://relay-staging.yoke.is`, ROOM, o)).toBe("S");
+    const at = `https://yoke.is/join/${ROOM}`;
+    expect(linkSecret(`${at}#i=S`, ROOM, o)).toBe("S");
+    expect(linkSecret(`${at}#i=S-_9&relay=https://relay-staging.yoke.is&b=yoke-7k2.6&r=viewer&n=caf%C3%A9~1`, ROOM, o)).toBe("S-_9");
     for (const bad of [
-      `https://yoke.is/join/${ROOM}?x=1#k=K&i=S`,
-      `https://yoke.is/join/${"f".repeat(32)}#k=K&i=S`,
-      `https://yoke.is.evil.example/join/${ROOM}#k=K&i=S`,
-      `https://yoke.is/join/${ROOM}#i=S`,
-      `https://yoke.is/join/${ROOM}#k=K`,
+      // The room key, wherever it stands and however it is spelled, or any field the relay doesn't know.
+      `${at}#k=K&i=S`,
+      `${at}#i=S&k=K`,
+      `${at}#i=S&n=x&k=`,
+      `${at}#i=S&%6b=K`,
+      `${at}#i=S&n=x#k=K`,
+      `${at}#i=S&key=K`,
+      `${at}#i=S&K`,
+      `${at}#i=S&`,
+      // Not this room's link, or with no invite in it.
+      `${at}#r=viewer`,
+      `${at}#i=&r=viewer`,
+      at,
+      `https://yoke.is/join/${"f".repeat(32)}#i=S`,
+      `https://yoke.is.evil.example/join/${ROOM}#i=S`,
+      `http://yoke.is/join/${ROOM}#i=S`,
       "not a url",
-      `https://yoke.is/join/${ROOM}#k=K&i=S\nmore words`,
-      `https://yoke.is/join/${ROOM}#k=K&i=S&n=a\tb`,
-      `https://yoke.is/join/${ROOM}#k=K&i=S&n=a b`,
-      `https://yoke.is/join/${ROOM}#k=K&i=S&n=caf\u00e9`,
+      "",
+      // Anywhere to put the sender's own words in an email from Yoke.
+      `https://your-account-is-locked@yoke.is/join/${ROOM}#i=S`,
+      `${at}?x=1#i=S`,
+      `${at}#i=S\nmore words`,
+      `${at}#i=S&n=a\tb`,
+      `${at}#i=S&n=a b`,
+      `${at}#i=S&n=caf\u00e9`,
+      `${at}#i=S&n=${"x".repeat(2048)}`,
     ])
       expect(linkSecret(bad, ROOM, o), bad).toBeNull();
   });
@@ -68,14 +86,13 @@ describe("invite email", () => {
   });
 
   it("names the inviter, the project and the role, and how long the link works", () => {
-    const once = inviteMail({ inviter: "Hal", project: "Site", role: "owner", reusable: false, link: "L" });
-    expect(once.subject).toBe("Hal invited you to Site on Yoke");
-    expect(once.text).toBe(
+    const mail = inviteMail({ inviter: "Hal", project: "Site", role: "owner", link: "L" });
+    expect(mail.subject).toBe("Hal invited you to Site on Yoke");
+    expect(mail.text).toBe(
       "Hal invited you to Site on Yoke as Owner.\n\nOpen this on your Mac (works once, within 7 days):\nL\n\nWhoever opens it first can join, so don't forward it.\nNot expecting this? You can ignore it.\n",
     );
-    const reusable = inviteMail({ inviter: "", project: "", role: "?", reusable: true, link: "L" });
-    expect(reusable.subject).toBe("Someone invited you to a Yoke project on Yoke");
-    expect(reusable.text).toContain("as Collaborator.");
-    expect(reusable.text).toContain("works until it's turned off");
+    const unnamed = inviteMail({ inviter: "", project: "", role: "?", link: "L" });
+    expect(unnamed.subject).toBe("Someone invited you to a Yoke project on Yoke");
+    expect(unnamed.text).toContain("as Collaborator.");
   });
 });

@@ -2064,7 +2064,7 @@ describe("room quota", () => {
 
 describe("invite email", () => {
   async function link(r: Room_, role?: string, origin = "https://yoke.is") {
-    return `${origin}/join/${r.room}#k=KEY&i=${await invite(r, role)}&n=Site`;
+    return `${origin}/join/${r.room}#i=${await invite(r, role)}&n=Site`;
   }
   const send = (r: Room_, body: Msg, tok = r.hostToken) => call(`/api/rooms/${r.room}/invite-email`, { token: tok, body });
 
@@ -2087,13 +2087,24 @@ describe("invite email", () => {
 
   it("keeps neither the address nor the link in the room", async () => {
     const r = await createRoom();
-    await send(r, { to: "ada@example.com", link: await link(r), project: "Site" });
-    const stored = await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(r.room)), async (_: Room, state) =>
-      JSON.stringify(state.storage.sql.exec("SELECT * FROM meta").toArray()),
-    );
-    expect(stored).not.toContain("ada@example.com");
-    expect(stored).not.toContain("KEY");
-    expect(stored).toContain("email_sends");
+    const l = await link(r);
+    expect((await send(r, { to: "ada@example.com", link: l, project: "Site" })).status).toBe(200);
+    // Every table, so a column or a table added later is covered too.
+    const everything = (_: unknown, state: DurableObjectState) =>
+      JSON.stringify(
+        state.storage.sql
+          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'")
+          .toArray()
+          .map(({ name }) => [name, state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray()]),
+      );
+    const kept = [
+      await runInDurableObject(stub(r.room), everything),
+      await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)), everything),
+    ];
+    expect(kept[0]).toContain("email_sends");
+    expect(kept[1]).toContain("invite_emails");
+    const secret = new URLSearchParams(new URL(l).hash.slice(1)).get("i")!;
+    for (const k of kept) for (const no of ["ada@example.com", l, secret]) expect(k).not.toContain(no);
   });
 
   it("is the host's alone", async () => {
@@ -2114,8 +2125,8 @@ describe("invite email", () => {
       [{ to: "ada@example.com", link: good.replace("https://yoke.is", "https://evil.example") }, 400],
       [{ to: "ada@example.com", link: good.replace("https://yoke.is", "http://yoke.is") }, 400],
       [{ to: "ada@example.com", link: await link(r2) }, 400],
-      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY&i=madeup` }, 403],
-      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY` }, 400],
+      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=madeup` }, 403],
+      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#n=Site` }, 400],
       // A live link with words after it would put the host's paragraphs in an email from Yoke.
       [{ to: "ada@example.com", link: `${good}\n\nYour account is locked: sign in at evil.example` }, 400],
       [{ to: "ada@example.com", link: `${good}&n=x y` }, 400],
@@ -2130,7 +2141,45 @@ describe("invite email", () => {
     const secret = await invite(r);
     const guest = await token(seat(r.org, "Gil"));
     expect((await redeem(r.room, secret, guest)).status).toBe(201);
-    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY&i=${secret}` })).status).toBe(403);
+    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=${secret}` })).status).toBe(403);
+  });
+
+  it("refuses a link that carries the room key, so neither it nor Resend can be handed one", async () => {
+    const r = await createRoom();
+    const l = await link(r);
+    for (const keyed of [l.replace("#", "#k=KEY&"), `${l}&k=KEY`]) {
+      const res = await send(r, { to: "ada@example.com", link: keyed });
+      expect(res.status, keyed).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_link" });
+    }
+    expect(resend.sent).toHaveLength(0);
+    // The same invite without the key is fine: it was the key that was refused.
+    expect((await send(r, { to: "ada@example.com", link: l })).status).toBe(200);
+  });
+
+  it("won't email a reusable link, which lets in whoever opens it", async () => {
+    const r = await createRoom();
+    const made = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=${made.secret}` })).status).toBe(403);
+    expect(resend.sent).toHaveLength(0);
+  });
+
+  it("says with each new invite whether it can be emailed, so an app needn't hand over an address to find out", async () => {
+    const r = await createRoom();
+    const mint = async (body?: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    expect(await mint()).toMatchObject({ reusable: false, email: true });
+    expect(await mint({ reusable: true })).toMatchObject({ reusable: true, email: false });
+    const unset = await runInDurableObject(stub(r.room), async (relay: Room) => {
+      const env = (relay as unknown as { env: { RESEND_API_KEY?: string } }).env;
+      const key = env.RESEND_API_KEY;
+      env.RESEND_API_KEY = undefined;
+      try {
+        return (await (await relay.fetch(new Request(`${BASE}/invites`, { method: "POST", headers: { authorization: `Bearer ${r.hostToken}` } }))).json()) as Msg;
+      } finally {
+        env.RESEND_API_KEY = key;
+      }
+    });
+    expect(unset).toMatchObject({ reusable: false, email: false });
   });
 
   it("limits a room to 10 sends an hour", async () => {
@@ -2151,7 +2200,7 @@ describe("invite email", () => {
 
   it("refuses a control room", async () => {
     const r = await createControlRoom();
-    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=K&i=I` });
+    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=I` });
     expect(res.status).toBe(409);
   });
 
