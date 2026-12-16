@@ -8,12 +8,22 @@
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
 import "./voice.css";
 import { onStop } from "../stopSignal";
+import { onSpeechPlaying } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 
 const activeControllers = new Set<VoiceController>();
+const shortcutRoots = new Set<HTMLElement>();
+function visibleForReturn(root: HTMLElement): boolean {
+  if (!root.isConnected) return false;
+  for (let node: Element | null = root; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (node.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+  }
+  return true;
+}
 export const voiceBlocksRestart = () => [...activeControllers].some(controller => controller.blocksRestart());
 
 export interface VoiceComposerOptions {
@@ -80,6 +90,8 @@ const localPrefs: Prefs = {
 
 export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const root = el("div", "vc");
+  shortcutRoots.add(root);
+  root.addEventListener("focusin", () => { shortcutRoots.delete(root); shortcutRoots.add(root); });
 
   const listen = el("div", "vc-listen", { "aria-live": "polite" });
   const level = el("div", "vc-level", { "aria-hidden": "true" });
@@ -88,6 +100,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const stateDot = stateEl.appendChild(el("span", "vc-dot"));
   const stateText = stateEl.appendChild(el("span"));
   const hintEl = el("span", "vc-hint");
+  const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
+  returnKey.textContent = "↩";
   void stateDot;
   listen.append(level, stateEl, hintEl);
 
@@ -205,6 +219,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   // Everything stopped: voice turns off, so the mic closes and a countdown doesn't send. The
   // draft stays in the box, and voice stays off until the person turns it on again.
   activeControllers.add(controller);
+  const unplayback = onSpeechPlaying(active => controller.setPlayback(active));
   const unstop = onStop(() => controller.setMode("send"));
 
   function render(v: VoiceView) {
@@ -220,7 +235,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       autosize();
     }
     text.classList.toggle("vc-hush", !!v.interim);
-    hintEl.textContent = bar.hint ?? "";
+    const sendNow = !!bar.sendNow && !disabled;
+    root.dataset.sendNow = String(sendNow);
+    const hint = sendNow ? "↩ to send now" : bar.hint ?? "";
+    if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
@@ -248,11 +266,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const why = modeDisabledReason(m, v);
       btn.disabled = disabled || !!why;
       // The selected voice mode carries the mic's state: amber live, red failed.
-      const paused = m === "speak" && v.background;
-      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld);
+      const paused = m === "speak" && (v.background || v.outputPlaying);
+      const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? BACKGROUND : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -304,6 +322,18 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   pttBtn.addEventListener("pointercancel", () => controller.pttAbandon());
 
   const keyTarget = opts.keyTarget ?? window;
+  const onReturn = (event: Event) => {
+    const e = event as KeyboardEvent;
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || disabled || !root.isConnected || !onScreen() || !barState(controller.view()).sendNow) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const modeButton = modeBtns.includes(target as HTMLButtonElement);
+    const page = !target || target === document.body || target === document.documentElement || target === root;
+    if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
+    e.preventDefault();
+    controller.sendNow();
+  };
+  keyTarget.addEventListener("keydown", onReturn);
   const unbindPtt = bindPushToTalk(keyTarget, {
     onHoldStart: () => {
       if (!disabled && onScreen()) controller.pttDown();
@@ -345,8 +375,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       unbindPtt();
+      keyTarget.removeEventListener("keydown", onReturn);
       unstop();
+      unplayback();
       activeControllers.delete(controller);
+      shortcutRoots.delete(root);
       controller.destroy();
       root.remove();
     },

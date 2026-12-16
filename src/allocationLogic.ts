@@ -3,8 +3,8 @@
 
 export type Shares = Record<string, number>;
 
-/** What's kept between launches: the split, and the agent total the person typed, if any. */
-export type Allocation = { shares: Shares; agents: number | null };
+/** What's kept between launches: the split, and the last estimate of how many agents the Macs can run. */
+export type Allocation = { shares: Shares; agents: number | null; macs?: number; hosts?: Record<string, number> };
 
 /** An equal split; the first projects take the remainder, one point each. */
 export function equalShares(ids: readonly string[]): Shares {
@@ -44,17 +44,92 @@ export function badgeText(share: number): string {
   return `${share}%`;
 }
 
-/** The line under a segment: about how many agents that share is. */
-export function segmentNote(share: number, total: number | null): string {
-  if (share === 0) return "no agents";
+/** A segment's words: its share and, once the total is known, about how many agents that is. */
+export function shareText(share: number, total: number | null): { percent: string; agents: string } {
   const n = agentsFor(share, total);
-  return n === null ? "" : `about ${n} agent${n === 1 ? "" : "s"}`;
+  return { percent: `${share}%`, agents: n === null ? "" : ` (${n} agent${n === 1 ? "" : "s"})` };
 }
 
-/** A typed agent total: a whole number from 1 to 500, or null when the field is left empty. */
-export function parseAgents(text: string): number | null | "invalid" {
-  const t = text.trim();
-  if (!t) return null;
+/** A typed share: a whole number from 0 to 100, a trailing % allowed; null otherwise. */
+export function parseShare(text: string): number | null {
+  const t = text.trim().replace(/%$/, "").trim();
   const n = Number(t);
-  return Number.isInteger(n) && n >= 1 && n <= 500 ? n : "invalid";
+  return t && Number.isInteger(n) && n >= 0 && n <= 100 ? n : null;
+}
+
+/** Give project `id` exactly `percent`; the others split the rest in proportion to their
+ * shares (equally when they had none), with the largest remainders taking the leftover points. */
+export function setShare(ids: readonly string[], shares: Shares, id: string, percent: number): Shares {
+  const others = ids.filter((x) => x !== id);
+  if (!others.length || !ids.includes(id)) return shares;
+  const rest = 100 - percent;
+  const had = others.reduce((n, x) => n + shares[x], 0);
+  const exact = others.map((x) => (had ? (shares[x] * rest) / had : rest / others.length));
+  const out: Shares = { ...shares, [id]: percent };
+  others.forEach((x, i) => (out[x] = Math.floor(exact[i])));
+  let left = rest - others.reduce((n, x) => n + out[x], 0);
+  const order = others.map((x, i) => ({ x, r: exact[i] - Math.floor(exact[i]) })).sort((a, b) => b.r - a.r);
+  for (const { x } of order) if (left-- > 0) out[x] += 1;
+  return out;
+}
+
+/** Where each name goes under the bar, all in percent of its width. Each label is centred under
+ * its segment and kept inside the bar. One that would touch the label before it in a row slides
+ * right a little if that clears it, and otherwise drops to the next row, so names of thin
+ * neighbouring slices stack instead of overlapping. */
+export function placeLabels(labels: readonly { center: number; width: number }[], gap = 1.5, slide = 3): { left: number; row: number }[] {
+  const ends: number[] = [];
+  return labels.map(({ center, width }) => {
+    const ideal = Math.min(Math.max(center - width / 2, 0), Math.max(0, 100 - width));
+    for (let row = 0; ; row++) {
+      const from = row < ends.length ? ends[row] + gap : 0;
+      const left = Math.max(ideal, from);
+      // A fresh row always takes it, so this ends however the widths round.
+      if (row >= ends.length || (left - ideal <= slide && left + width <= 100)) {
+        ends[row] = left + width;
+        return { left, row };
+      }
+    }
+  });
+}
+
+/** capacity.rs::read lists every configured host (failed probes have null capacity),
+ * and its aggregate capacity is the plain sum of those host capacities. */
+export type CapacityAnswer = { capacity?: number; hosts?: { host?: string; capacity?: number | null }[] } | null | undefined;
+
+/** Named host answers merge with their saved capacities, using the current roster.
+ * Older answers without host identities use the aggregate fallback below.
+ * The total and Mac count to keep after an estimate arrives, or null to keep what's saved:
+ * when no Mac answered, the answer is malformed, or some Mac had no capacity and the rest add
+ * up to no more than what's saved (a Mac that missed one probe shouldn't shrink every
+ * Concierge's budget). A partial answer that's higher is taken, so one Mac that stays off
+ * can't freeze the total; it keeps the larger Mac count. Partial is judged from the hosts'
+ * capacities, the numbers that are summed. */
+export function nextCapacity(last: { agents: number | null; macs?: number; hosts?: Record<string, number> }, r: CapacityAnswer): { agents: number; macs: number; hosts?: Record<string, number> } | null {
+  const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1;
+  const hosts = r?.hosts ?? [];
+  // Named hosts let a missed probe reuse only that Mac's estimate. The current
+  // roster drops departed Macs, while successful probes replace older capacities.
+  if ((last.hosts || last.agents === null || hosts.every(h => whole(h?.capacity)))
+      && hosts.length && hosts.every(h => typeof h?.host === "string" && h.host.length > 0)
+      && new Set(hosts.map(h => h.host)).size === hosts.length) {
+    const known: Record<string, number> = Object.fromEntries(hosts.flatMap(h => {
+      const capacity = whole(h.capacity) ? h.capacity : last.hosts?.[h.host!];
+      return whole(capacity) ? [[h.host!, capacity]] : [];
+    }));
+    const values = Object.values(known);
+    if (values.length) {
+      const agents = values.reduce((sum, n) => sum + n, 0);
+      const sameHosts = Object.keys(last.hosts ?? {}).length === values.length
+        && Object.entries(known).every(([host, capacity]) => last.hosts?.[host] === capacity);
+      return agents === last.agents && values.length === last.macs && sameHosts
+        ? null : { agents, macs: values.length, hosts: known };
+    }
+  }
+  const macs = hosts.filter((h) => whole(h?.capacity)).length;
+  if (!macs || !whole(r?.capacity)) return null;
+  const partial = macs < hosts.length && last.agents !== null;
+  if (partial && r.capacity <= last.agents!) return null;
+  const count = partial ? Math.max(macs, last.macs ?? 1) : macs;
+  return last.agents === r.capacity && last.macs === count ? null : { agents: r.capacity, macs: count };
 }

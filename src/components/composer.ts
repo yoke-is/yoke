@@ -5,12 +5,12 @@
 import { beadLabel } from "../boardLogic";
 import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
-import { chat, projectCooks, sendMessage } from "../chat";
+import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, mentionables, mentionAt, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -23,10 +23,11 @@ import { X } from "lucide";
 import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
 import { encodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor } from "../replySources";
+import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
 import { isLongPaste, withPastes } from "../pasteLogic";
+import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -46,16 +47,16 @@ function choicesFor(query: string, leading: boolean): Choice[] {
       return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
-  // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
-  if (state.role === "guest") return tasks;
-  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
-  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
-  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
-  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   // This project's cooks, as its agents panel lists them.
   const cooks = current && leading
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
+  // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
+  if (state.role === "guest") return [...cooks, ...tasks];
+  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
+  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
+  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
+  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
@@ -86,6 +87,8 @@ let built: Built | null = null;
 let current: Project | null = null;
 let shown: Project | null = null;
 let switching = false;
+/** The next send steers (⌥↩): typed into the agent mid-task instead of queued. */
+let steerNext = false;
 const drafts = new Map<string, string>();
 /** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
 const refs = new Map<string, string>();
@@ -190,13 +193,14 @@ function showRef(b: Built) {
     b.text.focus();
   }, "attach-x")));
   const reply = replyFor(p.id);
-  const anchor = reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
+  const events = chat.threads.get(p.id) ?? [];
+  const anchor = reply && sourceAnchor(events, reply);
   b.ref.replaceChildren(
     ...(reply ? [replyQuote(reply, anchor ? () => showInChat(p.id, anchor) : null, () => {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    })] : []),
+    }, sourceImage(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );
@@ -209,7 +213,10 @@ function withRef(id: string | undefined, text: string): string {
 
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
-  b.text.placeholder = `Message ${conciergeName(p)}${state.role === "guest" ? "" : " — @ to ask another"}`;
+  const hint = state.role === "guest"
+    ? (state.joined?.access === "owner" ? " — @ to ask an agent, ⌥↩ to steer an agent mid-task" : " — @ to ask an agent")
+    : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`;
+  b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
 
@@ -297,6 +304,13 @@ export function referTo(p: Project, id: string) {
   applyDraft(p, text);
 }
 
+/** Puts a reference to a Library item at the end of `p`'s draft and shows the chat, caret after it. */
+export function addLibraryRef(p: Project, ref: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
+  applyDraft(p, text, text.length);
+}
+
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
   const live = built && current?.id === p.id ? built : null;
@@ -366,6 +380,8 @@ function build(): Built {
     marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
+      const steer = steerNext;
+      steerNext = false;
       const p = current;
       if (!p || !state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
       // The controller sends one at a time.
@@ -379,10 +395,16 @@ function build(): Built {
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
       // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      const outgoing = messageFor(p.id, withPastes(references.reduceRight((words, id) => withRef(id, words), text), pasted.map((x) => x.text)));
+      // A leading agent's name still says who it's for, so the references go after it.
+      const lead = references.length ? leadingMention(text) : null;
+      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
+      // A steer is typed into the agent as one line, so it carries the words alone.
+      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
       } catch (error) {
         failed = { error };
       }
@@ -496,12 +518,21 @@ function build(): Built {
     showPastes(b);
     vc.refresh();
   });
-  text.addEventListener("blur", hide);
+  text.addEventListener("blur", () => {
+    hide();
+    steerNext = false;
+  });
+  // The Send button queues, whatever ⌥↩ was pressed before it.
+  vc.el.addEventListener("click", (e) => {
+    if ((e.target as Element).closest(".vc-send")) steerNext = false;
+  }, true);
   // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
   vc.el.addEventListener(
     "keydown",
     (e) => {
       if (e.target !== text || e.isComposing) return;
+      // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
+      if (e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !choices.length && !!text.value.trim();
       if (choices.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();

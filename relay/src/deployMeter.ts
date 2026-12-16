@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
-import { pause, rollBack, type DeployEnv } from "./deploy";
+import { pause, rollBack, takeDown, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
+import { accessHash, GRANT_MS, PREVIEW_SESSION_MS, type DeployAccess } from "./deployAccess";
+import type { Room } from "./room";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
@@ -11,10 +13,12 @@ export const RENEW_RETRY_MS = 10 * 60 * 1000;
  * down: taken down. none: this person never deployed the project. */
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
+type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean };
 export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
   DEPLOY_METERS: DurableObjectNamespace<DeployMeter>;
+  ROOMS: DurableObjectNamespace<Room>;
 }
 
 /** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
@@ -22,6 +26,176 @@ export interface MeterEnv extends CreditEnv, DeployEnv {
  * charge never debits twice. The lock is held across the ledger call (another Durable Object)
  * and the paused-page upload, which `pause` caps at 10 s, so it stays far under the 30 s limit. */
 export class DeployMeter extends DurableObject<MeterEnv> {
+  async namespaceTarget(): Promise<{ script: string; tenant: string } | null> {
+    return await this.ctx.storage.get<{ script: string; tenant: string }>("namespace_current") ?? null;
+  }
+  async namespaceScripts(): Promise<string[]> { return await this.ctx.storage.get<string[]>("namespace_scripts") ?? []; }
+  async namespaceConfig(): Promise<string | null> { return await this.ctx.storage.get<string>("namespace") ?? null; }
+  async namespacePending(script: string, namespace: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || !new RegExp(`^${meter.name}-v[a-f0-9]{20}$`).test(script) || !/^[a-z0-9_-]{1,64}$/.test(namespace)) throw new Error("invalid pending namespace upload");
+      const current = await this.namespaceConfig();
+      if (current && current !== namespace) throw new Error("take down before changing namespaces");
+      await this.ctx.storage.put({ namespace, namespace_scripts: [...new Set([...(await this.namespaceScripts()), script])] });
+      const pending = await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? [];
+      // The PUT has a one-minute deadline. A longer lease protects in-flight uploads,
+      // while allowing the next deploy to reclaim one whose request died.
+      await this.ctx.storage.put("namespace_pending", [...pending.filter(p => p.script !== script), { script, expires: Date.now() + 300_000 }]);
+    });
+  }
+  async namespaceDeleted(script: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.ctx.storage.put("namespace_scripts", (await this.namespaceScripts()).filter(s => s !== script));
+      await this.namespaceAbandoned(script);
+      if (!(await this.namespaceScripts()).length && !await this.namespaceTarget()
+        && !await this.ctx.storage.get("namespace_previous")) await this.clearNamespace();
+    });
+  }
+  async namespaceAbandoned(script: string): Promise<void> {
+    await this.ctx.storage.put("namespace_pending", (await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? []).filter(p => p.script !== script));
+  }
+  async clearNamespace(options: { keepPlane?: boolean; keepPending?: boolean } = {}): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const pending = options.keepPending ? (await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? []).filter(p => p.expires > Date.now()) : [];
+      await this.ctx.storage.delete(["namespace_current", "namespace_previous"]);
+      if (pending.length) {
+        // An aborted PUT can finish after DELETE; retain its identity until a later sweep.
+        await this.ctx.storage.put({ namespace_pending: pending, namespace_scripts: pending.map(p => p.script) });
+      } else {
+        await this.ctx.storage.delete(["namespace_scripts", "namespace_pending", ...(options.keepPlane ? [] : ["namespace"])]);
+      }
+    });
+  }
+
+  /** Keep two immutable uploads and swap their pointers for rollback; namespaces have no
+   * version-deployment API. Retired scripts stay listed until deletion succeeds. */
+  async namespaceUploaded(script: string, tenant: string, namespace: string, room?: string): Promise<string[] | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || !new RegExp(`^${meter.name}-v[a-f0-9]{20}$`).test(script) || !/^[a-f0-9]{20}$/.test(tenant) || !/^[a-z0-9_-]{1,64}$/.test(namespace)) throw new Error("invalid namespace upload identity");
+      const pending = await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? [];
+      if (!pending.some(p => p.script === script && p.expires > Date.now())) return null;
+      await this.ctx.storage.put("namespace", namespace);
+      await this.publishRoom(room);
+      const current = await this.namespaceTarget();
+      await this.ctx.storage.put("namespace_current", { script, tenant });
+      if (current && current.script !== script) await this.ctx.storage.put("namespace_previous", current);
+      const scripts = [...new Set([...(await this.namespaceScripts()), script])];
+      await this.ctx.storage.put("namespace_scripts", scripts);
+      await this.namespaceAbandoned(script);
+      const previous = await this.ctx.storage.get<{ script: string; tenant: string }>("namespace_previous");
+      return scripts.filter(candidate => candidate !== script && candidate !== previous?.script && !pending.some(p => p.script === candidate && p.expires > Date.now()));
+    });
+  }
+  async guarded(): Promise<boolean> { return await this.ctx.storage.get<boolean>("guarded") ?? false; }
+  async markGuarded(url: string): Promise<void> { await this.ctx.storage.put({ guarded: true, preview_url: url }); }
+  async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }
+  /** Resolve authorization and its build under one gate, so an ACL change cannot be paired
+   * with a different upload between two RPCs. Identity fetches have a bounded deadline. */
+  async resolveAccess(token: string): Promise<{ status: number; script?: string; tenant?: string }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (await this.checkAccess(token)) return { status: 200, ...await this.namespaceTarget() };
+      const { state } = await this.status();
+      return { status: state === "paused" ? 402 : state === "down" || state === "none" ? 404 : 403 };
+    });
+  }
+  private async signingKey(): Promise<CryptoKey> {
+    let bytes = await this.ctx.storage.get<Uint8Array>("access_key");
+    if (!bytes) {
+      bytes = crypto.getRandomValues(new Uint8Array(32));
+      await this.ctx.storage.put("access_key", bytes);
+    }
+    return crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  }
+  private async member(user: string): Promise<boolean> {
+    const meter = await this.meter();
+    if (!meter || meter.state !== "live") return false;
+    if (await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
+    if (user === meter.user) return true;
+    const room = await this.ctx.storage.get<string>("access_room");
+    return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user);
+  }
+
+  async setAccess(owner: string, access: DeployAccess, room?: string): Promise<boolean> {
+    return (await this.changeAccess(owner, access, room)).ok;
+  }
+
+  async changeAccess(owner: string, access: DeployAccess, room?: string): Promise<{ ok: true; before: DeployAccess } | { ok: false }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || meter.user !== owner || meter.state !== "live") return { ok: false as const };
+      if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(owner, owner)) return { ok: false as const };
+      const before = await this.access();
+      await this.ctx.storage.put("access", access);
+      if (room) await this.ctx.storage.put("access_room", room);
+      else await this.ctx.storage.delete("access_room");
+      // A switch invalidates all outstanding grants, even when switched back later.
+      await this.ctx.storage.delete("access_grants");
+      return { ok: true as const, before };
+    });
+  }
+
+  /** A `brief` grant is for a screenshot: its session lasts no longer than the link, and is
+   * counted apart, so it never pushes out one of the person's own browser sessions. */
+  async issueGrant(user: string, brief = false): Promise<string | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!await this.guarded()) return null;
+      if (!await this.member(user)) return null;
+      return this.mintGrant(user, "bootstrap", GRANT_MS, brief);
+    });
+  }
+
+  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number, brief: boolean): Promise<string> {
+    const now = Date.now();
+    const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
+    const alike = (g: AccessGrant) => (g.kind ?? "session") === kind && !!g.brief === brief;
+    const mine = grants.filter(g => g.user === user && alike(g));
+    if (mine.length >= 5) grants.splice(grants.indexOf(mine[0]), 1);
+    const family = grants.filter(alike);
+    if (family.length >= 100) grants.splice(grants.indexOf(family[0]), 1);
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
+    const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
+    const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
+    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind, brief });
+    await this.ctx.storage.put("access_grants", grants);
+    return token;
+  }
+
+  /** A URL capability is spent once; the longer credential travels only in an HttpOnly cookie.
+   * Both remain scoped to this preview and current membership is checked on every asset. */
+  async exchangeGrant(token: string): Promise<string | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const grant = await this.readGrant(token);
+      if (!grant || grant.kind === "session" || !await this.member(grant.user)) return null;
+      await this.ctx.storage.put("access_grants", (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.hash !== grant.hash));
+      return this.mintGrant(grant.user, "session", grant.brief ? GRANT_MS : PREVIEW_SESSION_MS, !!grant.brief);
+    });
+  }
+
+  private async readGrant(token: string): Promise<AccessGrant | undefined> {
+    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return undefined;
+    const [nonce, signature] = token.split(".");
+    const bytes = await this.ctx.storage.get<Uint8Array>("access_key");
+    if (!bytes) return undefined;
+    const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    if (!await crypto.subtle.verify("HMAC", key, Uint8Array.from(signature.match(/../g)!, b => parseInt(b, 16)), new TextEncoder().encode(nonce))) return undefined;
+    const hash = await accessHash(token);
+    const grants = await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? [];
+    return grants.find(g => g.hash === hash && g.expires > Date.now());
+  }
+
+  async checkAccess(token: string): Promise<boolean> {
+    const meter = await this.meter();
+    if (!meter || meter.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
+    if (await this.ctx.storage.get<DeployAccess>("access") === "public") return true;
+    const grant = await this.readGrant(token);
+    return !!grant && (grant.kind === "session" || grant.kind === undefined) && await this.member(grant.user);
+  }
+
+  async access(): Promise<DeployAccess> {
+    return await this.ctx.storage.get<DeployAccess>("access") ?? "permissioned";
+  }
   private meter() {
     return this.ctx.storage.get<Meter>("meter");
   }
@@ -47,16 +221,31 @@ export class DeployMeter extends DurableObject<MeterEnv> {
    * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. Once paid
    * the preview counts as live and its renewal is armed before the upload starts, so no upload
    * can leave a site up without one. Answers the state before, for `uploadFailed`. */
-  async beforeDeploy(user: string, project: string, name: string, now = Date.now()): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" }> {
+  async beforeDeploy(user: string, project: string, name: string, now = Date.now(), room?: string): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" | "not_project_owner" }> {
+    if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(user, user)) return { ok: false, error: "not_project_owner" };
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
       const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
+      // A new preview starts permissioned, even where one that was public has been taken down.
+      if (was === "none" || was === "down") await this.ctx.storage.delete("access");
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
       await this.ctx.storage.setAlarm(meter.paid_until);
       return { ok: true as const, was };
     });
+  }
+
+  /** Publish sharing scope only after Cloudflare has accepted the build. A failed upload leaves
+   * the old build's room and grants in place. */
+  async commitRoom(room?: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(() => this.publishRoom(room));
+  }
+
+  private async publishRoom(room?: string): Promise<void> {
+    const previous = await this.ctx.storage.get<string>("access_room");
+    if (room) await this.ctx.storage.put("access_room", room); else await this.ctx.storage.delete("access_room");
+    if (previous !== room) await this.ctx.storage.delete("access_grants");
   }
 
   /** The upload failed: what was up before still is (the paused page, or nothing), so the state
@@ -87,6 +276,13 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = await this.meter();
       if (meter && meter.state !== "live") return { ok: false as const, error: "paused" as const };
+      if (await this.namespaceConfig()) {
+        const current = await this.namespaceTarget();
+        const previous = await this.ctx.storage.get<{ script: string; tenant: string }>("namespace_previous");
+        if (!current || !previous) return { ok: true as const, url: null };
+        await this.ctx.storage.put({ namespace_current: previous, namespace_previous: current });
+        return { ok: true as const, url: await this.previewUrl() };
+      }
       return { ok: true as const, url: await rollBack(this.env, name) };
     });
   }
@@ -115,7 +311,11 @@ export class DeployMeter extends DurableObject<MeterEnv> {
           await this.ctx.storage.setAlarm(meter.paid_until);
           return;
         }
-        await pause(this.env, meter.name);
+        const namespace = await this.namespaceConfig();
+        if (namespace) {
+          for (const script of await this.namespaceScripts()) { await takeDown({ ...this.env, DEPLOY_DISPATCH_NAMESPACE: namespace }, script); await this.namespaceDeleted(script); }
+          await this.clearNamespace({ keepPlane: true });
+        } else await pause(this.env, meter.name);
         await this.ctx.storage.put("meter", { ...meter, state: "paused" });
       } catch (e) {
         console.error("deploy renewal failed", e instanceof Error ? e.message : e);

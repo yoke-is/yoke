@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const SCOPES: &str = "openid profile email offline_access user:org:read";
 /// Where Clerk sends the person back: the app's own URL scheme (its bundle id).
 pub const SCHEME: &str = "is.yoke.ios";
-pub const REDIRECT: &str = "is.yoke.ios:/oauth/callback";
+pub const REDIRECT: &str = "is.yoke.ios://oauth/callback";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Refresh this long before the access token runs out.
 const EARLY: Duration = Duration::from_secs(60);
@@ -506,7 +506,7 @@ mod tests {
         assert!(url.starts_with(
             "https://clerk.yoke.is/oauth/authorize?response_type=code&client_id=abc&"
         ));
-        assert!(url.contains("&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&"));
+        assert!(url.contains("&redirect_uri=is.yoke.ios%3A%2F%2Foauth%2Fcallback&"));
         assert!(url.contains("&code_challenge_method=S256&"));
         assert!(!url.contains(&a.verifier), "only the challenge travels");
         assert!(url.ends_with(&format!("&state={}", a.state)));
@@ -572,7 +572,7 @@ mod tests {
         let log = log.lock().unwrap().clone();
         assert!(log[0].starts_with("/oauth/token "));
         assert!(log[0].contains(&format!("code_verifier={}", enc(&a.verifier))));
-        assert!(log[0].contains("redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback"));
+        assert!(log[0].contains("redirect_uri=is.yoke.ios%3A%2F%2Foauth%2Fcallback"));
         assert!(log[0].contains("client_id=client-1"));
         assert_eq!(
             auth.access_token().unwrap(),

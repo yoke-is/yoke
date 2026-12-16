@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import { firstNew, inboxCount, inboxOf, isAhead, mentions, seenAll, startCursors, unreadIn } from "./inboxLogic";
+import { HOST, NEEDS_ANSWER_MARKER, ROOM_MARKER, eventKey, type ChatEvent } from "./thread";
+
+const ask = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
+const ana = { id: "m-ana", name: "Ana", role: "guest" as const };
+const project = (id: string, reachable: string[] = []) => ({ id, name: id.toUpperCase(), concierge: "AD", reachable: new Set(reachable) });
+
+const events: ChatEvent[] = [
+  { type: "sent", id: "s0", at: 5, text: "Earlier", to: "p", label: "AD" },
+  { type: "sent", id: "s1", at: 10, text: "Ship the build", to: "p", label: "AD" },
+  { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: "Shipped it." },
+  { type: "sent", id: "s2", at: 30, text: "@DROdio can you look at this?", to: "p", label: "AD", author: ana },
+  { type: "sent", id: "s3", at: 31, text: "@DROdiox isn't you", to: "p", label: "AD", author: ana },
+  { type: "posted", id: "p1", at: 40, file: "g", text: ask("Deploy to production now?") },
+  { type: "agent_chat", id: "a1", at: 50, from: { name: "fern", project: "p" }, to: { name: "DROdio", project: "p" }, text: "Done, and @drodio the logs are in." },
+];
+const after = (i: number) => ({ p: { k: eventKey(events[i]), n: i } });
+
+describe("inboxOf", () => {
+  it("lists questions waiting on you, mentions of you and replies in your threads after the cursor, newest first", () => {
+    const inbox = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
+    expect(inbox.answer.map((i) => [i.key, i.who])).toEqual([["p1", "AD"]]);
+    expect(inbox.mentions.map((i) => [i.key, i.who])).toEqual([["a1", "fern"], ["s2", "Ana"]]);
+    expect(inbox.replies.map((i) => [i.key, i.who, i.text])).toEqual([["s1", "AD", "Shipped it."]]);
+    expect(inbox.answer[0].projectName).toBe("P");
+    expect(inboxCount(inbox)).toBe(4);
+  });
+
+  it("what is at or before the cursor has been seen; a question still waits", () => {
+    const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
+    expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
+    expect(inbox.answer.map((i) => i.key)).toEqual(["p1"]);
+  });
+
+  it("a reply that arrives after the cursor is new even when its own clock says it's older", () => {
+    const late: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 7, file: "late", seq: null, is_final: true, text: "Finally done." }];
+    const inbox = inboxOf([project("p")], new Map([["p", late]]), HOST, [], { p: seenAll(events) });
+    expect(inbox.replies.map((i) => [i.key, i.text])).toEqual([["s0", "Finally done."]]);
+  });
+
+  it("a cursor on a line since gone from the thread falls back to how long the thread was, so what came after still shows", () => {
+    // The cursor's line stood where the reply now is; the reply still shows.
+    const now: ChatEvent[] = [...events, { type: "reply", id: "s0", at: 99, file: "z", seq: null, is_final: true, text: "Here it is." }];
+    const inbox = inboxOf([project("p")], new Map([["p", now]]), HOST, ["DROdio"], { p: { k: "bot|gone|bot|1", n: events.length } });
+    expect(inbox.replies.map((i) => i.text)).toEqual(["Here it is."]);
+    expect(inbox.mentions).toEqual([]);
+    expect(firstNew(events, { k: "sent|gone", n: 99 })).toBe(events.length);
+  });
+
+  it("of several new answers to one message, the latest is listed", () => {
+    const two: ChatEvent[] = [...events, { type: "reply", id: "s1", at: 60, file: "again", seq: 2, is_final: true, text: "Shipped again." }];
+    expect(inboxOf([project("p")], new Map([["p", two]]), HOST, [], after(0)).replies.map((i) => i.text)).toEqual(["Shipped again."]);
+  });
+
+  it("an older copy of the thread never moves a cursor back", () => {
+    const saved = seenAll(events);
+    expect(isAhead(events, saved, seenAll(events.slice(0, 3)))).toBe(false);
+    expect(isAhead(events, after(2).p, saved)).toBe(true);
+    expect(isAhead(events, undefined, seenAll(events.slice(0, 1)))).toBe(true);
+  });
+
+  it("room conversation, which the chat never shows, isn't listed", () => {
+    const room: ChatEvent[] = [...events.slice(0, 2), { type: "reply", id: "s1", at: 20, file: "f", seq: 1, is_final: true, text: `${ROOM_MARKER}\n@DROdio for the room` }];
+    const inbox = inboxOf([project("p")], new Map([["p", room]]), HOST, ["DROdio"], after(0));
+    expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
+  });
+
+  it("an answered question leaves; your own messages never count as mentions", () => {
+    const answered: ChatEvent[] = [...events, { type: "sent", id: "s4", at: 60, text: "Yes, deploy. @DROdio note to self", to: "p", label: "AD" }];
+    const inbox = inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], after(0));
+    expect(inbox.answer).toEqual([]);
+    expect(inbox.mentions.map((i) => i.key)).not.toContain("s4");
+  });
+
+  it("a project with no cursor shows nothing new, and one without a loaded thread shows nothing", () => {
+    expect(inboxCount(inboxOf([project("p"), project("q")], new Map([["p", events.slice(0, 4)]]), HOST, ["DROdio"], {}))).toBe(0);
+  });
+
+  it("an answer or question from an agent a message went to is credited to that agent", () => {
+    const toAtlas: ChatEvent[] = [
+      { type: "sent", id: "a1", at: 10, text: "@Atlas tidy the map", to: "p", label: "Atlas", cook: "Atlas" },
+      { type: "reply", id: "a1", at: 20, file: "f", seq: null, is_final: true, text: "Tidied." },
+      { type: "sent", id: "a2", at: 30, text: "@Atlas and the legend?", to: "p", label: "Atlas", cook: "Atlas" },
+      { type: "reply", id: "a2", at: 40, file: "g", seq: null, is_final: true, text: ask("Keep the legend on the left?") },
+    ];
+    const inbox = inboxOf([project("p", ["Atlas"])], new Map([["p", toAtlas]]), HOST, [], { p: { k: "", n: 0 } });
+    expect(inbox.replies.map((i) => i.who)).toEqual(["Atlas"]);
+    expect(inbox.answer.map((i) => i.who)).toEqual(["Atlas"]);
+  });
+});
+
+describe("mentions", () => {
+  it("matches the whole @-name, any case, not a longer name or an email", () => {
+    expect(mentions("hi @drodio.", ["DROdio"])).toBe(true);
+    expect(mentions("@DROdio", ["DROdio"])).toBe(true);
+    expect(mentions("hi @DROdiox", ["DROdio"])).toBe(false);
+    expect(mentions("mail x@DROdio", ["DROdio"])).toBe(false);
+    expect(mentions("hi @Ana", [" "])).toBe(false);
+  });
+});
+
+it("startCursors starts a project with a loaded thread after its last event, and leaves the rest", () => {
+  expect(startCursors([{ id: "p" }, { id: "q" }, { id: "r" }], new Map([["p", events], ["r", []]]), { q: { k: "x", n: 1 } })).toEqual({ p: { k: "agent_chat|a1", n: 6 }, r: { k: "", n: 0 } });
+  expect(startCursors([{ id: "q" }], new Map(), { q: { k: "x", n: 1 } })).toBeNull();
+});
+
+describe("unreadIn", () => {
+  const thread: ChatEvent[] = [
+    { type: "sent", id: "s1", at: 1, text: "mine", to: "p", label: "AD" },
+    { type: "reply", id: "s1", at: 2, file: "a", seq: 1, is_final: false, text: "working on it" },
+    { type: "reply", id: "s1", at: 3, file: "b", seq: 2, is_final: true, text: "Done." },
+    { type: "sent", id: "s2", at: 4, text: "from Ana", to: "p", label: "AD", author: ana },
+    { type: "agent_chat", id: "a1", at: 5, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Picked it up." },
+    { type: "agent_chat", id: "a2", at: 6, from: { name: "fern", project: "p" }, to: { name: "AD", project: "p" }, text: "Hired.", activity: "hired" },
+    { type: "reply", id: "s2", at: 7, file: "c", seq: null, is_final: true, text: `${ROOM_MARKER}\nfor the room` },
+    { type: "agent_chat", id: "a3", at: 8, from: { name: "AD", project: "p" }, to: { name: "fern", project: "p" }, text: "Ticket: tidy the map", activity: "ticket" },
+  ];
+  const start = { k: eventKey(thread[0]), n: 0 };
+
+  it("chat counts others' lines the chat shows: final answers and their messages, not progress, room talk or yours", () => {
+    expect(unreadIn(thread, start, HOST, "chat")).toBe(2);
+  });
+
+  it("agents counts what agents said to each other, tickets included, not hires and retirements", () => {
+    expect(unreadIn(thread, start, HOST, "agents")).toBe(2);
+  });
+
+  it("your own steered lines are yours; another person's bot message counts like their message", () => {
+    const steered: ChatEvent = { type: "steered", id: "st", at: 9, text: "also this", to: "p", label: "fern", cook: "fern", entered: true };
+    const botByAna: ChatEvent = { type: "bot", id: "bm", at: 10, alias: "x", role: "me", from: "Ana", text: "@x look", author: ana };
+    const note: ChatEvent = { type: "bot", id: "bn", at: 11, alias: "x", role: "note", from: "x", text: "status" };
+    expect(unreadIn([...thread, steered], seenAll(thread), HOST, "chat")).toBe(0);
+    expect(unreadIn([...thread, botByAna], seenAll(thread), HOST, "chat")).toBe(1);
+    expect(unreadIn([...thread, note], seenAll(thread), HOST, "chat")).toBe(0);
+  });
+
+  it("nothing counts without a cursor, or once all is seen", () => {
+    expect(unreadIn(thread, undefined, HOST, "chat")).toBe(0);
+    expect(unreadIn(thread, seenAll(thread), HOST, "chat")).toBe(0);
+  });
+});
+
+it("names a mention from someone invited with no name as an invited person", () => {
+  const nameless = { id: "m-x", name: "", role: "guest" as const };
+  const ev: ChatEvent[] = [{ type: "sent", id: "n1", at: 10, text: "@DROdio look", to: "p", label: "AD", author: nameless }];
+  const inbox = inboxOf([project("p")], new Map([["p", ev]]), HOST, ["DROdio"], { p: { k: "", n: -1 } });
+  expect(inbox.mentions.map((i) => i.who)).toEqual(["Invited person"]);
+});

@@ -309,6 +309,31 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     Some(who.to_string()),
                 ));
             }
+            // A line the host typed straight into a working agent: said in the chat like a
+            // sent one, though no reply answers it. One whose Enter didn't go through never
+            // reached the agent and may be retyped, so it isn't sent.
+            Event::Steered {
+                id,
+                at,
+                text,
+                author,
+                entered: true,
+                ..
+            } => {
+                let who = if author.name.is_empty() {
+                    host
+                } else {
+                    author.name.as_str()
+                };
+                said.push((
+                    format!("steered-{id}"),
+                    format!("person:{who}"),
+                    text.clone(),
+                    *at,
+                    id.clone(),
+                    Some(who.to_string()),
+                ));
+            }
             Event::Reply {
                 id,
                 at,
@@ -1142,6 +1167,7 @@ mod tests {
 
     fn sent(id: &str, at: u64, text: &str, author: Author, cook: Option<&str>) -> Event {
         Event::Sent {
+            ticket: None,
             id: id.into(),
             at,
             text: text.into(),
@@ -1161,6 +1187,59 @@ mod tests {
             is_final,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_steered_line_is_the_hosts_turn_like_a_sent_one() {
+        let steer = |id: &str, at: u64, text: &str, author: Author, entered: bool| Event::Steered {
+            id: id.into(),
+            at,
+            text: text.into(),
+            to: "p".into(),
+            label: "AD".into(),
+            cook: "eng1".into(),
+            entered,
+            author,
+        };
+        let marcus = Author {
+            name: "Marcus".into(),
+            ..Author::default()
+        };
+        let events = vec![
+            sent(
+                "m1",
+                1000,
+                "Build the importer",
+                Author::default(),
+                Some("eng1"),
+            ),
+            steer("s1", 2000, "use the v2 API", Author::default(), true),
+            // Left in the agent's input, never entered: not said to anyone yet.
+            steer("s2", 2500, "use the v3 API", Author::default(), false),
+            steer("s3", 3000, "and keep the old flag", marcus, true),
+        ];
+        let (out, origins) = turns(&events, "Pat");
+        let said: Vec<_> = out
+            .iter()
+            .map(|t| (t.id.as_str(), t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("sent-m1", "person:Pat", "Build the importer"),
+                ("steered-s1", "person:Pat", "use the v2 API"),
+                ("steered-s3", "person:Marcus", "and keep the old flag"),
+            ]
+        );
+        assert_eq!(origins["steered-s3"].human.as_deref(), Some("Marcus"));
+        assert_eq!(
+            origins["steered-s1"],
+            Origin {
+                at: 2000,
+                message: "s1".into(),
+                human: Some("Pat".into())
+            }
+        );
     }
 
     #[test]
@@ -1217,6 +1296,7 @@ mod tests {
             name: name.into(),
             project: "p".into(),
             mac: None,
+            session: false,
         };
         Event::AgentChat {
             id: id.into(),

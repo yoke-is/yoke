@@ -22,7 +22,7 @@ const EXPECT_CHARS: usize = 40;
 /// Longest `--expect` text taken from a prompt's screen.
 const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
-const MAX_LINE: usize = 500;
+pub(crate) const MAX_LINE: usize = 500;
 
 /// Project id → cook name → display name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -236,7 +236,7 @@ const SIGNED_OUT: i32 = 12;
 /// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
 /// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
-const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
+pub(crate) const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
@@ -253,7 +253,8 @@ exit 0
 /// Start a new cook in `project`'s kitchen with the default instructions
 /// ([`crate::instructions::hire`]), after checking what would make it fail in a way
 /// the human can fix. `account` is a saved account's id (see [`crate::accounts`]); none,
-/// or this Mac's own login, hires on that login.
+/// or this Mac's own login, hires on that login. `profile` carries the model and effort
+/// Add agent chose ([`crate::agent_models::profile`]).
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
@@ -261,19 +262,21 @@ pub fn hire(
     folder: &str,
     backend: &str,
     account: Option<&str>,
+    profile: &Profile,
 ) -> Result<Hire> {
     hire_in(
         b,
         project,
         (name, folder, backend, account),
-        &Profile::default(),
+        profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
 }
 
-/// How a Claude cook starts besides its name, folder and account, when it takes over from
-/// another: the other's kitchen role, model and effort, or its own instructions.
+/// How a cook starts besides its name, folder and account: the model and effort Add agent
+/// chose or, for a Claude cook taking over from another, the other's kitchen role, model and
+/// effort, or its own instructions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     /// A role in kitchen's roles folder, which brings its own instructions.
@@ -301,6 +304,47 @@ pub fn hire_as(
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
+}
+
+/// Whether `name` already means someone in `project`, ignoring case: a Concierge or an `@project`
+/// handle (any project's, since those are found first), an agent in `roster` or its display name,
+/// or a connected session.
+pub(crate) fn name_taken(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+) -> Result<bool> {
+    let aliases = load_aliases(store)?;
+    let aliases = aliases.projects.get(&project.id);
+    let projects = store.load_projects()?.unwrap_or_default();
+    let reserved_project = projects.iter().any(|p| {
+        let handle = p
+            .name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+    });
+    let session = crate::session_members::names(store, &project.id)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name));
+    Ok(name.eq_ignore_ascii_case("sous")
+        || name.eq_ignore_ascii_case("Concierge")
+        || name.eq_ignore_ascii_case(&project.chief)
+        || reserved_project
+        || session
+        || roster.iter().any(|a| {
+            a.name.eq_ignore_ascii_case(name)
+                || aliases
+                    .and_then(|aliases| aliases.get(&a.name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        }))
+}
+
+pub(crate) fn name_taken_text(name: &str) -> String {
+    format!("{name} is already used or reserved here: choose another name.")
 }
 
 /// [`hire`] with kitchen's root folder and the Keychain check passed in.
@@ -332,32 +376,8 @@ fn hire_in(
         })
     };
     let roster = b.status(project)?;
-    let aliases = load_aliases(b.store())?;
-    let aliases = aliases.projects.get(&project.id);
-    let projects = b.store().load_projects()?.unwrap_or_default();
-    let reserved_project = projects.iter().any(|p| {
-        let handle = p
-            .name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
-    });
-    if name.eq_ignore_ascii_case("sous")
-        || name.eq_ignore_ascii_case("Concierge")
-        || name.eq_ignore_ascii_case(&project.chief)
-        || reserved_project
-        || roster.agents.iter().any(|a| {
-            a.name.eq_ignore_ascii_case(name)
-                || aliases
-                    .and_then(|aliases| aliases.get(&a.name))
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
-        })
-    {
-        return problem(format!(
-            "{name} is already used or reserved here: choose another name."
-        ));
+    if name_taken(b.store(), project, &roster.agents, name)? {
+        return problem(name_taken_text(name));
     }
     let account = match accounts::saved_id(account) {
         None => None,
@@ -688,6 +708,41 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The hint Claude Code and Codex both show on their working line while a turn runs.
+const INTERRUPT_HINT: &str = "esc to interrupt";
+
+/// Whether the screen shows an agent in the middle of a turn: its working line, among the last
+/// lines (above the input box and footer), offers Escape. Older output that merely quotes the
+/// hint scrolls above them.
+pub fn mid_turn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .any(|l| l.contains(INTERRUPT_HINT))
+}
+
+/// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
+/// the working line's interrupt hint is on screen, so an agent whose turn already ended gets
+/// no key.
+pub fn press_escape(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={INTERRUPT_HINT}"),
+            "--",
+            cook,
+            "Escape",
+        ],
+    )?;
+    Ok(())
+}
+
 /// What runs `cook` (`claude`, `codex`), if its kitchen says.
 fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
     agents.iter().find(|a| a.name == cook)?.backend.clone()
@@ -746,6 +801,11 @@ pub fn answer_prompt(
     else {
         return Ok(Answered::Gone);
     };
+    if p.multi_select {
+        return Err(BridgeError::Invalid(
+            "This question takes several answers. Answer it in the agent's terminal, from the live view.".into(),
+        ));
+    }
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
@@ -1086,6 +1146,34 @@ mod tests {
     }
 
     #[test]
+    fn mid_turn_reads_each_backends_working_line_above_its_input_and_footer() {
+        let screen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Claude Code: working line, a two-line input box with a queued message, footer.
+        assert!(mid_turn(&screen(&[
+            "● Editing src/api.rs",
+            "✻ Working… (12s · ↓ 1.2k tokens · esc to interrupt)",
+            "",
+            "  ⎿ queued: also run the tests",
+            "╭──────────────────────────────╮",
+            "│ > and the docs               │",
+            "│   too                        │",
+            "╰──────────────────────────────╯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            "  ? for shortcuts",
+            "  k/eng1 | eng | t1",
+        ])));
+        // Codex.
+        assert!(mid_turn(&screen(&[
+            "• Running cargo test",
+            "Working (3s • esc to interrupt)",
+            "",
+            "› Ask Codex to do anything",
+            "  ⏎ send   ⌃J newline   ⌃T transcript",
+        ])));
+        assert!(!mid_turn(&screen(&["✻ Done.", "> ", "? for shortcuts"])));
+    }
+
+    #[test]
     fn type_line_expects_the_screen_then_presses_enter() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
@@ -1193,6 +1281,31 @@ mod tests {
             let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
             assert_eq!(presses > 0, offered, "{backend}");
         }
+    }
+
+    #[test]
+    fn answer_refuses_a_multi_select_question_with_its_reason() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let rule = "─".repeat(60);
+        show(
+            &rig,
+            &[
+                &rule,
+                "  Which colours do you like?",
+                "  ❯ 1. [ ] Red",
+                "    2. [ ] Blue",
+            ],
+        );
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
+            "{err:?}"
+        );
+        assert!(!rig.calls().iter().any(|c| c[0] == "press"));
     }
 
     #[test]
@@ -1565,8 +1678,9 @@ mod tests {
             .store()
             .rename_project(&other.id, "Cedar 2", None)
             .unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
         let folder = rig.dir.path().to_str().unwrap();
-        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2"] {
+        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2", "dragon"] {
             assert!(
                 matches!(
                     hire_t(&rig, &p, name, folder, "codex", None).unwrap(),

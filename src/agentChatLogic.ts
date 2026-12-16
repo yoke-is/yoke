@@ -1,6 +1,7 @@
 import { inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 import { parseMarkdown } from "./markdown";
 import { LOCAL } from "./logic";
+import { beadReferences } from "./beadReferenceLogic";
 
 /** A standalone agent activity record, optionally marked as needing a human answer. */
 export interface AgentChat {
@@ -51,9 +52,37 @@ export function agentChatLog(events: ChatEvent[]): AgentChat[] {
   return events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
 }
 
+/** A recorded line never changes, so each is read once however often the log is drawn. */
+const previews = new WeakMap<AgentChat, string>();
+
 /** A readable one-line preview, with Markdown and protocol markers removed. */
 export function agentPreview(e: AgentChat): string {
+  let text = previews.get(e);
+  if (text === undefined) previews.set(e, (text = oneLine(e)));
+  return text;
+}
+
+function oneLine(e: AgentChat): string {
   return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
+}
+
+/** The most of a line its log row shows; opening the row shows all of it. */
+const ROW_TEXT = 160;
+
+/** What a log row says of a line: the task a ticket is about, which gets a pill of its own ahead of
+ *  the text, and the text, without that task's id when it opens with it. A pull request's address is
+ *  its short name there, and the text is cut at a space, so a number in it is whole or not there. */
+export function logRow(e: AgentChat, known: ReadonlySet<string>): { task: string | null; text: string } {
+  let text = agentPreview(e).replace(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#][^\s)\]>,]*)?/g, "$1#$2");
+  let task: string | null = null;
+  if (e.activity === "ticket") {
+    const named = beadReferences(text, known);
+    const opens = named[0]?.at === 0;
+    if (opens || new Set(named.map((r) => r.id)).size === 1) task = named[0].id;
+    if (opens) text = text.slice(named[0].text.length).replace(/^[\s:.,·–—-]+/, "");
+  }
+  if (text.length > ROW_TEXT) text = `${text.slice(0, text.lastIndexOf(" ", ROW_TEXT) + 1 || ROW_TEXT).trimEnd()}…`;
+  return { task, text };
 }
 
 /** Place each timed item before the first row later than it, in one pass. `items` must be in

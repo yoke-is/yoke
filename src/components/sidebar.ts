@@ -2,20 +2,22 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, h, img } from "../dom";
+import { button, focusKeyed, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Plus, Settings } from "lucide";
+import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
+import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
+import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
-import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
-import { versionLabel } from "./versionLabel";
-import { personChip } from "../signin";
+import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 
-export function sidebar(): HTMLElement {
+type Navigate = (go: () => void) => void;
+
+export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () => void): HTMLElement {
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -33,7 +35,8 @@ export function sidebar(): HTMLElement {
         mono.setAttribute("title", light.why);
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
-      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
+      const unread = unreadCount(p.id, "chat");
+      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => select(p.id)), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -46,7 +49,7 @@ export function sidebar(): HTMLElement {
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
-        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays; its Library is deleted.`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);
@@ -63,19 +66,28 @@ export function sidebar(): HTMLElement {
       state.role === "guest" ? null : withContext(withShortcut(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
-    list,
+    // One scroll for both lists, projects first, so agent conversations never take their room.
+    h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
-    personChip(),
+    inboxRow(navigate),
+    peopleRow(navigate),
+    libraryRow(navigate),
     memoryRow(),
-    commandPaletteButton(),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), "swarms"), controlContext("Open Swarms: every project's Concierge and agents")),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
-    versionLabel(),
+    commandPaletteButton(beforeCommand),
+    accountMenu(),
   );
+}
+
+/** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
+function libraryRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p) return null;
+  const row = button([icon(Library), "Library"], () => navigate(() => {
+    if (state.mode.kind !== "view") state.mode = { kind: "view" };
+    setView("library");
+  }), "add");
+  if (state.mode.kind === "view" && state.view === "library") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show this project's files, pasted text, links and recordings", p));
 }
 
 /** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
@@ -88,6 +100,52 @@ function memoryRow(): HTMLElement | null {
   }, "add");
   if (state.mode.kind === "view" && state.view === "memory") row.setAttribute("aria-current", "page");
   return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
+}
+
+/** Opens your inbox across every project, with how many items wait there. The host's: a guest's
+ *  one room is its chat. */
+function inboxRow(navigate: Navigate): HTMLElement | null {
+  if (state.role === "guest") return null;
+  const n = inboxBadge();
+  const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
+  if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
+}
+
+/** Opens who's who: each person in the host's projects, what they can do, and their agents. */
+function peopleRow(navigate: Navigate): HTMLElement | null {
+  if (state.role === "guest") return null;
+  const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
+  if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show who's in your projects, what they can do, and whose agents are whose"));
+}
+
+/** A small count of what's unread, or nothing at none. */
+function unreadBadge(n: number, what: string): HTMLElement | null {
+  if (!n) return null;
+  return h("span", { class: "unread-badge", "aria-label": `${n} ${what}`, title: `${n} ${what}` }, n > 99 ? "99+" : String(n));
+}
+
+/** Each project whose agents talk to each other, with how much of it is unread; a row opens that
+ *  project's agent-to-agent chat log. Grouped apart from the projects' own chats. */
+function agentConversations(navigate: Navigate): HTMLElement | null {
+  // A guest's one room is its chat; the agents are the host's.
+  if (state.role === "guest") return null;
+  const rows = state.projects.filter((p) => !isRemoteAgent(p) && hasAgentTalk(p.id));
+  if (!rows.length) return null;
+  return h(
+    "section",
+    { class: "side-group", "aria-label": "Agent conversations" },
+    h("div", { class: "side-head" }, h("h2", {}, "Agent conversations")),
+    h("ul", { class: "agent-talk" }, ...rows.map((p) => {
+      const row = button([icon(MessagesSquare), h("span", { class: "name", title: p.name }, p.name), unreadBadge(unreadCount(p.id, "agents"), "new between its agents")], () => navigate(() => {
+        select(p.id);
+        openAgentChatLog(p.id);
+      }), "add");
+      if (state.selected === p.id && agentChatLogOpen(p.id)) row.setAttribute("aria-current", "true");
+      return h("li", {}, withContext(focusKeyed(row, `agent-talk:${p.id}`), controlContext(`Show what ${p.name}'s agents said to each other`, p)));
+    })),
+  );
 }
 
 function initial(name: string): string {

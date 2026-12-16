@@ -1,11 +1,21 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
+import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
+import type { DeployMeter } from "./deployMeter";
+import { jsonWithin } from "./body";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
  * their own, they share Yoke's Cloudflare account, so who may deploy is named one by one. */
 export interface DeployEnv {
+  DEPLOY_HOSTING_CHECK_KEY?: string;
+  DEPLOY_DISPATCH_NAMESPACE?: string;
+  DEPLOY_CONTENT_DOMAIN?: string;
+  DEPLOY_HOST_SUFFIX?: string;
+  /** Relay service that enforces preview membership; staging unless explicitly configured. */
+  DEPLOY_ACCESS_SERVICE?: string;
+  DEPLOY_LOGIN_ORIGIN?: string;
   DEPLOY_ENABLED?: string;
   /** Clerk user ids, separated by commas or spaces. */
   DEPLOY_ALLOWED_USERS?: string;
@@ -28,7 +38,34 @@ export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
 export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
 const COMPATIBILITY_DATE = "2026-12-01";
-const SCRIPT = /^ydp-[0-9a-f]{20}$/;
+const SCRIPT = /^ydp-[0-9a-f]{20}(?:-v[0-9a-f]{20})?$/;
+type HostedEnv = DeployEnv & { DEPLOY_METERS?: DurableObjectNamespace<DeployMeter> };
+
+export function hostingConfigured(env: DeployEnv): boolean {
+  const namespace = env.DEPLOY_DISPATCH_NAMESPACE, domain = env.DEPLOY_CONTENT_DOMAIN;
+  if (!namespace && !domain) return !env.DEPLOY_HOST_SUFFIX;
+  return !!namespace && /^[a-z0-9_-]{1,64}$/.test(namespace) && !!domain && domain.length <= 253
+    && (env.DEPLOY_HOSTING_CHECK_KEY?.length ?? 0) >= 32
+    && ["", "--staging"].includes(env.DEPLOY_HOST_SUFFIX ?? "")
+    && (namespace !== "yoke-user-staging" || env.DEPLOY_HOST_SUFFIX === "--staging")
+    && (namespace !== "yoke-user-prod" || !env.DEPLOY_HOST_SUFFIX)
+    && domain.includes(".") && domain.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+    && domain !== "yoke.is" && !domain.endsWith(".yoke.is") && domain !== "workers.dev" && !domain.endsWith(".workers.dev");
+}
+
+export function hostedScriptPath(env: DeployEnv, name: string): string {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  if (env.DEPLOY_DISPATCH_NAMESPACE && !/^[a-z0-9_-]{1,64}$/.test(env.DEPLOY_DISPATCH_NAMESPACE)) throw new Error("invalid dispatch namespace");
+  const path = env.DEPLOY_DISPATCH_NAMESPACE ? `dispatch/namespaces/${env.DEPLOY_DISPATCH_NAMESPACE}/scripts` : "scripts";
+  return `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/${path}/${name}`;
+}
+
+export function hostedUrl(env: DeployEnv, name: string, project: string): string {
+  const domain = env.DEPLOY_CONTENT_DOMAIN ?? "";
+  if (!hostingConfigured(env) || !domain || !/^ydp-[a-f0-9]{20}$/.test(name)) throw new Error("a separate user-content domain is required");
+  const label = project.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "project";
+  return `https://${label}--${name}${env.DEPLOY_HOST_SUFFIX ?? ""}.${domain}`;
+}
 
 /** Where anyone can report a hosted page; Yoke's support form, read by a person. */
 export const REPORT_URL = "https://yoke.is/support/";
@@ -42,11 +79,14 @@ const FOOTER = `<p style="${css("all:initial;display:block;visibility:visible;op
 // Every hosted page is served through this Worker so it can carry what Yoke chooses: previews stay
 // out of search engines, and every response says where to report it. The footer goes at the end of
 // the document, so a page without a <body> tag gets it too; a partial (206) answer is left alone.
-const WORKER = `const FOOTER = ${JSON.stringify(FOOTER)};
+export const WORKER = `${PREVIEW_ACCESS_WORKER}\nconst FOOTER = ${JSON.stringify(FOOTER)};
 export default {
   async fetch(request, env) {
+    const denied = await guard(request, env);
+    if (denied) return denied;
     const res = await env.ASSETS.fetch(request);
     let out = new Response(res.body, res);
+    out.headers.set("cache-control", "private, no-store");
     out.headers.set("x-robots-tag", "noindex");
     out.headers.append("link", '<${REPORT_URL}>; rel="report"');
     if (res.status !== 206 && (res.headers.get("content-type") || "").startsWith("text/html")) {
@@ -175,7 +215,9 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   return { files };
 }
 
-export class CloudflareError extends Error {}
+export class CloudflareError extends Error {
+  constructor(message: string, readonly status?: number) { super(message); }
+}
 
 /** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
  * an operator can read its report. A refused or slow scan is only logged: it is a record for
@@ -205,16 +247,24 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
   const { auth, ...rest } = init;
   const res = await fetch(`${base}${path}`, { ...rest, headers: { ...(rest.headers ?? {}), authorization: `Bearer ${auth ?? env.CLOUDFLARE_DEPLOY_TOKEN}` } });
   const body = await res.json<{ success?: boolean; result?: T; errors?: { code?: number }[] }>().catch(() => null);
-  if (!res.ok || !body?.success) throw new CloudflareError(`${path.split("/").slice(3, 6).join("/")}: HTTP ${res.status} ${(body?.errors ?? []).map((e) => e.code).join(",")}`);
+  if (!res.ok || !body?.success) throw new CloudflareError(`${path.split("/").slice(3, 6).join("/")}: HTTP ${res.status} ${(body?.errors ?? []).map((e) => e.code).join(",")}`, res.status);
   return body.result as T;
 }
 
 /** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind. */
-export async function upload(env: DeployEnv, name: string, files: File[], made: { worker: boolean } = { worker: false }): Promise<string> {
+export async function upload(env: HostedEnv, name: string, files: File[], made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false }, identity?: { user: string; project: string; org?: string | null }): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  if (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN) throw new Error("preview access is not configured");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
   const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
-  const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${account}/workers/scripts/${name}/assets-upload-session`, {
+  const namespace = !!env.DEPLOY_DISPATCH_NAMESPACE;
+  if (namespace && !identity) throw new Error("namespace upload needs verified identity");
+  const url = namespace ? hostedUrl(env, name, identity!.project) : null;
+  const version = Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, "0")).join("");
+  const script = namespace ? `${name}-v${version}` : name;
+  const path = hostedScriptPath(env, script);
+  const tenant = namespace ? (await sha256(identity!.org ?? identity!.user)).slice(0, 20) : undefined;
+  const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${path}/assets-upload-session`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ manifest }),
   });
   let completion = session.jwt;
@@ -232,12 +282,30 @@ export async function upload(env: DeployEnv, name: string, files: File[], made: 
   form.append("metadata", JSON.stringify({
     main_module: "index.js",
     compatibility_date: COMPATIBILITY_DATE,
-    bindings: [{ type: "assets", name: "ASSETS" }],
+    ...(namespace ? { tags: [`org-${tenant}`, `project-${name.slice(4)}`] } : {}),
+    bindings: namespace ? [{ type: "assets", name: "ASSETS" }] : [{ type: "assets", name: "ASSETS" },
+      { type: "service", name: "YOKE_ACCESS", service: env.DEPLOY_ACCESS_SERVICE },
+      { type: "plain_text", name: "YOKE_PREVIEW", text: name },
+      { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: env.DEPLOY_LOGIN_ORIGIN }],
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
-  form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
+  const code = namespace ? "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };" : WORKER;
+  form.append("index.js", new Blob([code], { type: "application/javascript+module" }), "index.js");
+  if (namespace) {
+    if (!env.DEPLOY_METERS) throw new Error("namespace upload needs a deploy meter");
+    await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).namespacePending(script, env.DEPLOY_DISPATCH_NAMESPACE!);
+  }
   made.worker = true;
-  await cf(env, `${account}/workers/scripts/${name}`, { method: "PUT", body: form });
+  made.script = script; made.tenant = tenant;
+  made.uncertain = namespace;
+  try {
+    await cf(env, path, { method: "PUT", body: form, signal: AbortSignal.timeout(60_000) });
+    made.uncertain = false;
+  } catch (error) {
+    if (error instanceof CloudflareError && error.status && error.status >= 400 && error.status < 500) made.uncertain = false;
+    throw error;
+  }
+  if (url) return url;
   await cf(env, `${account}/workers/scripts/${name}/subdomain`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true, previews_enabled: false }),
   });
@@ -267,9 +335,20 @@ export async function pause(env: DeployEnv, name: string): Promise<void> {
 }
 
 /** Deletes the Worker `name`; one already gone counts as taken down. */
-export async function takeDown(env: DeployEnv, name: string): Promise<void> {
+export async function takeDown(env: HostedEnv, name: string): Promise<void> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
-  await cf(env, `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}?force=true`, { method: "DELETE" }).catch((e) => {
+  if (!name.includes("-v") && env.DEPLOY_DISPATCH_NAMESPACE && !env.DEPLOY_METERS) throw new Error("namespace takedown needs a deploy meter");
+  if (!name.includes("-v") && env.DEPLOY_METERS) {
+    const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name));
+    const namespace = await meter.namespaceConfig();
+    if (namespace) {
+      for (const script of await meter.namespaceScripts()) await takeDown({ ...env, DEPLOY_DISPATCH_NAMESPACE: namespace }, script);
+      await meter.clearNamespace({ keepPending: true }); return;
+    }
+    // Meters without a namespace predate the hosting plane and belong to workers.dev.
+    env = { ...env, DEPLOY_DISPATCH_NAMESPACE: undefined };
+  }
+  await cf(env, `${hostedScriptPath(env, name)}?force=true`, { method: "DELETE" }).catch((e) => {
     if (!(e instanceof CloudflareError && / HTTP 404 /.test(`${e.message} `))) throw e;
   });
 }
@@ -292,6 +371,9 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   const current = newest[0] && servedBy(newest[0]);
   const target = newest.slice(1).map(servedBy).find((v) => v && v !== current);
   if (!target) return null;
+  const version = await cf<{ resources?: { bindings?: { name: string; type: string; service?: string; text?: string }[] } }>(env, `${account}/workers/scripts/${name}/versions/${encodeURIComponent(target)}`, { method: "GET" });
+  const bindings = version?.resources?.bindings ?? [];
+  if (!env.DEPLOY_ACCESS_SERVICE || !bindings.some(b => b.name === "YOKE_ACCESS" && b.type === "service" && b.service === env.DEPLOY_ACCESS_SERVICE) || !bindings.some(b => b.name === "YOKE_PREVIEW" && b.type === "plain_text" && b.text === name)) return null;
   await cf(env, path, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: target, percentage: 100 }], annotations: { "workers/message": "Rolled back from Yoke" } }),
@@ -306,17 +388,24 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, project, rollback] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/rollback)?$/) ?? [];
+  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/(?:rollback|access|grant))?$/) ?? [];
+  const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
-  if (rollback ? request.method !== "POST" : request.method !== "POST" && request.method !== "DELETE" && request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  if (action === "/access" ? !["GET", "PUT"].includes(request.method) : action ? request.method !== "POST" : !["POST", "DELETE", "GET"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
+  if (action === "/grant") {
+    if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
+    const token = await (await meterFor()).issueGrant(person.user, new URL(request.url).searchParams.get("brief") === "1");
+    return token ? json({ token, name: await scriptName(person.user, project), url: await (await meterFor()).previewUrl() }, 200) : json({ error: "nothing_live" }, 404);
+  }
   // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
   // always read why, and the price shows before a first deploy.
   if (request.method === "GET") {
     try {
+      if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
       return json(await (await meterFor()).status(), 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
@@ -330,11 +419,23 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     return json({ error: "not_allowed" }, 403);
   }
   if (env.DEPLOY_ENABLED !== "1" || !env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
+  if (request.method === "POST" && (!env.DEPLOY_ACCESS_SERVICE || !env.DEPLOY_LOGIN_ORIGIN)) return json({ error: "access_not_configured" }, 503);
+  if (request.method === "POST" && !hostingConfigured(env)) return json({ error: "hosting_not_configured" }, 503);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `deploy:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
   const name = await scriptName(person.user, project);
   try {
     const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    if (action === "/access") {
+      if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
+      if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
+      const readBody = await jsonWithin<{ access?: unknown; room?: unknown }>(request);
+      if (readBody instanceof Response) return readBody;
+      const body = readBody.body;
+      if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
+      const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
+      return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
+    }
     if (rollback) {
       // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
       // no new upload, so it isn't counted against the day's deploys.
@@ -357,14 +458,27 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
     const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
-    const parsed = await parseBundle(await request.json().catch(() => null));
+    const readBody = await jsonWithin<{ room?: unknown }>(request, MAX_BODY_BYTES);
+    // The same answer as the declared-length check above, which the Mac explains.
+    if (readBody instanceof Response) return json({ error: "bundle_too_large" }, 413);
+    const body = readBody.body;
+    const room = body?.room;
+    if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room))) return json({ error: "invalid_room" }, 400);
+    if (typeof room === "string" && !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user)) return json({ error: "not_project_owner" }, 403);
+    const parsed = await parseBundle(body);
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
+    const meter = await meterFor();
+    const storedNamespace = await meter.namespaceConfig();
+    const existingState = (await meter.status()).state;
+    if (storedNamespace !== (env.DEPLOY_DISPATCH_NAMESPACE ?? null)
+      && (existingState === "live" || existingState === "paused" || (await meter.namespaceScripts()).length > 0)) {
+      return json({ error: "take_down_before_hosting_change" }, 409);
+    }
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);
-    const meter = await meterFor();
     let paid;
     try {
-      paid = await meter.beforeDeploy(person.user, project, name);
+      paid = await meter.beforeDeploy(person.user, project, name, Date.now(), room as string | undefined);
     } catch (e) {
       if (!quota.was_live) await account.setDeployLive(project, false);
       console.error("deploy charge failed", e instanceof Error ? e.message : e);
@@ -372,13 +486,24 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (!paid.ok) {
       if (!quota.was_live) await account.setDeployLive(project, false);
-      return json({ error: "insufficient_credits", price_credits: DEPLOY_CREDITS_PER_MONTH }, 402);
+      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : 402);
     }
     let url: string;
-    const made = { worker: false };
+    const made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false };
     try {
-      url = await upload(env, name, parsed.files, made);
+      const org = env.DEPLOY_DISPATCH_NAMESPACE && typeof room === "string" ? await env.ROOMS.get(env.ROOMS.idFromName(room)).deployOrganization(person.user) : null;
+      url = await upload(env, name, parsed.files, made, { user: person.user, project, org });
+      if (env.DEPLOY_DISPATCH_NAMESPACE) {
+        const retired = await meter.namespaceUploaded(made.script!, made.tenant!, env.DEPLOY_DISPATCH_NAMESPACE, room as string | undefined);
+        if (!retired) throw new Error("namespace upload expired");
+        for (const script of retired) {
+          try { await takeDown(env, script); await meter.namespaceDeleted(script); }
+          catch { console.error("retired namespace version cleanup failed"); }
+        }
+      } else await meter.commitRoom(room as string | undefined);
+      await meter.markGuarded(url);
     } catch (e) {
+      const uncertainUpload = made.uncertain === true;
       // A first upload can fail after Cloudflare made the Worker. Take that down before giving the
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
       // overlapping deploys of one new project could take down the other's Worker: the Mac sends
@@ -395,12 +520,29 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       };
       // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
       // run before this upload re-created the Worker.
+      if (made.script && env.DEPLOY_DISPATCH_NAMESPACE && !uncertainUpload) {
+        try { await meter.namespaceAbandoned(made.script); }
+        catch { console.error("namespace abandonment recording failed"); }
+      }
       try {
         const blocked = quota.was_live && await account.deployBlocked();
+        if (blocked) {
+          await meter.takenDown();
+          await account.setDeployLive(project, false);
+        }
+        // An immutable upload that never became current can be deleted without touching
+        // the serving build. A failed PUT may still have created the new script.
+        if (env.DEPLOY_DISPATCH_NAMESPACE && made.worker && made.script
+          && (await meter.namespaceTarget())?.script !== made.script) {
+          await takeDown(env, made.script);
+          // An aborted PUT can finish at Cloudflare after this delete. Keep its lease
+          // and listing so a later sweep deletes it again after that uncertainty window.
+          if (!uncertainUpload) await meter.namespaceDeleted(made.script);
+          made.worker = false;
+        }
         if (!quota.was_live || blocked) {
           // A blocked redeploy's Worker is taken down whether or not this upload rewrote it.
-          if (made.worker || blocked) await takeDown(env, name);
-          if (blocked) await meter.takenDown();
+          if (made.worker || blocked) await takeDown(env, blocked ? name : made.script ?? name);
           await account.setDeployLive(project, false);
           if (!quota.was_live) await revert();
         } else if (!made.worker) await revert();

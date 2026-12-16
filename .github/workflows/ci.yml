@@ -20,17 +20,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # macOS runners are scarce, so the macOS legs run only for a change they
-  # check: Rust, scripts, CI, Cargo or package files (scripts/ci/needs-macos.sh). Such a PR runs
-  # them before it queues, so a Rust error shows on the PR instead of failing a merge group and
-  # rebuilding every group behind it. A merge group runs them when any PR in it has such a change.
-  # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
+  # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
+  # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
+  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
+  # in it changes something they check: Rust, scripts, CI, Cargo or package files
+  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
+  # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
+  # when the queue drops the PR, so run clippy and test before queueing.
+  # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
+  # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
+  # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
+  # had waited for a free Mac for half an hour. cache-warm.yml keeps main's caches warm after each
+  # merge.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
+      capture: ${{ steps.classify.outputs.capture }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
@@ -41,13 +52,46 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
       - id: classify
         env:
-          # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
-          # A PR's base.sha can trail main by whatever landed since its last push, which can only add
-          # paths, so at worst the macOS legs run when they were not needed.
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          # The base-branch commit a merge group is compared with; the shallow clone lacks it.
+          BASE: ${{ github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "macOS jobs wait for the merge queue"
+            echo "macos=false" | tee -a "$GITHUB_OUTPUT"
+            echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
+            echo "Screenshot captures run in the App screenshots workflow"
+            echo "capture=false" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # macOS jobs that merge-group CI has waiting for or holding a Mac; empty if unreadable.
+            busy=
+            api="repos/$GITHUB_REPOSITORY/actions"
+            if ids=$(gh api "$api/workflows/ci.yml/runs?event=merge_group&per_page=50" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .id'); then
+              busy=0
+              for id in $ids; do
+                if ! n=$(gh api "$api/runs/$id/jobs?per_page=100" \
+                    --jq '[.jobs[] | select(.status != "completed" and any(.labels[]; startswith("macos")))] | length') ||
+                    ! [[ "$n" =~ ^[0-9]+$ ]]; then
+                  busy=
+                  break
+                fi
+                busy=$((busy + n))
+              done
+            fi
+            if [ -z "$busy" ]; then
+              echo "Couldn't read the merge queue's runs; running the macOS jobs"
+            elif [ "$busy" -gt 0 ]; then
+              echo "$busy merge-queue macOS job(s) waiting or running: the macOS jobs leave the Macs to the queue"
+              echo "macos=false" | tee -a "$GITHUB_OUTPUT"
+              echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           case "$GITHUB_EVENT_NAME" in
-            pull_request | merge_group)
+            merge_group)
               git fetch --no-tags --depth=1 origin "$BASE"
               base=$BASE
               ;;
@@ -61,13 +105,20 @@ jobs:
             if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/check-(app-bar-fit\.mjs|ui\.py)$|\.github/workflows/ci\.yml$)' > /dev/null; then
               app_bar_fit=true
             fi
+            # What the captures render or read: the app, the mock, their scripts and the app's CSP.
+            capture=false
+            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/screenshots/|scripts/check-ui\.py$|src-tauri/tauri\.conf\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              capture=true
+            fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
             app_bar_fit=true
+            capture=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
+          echo "capture=$capture" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -98,8 +149,14 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
+      - name: Preview access in local Wrangler
+        run: npm run test:preview-access
+      - name: Hosting dispatcher through local service adapter
+        run: npm run test:hosting
       - run: npm test
       - run: npm run check:bundle
+      - run: npm run check:hosting
+      - run: npm run test:hosting-setup
 
   web:
     runs-on: ubuntu-latest
@@ -108,7 +165,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Restore the npm cache
         id: npm-cache
         uses: actions/cache/restore@v4
@@ -127,6 +184,56 @@ jobs:
         run: npm run build
       - name: UI tests
         run: npm test
+
+  # The screenshot captures wait on labels and classes a UI change can rename. The App screenshots
+  # workflow runs them on PRs without blocking (keep its steps and paths in step with these); here
+  # a group that would strand one can't land.
+  capture:
+    needs: changes
+    if: needs.changes.outputs.capture == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - name: Standard scenes capture
+        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
+      - name: Every release scene captures
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: queue-captures-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/app-images
+            ${{ runner.temp }}/release-scenes
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # A PR skips the macOS legs (they run in the merge queue), so Rust formatting is checked here, on
+  # Linux, every run: rustfmt needs no build, and a fmt slip shows on the PR instead of dropping it
+  # from the queue.
+  rust-fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Rust format
+        working-directory: src-tauri
+        run: cargo fmt --check
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
@@ -213,6 +320,7 @@ jobs:
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
+          bash scripts/tests/cargo-warm.test.sh
           bash scripts/tests/cancel-superseded.test.sh
       - name: Restore bundled tmux
         if: matrix.ui
@@ -245,10 +353,6 @@ jobs:
               break
             done
           done
-      - name: Rust format
-        if: matrix.ui
-        working-directory: src-tauri
-        run: cargo fmt --check
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
@@ -259,11 +363,11 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
-  # The one required check. It passes when every leg that should run passed, including a PR or
-  # merge group whose macOS legs were skipped because it changed nothing they check.
+  # The one required check. It passes when every leg that should run passed, including a PR (its
+  # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, build-and-test, app-bar-fit]
+    needs: [changes, web, relay, rust-fmt, build-and-test, app-bar-fit, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -271,15 +375,19 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
+          RUST_FMT: ${{ needs.rust-fmt.result }}
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
+          CAPTURE: ${{ needs.capture.result }}
+          WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
           [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
+          [ "$RUST_FMT" = success ] || { echo "the Rust format check did not pass"; exit 1; }
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
@@ -289,4 +397,9 @@ jobs:
             [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
           else
             [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
+          fi
+          if [ "$WANT_CAPTURE" = true ]; then
+            [ "$CAPTURE" = success ] || { echo "the screenshot captures did not pass"; exit 1; }
+          else
+            [ "$CAPTURE" = skipped ] || { echo "the screenshot captures should have been skipped"; exit 1; }
           fi

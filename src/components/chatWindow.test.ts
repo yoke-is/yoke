@@ -30,7 +30,7 @@ it("draws a bounded window of a long thread, so a redraw costs the same at 1,000
   const ids = turnIds(view);
   expect(ids).toHaveLength(CHAT_PAGE);
   expect(ids.at(-1)).toBe("t999");
-  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 40);
+  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 46); // Each reply has both Reply and Keep controls.
   expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
 });
 
@@ -67,7 +67,43 @@ it("reaches back to an old message shown from elsewhere", async () => {
   showInChat("w", "t3#0");
   const view = chatView(p as never);
   expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
-  expect(turnIds(view)[0]).toBe("t3");
+  // A page around it, not every message from it to the end.
+  const { CHAT_PAGE } = await import("./chatView");
+  expect(turnIds(view)[0]).toBe("t0");
+  expect(turnIds(view)).toHaveLength(CHAT_PAGE);
+  expect(view.querySelector(".chat-later")?.textContent).toBe(`Show ${CHAT_PAGE} later (${500 - CHAT_PAGE} more)`);
+});
+
+it("grows a window around an old message downward, and returns to the newest when the person sends", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers, CHAT_PAGE } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(500));
+  chatView(p as never);
+  showInChat("w", "t200");
+  let view = chatView(p as never);
+  expect(turnIds(view)).toEqual(Array.from({ length: CHAT_PAGE }, (_, i) => `t${195 + i}`));
+  app.render.mockImplementationOnce(() => { view = chatView(p as never); });
+  view.querySelector<HTMLButtonElement>(".chat-later")!.click();
+  expect(turnIds(view).at(-1)).toBe(`t${195 + 2 * CHAT_PAGE - 1}`);
+  chat.threads.set("w", [...thread(500), { type: "sent" as const, id: "mine", at: 99_999, to: "w", label: "AD", text: "New one" }]);
+  view = chatView(p as never);
+  expect(turnIds(view).at(-1)).toBe("mine");
+  expect(view.querySelector(".chat-later")).toBeNull();
+});
+
+it("still draws a question waiting on the person below a window around an old message", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  dropScrollers(new Set());
+  chat.threads.set("w", [...thread(500), { type: "posted" as const, id: "ask", at: 99_999, file: "ask.md", text: `${NEEDS_ANSWER_MARKER}\nShip it?` }]);
+  chatView(p as never);
+  showInChat("w", "t200");
+  const view = chatView(p as never);
+  const order = [...view.querySelectorAll<HTMLElement>("[data-msg], .chat-later")].map((n) => n.classList.contains("chat-later") ? "later" : n.dataset.msg!.split("#")[0]);
+  expect(order.slice(-3)).toEqual(["t294", "later", "ask"]);
+  expect(order).not.toContain("t295");
 });
 
 it("keeps an old agent question that still needs the person on screen", async () => {
@@ -182,6 +218,43 @@ describe("following the end", () => {
     size.height = 1400;
     grow();
     expect(box.scrollTop).toBe(880);
+  });
+
+  it("does not pin on growth before the reader's scroll event arrives", async () => {
+    const { box, size } = await setup();
+    box.scrollTop = 880;
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(880);
+  });
+
+  it("keeps a reader a little way up where they are when a new turn, a kept turn's update or a picture's size arrives", async () => {
+    const { chat } = await import("../chat");
+    const { box, size, redraw } = await setup();
+    // 20px from the end: close, but not at it.
+    box.scrollTop = 880;
+    box.dispatchEvent(new Event("scroll"));
+    // Someone else's new turn arrives (one of the reader's own would take them to the end).
+    const post = (i: number) => ({ type: "posted" as const, id: `o${i}`, at: 900 + i, file: `o${i}.md`, text: `Posted ${i}` });
+    chat.threads.set("w", [...thread(5), post(1)]);
+    size.height = 1200;
+    await redraw();
+    expect(box.scrollTop).toBe(880);
+    // A late progress note on a turn already drawn, so that turn is rebuilt.
+    chat.threads.set("w", [...thread(5), post(1), { type: "reply" as const, id: "t4", at: 999, file: "t4.1.md", seq: 1, is_final: false, text: "Still on it" }]);
+    await redraw();
+    expect(box.scrollTop).toBe(880);
+    // A picture decodes and takes its height.
+    size.height = 1500;
+    grow();
+    expect(box.scrollTop).toBe(880);
+    // At the end (within a pixel), new turns are followed.
+    box.scrollTop = 1399.5;
+    box.dispatchEvent(new Event("scroll"));
+    chat.threads.set("w", [...thread(5), post(1), post(2)]);
+    size.height = 1700;
+    await redraw();
+    expect(box.scrollTop).toBe(1700);
   });
 
   it("stops following when the reader opens something in the thread", async () => {

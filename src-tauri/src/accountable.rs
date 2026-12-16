@@ -1,0 +1,312 @@
+//! Who is Accountable for a task: always a person (the host, or an admitted
+//! Owner or Collaborator in the project's room), never an agent.
+//!
+//! The choice lives here, in Yoke's own folder, not in bd: agents write bd
+//! directly with its command line, so anything kept in bd an agent could
+//! change. Only the host's window sets it, through `set`, which refuses a
+//! name or a setter that isn't one of the project's people. Each change is a
+//! line in `accountable.jsonl` with the name before it, so it can be undone.
+//! A task with nothing set here falls back to its epic's, then its creator's
+//! when that's a person, then the host's (worked out by the board).
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bridge::{BridgeError, Result};
+use crate::room::{Member, RoomRole};
+use crate::store::{read_json, write_json};
+
+const FILE: &str = "accountable.json";
+pub const LOG: &str = "accountable.jsonl";
+
+/// Held across each read, change and write of the file, so two picks can't lose one.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Project id → bead id → the person Accountable for it.
+type Saved = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The people who may be Accountable, and may change who is: the host, then
+/// each admitted Owner or Collaborator. Viewers and agents are never here.
+pub fn people(host: &str, members: &[Member]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |n: &str| {
+        let n = n.trim();
+        if !n.is_empty() && !out.iter().any(|p| p.eq_ignore_ascii_case(n)) {
+            out.push(n.to_string());
+        }
+    };
+    add(host);
+    for m in members {
+        if m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator) {
+            add(&m.name);
+        }
+    }
+    out
+}
+
+/// Someone in `project` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each a line in the log that says they were renamed. Their
+/// role doesn't matter: as when only that changes, a Viewer's choices are kept and
+/// count again once they may be Accountable. It is left as it was when one of
+/// `others`, the rest of the project's people, goes by either name: whose is
+/// whose couldn't be told.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if others.iter().any(|p| is(p, old) || is(p, new)) {
+        return Ok(());
+    }
+    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
+        record(dir, project, bead, Some(new.into()), new.into(), true)?;
+    }
+    Ok(())
+}
+
+/// Bead id → who was chosen as Accountable for it, in `project`.
+pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
+    let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
+    Ok(saved.get(project).cloned().unwrap_or_default())
+}
+
+/// One change of who is Accountable for a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub at: u64,
+    pub by: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// The same person, who goes by another name now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
+}
+
+/// A line of `accountable.jsonl`.
+#[derive(Serialize, Deserialize)]
+struct Logged {
+    project: String,
+    bead: String,
+    #[serde(flatten)]
+    change: Change,
+}
+
+/// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
+/// default. Both must be among `people`: an agent can neither be chosen nor choose.
+pub fn set(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    name: &str,
+    by: &str,
+    people: &[String],
+) -> Result<()> {
+    crate::beads::check_bead_id(bead)?;
+    let person = |n: &str| {
+        people
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(n.trim()))
+            .cloned()
+    };
+    let by = person(by).ok_or_else(|| {
+        BridgeError::Invalid("only an Owner or Collaborator can change who is Accountable".into())
+    })?;
+    let after = if name.trim().is_empty() {
+        None
+    } else {
+        Some(person(name).ok_or_else(|| {
+            BridgeError::Invalid(format!(
+                "{} can't be Accountable: only the project's people can",
+                name.trim()
+            ))
+        })?)
+    };
+    record(dir, project, bead, after, by, false)
+}
+
+/// Keep `after` as the person Accountable for `bead`, or the default when there is
+/// none, and log it as `by`'s change.
+fn record(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    after: Option<String>,
+    by: String,
+    renamed: bool,
+) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(FILE);
+    let mut saved: Saved = read_json(&path)?.unwrap_or_default();
+    let beads = saved.entry(project.to_string()).or_default();
+    let before = match &after {
+        Some(a) => beads.insert(bead.to_string(), a.clone()),
+        None => beads.remove(bead),
+    };
+    if before == after {
+        return Ok(());
+    }
+    if beads.is_empty() {
+        saved.remove(project);
+    }
+    write_json(&path, &saved)?;
+    let line = serde_json::to_string(&Logged {
+        project: project.to_string(),
+        bead: bead.to_string(),
+        change: Change {
+            at: crate::chat::now_ms(),
+            by,
+            before,
+            after,
+            renamed,
+        },
+    })
+    .map_err(|e| BridgeError::Failed(e.to_string()))?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOG))
+        .and_then(|mut f| writeln!(f, "{line}"))?;
+    Ok(())
+}
+
+/// Every change of who is Accountable for `bead` in `project`, oldest first. A line that
+/// doesn't read as one (a torn write) is skipped.
+pub fn history(dir: &Path, project: &str, bead: &str) -> Result<Vec<Change>> {
+    let text = match std::fs::read_to_string(dir.join(LOG)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Logged>(l).ok())
+        .filter(|l| l.project == project && l.bead == bead)
+        .map(|l| l.change)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(name: &str, role: RoomRole, admitted: bool) -> Member {
+        Member {
+            id: name.to_lowercase(),
+            name: name.into(),
+            admitted,
+            role,
+            ..Default::default()
+        }
+    }
+
+    fn people_here() -> Vec<String> {
+        people(
+            "DROdio",
+            &[
+                member("Ana", RoomRole::Owner, true),
+                member("Ben", RoomRole::Collaborator, true),
+                member("Cy", RoomRole::Viewer, true),
+                member("Dee", RoomRole::Owner, false),
+            ],
+        )
+    }
+
+    #[test]
+    fn only_the_host_and_admitted_owners_and_collaborators_are_people() {
+        assert_eq!(people_here(), ["DROdio", "Ana", "Ben"]);
+    }
+
+    #[test]
+    fn a_person_sets_it_and_each_change_is_logged_with_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let ppl = people_here();
+        set(dir.path(), "p", "demo-1", "ana", "DROdio", &ppl).unwrap();
+        assert_eq!(
+            list(dir.path(), "p")
+                .unwrap()
+                .get("demo-1")
+                .map(String::as_str),
+            Some("Ana")
+        );
+        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        assert!(list(dir.path(), "p").unwrap().is_empty());
+        let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["after"], "Ana");
+        assert_eq!(lines[0]["before"], serde_json::Value::Null);
+        assert_eq!(lines[1]["by"], "Ben");
+        assert_eq!(lines[1]["before"], "Ana");
+    }
+
+    #[test]
+    fn a_tasks_history_is_its_own_changes_in_order_past_a_torn_line() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(history(dir.path(), "p", "demo-1").unwrap().is_empty());
+        let ppl = people_here();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl).unwrap();
+        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(LOG))
+            .and_then(|mut f| write!(f, "{{\"at\":1,\"proj"))
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(LOG))
+            .and_then(|mut f| writeln!(f))
+            .unwrap();
+        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        let got: Vec<_> = history(dir.path(), "p", "demo-1")
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.by, c.before, c.after))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("DROdio".to_string(), None, Some("Ana".to_string())),
+                ("Ben".to_string(), Some("Ana".to_string()), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_can_neither_be_made_accountable_nor_change_who_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let ppl = people_here();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        // An agent named as Accountable, by a person.
+        assert!(set(dir.path(), "p", "demo-1", "cl-106", "DROdio", &ppl).is_err());
+        // An agent, or a Viewer, changing it.
+        assert!(set(dir.path(), "p", "demo-1", "Ben", "cl-106", &ppl).is_err());
+        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl).is_err());
+        assert_eq!(
+            list(dir.path(), "p")
+                .unwrap()
+                .get("demo-1")
+                .map(String::as_str),
+            Some("Ana")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(LOG))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn projects_keep_their_own_and_a_bad_bead_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ppl = people_here();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        assert!(list(dir.path(), "q").unwrap().is_empty());
+        assert!(set(dir.path(), "p", "--all", "Ana", "DROdio", &ppl).is_err());
+    }
+}

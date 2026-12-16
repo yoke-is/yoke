@@ -26,12 +26,17 @@ export interface AgentState {
   role: string;
   state: string;
   active: string | null;
+  /** In a room, the bead the host's ticket for `active` names; the ticket itself stays the host's. */
+  task?: string;
   /** Seconds on the active ticket, when kitchen says. */
   active_seconds?: number | null;
   /** What runs it: "claude", "codex", … */
   backend?: string | null;
   /** Tickets waiting behind the active one. */
   queued?: number | null;
+  /** The model and reasoning effort kitchen started it with; absent for the runtime's own. */
+  model?: string | null;
+  effort?: string | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
   /** Why the agent's CLI stopped taking turns (a plan or spend limit, say), as kitchen reports it. */

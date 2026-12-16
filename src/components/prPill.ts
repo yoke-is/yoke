@@ -2,21 +2,24 @@
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide";
 import { h, type Child } from "../dom";
 import { prReferences, type PrRun } from "../prReferenceLogic";
+import { connectionsRunning } from "../stopSignal";
 import { icon } from "./icons";
 import "./prPill.css";
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 const invokeApp: Invoke = async (cmd, args) => {
   const app = await import("../app");
-  if (app.state?.role === "guest") throw { kind: "host_only" };
+  if (cmd !== "open_url" && app.state?.role === "guest") throw { kind: "host_only" };
   return app.call(cmd, args);
 };
 
 type Info = { url: string; repo: string; state: "open" | "merged" | "closed" | null };
+const CACHE_MS = 60_000;
+const RETRY_MS = CACHE_MS + 250;
 const caches = new WeakMap<Invoke, Map<string, { at: number; value: Promise<Info | null> }>>();
 let active = 0;
 const waiting: (() => void)[] = [];
-/** Bound all automatic lookups, including links rendered outside chat. */
+/** Bound concurrent GitHub state lookups, including links rendered outside chat. */
 function scheduled<T>(job: () => Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     const start = () => {
@@ -30,16 +33,20 @@ function scheduled<T>(job: () => Promise<T>): Promise<T> {
   });
 }
 /** Share queued reads; cache resolved values briefly and discard expired entries. */
-function read(project: string | null, repo: string | null, number: number, invoke: Invoke): Promise<Info | null> {
+function read(project: string | null, repo: string | null, number: number, invoke: Invoke, destinationOnly = false): Promise<Info | null> {
   let pending = caches.get(invoke);
   if (!pending) { pending = new Map(); caches.set(invoke, pending); }
-  for (const [key, entry] of pending) if (Date.now() - entry.at >= 60_000) pending.delete(key);
-  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, number]);
+  for (const [key, entry] of pending) if (Date.now() - entry.at >= CACHE_MS) pending.delete(key);
+  // The origin is shared by every PR number in the same project and repository.
+  const key = JSON.stringify([repo?.includes("/") ? null : project, repo, destinationOnly ? null : number]);
   const old = pending.get(key);
   if (old) return old.value;
   const entry = { at: Infinity, value: Promise.resolve<Info | null>(null) };
-  entry.value = scheduled(() => invoke<Info>("pull_request", { id: project, repo, number })).then(info => {
-    entry.at = Date.now();
+  const args = { id: project, repo, number, ...(destinationOnly ? { destinationOnly } : {}) };
+  const lookup = () => invoke<Info>("pull_request", args);
+  entry.value = (destinationOnly ? Promise.resolve().then(lookup) : scheduled(lookup)).then(info => {
+    // Merged is final, so it is never read again.
+    if (info?.state !== "merged") entry.at = Date.now();
     return info;
   }, error => {
     if (error?.kind === "stopped" || error?.kind === "host_only") pending.delete(key);
@@ -50,10 +57,20 @@ function read(project: string | null, repo: string | null, number: number, invok
   return entry.value;
 }
 
+const reads = new WeakMap<Element, () => void>();
+/** Read the state again of each pull request in `root` that can still change, for a list that keeps
+ *  its pills between redraws. The cache bounds it to one read a minute each, and nothing is read
+ *  in a window nobody can see or while everything is stopped. */
+export function rereadPrPills(root: ParentNode): void {
+  if (document.hidden || !connectionsRunning()) return;
+  for (const pill of root.querySelectorAll('.pr-pill:not([data-state="merged"])')) reads.get(pill)?.();
+}
+
 export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, invoke: Invoke = invokeApp): HTMLElement {
-  let url = ref.url ?? (ref.repo?.includes("/") ? `https://github.com/${ref.repo}/pull/${ref.number}` : null);
+  let repo = ref.repo;
+  let url = ref.url ?? (repo?.includes("/") ? `https://github.com/${repo}/pull/${ref.number}` : null);
   const status = h("span", { class: "pr-state" }, " · …");
-  const glyph = icon(GitPullRequest, 12);
+  let glyph = icon(GitPullRequest, 12);
   const pill = h("button", { type: "button", role: "link", class: "chip task-reference pr-pill", title: "Reading pull request state" }, glyph, h("span", { class: "pr-label" }, ref.text), status);
   if (url) pill.dataset.href = url;
   pill.disabled = !url;
@@ -62,20 +79,38 @@ export function prPill(ref: Extract<PrRun, { kind: "pr" }>, project: string | nu
     e.stopPropagation();
     if (url) void invoke("open_url", { url }).catch(err => console.error("open PR", err));
   });
-  void read(project, ref.repo, ref.number, invoke).then(info => {
-    if (info) {
-      url = ref.url ?? info.url;
-      pill.dataset.href = url;
-      if (info.state) pill.dataset.state = info.state;
-      pill.disabled = false;
-      status.textContent = ` · ${info.state ?? "state unavailable"}`;
-      glyph.replaceWith(icon(info.state === "merged" ? GitMerge : info.state === "closed" ? GitPullRequestClosed : GitPullRequest, 12));
-      pill.title = info.state ? `${info.repo}#${ref.number} · ${info.state} · Open on GitHub` : "Couldn't confirm this pull request exists · Open its destination on GitHub";
-    } else {
-      status.textContent = " · state unavailable";
-      pill.title = url ? "Couldn't confirm this pull request exists · Open its destination on GitHub" : "Pull request details unavailable";
+  let shown: Info["state"] | undefined;
+  const mark = (state: Info["state"]) => {
+    if (state === shown) return;
+    shown = state;
+    const next = icon(state === "merged" ? GitMerge : state === "closed" ? GitPullRequestClosed : GitPullRequest, 12);
+    glyph.replaceWith(next);
+    glyph = next;
+    if (state) pill.dataset.state = state;
+    else delete pill.dataset.state;
+    status.textContent = ` · ${state ?? "state unavailable"}`;
+  };
+  const refresh = async (retries: number) => {
+    if (!url) {
+      const destination = await read(project, repo, ref.number, invoke, true);
+      if (destination) {
+        repo = destination.repo;
+        url = `https://github.com/${repo}/pull/${ref.number}`;
+        pill.dataset.href = url;
+        pill.disabled = false;
+      }
     }
-  });
+    const info = url ? await read(project, repo, ref.number, invoke) : null;
+    mark(info?.state ?? null);
+    if (info?.state) {
+      pill.title = `${info.repo}#${ref.number} · ${info.state} · Open on GitHub`;
+      return;
+    }
+    pill.title = url ? "Couldn't confirm this pull request exists · Open its destination on GitHub" : "Pull request details unavailable";
+    if (retries > 0) setTimeout(() => { if (pill.isConnected) void refresh(retries - 1); }, RETRY_MS);
+  };
+  reads.set(pill, () => void refresh(0));
+  void refresh(2);
   return pill;
 }
 
