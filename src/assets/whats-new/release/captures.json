@@ -1,6 +1,6 @@
 {
   "version": "0.1.20",
-  "source": "f5a252829da07f3eb46883fd2b3f7ef317d68827",
+  "source": "0ddb65436dbf6f33995a918fdf0f350cbdc4ada4",
   "images": [
     {
       "id": "build-deploy-shipped",
@@ -123,6 +123,23 @@
           "text": "Closed rows stay short, so you see every agent at once.",
           "x": 64.2,
           "y": 8.7
+        }
+      ]
+    },
+    {
+      "id": "swarm-share",
+      "file": "swarm-share.png",
+      "alt": "Each project’s share of the agents, and the split between them",
+      "steps": [
+        {
+          "text": "Drag a divider to give a project a bigger share of the agents.",
+          "x": 50,
+          "y": 61.9
+        },
+        {
+          "text": "Click a share to type it.",
+          "x": 22.7,
+          "y": 52.9
         }
       ]
     }
