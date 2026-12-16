@@ -157,7 +157,10 @@ mod tests {
         let pk = parse_ask(&guest.ask_body()).unwrap();
         let body = wrap(&key, &pk, "room1", "m1").unwrap();
         assert!(is_keywrap(&body) && is_keywrap(&guest.ask_body()));
-        assert_eq!(unwrap(&guest, &body, "room1", "m1").unwrap().encode(), key.encode());
+        assert_eq!(
+            unwrap(&guest, &body, "room1", "m1").unwrap().encode(),
+            key.encode()
+        );
         // Nothing the relay carries holds the key.
         assert!(!body.contains(&key.encode()) && !guest.ask_body().contains(&key.encode()));
     }
@@ -171,7 +174,8 @@ mod tests {
         assert!(unwrap(&guest, &body, "room2", "m1").is_none());
         assert!(unwrap(&GuestSecret::random(), &body, "room1", "m1").is_none());
         // A wrapped key relabelled for another member doesn't open either: the member is bound in.
-        let mut w: Wrapped = serde_json::from_slice(&B64.decode(body.strip_prefix(WRAP).unwrap()).unwrap()).unwrap();
+        let mut w: Wrapped =
+            serde_json::from_slice(&B64.decode(body.strip_prefix(WRAP).unwrap()).unwrap()).unwrap();
         w.to = "m2".into();
         let moved = format!("{WRAP}{}", B64.encode(serde_json::to_vec(&w).unwrap()));
         assert!(unwrap(&guest, &moved, "room1", "m2").is_none());
@@ -186,8 +190,17 @@ mod tests {
         }
         assert!(parse_ask("keyask.k1.short").is_none() && parse_ask("e1.v2.x").is_none());
         // Its marker isn't v2., so an older guest asks to update instead of failing to open it.
-        let body = wrap(&RoomKey::random(), &parse_ask(&guest.ask_body()).unwrap(), "r", "m").unwrap();
-        assert!(matches!(crate::seal::check_version(&body), Err(crate::seal::SealError::Version)));
+        let body = wrap(
+            &RoomKey::random(),
+            &parse_ask(&guest.ask_body()).unwrap(),
+            "r",
+            "m",
+        )
+        .unwrap();
+        assert!(matches!(
+            crate::seal::check_version(&body),
+            Err(crate::seal::SealError::Version)
+        ));
     }
 
     #[test]

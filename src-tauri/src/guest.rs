@@ -60,12 +60,13 @@ pub fn choose_host(dir: &Path) -> io::Result<()> {
     std::fs::write(dir.join("mode"), "host\n")
 }
 
-/// An invite link, taken apart. `secret` is single use; `key` seals the room.
+/// An invite link, taken apart. `secret` is single use; `key` seals the room. A single-use
+/// invite has no key: the host's app hands it over when the host admits the guest.
 #[derive(Debug, PartialEq)]
 pub struct Invite {
     pub relay: String,
     pub room: String,
-    pub key: String,
+    pub key: Option<String>,
     pub secret: String,
 }
 
@@ -78,7 +79,7 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
         .map(str::to_string)
 }
 
-/// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
+/// Read `https://<relay>/join/<room>#[k=<key>&]i=<secret>`, or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`. Either form may name the
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
 /// `default_relay`, since the person's sign-in goes to it.
@@ -130,7 +131,7 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
-    let (key, secret) = (field("k=").ok_or_else(bad)?, field("i=").ok_or_else(bad)?);
+    let (key, secret) = (field("k="), field("i=").ok_or_else(bad)?);
     // The first non-empty `relay=`, as the join page reads it.
     let named = frag
         .split('&')
@@ -142,7 +143,7 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
         }
         _ => relay,
     };
-    if RoomKey::decode(&key).is_none() || !valid_id(&secret) {
+    if key.as_deref().is_some_and(|k| RoomKey::decode(k).is_none()) || !valid_id(&secret) {
         return Err(
             "This invite link is damaged: its key doesn't read. Ask the host to copy it again."
                 .into(),
@@ -161,6 +162,14 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
 pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
+
+/// Admitted, but the host's app hasn't handed over the room's key yet (it does when it's online).
+pub const WAITING_FOR_KEY: &str =
+    "Waiting for the host's Yoke to hand over this project's key. It will once the host is online.";
+/// The id the ask for the room key goes by in `outgoing`'s sent set.
+const KEY_ASK_ID: &str = "keyask";
+/// The host's frames held while waiting for the key; past this they wait for the relay's replay.
+const KEYLESS_FRAMES_MAX: usize = 2000;
 
 /// The relay refused the access token on redeem; the window asks the person to sign in again.
 pub const REDEEM_SIGN_IN_REFUSED: &str =
@@ -247,7 +256,11 @@ pub struct Pending {
 pub struct Joined {
     pub relay: String,
     pub room: String,
+    /// Empty until the host's app hands it over, for a guest who joined by a key-less link.
     key: String,
+    /// The one-time secret this guest asked for the room key with, until the key comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_ask: Option<String>,
     pub member: String,
     pub name: String,
     #[serde(default)]
@@ -310,6 +323,10 @@ pub struct GuestView {
 pub struct GuestRoom {
     pub j: Joined,
     key: RoomKey,
+    /// Waiting for the host's app to hand over the room key, wrapped to this secret.
+    key_ask: Option<crate::keywrap::GuestSecret>,
+    /// The host's frames that came while waiting, read once the key comes.
+    keyless_frames: Vec<Frame>,
     path: PathBuf,
     connected: bool,
     host_seen: Option<Instant>,
@@ -443,10 +460,15 @@ impl GuestRoom {
             return Err("Pick a name the host will see.".into());
         }
         let (member, name) = relay.redeem(&i, &clean, &token()?)?;
+        let key_ask = i
+            .key
+            .is_none()
+            .then(|| crate::keywrap::GuestSecret::random().encode());
         let j = Joined {
             relay: i.relay,
             room: i.room,
-            key: i.key,
+            key: i.key.unwrap_or_default(),
+            key_ask,
             member,
             name,
             last_seq: 0,
@@ -475,11 +497,20 @@ impl GuestRoom {
                 "joined before Yoke sign-in; ask the host for a new link",
             ));
         }
-        let key = RoomKey::decode(&j.key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad room key"))?;
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad room key");
+        let (key, key_ask) = match (j.key.as_str(), &j.key_ask) {
+            // Nothing is opened or sealed with this one: frames wait for the real key.
+            ("", Some(s)) => (
+                RoomKey::random(),
+                Some(crate::keywrap::GuestSecret::decode(s).ok_or_else(bad)?),
+            ),
+            (k, _) => (RoomKey::decode(k).ok_or_else(bad)?, None),
+        };
         Ok(GuestRoom {
             j,
             key,
+            key_ask,
+            keyless_frames: Vec::new(),
             path: dir.join(FILE),
             connected: false,
             host_seen: None,
@@ -606,6 +637,7 @@ impl GuestRoom {
         if !self.j.admitted {
             return Err("Wait for the host to let you in first.".into());
         }
+        self.has_key()?;
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -857,6 +889,17 @@ impl GuestRoom {
             return;
         }
         let body = f.body.clone().unwrap_or_default();
+        if crate::keywrap::is_keywrap(&body) {
+            self.on_key(&body, f.seq, now);
+            return;
+        }
+        if self.key_ask.is_some() {
+            // Read once the key comes; `last_seq` stays put, so a restart asks the relay again.
+            if self.keyless_frames.len() < KEYLESS_FRAMES_MAX {
+                self.keyless_frames.push(f);
+            }
+            return;
+        }
         if matches!(
             f.kind.as_str(),
             "presence" | "event" | "beads" | "agents" | "yjs" | "ack"
@@ -939,6 +982,41 @@ impl GuestRoom {
         self.persist();
     }
 
+    /// The host's app handing over the room key, wrapped to this guest's one-time key. Another
+    /// guest's, or one after the key came, is passed over.
+    fn on_key(&mut self, body: &str, seq: Option<u64>, now: Instant) {
+        let Some(secret) = &self.key_ask else {
+            if let Some(s) = seq {
+                self.j.last_seq = s;
+            }
+            return;
+        };
+        let Some(key) = crate::keywrap::unwrap(secret, body, &self.j.room, &self.j.member) else {
+            return;
+        };
+        self.j.key = key.encode();
+        self.j.key_ask = None;
+        self.key = key;
+        self.key_ask = None;
+        self.canvas_resync = true;
+        self.persist();
+        for f in std::mem::take(&mut self.keyless_frames) {
+            self.on_frame(f, now);
+        }
+        if let Some(s) = seq {
+            self.j.last_seq = self.j.last_seq.max(s);
+        }
+        self.persist();
+    }
+
+    /// Err while the room key hasn't come yet, so nothing is sealed without it.
+    fn has_key(&self) -> Result<(), String> {
+        match self.key_ask {
+            Some(_) => Err(WAITING_FOR_KEY.into()),
+            None => Ok(()),
+        }
+    }
+
     /// Someone's cursor, as the host passed it on; our own comes back too and is dropped.
     fn on_cursor(&mut self, v: serde_json::Value) {
         let Ok(seen) = serde_json::from_value::<Seen>(v) else {
@@ -975,7 +1053,7 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         c.check()?;
-        if self.connected && self.j.admitted {
+        if self.connected && self.j.admitted && self.key_ask.is_none() {
             self.cursor_out = Some(crate::canvas_room::seal_cursor(
                 &self.key,
                 Sender::Guest,
@@ -993,6 +1071,10 @@ impl GuestRoom {
     pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
         if self.j.removed {
             return Err(self.ended().into());
+        }
+        // Until the key comes, nothing can be sealed; the key's arrival asks for a sync.
+        if self.key_ask.is_some() {
+            return Ok(());
         }
         // A Viewer asks for canvases and changes none; the host would drop a change anyway.
         let viewer = self.j.access == crate::room::RoomRole::Viewer;
@@ -1033,6 +1115,7 @@ impl GuestRoom {
         if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
+        self.has_key()?;
         let req = crate::library_room::new_req();
         let frames =
             crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
@@ -1077,6 +1160,19 @@ impl GuestRoom {
     /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
     /// Taken together, so a Send to agents queued after an edit never overtakes it.
     fn outgoing(&mut self, sent: &HashSet<String>) -> Vec<(Option<String>, Frame)> {
+        // Without the key only the ask for it can go, once per connection; messages wait.
+        if let Some(s) = &self.key_ask {
+            if sent.contains(KEY_ASK_ID) {
+                return Vec::new();
+            }
+            let ask = Frame {
+                v: 1,
+                kind: "send".into(),
+                body: Some(s.ask_body()),
+                ..Frame::default()
+            };
+            return vec![(Some(KEY_ASK_ID.into()), ask)];
+        }
         let mut out: Vec<(Option<String>, Frame)> = self
             .take_canvas_out()
             .into_iter()
@@ -1135,7 +1231,9 @@ impl GuestRoom {
             removed: self.j.removed,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
-            problem: self.problem.clone(),
+            problem: self.problem.clone().or_else(|| {
+                (self.j.admitted && self.key_ask.is_some()).then(|| WAITING_FOR_KEY.to_string())
+            }),
             omitted_beads: self
                 .j
                 .beads
@@ -1740,7 +1838,7 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
-    use crate::room::{invite_link, HostRoom, RoomRole};
+    use crate::room::{invite_link, secret_link, HostRoom, RoomRole};
 
     const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
@@ -1768,13 +1866,13 @@ mod tests {
         }
     }
 
-    /// A host room, connected, and a guest joined to it by the host's own invite link.
+    /// A host room, connected, and a guest joined to it by a link that carries the room key.
     fn pair(d: &Path) -> (HostRoom, GuestRoom) {
         let mut h = host_room(&d.join("host"));
         h.on_frame(host_hello(Some(0)), &FakeSous::default(), &sam());
         h.room.room = ROOM.into();
         h.room.relay = "https://relay.test".into();
-        let link = invite_link(&h.room, "inv-secret");
+        let link = secret_link(&h.room, "inv-secret");
         let g = GuestRoom::join(
             &d.join("guest"),
             &link,
@@ -1871,7 +1969,7 @@ mod tests {
             Invite {
                 relay: "https://relay.test".into(),
                 room: ROOM.into(),
-                key: key.clone(),
+                key: Some(key.clone()),
                 secret: "abc_-1".into()
             }
         );
@@ -1912,7 +2010,15 @@ mod tests {
             .relay,
             "http://127.0.0.1:8787"
         );
+        // A single-use invite has no key; one that names a key must name one that reads.
+        let keyless = parse_link(&format!("https://relay.test/join/{ROOM}#i=abc"), "").unwrap();
+        assert_eq!((keyless.key, keyless.secret.as_str()), (None, "abc"));
+        assert!(
+            parse_link(&format!("https://relay.test/join/{ROOM}#i=abc&k="), "")
+                .is_ok_and(|i| i.key.is_none())
+        );
         for bad in [
+            format!("https://relay.test/join/{ROOM}#i=abc&k=short"),
             format!("https://relay.test/join/{ROOM}"),
             format!("https://relay.test/join/xyz#k={key}&i=a"),
             format!("ftp://r/join/{ROOM}#k={key}&i=a"),
@@ -1950,17 +2056,22 @@ mod tests {
         room.relay = "https://relay-staging.yoke.is/".into();
         room.room = ROOM.into();
         room.key = key.clone();
-        let link = invite_link(&room, "abc");
+        let link = secret_link(&room, "abc");
         assert_eq!(
             link,
             format!(
                 "https://yoke.is/join/{ROOM}#k={key}&i=abc&relay=https://relay-staging.yoke.is"
             )
         );
+        // A single-use invite is the same link without the key.
+        assert_eq!(
+            invite_link(&room, "abc"),
+            format!("https://yoke.is/join/{ROOM}#i=abc&relay=https://relay-staging.yoke.is")
+        );
         let staging = Invite {
             relay: "https://relay-staging.yoke.is".into(),
             room: ROOM.into(),
-            key: key.clone(),
+            key: Some(key.clone()),
             secret: "abc".into(),
         };
         // Pasted, or opened from the join page by a Yoke whose default is production.
@@ -1981,14 +2092,18 @@ mod tests {
         }
         // The link as the host's app builds it, with its role hint, reads the same.
         let with_role =
-            crate::room::invite_link_role(invite_link(&room, "abc"), crate::room::RoomRole::Viewer);
+            crate::room::invite_link_role(secret_link(&room, "abc"), crate::room::RoomRole::Viewer);
         assert!(with_role.ends_with("&relay=https://relay-staging.yoke.is&r=viewer"));
         assert_eq!(parse_link(&with_role, "https://yoke.is").unwrap(), staging);
         // A room on any other relay keeps its link on that relay.
         room.relay = "https://yoke.is".into();
         assert_eq!(
-            invite_link(&room, "abc"),
+            secret_link(&room, "abc"),
             format!("https://yoke.is/join/{ROOM}#k={key}&i=abc")
+        );
+        assert_eq!(
+            invite_link(&room, "abc"),
+            format!("https://yoke.is/join/{ROOM}#i=abc")
         );
     }
 
@@ -2734,6 +2849,168 @@ mod tests {
         assert_eq!(sous.sent.borrow().len(), 1);
     }
 
+    /// A host room, connected, and a guest joined to it by a single-use invite, which has no key.
+    fn keyless_pair(d: &Path) -> (HostRoom, GuestRoom) {
+        let mut h = host_room(&d.join("host"));
+        h.on_frame(host_hello(Some(0)), &FakeSous::default(), &sam());
+        h.room.room = ROOM.into();
+        h.room.relay = "https://relay.test".into();
+        let link = invite_link(&h.room, "inv-secret");
+        assert!(!link.contains("k="), "{link}");
+        let g = GuestRoom::join(
+            &d.join("guest"),
+            &link,
+            "Sam",
+            "https://relay.test",
+            &FakeRelay,
+            &tokens(),
+        )
+        .unwrap();
+        (h, g)
+    }
+
+    #[test]
+    fn a_keyless_guest_gets_the_room_key_when_admitted_and_reads_what_came_before_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = keyless_pair(d.path());
+        let sous = FakeSous::default();
+        let now = Instant::now();
+        g.hello(false, Some(HOST), None);
+        g.queue("hi", None).unwrap();
+        assert!(g.j.key.is_empty());
+        // Without the key only the ask goes, and once per connection; the message waits.
+        let out = g.outgoing(&HashSet::new());
+        assert_eq!(out.len(), 1, "only the ask");
+        assert!(g
+            .outgoing(&HashSet::from([KEY_ASK_ID.to_string()]))
+            .is_empty());
+        let mut seq = 0;
+        let ask = relayed(vec![out[0].1.clone()], "m1", &mut seq);
+        assert!(
+            h.on_frame(ask[0].clone(), &sous, &sam()).is_empty(),
+            "nothing before Admit"
+        );
+        // The relay replays what the room said before the host's key frame reaches the guest.
+        let said = relayed(
+            h.broadcast(&[Event::Reply {
+                id: "x".into(),
+                at: 0,
+                file: "f".into(),
+                seq: None,
+                is_final: true,
+                text: "before".into(),
+            }]),
+            HOST,
+            &mut seq,
+        );
+        g.hello(true, Some(HOST), Some(RoomRole::Owner));
+        for f in said {
+            g.on_frame(f, now);
+        }
+        assert!(g.thread().is_empty() && g.j.last_seq == 0, "held, not lost");
+        assert_eq!(g.view(now).problem.as_deref(), Some(WAITING_FOR_KEY));
+        assert_eq!(
+            g.ask(OwnerAsk::Invite {
+                role: RoomRole::Viewer
+            })
+            .unwrap_err(),
+            WAITING_FOR_KEY
+        );
+        let (frames, r) = h.admit("m1", &sous, &sam());
+        r.unwrap();
+        let frames = relayed(frames, HOST, &mut seq);
+        assert!(crate::keywrap::is_keywrap(
+            frames[0].body.as_deref().unwrap()
+        ));
+        for f in frames {
+            g.on_frame(f, now);
+        }
+        assert_eq!(g.j.key, h.room.key);
+        assert!(g.view(now).problem.is_none());
+        assert_eq!(g.thread().len(), 1, "what came before the key is read");
+        assert_eq!(g.j.last_seq, seq);
+        // The key is kept, and the message that waited now goes, sealed with it.
+        let again = GuestRoom::load(&d.path().join("guest")).unwrap().unwrap();
+        assert_eq!(again.j.key, h.room.key);
+        assert!(again.key_ask.is_none());
+        let out = g.outgoing(&HashSet::new());
+        let send = relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0);
+        h.on_frame(send, &sous, &sam());
+        assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn the_host_wraps_the_key_only_to_the_first_key_asked_before_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g) = keyless_pair(d.path());
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let ask = |s: &crate::keywrap::GuestSecret, seq: &mut u64| {
+            let f = Frame {
+                v: 1,
+                kind: "send".into(),
+                body: Some(s.ask_body()),
+                ..Frame::default()
+            };
+            relayed(vec![f], "m1", seq).remove(0)
+        };
+        let first = g.key_ask.as_ref().unwrap();
+        h.on_frame(ask(first, &mut seq), &sous, &sam());
+        // A second ask in the same member's name, before Admit, doesn't replace the first.
+        let other = crate::keywrap::GuestSecret::random();
+        h.on_frame(ask(&other, &mut seq), &sous, &sam());
+        let (frames, r) = h.admit("m1", &sous, &sam());
+        r.unwrap();
+        let body = frames[0].body.clone().unwrap();
+        assert!(crate::keywrap::unwrap(first, &body, ROOM, "m1").is_some());
+        assert!(crate::keywrap::unwrap(&other, &body, ROOM, "m1").is_none());
+        // After Admit: the pinned key gets it again (a guest that was offline), any other nothing.
+        assert!(h.on_frame(ask(&other, &mut seq), &sous, &sam()).is_empty());
+        let again = h.on_frame(ask(first, &mut seq), &sous, &sam());
+        assert!(
+            crate::keywrap::unwrap(first, again[0].body.as_deref().unwrap(), ROOM, "m1").is_some()
+        );
+        // A member admitted without ever asking (a link with the key) can't start asking now.
+        let (mut h2, _) = pair(&d.path().join("p2"));
+        h2.admit("m1", &sous, &sam()).1.unwrap();
+        assert!(h2.on_frame(ask(&other, &mut seq), &sous, &sam()).is_empty());
+    }
+
+    #[test]
+    fn a_guest_with_the_key_passes_over_key_frames_and_others_cant_open_them() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = keyless_pair(d.path());
+        let (_, mut other) = pair(&d.path().join("other"));
+        let sous = FakeSous::default();
+        let now = Instant::now();
+        let mut seq = 0;
+        let out = g.outgoing(&HashSet::new());
+        h.on_frame(
+            relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0),
+            &sous,
+            &sam(),
+        );
+        let (frames, _) = h.admit("m1", &sous, &sam());
+        let frames = relayed(frames, HOST, &mut seq);
+        // A guest that already holds the key, and one whose key ask was another: no problem shown.
+        other.hello(true, Some(HOST), None);
+        other.on_frame(frames[0].clone(), now);
+        assert!(other.view(now).problem.is_none());
+        assert_eq!(other.j.last_seq, frames[0].seq.unwrap());
+        let mut stranger = keyless_pair(&d.path().join("stranger")).1;
+        stranger.hello(true, Some(HOST), None);
+        stranger.on_frame(frames[0].clone(), now);
+        assert!(stranger.j.key.is_empty() && stranger.key_ask.is_some());
+        // Not from the host: not read, even when it is a key frame.
+        g.hello(true, Some(HOST), None);
+        let mut forged = frames[0].clone();
+        forged.from = Some("m2".into());
+        g.on_frame(forged, now);
+        assert!(g.j.key.is_empty());
+        g.on_frame(frames[0].clone(), now);
+        assert_eq!(g.j.key, h.room.key);
+    }
+
     #[test]
     fn a_wrong_key_fails_closed_and_strangers_frames_are_ignored() {
         let d = tempfile::tempdir().unwrap();
@@ -2859,7 +3136,7 @@ mod tests {
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();
-        let link = invite_link(&room, &secret);
+        let link = secret_link(&room, &secret);
         let host = Arc::new(Mutex::new(
             HostRoom::new(&d.path().join("host"), room).unwrap(),
         ));
@@ -3409,7 +3686,7 @@ mod tests {
         let invite = Invite {
             relay: base,
             room: ROOM.into(),
-            key: String::new(),
+            key: None,
             secret: "inv".into(),
         };
         let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
@@ -3422,7 +3699,7 @@ mod tests {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
             room: ROOM.into(),
-            key: String::new(),
+            key: None,
             secret: "inv".into(),
         };
         let (base, t) = http_once(
@@ -3453,7 +3730,7 @@ mod tests {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
             room: ROOM.into(),
-            key: String::new(),
+            key: None,
             secret: "inv".into(),
         };
         let said = |status, body| {
@@ -3646,8 +3923,9 @@ mod tests {
         let Some(Ok(Answer::Link(link))) = g.answer(&id) else {
             panic!("no link");
         };
+        // A single-use invite, so it carries no room key.
         assert!(
-            link.contains("secret-Viewer") && link.contains(&g.j.key),
+            link.contains("#i=secret-Viewer") && !link.contains(&g.j.key),
             "{link}"
         );
         assert!(g.answer(&id).is_none(), "taken once");

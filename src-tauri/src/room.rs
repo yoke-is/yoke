@@ -228,6 +228,11 @@ pub struct Room {
     /// Guests' Sends to agents released to the host's window, until it answers each.
     #[serde(default)]
     asking: Vec<Held>,
+    /// The one-time public key each guest joining by a key-less link asked for the room key with,
+    /// pinned from its first ask while the host hadn't admitted it: the key is only ever wrapped
+    /// to this one, so a later ask in that member's name gets nothing new.
+    #[serde(default)]
+    key_asks: BTreeMap<String, String>,
 }
 
 /// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it.
@@ -593,6 +598,58 @@ impl HostRoom {
         self.out("presence", "host", &serde_json::json!({"host": "online"}))
     }
 
+    /// The room key wrapped to `member`'s pinned one-time key: unsealed, since they can't open
+    /// a sealed frame yet.
+    fn key_for(&self, member: &str) -> Option<Frame> {
+        let pk: [u8; 32] = base64::Engine::decode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            self.room.key_asks.get(member)?,
+        )
+        .ok()?
+        .try_into()
+        .ok()?;
+        match crate::keywrap::wrap(&self.key, &pk, &self.room.room, member) {
+            Ok(body) => Some(Frame {
+                v: 1,
+                kind: "ack".into(),
+                body: Some(body),
+                ..Frame::default()
+            }),
+            Err(e) => {
+                eprintln!("yoke: couldn't hand room member {member:?} the key: {e}");
+                None
+            }
+        }
+    }
+
+    /// A guest's ask for the room key. Only a member the host hasn't admitted can pin a key; the
+    /// key goes to it when the host admits them, and again (to that same key) if they ask later.
+    fn on_key_ask(&mut self, member: &str, pk: [u8; 32]) -> Vec<Frame> {
+        let pk = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, pk);
+        let admitted = self.member(member).is_some_and(|m| m.admitted);
+        match self.room.key_asks.get(member) {
+            Some(pinned) if *pinned == pk => {
+                if admitted {
+                    self.key_for(member).into_iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            Some(_) => {
+                eprintln!("yoke: refused a second key for room member {member:?}");
+                Vec::new()
+            }
+            None if admitted => {
+                eprintln!("yoke: refused a key ask from room member {member:?}, already let in");
+                Vec::new()
+            }
+            None => {
+                self.room.key_asks.insert(member.to_string(), pk);
+                Vec::new()
+            }
+        }
+    }
+
     pub(crate) fn ack(&self, id: &str, ack: &Ack) -> Frame {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
@@ -692,6 +749,9 @@ impl HostRoom {
         // Removed by the host: the relay's backlog may still replay what they sent.
         if self.room.revoked.iter().any(|r| r == member) {
             return Vec::new();
+        }
+        if let Some(pk) = crate::keywrap::parse_ask(body) {
+            return self.on_key_ask(member, pk);
         }
         let (id, plain) = match self.key.open(Sender::Guest, "send", &self.room.room, body) {
             Ok(x) => x,
@@ -1459,7 +1519,7 @@ impl HostRoom {
         LinkView {
             id: l.id.clone(),
             role: l.role,
-            url: invite_link_role(invite_link(&self.room, &l.secret), l.role),
+            url: invite_link_role(secret_link(&self.room, &l.secret), l.role),
             created: l.created,
             joined,
         }
@@ -1566,6 +1626,13 @@ impl HostRoom {
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
+        // A guest who joined by a key-less link gets the room key first, to open the rest.
+        let key: Vec<Frame> = self.key_for(member).into_iter().collect();
+        let (frames, result) = self.admitted_then(member, sous);
+        (key.into_iter().chain(frames).collect(), result)
+    }
+
+    fn admitted_then(&mut self, member: &str, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
         if self.room.hold {
             let ids: Vec<String> = self
                 .room
@@ -2147,25 +2214,38 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         shown,
         snapshots: BTreeMap::new(),
         asking: Vec::new(),
+        key_asks: BTreeMap::new(),
     }
 }
 
-/// The invite link a guest opens: the key and invite secret ride in the
-/// fragment, which never reaches a server. A room on Yoke's staging relay gets a
-/// link on yoke.is, whose join page is the same, with `&relay=` naming the relay the
-/// room is on so the guest's Yoke goes there.
+/// A single-use invite link. It carries no room key, so whoever reads it on the way (a mail
+/// provider, say) can't read the room: the guest's Yoke asks for the key with a one-time key
+/// pair, and the host's app wraps the key to it when the host admits them (`keywrap`).
 pub fn invite_link(room: &Room, secret: &str) -> String {
+    link(room, secret, None)
+}
+
+/// A reusable secret link, which lets its holder in at once: the room key rides in it, since
+/// no Admit stands between the relay, which knows the secret, and the key.
+pub fn secret_link(room: &Room, secret: &str) -> String {
+    link(room, secret, Some(&room.key))
+}
+
+/// The key and invite secret ride in the fragment, which never reaches a server. A room on
+/// Yoke's staging relay gets a link on yoke.is, whose join page is the same, with `&relay=`
+/// naming the relay the room is on so the guest's Yoke goes there.
+fn link(room: &Room, secret: &str, key: Option<&str>) -> String {
     let relay = room.relay.trim_end_matches('/');
+    let key = key.map(|k| format!("k={k}&")).unwrap_or_default();
     if relay.eq_ignore_ascii_case(crate::relay::STAGING_RELAY) {
         return format!(
-            "{}/join/{}#k={}&i={secret}&relay={}",
+            "{}/join/{}#{key}i={secret}&relay={}",
             crate::relay::PRODUCTION_RELAY,
             room.room,
-            room.key,
             crate::relay::STAGING_RELAY
         );
     }
-    format!("{relay}/join/{}#k={}&i={secret}", room.room, room.key)
+    format!("{relay}/join/{}#{key}i={secret}", room.room)
 }
 
 /// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
@@ -3081,7 +3161,10 @@ pub(crate) mod tests {
             let link = invite_link_role(plain.clone(), role);
             assert!(link.ends_with(&format!("&r={}", role.label().to_ascii_lowercase())));
             let invite = crate::guest::parse_link(&link, "").unwrap();
-            assert_eq!((&invite.key, invite.secret.as_str()), (&key, "abc"));
+            assert_eq!(
+                (&invite.key, invite.secret.as_str()),
+                (&Some(key.clone()), "abc")
+            );
         }
     }
 
@@ -3097,7 +3180,7 @@ pub(crate) mod tests {
         let key = RoomKey::random().encode();
         let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
         let invite = crate::guest::parse_link(&invite_link_named(plain, "Yoke"), "").unwrap();
-        assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
+        assert_eq!((invite.key, invite.secret.as_str()), (Some(key), "abc"));
     }
 
     #[test]
@@ -3116,7 +3199,7 @@ pub(crate) mod tests {
         assert_eq!(view.clone().named("").url, view.url);
         // The window adds the card after the name; the guest's app still reads the invite.
         let invite = crate::guest::parse_link(&format!("{}&b=t-1", named.url), "").unwrap();
-        assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
+        assert_eq!((invite.key, invite.secret.as_str()), (Some(key), "abc"));
     }
 
     #[test]
@@ -3890,7 +3973,7 @@ pub(crate) mod tests {
         assert!(made);
         assert_eq!(
             first.url,
-            invite_link_role(invite_link(&h.room, "secret0"), first.role)
+            invite_link_role(secret_link(&h.room, "secret0"), first.role)
         );
         assert_eq!(
             (first.id.as_str(), first.created, first.joined),
