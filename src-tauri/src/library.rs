@@ -973,7 +973,6 @@ fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
 }
 
-/// Deletes a removed project's Library, its files included. A project with none is fine.
 /// After a failed rewrite of the agents' index at `path`, delete the old one: a stale list could
 /// name an item that has since changed hands, and none is safer.
 fn clear_on_failure(path: &Path, written: io::Result<()>) {
@@ -988,6 +987,7 @@ fn clear_on_failure(path: &Path, written: io::Result<()>) {
     }
 }
 
+/// Deletes a removed project's Library, its files included. A project with none is fine.
 pub fn forget_project(store: &Path, project: &str) -> io::Result<()> {
     let lib = Library::of(store, project)?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1288,6 +1288,7 @@ mod tests {
         clear_on_failure(&path, Err(io::Error::other("disk full")));
         assert!(!path.exists());
         assert_eq!(l.agents_index(), None);
+        // A second failure with nothing left to delete is fine.
         clear_on_failure(&path, Err(io::Error::other("disk full")));
     }
 
