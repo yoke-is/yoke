@@ -648,7 +648,7 @@ export const SCENES = {
     query: 'notpickedup',
     steps: [
       { text: 'After 5 minutes, the chat says the agent hasn’t picked up your message, and why.', at: '[data-release-frame] p' },
-      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .needs-you-label, [data-release-frame] .who' },
+      { text: 'It’s marked Needs you, so you can look at that agent or ask another one.', at: '[data-release-frame] .agent-needs-label' },
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
