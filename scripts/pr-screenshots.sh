@@ -33,14 +33,15 @@ for file in "$@"; do
   esac
 done
 # A typo or a probe would otherwise push a folder for a PR that doesn't exist.
-# Keeps gh's stderr only (stdout is dropped); its last line is the cause, after any notices.
+# Keeps gh's stderr only (stdout is dropped), all of it: the cause and gh's hints can come in any order.
 if ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
   # gh's wording for a missing PR. If it changes, a missing PR is still refused, as a gh failure.
   if [[ $err =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
     echo "$repo has no PR #$pr" >&2
     exit 2
   fi
-  echo "couldn't check PR #$pr with gh: $(grep -v '^[[:space:]]*$' <<<"$err" | tail -n1)" >&2
+  echo "couldn't check PR #$pr with gh:" >&2
+  printf '  %s\n' "${err:-(gh failed with no message)}" >&2
   exit 1
 fi
 
