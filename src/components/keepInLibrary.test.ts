@@ -9,16 +9,19 @@ const call = vi.fn(async (cmd: string) => {
 });
 const app = { call, render: vi.fn(), state: { role: "host", joined: null as { access: string } | null } };
 vi.mock("../app", () => app);
+let browserGuest = false;
+vi.mock("../platform", () => ({ get browserGuest() { return browserGuest; } }));
 const toasts: string[] = [];
 vi.mock("./toast", () => ({ toast: (t: string) => toasts.push(t) }));
 const kept = vi.fn();
 vi.mock("./libraryView", () => ({ keptInLibrary: kept }));
 
-const { keepAttachmentButton, keepReplyButton } = await import("./keepInLibrary");
+const { keepAttachmentButton, keepMessageAction } = await import("./keepInLibrary");
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
   fail = null;
+  browserGuest = false;
   call.mockClear();
   kept.mockClear();
   toasts.length = 0;
@@ -27,18 +30,20 @@ beforeEach(() => {
 
 describe("keeping chat in the Library", () => {
   it("keeps a reply as text titled by its first line, and says so", async () => {
-    keepReplyButton("p1", "t1#0", () => "## The plan\n\nDo it.")!.click();
+    keepMessageAction("p1", "t1#0", () => "## The plan\n\nDo it.")!();
     await flush();
     expect(call).toHaveBeenCalledWith("library_add", { id: "p1", item: { kind: "text", title: "The plan", text: "## The plan\n\nDo it." } });
     expect(kept).toHaveBeenCalledWith("p1", item);
     expect(toasts).toEqual(["Kept The plan in the Library."]);
   });
 
-  it("offers no reply button to a Viewer, and one to a Collaborator", () => {
+  it("offers the action to a desktop Collaborator, but not to a Viewer or browser guest", () => {
     app.state = { role: "guest", joined: { access: "viewer" } };
-    expect(keepReplyButton("p1", "t1#0", () => "x")).toBeNull();
+    expect(keepMessageAction("p1", "t1#0", () => "x")).toBeNull();
     app.state = { role: "guest", joined: { access: "collaborator" } };
-    expect(keepReplyButton("p1", "t1#0", () => "x")).not.toBeNull();
+    expect(keepMessageAction("p1", "t1#0", () => "x")).not.toBeNull();
+    browserGuest = true;
+    expect(keepMessageAction("p1", "t1#0", () => "x")).toBeNull();
   });
 
   it("keeps an attachment by its message and path", async () => {
