@@ -1166,7 +1166,12 @@ impl HostRoom {
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
-            Ask::Edit { item, title, words } => {
+            Ask::Edit {
+                item,
+                title,
+                words,
+                expected,
+            } => {
                 let text = if words {
                     Some(
                         String::from_utf8(payload)
@@ -1182,7 +1187,11 @@ impl HostRoom {
                         lib.held(crate::chat::now_ms()).map_err(|e| e.to_string())?;
                     crate::library_room::room_for_guest_bytes(&held, kept, t.len() as u64)?;
                 }
-                let change = crate::library::Edit { title, text };
+                let change = crate::library::Edit {
+                    title,
+                    text,
+                    expected,
+                };
                 let item = lib
                     .edit_from_room(&item, change, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
@@ -1194,10 +1203,13 @@ impl HostRoom {
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
-            Ask::Restore { item } => {
-                let item = lib
-                    .restore(&item, &by, crate::chat::now_ms())
-                    .map_err(|e| e.to_string())?;
+            Ask::Restore { item, edit } => {
+                let now = crate::chat::now_ms();
+                let item = match edit {
+                    Some(edit) => lib.undo_edit(&item, edit, &by, now, true),
+                    None => lib.restore(&item, &by, now),
+                }
+                .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
         }
@@ -1213,18 +1225,17 @@ impl HostRoom {
         allowed: fn(RoomRole) -> bool,
         refusal: &str,
     ) -> Result<(), String> {
-        let may = |h: &HostRoom| {
-            h.member(member)
-                .is_some_and(|m| m.admitted && allowed(m.role))
-        };
-        if !may(self) {
+        let may = |m: &Member| m.admitted && allowed(m.role);
+        if !self.member(member).is_some_and(may) {
             return Err(refusal.into());
         }
-        self.refresh(members).map_err(|e| {
+        let roster = members.list().map_err(|e| {
             eprintln!("yoke: checking a guest's role with the relay: {e}");
             ROLE_UNCHECKED.to_string()
         })?;
-        if !may(self) {
+        let confirmed = roster.iter().find(|m| m.id == member).is_some_and(may);
+        self.merge(roster);
+        if !confirmed || !self.member(member).is_some_and(may) {
             return Err(refusal.into());
         }
         Ok(())
@@ -2910,6 +2921,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cached_owner_must_be_admitted_on_the_current_relay_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = admitted(dir.path(), &FakeSous::default());
+        h.room.members[0].role = RoomRole::Owner;
+        let is_owner = |role| role == RoomRole::Owner;
+        let current = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Member::default()
+        }]);
+        assert_eq!(
+            h.confirm_role("m1", &current, is_owner, "Only Owners"),
+            Err("Only Owners".into())
+        );
+    }
+
+    #[test]
     fn only_host_library_words_are_inlined_after_room_adds_and_edits() {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
@@ -2964,6 +2994,7 @@ pub(crate) mod tests {
                     item: host.id,
                     title: None,
                     words: true,
+                    expected: Default::default(),
                 },
                 b"Owner meeting minutes".to_vec(),
                 &owner,
@@ -2979,6 +3010,7 @@ pub(crate) mod tests {
                 crate::library::Edit {
                     title: None,
                     text: Some("Owner meeting minutes".into()),
+                    ..Default::default()
                 },
                 "AD",
                 crate::chat::now_ms(),

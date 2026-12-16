@@ -19,6 +19,9 @@ export interface LibraryItem {
   added_at: number;
 }
 
+export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file">;
+export type UndoEdit = { before: EditVersion; expected: EditVersion };
+
 export type Density = "compact" | "normal" | "expanded";
 export const DENSITIES: { key: Density; label: string }[] = [
   { key: "compact", label: "Compact" },

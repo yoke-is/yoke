@@ -75,8 +75,9 @@ describe("the Library page at each role", () => {
       if (cmd === "library_content") return words("meeting notes");
       if (cmd === "library_edit") {
         const { change } = args as { change: { title?: string; text?: string } };
-        return { ...item, title: change.title ?? item.title, excerpt: change.text ?? item.excerpt };
+        return { ...item, title: change.title ?? item.title, excerpt: change.text ?? item.excerpt, file: "01ITEM.edited.txt" };
       }
+      if (cmd === "library_restore") return item;
       return null;
     });
     let el = await page("host");
@@ -93,7 +94,7 @@ describe("the Library page at each role", () => {
     el.querySelector<HTMLInputElement>('.lib-editor input[aria-label="Title"]')!.value = "Kickoff notes";
     box().value = "new notes";
     save().click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Kickoff notes", text: "new notes" } }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Kickoff notes", text: "new notes", expected: { title: "Meeting notes", file: "01ITEM.txt" } } }));
     await new Promise((r) => setTimeout(r));
     el = (await import("./libraryView")).libraryView(p as never);
     expect(el.querySelector(".lib-editor")).toBeNull();
@@ -101,6 +102,6 @@ describe("the Library page at each role", () => {
     const undo = [...el.querySelectorAll<HTMLButtonElement>(".lib-status button")].find((b) => b.textContent === "Undo")!;
     expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
     undo.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Meeting notes", text: "meeting notes" } }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_restore", { id: "p", item: "01ITEM", edit: { before: { title: "Meeting notes", file: "01ITEM.txt" }, expected: { title: "Kickoff notes", file: "01ITEM.edited.txt" } } }));
   });
 });

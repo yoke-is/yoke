@@ -55,14 +55,18 @@ pub enum Ask {
         title: Option<String>,
         #[serde(default)]
         words: bool,
+        #[serde(default)]
+        expected: crate::library::EditVersion,
     },
     /// Take an item out, kept a day for Undo.
     Remove {
         item: String,
     },
-    /// Bring back an item removed less than a day ago.
+    /// Restore a removal or the fields that an edit changed.
     Restore {
         item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<crate::library::UndoEdit>,
     },
 }
 

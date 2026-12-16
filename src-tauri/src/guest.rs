@@ -2420,6 +2420,7 @@ mod tests {
             item: kept.id.clone(),
             title: Some(title.into()),
             words: true,
+            expected: Default::default(),
         };
         let remove = Ask::Remove {
             item: kept.id.clone(),
@@ -2438,21 +2439,37 @@ mod tests {
         h.refresh(&owner).unwrap();
         h.admit("m1", &sous, &owner).1.unwrap();
         let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
-        assert!(
-            matches!(&r, Reply::Changed { item } if item.title == "Renamed"),
-            "{r:?}"
-        );
+        let Reply::Changed { item: changed } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(changed.title, "Renamed");
         assert_eq!(lib.bytes(&kept.id).unwrap().1, b"new words");
+        let undo = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    file: kept.file.clone(),
+                    title: None,
+                },
+                expected: crate::library::EditVersion {
+                    file: changed.file,
+                    title: None,
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, undo, &[]).unwrap();
+        assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
         library_round(&mut h, &mut g, &owner, remove, &[]).unwrap();
         assert!(lib.list().unwrap().is_empty());
         let back = Ask::Restore {
             item: kept.id.clone(),
+            edit: None,
         };
         library_round(&mut h, &mut g, &owner, back, &[]).unwrap();
         assert_eq!(lib.list().unwrap()[0].title, "Renamed");
         // Each change is logged under the guest's name.
         let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
-        assert_eq!(log.lines().count(), 3);
+        assert_eq!(log.lines().count(), 4);
         assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
         // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
         // the relay's word as of now is what counts.

@@ -7,7 +7,7 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -29,10 +29,11 @@ interface Shelf {
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
   /** The item edited last, as it was, for Undo. */
-  edited?: { before: LibraryItem; words?: string };
+  edited?: { item: string; title: string; edit: UndoEdit };
 }
 
 interface Editing extends EditState {
+  before: LibraryItem;
   title: HTMLInputElement;
   /** A text item's words box; absent for other kinds. */
   box?: HTMLTextAreaElement;
@@ -193,7 +194,7 @@ function startEdit(p: Project, i: LibraryItem) {
   const s = shelf(p.id);
   const title = h("input", { class: "lib-title", "aria-label": "Title", maxlength: "200" }) as HTMLInputElement;
   title.value = i.title;
-  const e: Editing = { id: i.id, title, saving: false };
+  const e: Editing = { id: i.id, before: i, title, saving: false };
   if (i.kind === "text") {
     const read = ++editReads;
     e.read = read;
@@ -229,23 +230,28 @@ async function saveEdit(p: Project, i: LibraryItem) {
   if (!e || e.id !== i.id || !canSaveEdit(e)) return;
   const saved = typeof e.words === "object" && "saved" in e.words ? e.words.saved : undefined;
   const change: { title?: string; text?: string } = {};
-  if (e.title.value.trim() !== i.title) change.title = e.title.value;
+  if (e.title.value.trim() !== e.before.title) change.title = e.title.value;
   if (e.box && saved !== undefined && e.box.value !== saved) change.text = e.box.value;
   if (!("title" in change) && !("text" in change)) {
     s.editing = undefined;
     render();
     return;
   }
+  const version = (item: LibraryItem): EditVersion => ({
+    ...("title" in change ? { title: item.title } : {}),
+    ...("text" in change ? { file: item.file } : {}),
+  });
+  const before = version(e.before);
   e.saving = true;
   render();
   try {
-    const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change });
+    const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { ...change, expected: before } });
     if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === i.id ? after : x));
     if ("text" in change) {
       contents.delete(i.id);
       previews.delete(i.id);
     }
-    s.edited = { before: i, ...("text" in change ? { words: saved } : {}) };
+    s.edited = { item: i.id, title: e.before.title, edit: { before, expected: version(after) } };
     s.editing = undefined;
     s.error = undefined;
   } catch (err) {
@@ -259,15 +265,17 @@ async function undoEdit(p: Project) {
   const s = shelf(p.id);
   const was = s.edited;
   if (!was) return;
+  s.edited = undefined;
+  render();
   try {
-    const change = { title: was.before.title, ...(was.words !== undefined ? { text: was.words } : {}) };
-    const back = await call<LibraryItem>("library_edit", { id: p.id, item: was.before.id, change });
+    const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
     if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === back.id ? back : x));
     contents.delete(back.id);
     previews.delete(back.id);
-    s.edited = undefined;
+    s.error = undefined;
   } catch (err) {
-    s.error = `Couldn't undo the change to ${was.before.title}: ${(err as UiError).message}`;
+    s.edited ??= was;
+    s.error = `Couldn't undo the change to ${was.title}: ${(err as UiError).message}`;
   }
   render();
 }
@@ -679,7 +687,7 @@ export function libraryView(p: Project): HTMLElement {
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
-    s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.before.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
+    s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
   if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
