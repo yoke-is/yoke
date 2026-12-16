@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), state: {} }));
+const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat" }, toast: vi.fn() }));
+vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
+vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-const { Attention, QUIET_MS, firstLine, itemsIn } = await import("./attention");
+const { Attention, QUIET_MS, firstLine, itemsIn, tellAboutTask } = await import("./attention");
 import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
 
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
@@ -28,6 +30,33 @@ describe("firstLine", () => {
     expect(firstLine(`${ROOM_MARKER}\n- one\n- two`)).toBe("one");
     expect(firstLine("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
+});
+
+it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+  let front = true;
+  const main = { inert: false };
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
+  const news = { title: "Done: Ship it · Proj", body: "You're Accountable for it." };
+  const said = ["Done: Ship it · Proj: You're Accountable for it."];
+  const tell = () => {
+    for (const f of [call, showNotice, toast]) f.mockClear();
+    tellAboutTask("p", news.title, news.body);
+    return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
+  };
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
+  // open in its place.
+  state.view = "board";
+  expect(tell()).toEqual({ line: [said], note: [], banner: [] });
+  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
+  main.inert = true;
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  main.inert = false;
+  state.mode.kind = "settings";
+  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  front = false;
+  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  vi.unstubAllGlobals();
 });
 
 describe("Attention", () => {

@@ -51,6 +51,10 @@ command per block; flag such a step where an in-app button would do.
    action runs and its own error is what the person sees. Test the signed-in, signed-out,
    unreadable and failing-check cases with stub commands, never the person's machine.
    A check that guards access or safety still fails closed.
+6. **Trace the calls behind a removed control.** List the functions its setup and handlers
+   called and find their remaining callers. When the last caller goes away, name what does
+   the work now or explain why it can be retired. The old Read aloud menu, for example,
+   loaded saved voice and speed and refreshed the Mac voice list.
 
 ## Checks
 

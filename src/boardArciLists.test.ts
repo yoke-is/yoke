@@ -7,14 +7,14 @@ vi.mock("./app", () => ({ state: { relayUp: true } }));
 
 const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
-const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }];
+const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }, { id: "w", name: "Wren", admitted: false, role: "viewer" }];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(guest = false, fail = false) {
-  let lists: Record<string, { consulted?: string[]; informed?: string[] }> = { "demo-1": { consulted: ["fern"] } };
+async function setup(guest = false, fail = false, informed: string[] = [], issue_type = "task") {
+  let lists: Record<string, { consulted?: string[]; informed?: string[] }> = { "demo-1": { consulted: ["fern"], informed } };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...task }];
-    if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
+    if (cmd === "beads_list") return [{ ...task, issue_type }];
+    if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
     if (cmd === "accountable_list") return { "demo-1": "Ana" };
@@ -44,8 +44,18 @@ it("shows Consulted and Informed, offering people and agents not already listed"
   expect(chips("informed")).toEqual([]);
   expect([...add("consulted").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "cl-106"]);
   expect([...add("informed").options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "fern", "cl-106"]);
-  // Only this Mac's person is told; Ana, Accountable, isn't yet, and the row says so.
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Ana isn't told yet: Yoke tells only this Mac's person for now.");
+  // Ana, a guest who is Accountable, is told in their own Yoke.
+  expect(list("informed")!.querySelector(".arci-note")).toBeNull();
+});
+
+it("names someone on the Informed list whom the host hasn't let in, as they aren't told", async () => {
+  const { list } = await setup(false, false, ["Cy", "Wren"]);
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told yet: Yoke tells only the project's people for now.");
+});
+
+it("doesn't say anyone is told of an epic, as no one is", async () => {
+  const { list } = await setup(false, false, ["DROdio", "Cy"], "epic");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells people about tasks, not epics, for now.");
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {
@@ -55,6 +65,7 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"] }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
   expect(chips("informed")).toEqual(["cl-106"]);
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("cl-106 isn't told yet: Yoke tells only the project's people for now.");
   list("consulted")!.querySelector<HTMLButtonElement>("button.arci-remove")!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: [] }));
   await vi.waitFor(() => expect(el.textContent).toContain("Removed from Consulted."));
