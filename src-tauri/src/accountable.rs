@@ -118,7 +118,8 @@ pub fn member_for_identity<'a>(
 }
 
 /// Who is Accountable for a bead, with the Board's precedence. A host pick ends the search but
-/// does not identify a member to notify, nor does a pick of a name two members share.
+/// does not identify a member to notify, nor does a pick of a current name that two members have
+/// had.
 pub fn person_for<'a>(
     bead: &Bead,
     by_id: &HashMap<&str, &Bead>,

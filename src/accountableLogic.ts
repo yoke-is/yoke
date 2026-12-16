@@ -94,7 +94,7 @@ export function accountableFor(
     seen.add(t.id);
     const pick = person(chosen[t.id]);
     if (pick) return { ...pick, from: "chosen" };
-    // A pick of a name two people share still stands, though it can't say which of them it is.
+    // A pick of a current name that can't say whom it means (two have it, now or before) still stands.
     const shared = identity?.members.find((m) => m.admitted && m.role !== "viewer" && nameKey(chosen[t.id]) && nameKey(m.name) === nameKey(chosen[t.id]));
     if (shared) return { name: shared.name, from: "chosen" };
     const epic = t.parent ? byId.get(t.parent) : undefined;
