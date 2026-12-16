@@ -577,6 +577,10 @@ mod hands_review_tests {
         for (urgent, candidate) in [
             (false, "Please finish sign-in."),
             (false, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
+            (
+                false,
+                "<!-- yoke:needs-answer -->\n<!-- yoke:needs-answer -->\nPlease finish sign-in.",
+            ),
             (true, "Please finish sign-in."),
             (true, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
         ] {
@@ -614,7 +618,9 @@ mod hands_review_tests {
                 text.contains("Please finish sign-in."),
                 "the original reply survives"
             );
-            if !urgent {
+            if urgent {
+                assert_eq!(text.matches("<!-- yoke:needs-answer -->").count(), 1);
+            } else {
                 assert_eq!(
                     text,
                     "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._"
