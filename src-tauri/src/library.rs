@@ -340,7 +340,9 @@ impl Library {
         Ok((found.mime, fs::read(path)?))
     }
 
-    /// A listed item and the path of its saved file.
+    /// A listed item and the path of its saved file. Callers read the file after the lock is
+    /// gone: the file an item names is never deleted while it names it, and a replaced one is
+    /// kept a day, so only a read that takes that long can lose it.
     fn stored(&self, item: &str) -> io::Result<(Item, PathBuf)> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.find_stored(item)
@@ -1254,7 +1256,7 @@ mod tests {
         index.items[0].file = Some("../outside.txt".into());
         l.write(index, 2).unwrap();
         assert!(l.content(&item.id).is_err());
-        l.remove(&item.id, 3).unwrap();
+        l.remove(&item.id, "Ana", 3).unwrap();
         // A write after the undo window deletes a removed item's file.
         let mut index = l.read().unwrap();
         index.removed[0].at = 0;
