@@ -1325,7 +1325,7 @@ mockIPC(async (cmd, args) => {
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
     case "host_name":
-      return peopleDemo ? "Ana Lee" : "Me";
+      return "Me";
     case "session_members":
     case "session_connect":
     case "session_disconnect": {
