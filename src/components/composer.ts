@@ -15,7 +15,7 @@ import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
-import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
+import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { iconButton } from "./icons";
@@ -125,11 +125,10 @@ export function composer(p: Project): HTMLElement {
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
-  syncAttachIcons(built.attach, p);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
+  built.sketch.replaceChildren(...[inlineSketch(p.id)].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -416,7 +415,7 @@ function build(): Built {
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, outgoing.sent.flatMap((f) => (f.sketch ? [f.sketch] : [])));
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, outgoing.sent.flatMap((f) => (f.sketch ? [f.sketch] : [])), outgoing.sent.map((f) => f.path));
       } catch (error) {
         failed = { error };
       }

@@ -298,6 +298,9 @@ pub struct Pending {
     /// The project's agent this asks by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
+    /// The pictures attached, by their id in the host's Library.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     pub at: u64,
     /// The host's last word on it; none yet means not acked.
     #[serde(default)]
@@ -536,6 +539,10 @@ const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who i
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
     "The host's Yoke needs an update before you can ask an agent by name.";
 
+/// What the guest says when the host's Yoke predates pictures in a message and refuses one.
+pub const HOST_TOO_OLD_FOR_PICTURES: &str =
+    "The project owner's Yoke needs an update before you can attach pictures.";
+
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
 pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
 
@@ -705,7 +712,7 @@ impl GuestRoom {
 
     /// Put a message in the outbox; the socket sends it when it can.
     pub fn queue(&mut self, text: &str, context: Option<&str>) -> Result<(), String> {
-        self.queue_for(text, context, None, None)
+        self.queue_for(text, context, None, None, &[])
     }
 
     fn queue_for(
@@ -714,8 +721,9 @@ impl GuestRoom {
         context: Option<&str>,
         canvas: Option<crate::room::CanvasRef>,
         cook: Option<&str>,
+        files: &[String],
     ) -> Result<(), String> {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && files.is_empty() {
             return Err("Say something first.".into());
         }
         if self.j.removed {
@@ -730,6 +738,7 @@ impl GuestRoom {
             context: context.map(str::to_string),
             canvas,
             cook: cook.map(str::to_string),
+            files: files.to_vec(),
             at: now_ms(),
             ack: None,
         });
@@ -874,6 +883,9 @@ impl GuestRoom {
         }
         if let Some(c) = &p.cook {
             body["cook"] = c.clone().into();
+        }
+        if !p.files.is_empty() {
+            body["files"] = p.files.clone().into();
         }
         let sealed = self.key.seal(
             Sender::Guest,
@@ -1112,6 +1124,13 @@ impl GuestRoom {
                     {
                         // A host that predates asking an agent by name reads one as a message it can't parse.
                         p.ack = Some(match a.ack {
+                            Ack::Refused { error }
+                                if !p.files.is_empty() && error.starts_with(NOT_A_MESSAGE) =>
+                            {
+                                Ack::Refused {
+                                    error: HOST_TOO_OLD_FOR_PICTURES.into(),
+                                }
+                            }
                             Ack::Refused { error }
                                 if p.cook.is_some() && error.starts_with(NOT_A_MESSAGE) =>
                             {
@@ -2037,8 +2056,9 @@ impl Guest {
         text: &str,
         context: Option<&str>,
         cook: Option<&str>,
+        files: &[String],
     ) -> Result<(), String> {
-        self.with(id, |r| r.queue_for(text, context, None, cook))??;
+        self.with(id, |r| r.queue_for(text, context, None, cook, files))??;
         self.wake();
         Ok(())
     }
@@ -2051,7 +2071,7 @@ impl Guest {
             bead: bead.into(),
             canvas: canvas.into(),
         };
-        self.with(id, |r| r.queue_for(&text, None, Some(c), None))??;
+        self.with(id, |r| r.queue_for(&text, None, Some(c), None, &[]))??;
         self.wake();
         Ok(())
     }
@@ -3557,6 +3577,7 @@ pub(crate) mod tests {
                 canvas: "c1".into(),
             }),
             None,
+            &[],
         )
         .unwrap();
         let mut seq = 0;
@@ -3580,7 +3601,7 @@ pub(crate) mod tests {
         let (mut h, mut g) = pair(d.path());
         let sous = FakeSous::default();
         h.admit("m1", &sous, &sam()).1.unwrap();
-        g.queue_for("@app make it blue", None, None, Some("app"))
+        g.queue_for("@app make it blue", None, None, Some("app"), &[])
             .unwrap();
         let mut seq = 0;
         let out = relayed(
@@ -3610,6 +3631,66 @@ pub(crate) mod tests {
             g.j.outbox[0].ack,
             Some(Ack::Refused {
                 error: HOST_TOO_OLD_FOR_AGENTS.into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_guests_picture_reaches_the_agents_ticket_or_hears_the_host_needs_an_update() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let lib = crate::library::Library::of(&d.path().join("host"), "P").unwrap();
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let item = lib
+            .add_from_room(
+                crate::library::NewItem {
+                    kind: Some(crate::library::Kind::File),
+                    title: "shot.png".into(),
+                    mime: "image/png".into(),
+                    data: Some(base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        png,
+                    )),
+                    ..Default::default()
+                },
+                "Sam",
+                1,
+            )
+            .unwrap();
+        g.queue_for("", None, None, None, std::slice::from_ref(&item.id))
+            .unwrap();
+        let mut seq = 0;
+        let out = relayed(
+            g.unacked().into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut seq,
+        );
+        let acks = h.on_frame(out[0].clone(), &sous, &sam());
+        let path = lib.openable(&item.id).unwrap();
+        assert_eq!(
+            sous.sent.borrow()[0].0,
+            format!("Attached:\n- {}", path.display())
+        );
+        let now = Instant::now();
+        for f in relayed(acks, HOST, &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert!(matches!(&g.j.outbox[0].ack, Some(Ack::Sent { .. })));
+        // A host that predates it refuses the field: the guest is told why, plainly.
+        let old = Ack::Refused {
+            error: format!("{NOT_A_MESSAGE}: unknown field `files`"),
+        };
+        g.j.outbox[0].ack = None;
+        let id = g.j.outbox[0].id.clone();
+        for f in relayed(vec![h.ack(&id, &old)], HOST, &mut seq) {
+            g.on_frame(f, now);
+        }
+        assert_eq!(
+            g.j.outbox[0].ack,
+            Some(Ack::Refused {
+                error: HOST_TOO_OLD_FOR_PICTURES.into()
             })
         );
     }
@@ -4574,7 +4655,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // Each writes in the other's project, whose agents answer there and nowhere else.
         let talk = |guest: &Guest, threads: &Threads, times: usize| {
             let (say, heard) = (format!("{me} {times}"), format!("{other} {times}"));
-            guest.send(&room, &say, None, None).unwrap();
+            guest.send(&room, &say, None, None, &[]).unwrap();
             let joined = || guest.with(&room, |r| r.thread()).unwrap();
             wait_for("an answer in the joined project", 90, || {
                 answered(&joined(), theirs) == times
@@ -4616,7 +4697,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             done("left, and its own project goes on");
         } else {
             hear("left");
-            guest.send(&room, "Hana 3", None, None).unwrap();
+            guest.send(&room, "Hana 3", None, None, &[]).unwrap();
             wait_for("an answer from someone who left hers", 90, || {
                 answered(&guest.with(&room, |r| r.thread()).unwrap(), theirs) == 3
             });

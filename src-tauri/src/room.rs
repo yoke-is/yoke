@@ -139,6 +139,9 @@ pub struct Member {
     pub returning: bool,
 }
 
+/// The most pictures one guest message may carry.
+const FILES_MAX: usize = 10;
+
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Held {
@@ -153,6 +156,9 @@ pub struct Held {
     /// The project's agent the guest asked by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
+    /// The Library items the guest attached: pictures they added to it before sending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// One canvas of one bead, as a guest's Send to agents names it.
@@ -458,6 +464,10 @@ pub trait Sous {
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
+    /// Where the project's agents can read the file at `path` on this Mac.
+    fn attach(&self, path: &Path) -> Result<String, String> {
+        Ok(path.to_string_lossy().into_owned())
+    }
     /// `send` to `cook`, one of the project's agents other than its Concierge.
     fn send_to(
         &self,
@@ -535,6 +545,8 @@ struct GuestSend {
     canvas: Option<CanvasRef>,
     #[serde(default)]
     cook: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -1112,7 +1124,7 @@ impl HostRoom {
             return self.on_ask(member, &id, a, backlog, sous, members);
         }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
-            Ok(m) if !m.text.trim().is_empty() => m,
+            Ok(m) if !m.text.trim().is_empty() || !m.files.is_empty() => m,
             Ok(_) => {
                 return vec![self.finish(
                     member,
@@ -1152,6 +1164,7 @@ impl HostRoom {
             context: msg.context,
             canvas: msg.canvas,
             cook: msg.cook,
+            files: msg.files,
         };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -1172,6 +1185,9 @@ impl HostRoom {
                     error: VIEWER_ONLY.into(),
                 },
             )];
+        }
+        if let Err(error) = self.pictures(&held.files) {
+            return vec![self.finish(member, &id, Ack::Refused { error })];
         }
         if !m.admitted || self.room.hold {
             self.room.held.push(held);
@@ -2254,9 +2270,10 @@ impl HostRoom {
             return Ok(None);
         }
         let author = Author::guest(&m.id, &m.name);
+        let text = self.with_files(&h.text, &h.files, sous)?;
         let sent = match &h.cook {
-            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
-            None => sous.send(&h.text, h.context.as_deref(), &author),
+            Some(cook) => sous.send_to(cook, &text, h.context.as_deref(), &author),
+            None => sous.send(&text, h.context.as_deref(), &author),
         };
         match sent? {
             Event::Sent { id, .. } => {
@@ -2264,6 +2281,46 @@ impl HostRoom {
             }
             _ => Err("unexpected thread event".into()),
         }
+    }
+
+    /// The saved files of the pictures `files` names in the project's Library.
+    fn pictures(&self, files: &[String]) -> Result<Vec<PathBuf>, String> {
+        if files.len() > FILES_MAX {
+            return Err(format!(
+                "Attach at most {FILES_MAX} pictures to one message."
+            ));
+        }
+        let lib = crate::library::Library::of(&self.store_dir, &self.room.project)
+            .map_err(|e| e.to_string())?;
+        let items = lib.list().map_err(|e| e.to_string())?;
+        let picture = |id: &String| {
+            items
+                .iter()
+                .any(|i| &i.id == id && i.mime.starts_with("image/"))
+        };
+        files
+            .iter()
+            .map(|id| match picture(id) {
+                true => lib.openable(id).map_err(|e| e.to_string()),
+                false => Err("Only pictures in this project's Library can be attached.".into()),
+            })
+            .collect()
+    }
+
+    /// `text`, then where the agents read each picture `files` names in the project's Library,
+    /// as the host's composer lists what it attaches.
+    fn with_files(&self, text: &str, files: &[String], sous: &dyn Sous) -> Result<String, String> {
+        if files.is_empty() {
+            return Ok(text.into());
+        }
+        let mut list = String::from("Attached:");
+        for path in self.pictures(files)? {
+            list += &format!("\n- {}", sous.attach(&path)?);
+        }
+        Ok(match text.trim_end() {
+            "" => list,
+            words => format!("{words}\n\n{list}"),
+        })
     }
 
     fn finish(&mut self, member: &str, id: &str, ack: Ack) -> Frame {
@@ -2849,6 +2906,11 @@ impl AppSous<'_> {
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
         self.send_in_room(None, text, context, author)
+    }
+    fn attach(&self, path: &Path) -> Result<String, String> {
+        crate::capture::attach(self.bridge, &self.project()?, path)
+            .map(|a| a.path)
+            .map_err(|e| e.to_string())
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -4050,6 +4112,78 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    #[test]
+    fn an_owners_and_a_collaborators_picture_reaches_the_agents_ticket_and_a_viewers_does_not() {
+        use crate::library::{Kind, Library};
+        use crate::library_room::{Ask, Reply};
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png").to_vec();
+        let add = |kind, mime: &str| Ask::Add {
+            kind,
+            title: "shot.png".into(),
+            mime: mime.into(),
+            url: None,
+        };
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            let dir = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let mut h = admitted(dir.path(), &sous);
+            h.room.members[0].role = role;
+            let members = FakeMembers(vec![Member {
+                role,
+                ..sam().0[0].clone()
+            }]);
+            let lib = Library::of(dir.path(), &h.room.project).unwrap();
+            let added = h.library_answer("m1", add(Kind::File, "image/png"), png.clone(), &members);
+            if role == RoomRole::Viewer {
+                assert_eq!(added, Err(VIEWER_ONLY.into()));
+                let body = serde_json::json!({"text": "look", "files": ["x"]});
+                let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &members);
+                assert!(
+                    matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == VIEWER_ONLY)
+                );
+                assert!(sous.sent.borrow().is_empty());
+                continue;
+            }
+            let Ok((Reply::Added { item }, _)) = added else {
+                panic!("{role:?} couldn't add a picture: {added:?}");
+            };
+            let (Reply::Added { item: words }, _) = h
+                .library_answer("m1", add(Kind::Text, ""), b"notes".to_vec(), &members)
+                .unwrap()
+            else {
+                panic!("not added");
+            };
+            // Only pictures in this project's Library: never a path, a missing item or a text.
+            for (n, bad) in ["../../etc/passwd", "nope", words.id.as_str()]
+                .into_iter()
+                .enumerate()
+            {
+                let body = serde_json::json!({"text": "look", "files": [bad]});
+                let out = h.on_frame(
+                    send(&h, n as u64 + 1, "m1", &format!("bad{n}"), body),
+                    &sous,
+                    &members,
+                );
+                assert!(
+                    matches!(&acks(&h, &out)[..], [Ack::Refused { .. }]),
+                    "{role:?} {bad}"
+                );
+            }
+            assert!(sous.sent.borrow().is_empty());
+            let body = serde_json::json!({"text": "", "files": [item.id]});
+            let out = h.on_frame(send(&h, 9, "m1", "c1", body), &sous, &members);
+            assert!(
+                matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]),
+                "{role:?}"
+            );
+            let path = lib.openable(&item.id).unwrap();
+            assert_eq!(
+                sous.sent.borrow()[0].0,
+                format!("Attached:\n- {}", path.display())
+            );
+        }
     }
 
     #[test]

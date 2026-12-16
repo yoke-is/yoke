@@ -512,6 +512,38 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
+/// The media type of a picture on this Mac for a message in a project joined from another Mac,
+/// which takes only pictures.
+pub fn picture_mime(file: &Path) -> Result<&'static str> {
+    let mime = crate::library::mime_of(&file.to_string_lossy());
+    if !mime.starts_with("image/") {
+        return Err(BridgeError::Invalid(
+            "Only pictures can be attached in a project you joined.".into(),
+        ));
+    }
+    Ok(mime)
+}
+
+/// What the composer shows of a picture for a project joined from another Mac. It stays here
+/// until the message is sent.
+pub fn local_picture(file: &Path) -> Result<Attachment> {
+    picture_mime(file)?;
+    let name = file
+        .file_name()
+        .map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
+    if !file.is_file() {
+        return Err(BridgeError::Invalid(format!(
+            "{name} isn't there any more."
+        )));
+    }
+    Ok(Attachment {
+        path: file.to_string_lossy().into_owned(),
+        name,
+        thumb: thumbnail(file),
+        image: None,
+    })
+}
+
 /// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
 /// project on another Mac, a copy in that Mac's temp folder.
 pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attachment> {
