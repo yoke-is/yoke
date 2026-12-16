@@ -1,15 +1,19 @@
 //! Handing a guest the room key without the relay reading it.
 //!
-//! A single-use invite link carries no room key. The guest's Yoke makes a one-time X25519 key
-//! pair when it joins and sends the public half to the host (`ask_body`). When the host admits
-//! that member, the host's app wraps the room key to it (`wrap`): an ephemeral X25519 exchange,
-//! HKDF-SHA256 over the shared secret bound to the room, the member and both public keys, and
-//! ChaCha20-Poly1305. The guest unwraps it with its secret (`unwrap`). The relay carries both
-//! bodies and can read neither the key nor anything sealed with it.
+//! A single-use invite link carries no room key. It carries a one-time token instead (`&w=`),
+//! which, like the rest of the fragment, never reaches a server; the host's app keeps it with the
+//! invite. The guest's Yoke makes a one-time X25519 key pair when it joins and sends the host its
+//! public half with a MAC under the token (`ask_body`), so the relay can neither forge an ask nor
+//! swap in its own key. When the host admits that member, the host's app wraps the room key to
+//! it (`wrap`): an ephemeral X25519 exchange, HKDF-SHA256 salted with the token over the shared
+//! secret and bound to the room, the member and both public keys, then ChaCha20-Poly1305. The
+//! guest unwraps it with its secret and the token (`unwrap`), so a wrap the relay made up doesn't
+//! open. The relay carries both bodies and can read neither the key nor anything sealed with it.
 //!
-//! What this does not stop: the relay knows the invite secret, so it could redeem the invite
-//! itself before the guest does and ask for the key. The host then sees a member it didn't
-//! expect before pressing Admit, and the real guest's single-use link fails.
+//! What this does not stop: anyone who reads the link (the mail providers of an emailed one) can
+//! redeem it first and ask for the key; the host then sees a member they didn't expect waiting
+//! for Admit, and the real guest's single-use link fails. Only someone holding both the link and
+//! the relay could sit between the host and the real guest.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -20,21 +24,41 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::seal::RoomKey;
 
-/// A guest's ask for the room key, sent unsealed: `keyask.k1.<public key>`.
+/// A guest's ask for the room key, sent unsealed: `keyask.k1.<public key>.<mac>`.
 const ASK: &str = "keyask.k1.";
 /// The host's wrapped key, unsealed: `keywrap.k1.<json>`. Its marker isn't `v2.`, so a guest on
 /// an older Yoke reads it as a newer message version and says to update, instead of failing.
 const WRAP: &str = "keywrap.k1.";
-const INFO: &[u8] = b"yoke keywrap v1";
+/// Longer than any ask or wrap: refused before decoding.
+const BODY_MAX: usize = 512;
+
+fn random32() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).expect("the system's random source");
+    b
+}
+
+fn decode32(s: &str) -> Option<[u8; 32]> {
+    B64.decode(s).ok()?.try_into().ok()
+}
+
+/// A single-use invite's token, for its link's `&w=`.
+pub fn new_token() -> String {
+    B64.encode(random32())
+}
+
+/// Whether `s` reads as a token.
+pub fn valid_token(s: &str) -> bool {
+    decode32(s).is_some()
+}
 
 /// The guest's one-time secret, kept in `guest.json` beside where the room key will go.
+// No Debug: it is a secret.
 pub struct GuestSecret(StaticSecret);
 
 impl GuestSecret {
     pub fn random() -> GuestSecret {
-        let mut b = [0u8; 32];
-        getrandom::getrandom(&mut b).expect("the system's random source");
-        GuestSecret(StaticSecret::from(b))
+        GuestSecret(StaticSecret::from(random32()))
     }
 
     pub fn encode(&self) -> String {
@@ -42,17 +66,18 @@ impl GuestSecret {
     }
 
     pub fn decode(s: &str) -> Option<GuestSecret> {
-        let b: [u8; 32] = B64.decode(s).ok()?.try_into().ok()?;
-        Some(GuestSecret(StaticSecret::from(b)))
+        Some(GuestSecret(StaticSecret::from(decode32(s)?)))
     }
 
-    fn public(&self) -> PublicKey {
-        PublicKey::from(&self.0)
+    fn public(&self) -> [u8; 32] {
+        *PublicKey::from(&self.0).as_bytes()
     }
 
-    /// The body of the guest's ask for the key.
-    pub fn ask_body(&self) -> String {
-        format!("{ASK}{}", B64.encode(self.public().as_bytes()))
+    /// The body of the guest's ask for the key, under the invite's `token`.
+    pub fn ask_body(&self, token: &str, room: &str, member: &str) -> Option<String> {
+        let pk = self.public();
+        let mac = ask_mac(&decode32(token)?, room, member, &pk);
+        Some(format!("{ASK}{}.{}", B64.encode(pk), B64.encode(mac)))
     }
 }
 
@@ -61,9 +86,48 @@ pub fn is_keywrap(body: &str) -> bool {
     body.starts_with(ASK) || body.starts_with(WRAP)
 }
 
-/// The public key in a guest's ask, or None if the body isn't one.
-pub fn parse_ask(body: &str) -> Option<[u8; 32]> {
-    B64.decode(body.strip_prefix(ASK)?).ok()?.try_into().ok()
+/// The public key in a guest's ask, and its MAC, or None if the body isn't one. The MAC is
+/// checked with `ask_from`, against the tokens the host holds.
+pub fn parse_ask(body: &str) -> Option<([u8; 32], [u8; 32])> {
+    if body.len() > BODY_MAX {
+        return None;
+    }
+    let (pk, mac) = body.strip_prefix(ASK)?.split_once('.')?;
+    Some((decode32(pk)?, decode32(mac)?))
+}
+
+/// Whether `token` made this ask's MAC for `member` of `room`.
+pub fn ask_from(token: &str, ask: &([u8; 32], [u8; 32]), room: &str, member: &str) -> bool {
+    let Some(t) = decode32(token) else {
+        return false;
+    };
+    let want = ask_mac(&t, room, member, &ask.0);
+    // Constant time, so how much of a guess matched doesn't show.
+    want.iter()
+        .zip(ask.1.iter())
+        .fold(0u8, |d, (a, b)| d | (a ^ b))
+        == 0
+}
+
+fn framed(label: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut v = label.to_vec();
+    for part in parts {
+        v.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        v.extend_from_slice(part);
+    }
+    v
+}
+
+/// HKDF-Expand is HMAC-SHA256 under a key derived from the token: a MAC over the ask.
+fn ask_mac(token: &[u8; 32], room: &str, member: &str, pk: &[u8; 32]) -> [u8; 32] {
+    let mut mac = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(token), b"yoke keyask v1")
+        .expand(
+            &framed(b"ask", &[room.as_bytes(), member.as_bytes(), pk]),
+            &mut mac,
+        )
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    mac
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,35 +137,40 @@ struct Wrapped {
     ct: String,
 }
 
-fn info(room: &str, member: &str, epk: &[u8; 32], guest: &[u8; 32]) -> Vec<u8> {
-    let mut v = INFO.to_vec();
-    for part in [room.as_bytes(), member.as_bytes(), epk, guest] {
-        v.extend_from_slice(&(part.len() as u32).to_be_bytes());
-        v.extend_from_slice(part);
-    }
-    v
+fn wrap_info(room: &str, member: &str, epk: &[u8; 32], guest: &[u8; 32]) -> Vec<u8> {
+    framed(
+        b"yoke keywrap v1",
+        &[room.as_bytes(), member.as_bytes(), epk, guest],
+    )
 }
 
-fn cipher(shared: &[u8; 32], info: &[u8]) -> ChaCha20Poly1305 {
+fn cipher(token: &[u8; 32], shared: &[u8; 32], info: &[u8]) -> ChaCha20Poly1305 {
     let mut okm = [0u8; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(None, shared)
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(token), shared)
         .expand(info, &mut okm)
         .expect("32 bytes is a valid HKDF-SHA256 length");
     ChaCha20Poly1305::new(Key::from_slice(&okm))
 }
 
-/// The room key wrapped to `guest`'s public key, for `member` of `room`.
-pub fn wrap(key: &RoomKey, guest: &[u8; 32], room: &str, member: &str) -> Result<String, String> {
+/// The room key wrapped to `guest`'s public key under the invite's `token`, for `member` of `room`.
+pub fn wrap(
+    key: &RoomKey,
+    guest: &[u8; 32],
+    token: &str,
+    room: &str,
+    member: &str,
+) -> Result<String, String> {
+    let token = decode32(token).ok_or("not an invite token")?;
     let eph = GuestSecret::random();
-    let epk = *eph.public().as_bytes();
+    let epk = eph.public();
     let shared = eph.0.diffie_hellman(&PublicKey::from(*guest));
     // A low-order public key gives every party the same shared secret: refuse it.
     if !shared.was_contributory() {
         return Err("that key can't be used".into());
     }
-    let info = info(room, member, &epk, guest);
+    let info = wrap_info(room, member, &epk, guest);
     // The derived key is used once, so a fixed nonce is safe.
-    let ct = cipher(shared.as_bytes(), &info)
+    let ct = cipher(&token, shared.as_bytes(), &info)
         .encrypt(
             Nonce::from_slice(&[0u8; 12]),
             Payload {
@@ -122,19 +191,28 @@ pub fn wrap(key: &RoomKey, guest: &[u8; 32], room: &str, member: &str) -> Result
 }
 
 /// The room key from a wrapped body meant for `member`, or None: not a wrapped key, someone
-/// else's, or one that doesn't open with this secret.
-pub fn unwrap(secret: &GuestSecret, body: &str, room: &str, member: &str) -> Option<RoomKey> {
+/// else's, or one that doesn't open with this secret and token.
+pub fn unwrap(
+    secret: &GuestSecret,
+    token: &str,
+    body: &str,
+    room: &str,
+    member: &str,
+) -> Option<RoomKey> {
+    if body.len() > BODY_MAX {
+        return None;
+    }
     let w: Wrapped = serde_json::from_slice(&B64.decode(body.strip_prefix(WRAP)?).ok()?).ok()?;
     if w.to != member {
         return None;
     }
-    let epk: [u8; 32] = B64.decode(&w.epk).ok()?.try_into().ok()?;
+    let epk = decode32(&w.epk)?;
     let shared = secret.0.diffie_hellman(&PublicKey::from(epk));
     if !shared.was_contributory() {
         return None;
     }
-    let info = info(room, member, &epk, secret.public().as_bytes());
-    let plain = cipher(shared.as_bytes(), &info)
+    let info = wrap_info(room, member, &epk, &secret.public());
+    let plain = cipher(&decode32(token)?, shared.as_bytes(), &info)
         .decrypt(
             Nonce::from_slice(&[0u8; 12]),
             Payload {
@@ -150,53 +228,103 @@ pub fn unwrap(secret: &GuestSecret, body: &str, room: &str, member: &str) -> Opt
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_guest_unwraps_the_room_key_the_host_wrapped_to_its_ask() {
-        let key = RoomKey::random();
-        let guest = GuestSecret::random();
-        let pk = parse_ask(&guest.ask_body()).unwrap();
-        let body = wrap(&key, &pk, "room1", "m1").unwrap();
-        assert!(is_keywrap(&body) && is_keywrap(&guest.ask_body()));
-        assert_eq!(
-            unwrap(&guest, &body, "room1", "m1").unwrap().encode(),
-            key.encode()
-        );
-        // Nothing the relay carries holds the key.
-        assert!(!body.contains(&key.encode()) && !guest.ask_body().contains(&key.encode()));
+    fn handed(key: &RoomKey, g: &GuestSecret, token: &str, member: &str) -> String {
+        let ask = parse_ask(&g.ask_body(token, "room1", member).unwrap()).unwrap();
+        assert!(ask_from(token, &ask, "room1", member));
+        wrap(key, &ask.0, token, "room1", member).unwrap()
+    }
+
+    fn rewrap(body: &str, f: impl FnOnce(&mut Wrapped)) -> String {
+        let mut w: Wrapped =
+            serde_json::from_slice(&B64.decode(body.strip_prefix(WRAP).unwrap()).unwrap()).unwrap();
+        f(&mut w);
+        format!("{WRAP}{}", B64.encode(serde_json::to_vec(&w).unwrap()))
     }
 
     #[test]
-    fn a_wrapped_key_opens_only_for_its_member_room_and_secret() {
-        let key = RoomKey::random();
-        let guest = GuestSecret::random();
-        let body = wrap(&key, &parse_ask(&guest.ask_body()).unwrap(), "room1", "m1").unwrap();
-        assert!(unwrap(&guest, &body, "room1", "m2").is_none());
-        assert!(unwrap(&guest, &body, "room2", "m1").is_none());
-        assert!(unwrap(&GuestSecret::random(), &body, "room1", "m1").is_none());
-        // A wrapped key relabelled for another member doesn't open either: the member is bound in.
-        let mut w: Wrapped =
-            serde_json::from_slice(&B64.decode(body.strip_prefix(WRAP).unwrap()).unwrap()).unwrap();
-        w.to = "m2".into();
-        let moved = format!("{WRAP}{}", B64.encode(serde_json::to_vec(&w).unwrap()));
-        assert!(unwrap(&guest, &moved, "room1", "m2").is_none());
+    fn the_guest_unwraps_the_room_key_the_host_wrapped_to_its_ask() {
+        let (key, guest, token) = (RoomKey::random(), GuestSecret::random(), new_token());
+        let body = handed(&key, &guest, &token, "m1");
+        let ask = guest.ask_body(&token, "room1", "m1").unwrap();
+        assert!(is_keywrap(&body) && is_keywrap(&ask));
+        let got = unwrap(&guest, &token, &body, "room1", "m1").unwrap();
+        assert_eq!(got.encode(), key.encode());
+        // Nothing the relay carries holds the key or the token.
+        for carried in [&body, &ask] {
+            assert!(!carried.contains(&key.encode()) && !carried.contains(&token));
+        }
+    }
+
+    #[test]
+    fn an_ask_counts_only_under_its_token_for_its_member_and_room() {
+        let (guest, token) = (GuestSecret::random(), new_token());
+        let ask = parse_ask(&guest.ask_body(&token, "room1", "m1").unwrap()).unwrap();
+        assert!(!ask_from(&new_token(), &ask, "room1", "m1"));
+        assert!(!ask_from(&token, &ask, "room1", "m2"));
+        assert!(!ask_from(&token, &ask, "room2", "m1"));
+        // The relay swapping in its own key, keeping the MAC, is caught.
+        let swapped = (GuestSecret::random().public(), ask.1);
+        assert!(!ask_from(&token, &swapped, "room1", "m1"));
+        assert!(!ask_from("not a token", &ask, "room1", "m1"));
+    }
+
+    #[test]
+    fn a_wrapped_key_opens_only_for_its_member_room_secret_and_token() {
+        let (key, guest, token) = (RoomKey::random(), GuestSecret::random(), new_token());
+        let body = handed(&key, &guest, &token, "m1");
+        assert!(unwrap(&guest, &token, &body, "room1", "m2").is_none());
+        assert!(unwrap(&guest, &token, &body, "room2", "m1").is_none());
+        assert!(unwrap(&GuestSecret::random(), &token, &body, "room1", "m1").is_none());
+        // A relay without the token can't make a wrap the guest accepts, even to its real key.
+        let forged = wrap(
+            &RoomKey::random(),
+            &guest.public(),
+            &new_token(),
+            "room1",
+            "m1",
+        )
+        .unwrap();
+        assert!(unwrap(&guest, &token, &forged, "room1", "m1").is_none());
+        // Relabelled for another member, or any byte changed: it doesn't open.
+        let moved = rewrap(&body, |w| w.to = "m2".into());
+        assert!(unwrap(&guest, &token, &moved, "room1", "m2").is_none());
+        let flip = |s: &str| {
+            let mut b = B64.decode(s).unwrap();
+            b[0] ^= 1;
+            B64.encode(b)
+        };
+        let ct = rewrap(&body, |w| w.ct = flip(&w.ct));
+        let epk = rewrap(&body, |w| w.epk = flip(&w.epk));
+        let zero = rewrap(&body, |w| w.epk = B64.encode([0u8; 32]));
+        for bad in [ct, epk, zero] {
+            assert!(unwrap(&guest, &token, &bad, "room1", "m1").is_none());
+        }
     }
 
     #[test]
     fn refuses_a_low_order_key_and_anything_that_isnt_a_wrap() {
-        assert!(wrap(&RoomKey::random(), &[0u8; 32], "room1", "m1").is_err());
+        let token = new_token();
+        assert!(wrap(&RoomKey::random(), &[0u8; 32], &token, "room1", "m1").is_err());
         let guest = GuestSecret::random();
-        for body in ["", "e1.v2.abc", "keywrap.k1.!!", "keyask.k1.abc"] {
-            assert!(unwrap(&guest, body, "room1", "m1").is_none(), "{body}");
+        let long = format!("{WRAP}{}", "A".repeat(BODY_MAX));
+        for body in [
+            "",
+            "e1.v2.abc",
+            "keywrap.k1.!!",
+            "keyask.k1.abc",
+            long.as_str(),
+        ] {
+            assert!(
+                unwrap(&guest, &token, body, "room1", "m1").is_none(),
+                "{body}"
+            );
         }
-        assert!(parse_ask("keyask.k1.short").is_none() && parse_ask("e1.v2.x").is_none());
+        let ask = guest.ask_body(&token, "r", "m").unwrap();
+        assert!(parse_ask("keyask.k1.short.x").is_none() && parse_ask("e1.v2.x").is_none());
+        assert!(parse_ask(&format!("{ask}{}", "A".repeat(BODY_MAX))).is_none());
+        assert!(guest.ask_body("short", "r", "m").is_none());
         // Its marker isn't v2., so an older guest asks to update instead of failing to open it.
-        let body = wrap(
-            &RoomKey::random(),
-            &parse_ask(&guest.ask_body()).unwrap(),
-            "r",
-            "m",
-        )
-        .unwrap();
+        let body = handed(&RoomKey::random(), &guest, &token, "m");
         assert!(matches!(
             crate::seal::check_version(&body),
             Err(crate::seal::SealError::Version)
@@ -205,9 +333,13 @@ mod tests {
 
     #[test]
     fn the_guest_secret_survives_a_save() {
-        let g = GuestSecret::random();
+        let (g, token) = (GuestSecret::random(), new_token());
         let again = GuestSecret::decode(&g.encode()).unwrap();
-        assert_eq!(again.ask_body(), g.ask_body());
+        assert_eq!(
+            again.ask_body(&token, "r", "m"),
+            g.ask_body(&token, "r", "m")
+        );
         assert!(GuestSecret::decode("short").is_none());
+        assert!(valid_token(&token) && !valid_token("short"));
     }
 }
