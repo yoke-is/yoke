@@ -3,7 +3,8 @@
 // sizes late) and below it, and notes on the turn of the reply at the top of the view, which
 // renumber its replies. Every painted frame records the top visible message and its offset;
 // that message, known by its text, must stay within 1px of where it was at every frame. Then a
-// reader at the very top must stay there as a notice appears above the turns. Runs in Chromium
+// reader at the very top must stay there as a notice appears above the turns, and opening Project
+// details just below the top must leave its summary where it was. Runs in Chromium
 // and in WebKit, the engine of the Mac app's window.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/threadHold.check.mjs
 import { chromium, webkit } from 'playwright-core';
@@ -116,8 +117,35 @@ async function held(engine) {
       return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
     });
     console.log(`${engine.name()}: at the top, a notice appears: ${JSON.stringify(top)}`);
+
+    // Just below the top, after a redraw has kept the reader's place, opening Project details
+    // leaves the summary where it was, so what it reveals shows below it.
+    await page.evaluate(async () => {
+      const { state, render } = await import('/src/app.ts');
+      state.notice = null;
+      render();
+      const t = document.querySelector('.thread');
+      const details = t.querySelector('details.project-facts');
+      if (details.open) details.querySelector('summary').click();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      t.scrollTop = 20;
+    });
+    await page.waitForTimeout(300);
+    await record({ type: 'posted', id: 'details-redraw', at: Date.now(), file: 'details-redraw.md', text: 'A redraw before opening the details.' });
+    await page.locator('.thread [data-msg^="details-redraw#"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(300);
+    const summaryAt = () => page.evaluate(() => {
+      const t = document.querySelector('.thread');
+      return Math.round(t.querySelector('details.project-facts > summary').getBoundingClientRect().top - t.getBoundingClientRect().top);
+    });
+    const shut = await summaryAt();
+    await page.locator('.thread details.project-facts > summary').click();
+    await page.waitForTimeout(500);
+    const opened = await summaryAt();
+    const details = { shut, opened, open: await page.evaluate(() => document.querySelector('.thread details.project-facts').open) };
+    console.log(`${engine.name()}: opening Project details: ${JSON.stringify(details)}`);
     assert.deepEqual(errors, []);
-    return { moved: moved.length, leftTop: top.scrollTop !== 0 || !top.noticeShown };
+    return { moved: moved.length, leftTop: top.scrollTop !== 0 || !top.noticeShown, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
   } finally {
     await browser.close();
   }
@@ -125,9 +153,10 @@ async function held(engine) {
 
 const failures = [];
 for (const engine of [chromium, webkit]) {
-  const { moved, leftTop } = await held(engine);
+  const { moved, leftTop, details } = await held(engine);
   if (moved) failures.push(`${engine.name()}: the top visible message moved in ${moved} frames`);
   if (leftTop) failures.push(`${engine.name()}: a reader at the top was moved off it`);
+  if (details) failures.push(`${engine.name()}: opening Project details moved it`);
 }
 assert.deepEqual(failures, [], failures.join('\n'));
 console.log('thread hold check passed');

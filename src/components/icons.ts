@@ -3,11 +3,13 @@ import { createElement, type IconNode } from "lucide";
 import canvasSvg from "../assets/canvas.svg?raw";
 import exportSvg from "../assets/export.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
+import shareBoxSvg from "../assets/share-box.svg?raw";
 import { button } from "../dom";
 import { trustedSvg } from "../trustedMarkup";
 
-// Remix Icon brain-4-line; see NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
+// Remix Icon glyphs. See NOTICE-remix-icon and LICENSES/Remix-Icon-1.0.txt.
 export const MemoryIcon = memorySvg;
+export const ShareBoxIcon = shareBoxSvg;
 // Original Yoke artwork, MIT; see NOTICE-canvas-icon.
 export const CanvasIcon = canvasSvg;
 // Phosphor Icons regular/export (PiExport), MIT. The asset carries its source and license.

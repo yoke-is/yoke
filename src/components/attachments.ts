@@ -161,6 +161,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = draft.note.trim() || "Sketch feedback";
+        image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();

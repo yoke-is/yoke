@@ -107,8 +107,8 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
         .map(str::to_string)
 }
 
-/// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
-/// form the join page opens, which uses `default_relay`. Either form may name the
+/// Read invite URLs with or without the project and role before the room id.
+/// The `yoke://join/…` form the join page opens uses `default_relay`. Either form may name the
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
 /// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
@@ -150,6 +150,22 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
         .trim_end_matches('/')
         .strip_prefix("join/")
         .ok_or_else(bad)?;
+    let room = match room.split_once('/') {
+        Some((slug, rest)) => {
+            let (role, room) = rest.split_once('/').ok_or_else(bad)?;
+            if slug.len() > 480
+                || !slug.is_ascii()
+                || !percent_decode(slug).is_some_and(|name| {
+                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '-')
+                })
+                || !matches!(role, "owner" | "collaborator" | "viewer")
+            {
+                return Err(bad());
+            }
+            room
+        }
+        None => room,
+    };
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }

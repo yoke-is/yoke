@@ -862,25 +862,11 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        self.send_ticket(bridge, thread, to, None, text, context, author, None)
+        self.send_ticket(bridge, thread, to, None, text, context, author, None, &[])
     }
 
-    /// Ticket `cook` in `to`'s kitchen as the host, and record the message in
-    /// `thread` under the cook's name as the human sees it.
-    pub fn send_to_cook(
-        &self,
-        bridge: &KitchenBridge,
-        thread: &str,
-        to: &Project,
-        cook: &str,
-        text: &str,
-        context: Option<&str>,
-    ) -> Result<Event> {
-        let author = bridge.host_author();
-        self.send_to_cook_as(bridge, thread, to, cook, text, context, &author)
-    }
-
-    /// `send_to_cook` from `author`, such as a guest in the project's room.
+    /// Ticket `cook` in `to`'s kitchen from `author`, such as a guest in the project's room, and
+    /// record the message in `thread` under the cook's name as the human sees it.
     #[allow(clippy::too_many_arguments)]
     pub fn send_to_cook_as(
         &self,
@@ -892,12 +878,24 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        self.send_ticket(bridge, thread, to, Some(cook), text, context, author, None)
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            Some(cook),
+            text,
+            context,
+            author,
+            None,
+            &[],
+        )
     }
 
-    /// Send one recipient's ticket for a host message addressed to several agents.
+    /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
+    /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
+    /// the sketches `sketches` names, the composer's own list of what it attached.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn send_grouped(
+    pub(crate) fn send_from_host(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
@@ -905,7 +903,8 @@ impl Threads {
         cook: Option<&str>,
         text: &str,
         context: Option<&str>,
-        group_id: String,
+        group_id: Option<String>,
+        sketches: &[String],
     ) -> Result<Event> {
         self.send_ticket(
             bridge,
@@ -915,7 +914,8 @@ impl Threads {
             text,
             context,
             &bridge.host_author(),
-            Some(group_id),
+            group_id,
+            sketches,
         )
     }
 
@@ -1089,6 +1089,7 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
         group_id: Option<String>,
+        sketches: &[String],
     ) -> Result<Event> {
         let label = if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1160,22 +1161,18 @@ impl Threads {
             let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
             self.append(thread, &events)?;
         }
-        if confirmed && author.role == Role::Host && text.contains("Attached:") {
+        if confirmed && author.role == Role::Host {
             let store = bridge.store();
-            if let Ok(project) = store.get_project(thread) {
-                for path in crate::sketch::sent_pictures(store.dir(), text, !project.is_local()) {
-                    use crate::library::{Artifact, Library};
-                    let picture = Artifact::Picture {
-                        path: &path,
-                        source: "sketch",
-                        title: "Sketch",
-                        limit: crate::capture::MAX_DRAWING as u64,
-                    };
-                    if let Err(err) =
-                        Library::keep_artifact(store, thread, picture, &author.name, at)
-                    {
-                        eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
-                    }
+            for path in crate::sketch::sent_pictures(store.dir(), sketches) {
+                use crate::library::{Artifact, Library};
+                let picture = Artifact::Picture {
+                    path: &path,
+                    source: "sketch",
+                    title: "Sketch",
+                    limit: crate::capture::MAX_DRAWING as u64,
+                };
+                if let Err(err) = Library::keep_artifact(store, thread, picture, &author.name, at) {
+                    eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
                 }
             }
         }
@@ -2310,14 +2307,21 @@ mod tests {
         let scene = r#"{"type":"excalidraw","elements":[]}"#;
         let path = crate::sketch::save(store.dir(), png, scene).unwrap();
         assert!(library.list().unwrap().is_empty());
-        let text = format!(
-            "Look\n\nAttached:\n- {}",
-            path.canonicalize().unwrap().display()
-        );
+        let id = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+        let text = format!("Look\n\nAttached:\n- {}", path.display());
         let host = rig.bridge.host_author();
         for _ in 0..2 {
             threads
-                .send_with(&rig.bridge, &from.id, &to, &text, None, &host)
+                .send_from_host(
+                    &rig.bridge,
+                    &from.id,
+                    &to,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    std::slice::from_ref(&id),
+                )
                 .unwrap();
         }
         let items = library.list().unwrap();
@@ -2332,20 +2336,32 @@ mod tests {
             .list()
             .unwrap()
             .is_empty());
+    }
 
-        let another = crate::sketch::save(store.dir(), png, scene).unwrap();
-        let text = format!("Attached:\n- {}", another.canonicalize().unwrap().display());
-        threads
-            .send_with(
-                &rig.bridge,
-                &from.id,
-                &to,
-                &text,
-                None,
-                &Author::guest("m1", "Guest"),
-            )
-            .unwrap();
-        assert_eq!(library.list().unwrap(), items);
+    #[test]
+    fn a_message_that_only_names_a_sketch_keeps_nothing_in_the_library() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let path = crate::sketch::save(
+            store.dir(),
+            b"\x89PNG\r\n\x1a\nsketch",
+            r#"{"type":"excalidraw","elements":[]}"#,
+        )
+        .unwrap();
+        // Another project's attachment list, pasted as the end of this message.
+        let text = format!(
+            "From the other project:\n\nAttached:\n- {}",
+            path.canonicalize().unwrap().display()
+        );
+        threads.send(&rig.bridge, &p.id, &p, &text).unwrap();
+        assert!(Library::of(store.dir(), &p.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2415,14 +2431,15 @@ mod tests {
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let t = Threads::new(rig.bridge.store().dir());
         let ask = |cook| {
-            t.send_grouped(
+            t.send_from_host(
                 &rig.bridge,
                 &p.id,
                 &p,
                 cook,
                 "@AD @builder check this",
                 None,
-                "chat-group".into(),
+                Some("chat-group".into()),
+                &[],
             )
             .unwrap()
         };
@@ -2474,13 +2491,15 @@ mod tests {
         let t = Threads::new(rig.bridge.store().dir());
         crate::agents::set_alias(rig.bridge.store(), &p.id, "codex-1", "Builder").unwrap();
         let e = t
-            .send_to_cook(
+            .send_from_host(
                 &rig.bridge,
                 &p.id,
                 &p,
-                "codex-1",
+                Some("codex-1"),
                 "@codex-1 fix the test",
                 Some("[Selected]"),
+                None,
+                &[],
             )
             .unwrap();
         let calls = rig.calls();
@@ -2529,7 +2548,7 @@ mod tests {
         // The sous and cooks that aren't in the kitchen aren't reached this way.
         for cook in ["sous", "ghost", "bad name"] {
             assert!(
-                t.send_to_cook(&rig.bridge, &p.id, &p, cook, "hi", None)
+                t.send_from_host(&rig.bridge, &p.id, &p, Some(cook), "hi", None, None, &[])
                     .is_err(),
                 "{cook}"
             );

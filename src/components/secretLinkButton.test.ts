@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
+import { Link } from "lucide";
 import { expect, it, vi } from "vitest";
+import { maskUrl } from "./icons";
 
 vi.mock("../app", () => ({ render: vi.fn(), state: { role: "host", joined: { room: "joined" } } }));
 
@@ -18,6 +20,7 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(secretLinkButton("another-project", read)).toBeNull();
   const control = secretLinkButton("project", read)!;
   expect(control.getAttribute("aria-label")).toBe("Secret link");
+  expect(document.documentElement.style.getPropertyValue("--secret-link-icon")).toBe(maskUrl(Link));
   expect(read).not.toHaveBeenCalled();
 
   expect(state.joined).not.toBeNull();

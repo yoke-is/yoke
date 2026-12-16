@@ -14,7 +14,7 @@ import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
-import { Check, ChevronDown, Copy, History, Link, Mail, Users, X } from "lucide";
+import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -363,7 +363,7 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
   const open = openCards.get(p.id) === card.role;
   // Until the first read answers, a card can't tell whether its role has a link.
   const unread = !links.has(p.id);
-  const create = () => withContext(button("Create secret link", () => createLink(p, card.role, bead, canvas), "btn primary"), controlContext(`Create a ${card.label} secret link`, p));
+  const create = () => withContext(button([icon(Link, 14), "Create secret link"], () => createLink(p, card.role, bead, canvas), "btn primary link-action"), controlContext(`Create a ${card.label} secret link`, p));
   const joined = l && l.joined !== null ? h("span", { class: "share-joined" }, joinedText(l.joined)) : null;
   const toggle = () => toggleCard(p, card.role);
   const roleKey = `share-role-${p.id}-${card.role}`;
@@ -379,11 +379,11 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], at: number, bea
             h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead, canvas), "aria-label": label }),
             copied.get(p.id) === card.role
               ? h("span", { class: "share-copied", role: "status" }, icon(Check, 14), "Copied")
-              : iconButton(Copy, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
+              : iconButton(Link, `Copy ${label}`, () => copyLink(p, l, bead, canvas), "share-copy"),
           ),
           h("div", { class: "share-link-acts" }, joined, button("Revoke", () => revokeLink(p, l), "link")),
         ]
-      : [focusKeyed(button("Share secret link", toggle, "btn share-existing"), `${roleKey}-share`, roleKey), joined];
+      : [focusKeyed(button([icon(Link, 14), "Share secret link"], toggle, "btn share-existing link-action"), `${roleKey}-share`, roleKey), joined];
   return h(
     "div",
     { class: `share-role${l ? " has-link" : ""}${open ? " open" : ""}`, "data-at": String(at) },

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -13,6 +14,32 @@ const thread = (n: number) => Array.from({ length: n }, (_, i) => [
 ]).flat();
 
 const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
+
+it("marks exactly the saved Inbox questions and jumps to the newest marked reply in a turn", async () => {
+  const { chat, replaceThread } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { currentInbox } = await import("./inboxView");
+  dropScrollers(new Set());
+  const mark = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
+  const events: ChatEvent[] = [
+    ...thread(105),
+    { type: "reply", id: "t0", at: 2, file: "older.md", seq: 1, is_final: true, text: mark("Earlier choice?") },
+    { type: "reply", id: "t0", at: 2, file: "newer.md", seq: 2, is_final: true, text: mark("Which account?") },
+    { type: "posted", id: "post", at: 30, file: "post.md", text: mark("Which day?") },
+    { type: "agent_chat", id: "agent", at: 40, from: { name: "eng", project: p.id }, to: { name: "concierge", project: p.id }, text: mark("Which owner?") },
+  ];
+  replaceThread(p.id, events);
+  chat.threads.set(p.id, [...events, { type: "posted", id: "unsaved", at: 50, file: "unsaved.md", text: mark("Only shown?") }]);
+  const view = chatView(p as never);
+  const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
+  expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
+  expect(ticks).toHaveLength(3);
+  ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
+  expect(chatView(p as never).querySelector('[data-msg="t0#2"].shown')?.textContent).toContain("Which account?");
+  replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
+  expect(currentInbox().answer).toHaveLength(0);
+  expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
+});
 
 beforeEach(() => {
   const saved = new Map<string, string>();

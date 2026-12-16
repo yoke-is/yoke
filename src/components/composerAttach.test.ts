@@ -228,3 +228,29 @@ it("replaces a sketch whose canvas couldn't open with the picture to annotate",a
   expect(initial).toEqual([seed]);
  }finally{at.resetAttachments();}
 });
+
+it("sends a sketch's id with the message, also when Help takes a message with no words",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {chat}=await import("../chat");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ const id="01JF0000000000000000000000";
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${id}.png`;
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  if(cmd==="chat_send")return{type:"sent",id:"m1",at:Date.now(),text:args!.text,to:"p",label:"AD"};
+  return null;
+ });
+ // Help has just said "How can I help?", so a message without a leading @name goes to Help.
+ chat.threads.set("p",[{type:"bot",id:"h1",at:1,alias:"help",role:"me",from:"me",text:"@help"},{type:"bot",id:"h1",at:2,alias:"help",role:"bot",from:"help",text:"How can I help?"}] as never);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  document.querySelector<HTMLButtonElement>(".vc-send")!.click();await flush();
+  const sent=call.mock.calls.filter(([c])=>c==="chat_send").map(([,a])=>a as Record<string,unknown>);
+  expect(sent).toHaveLength(1);
+  expect(String(sent[0].text)).toMatch(/^@help Attached:/);
+  expect(sent[0].sketches).toEqual([id]);
+ }finally{at.resetAttachments();chat.threads.delete("p");}
+});

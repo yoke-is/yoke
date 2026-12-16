@@ -2089,6 +2089,7 @@ async fn chat_image(
 /// ahead of it if given. A guest's message goes to the room's project: to `cook`
 /// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
+/// `sketches`: the ids of the sketches the host attached, for the project's Library.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -2102,6 +2103,7 @@ async fn chat_send(
     cook: Option<String>,
     steer: Option<bool>,
     group_id: Option<String>,
+    sketches: Option<Vec<String>>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2134,34 +2136,15 @@ async fn chat_send(
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
         let cook = cook.as_deref().filter(|c| *c != "sous");
-        if let Some(group_id) = group_id {
-            return Ok(Some(t.send_grouped(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-                group_id,
-            )?));
-        }
-        if let Some(cook) = cook {
-            return Ok(Some(t.send_to_cook(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-            )?));
-        }
-        Ok(Some(t.send_with(
+        Ok(Some(t.send_from_host(
             b,
             &id,
             &to,
+            cook,
             &text,
             context.as_deref(),
-            &b.host_author(),
+            group_id,
+            &sketches.unwrap_or_default(),
         )?))
     })
     .await
@@ -5761,7 +5744,8 @@ pub fn run() {
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
-            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            let review = Arc::clone(&knightwatch_runner);
+            stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
             knightwatch_loop.start();
             #[cfg(feature = "voice")]
