@@ -17,6 +17,19 @@ it('returns shared UI command shapes and hides rooms after an account switch', a
   await expect(bridge.invoke('kitchen_hire')).rejects.toMatchObject({ kind: 'not_in_browser' }); bridge.dispose();
 });
 
+it('stores the named agent with a browser message queued for reconnect', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const sub = 'A', room = 'r';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room, relay: 'https://yoke.is', key: 'key', name: 'A', member: 'm', admitted: true, access: 'collaborator' });
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => ({ close: () => {} }) as WebSocket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+  try {
+    await bridge.invoke('guest_open', { room });
+    await bridge.invoke('chat_send', { text: '@app review the chart', cook: 'app' });
+    expect((await store.rooms(sub))[0].outbox).toMatchObject([{ text: '@app review the chart', cook: 'app' }]);
+  } finally { bridge.dispose(); }
+});
+
 for (const alreadyOpen of [false, true]) it(`opens a stored room from a used invite without redeem (already open: ${alreadyOpen})`, async () => {
   const { encode } = await import('./seal');
   const store = await BrowserStore.open(new IDBFactory()); const sub = 'A';

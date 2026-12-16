@@ -1,10 +1,10 @@
-// Settings > Read aloud: the default voice and speed every agent follows unless its ⋯ menu
-// picks its own, and where to get better Mac voices. Shown only while AI Enabled is on.
+// Settings > Read aloud: the voice and speed every agent's replies are read with, and where to
+// get better Mac voices. Shown only while AI Enabled is on.
 import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { NATURAL_PREFERENCE_EVENT } from "./speech/naturalSpeaker";
-import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
+import { groupVoices, hasAgentChoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
 import { VOICE_PREVIEW_CHANGED, voicePreview, voices } from "./voices";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -46,7 +46,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     saving = saving.then(async () => {
       try {
         choices = await call<VoiceChoices>("voices_set", { change });
-        // The agent menus read the same store; keep them on the new default.
+        // The player reads the same store; keep it on the new choice.
         voices.choices = choices;
         message = "";
       } catch {
@@ -92,7 +92,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     const status = message ? [h("p", { role: "status" }, message)] : [];
     if (!choices || !play || !list.length) return element.replaceChildren(...header, ...status);
     const current = choices.voices[SOURCE]?.default ?? "";
-    const rate = resolveSpeed(choices, "");
+    const rate = resolveSpeed(choices);
 
     const voice = h("select", { "aria-label": "Default voice" }, h("option", { value: "" }, "Mac voice (system setting)"));
     for (const g of groupVoices(list)) voice.append(h("optgroup", { label: g.label }, ...g.voices.map((v) => h("option", { value: v.id }, v.name))));
@@ -116,11 +116,11 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
+      ...(hasAgentChoices(choices) ? [h("p", { class: "help" }, "A voice or speed you picked for one agent is no longer used. Every agent uses these.")] : []),
       settingsHelp(natural
         ? "Mac voices read replies on this device. You can download Enhanced or Premium Mac voices in System Settings > Accessibility > Spoken Content > System Voice."
         : "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
-      settingsHelp("To give one agent its own voice or speed, use the ⋯ menu on its row."),
       ...status,
     );
   }
@@ -129,7 +129,8 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     if (disposed) return;
     if (a.status === "fulfilled" && !ai) ai = a.value;
     if (c.status === "fulfilled") choices = c.value ?? { voices: {}, speed: { agents: {} } };
-    if (l.status === "fulfilled") list = pickableVoices(l.value ?? []);
+    // Shared with the player, which lists the Mac's voices only once: one downloaded since works.
+    if (l.status === "fulfilled") voices.list = list = pickableVoices(l.value ?? []);
     if (n.status === "fulfilled" && typeof n.value === "boolean") natural = n.value;
     draw();
   });
