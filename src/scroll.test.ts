@@ -130,3 +130,17 @@ it("leaves synchronous owner-managed speech follow in control", () => {
   });
   expect(text.scrollTop).toBe(900);
 });
+
+it("never reads the scroll of what a closed <details> hides, and still keeps an open one's", () => {
+  const root = mount('<main><details class="msg-menu"><summary>⋯</summary><div class="items"><button>Copy</button></div></details><details open><summary>Facts</summary><pre>wide line</pre></details></main>');
+  const hidden = root.querySelector<HTMLElement>(".items")!;
+  let reads = 0;
+  for (const el of [hidden, hidden.querySelector("button")!]) {
+    Object.defineProperty(el, "scrollTop", { get: () => (reads++, 0), configurable: true });
+    Object.defineProperty(el, "scrollLeft", { get: () => (reads++, 0), configurable: true });
+  }
+  root.querySelector("pre")!.scrollLeft = 60;
+  keepingScroll(root, () => { root.innerHTML = '<main><details open><summary>Facts</summary><pre>wide line</pre></details></main>'; });
+  expect(reads).toBe(0);
+  expect(root.querySelector("pre")!.scrollLeft).toBe(60);
+});
