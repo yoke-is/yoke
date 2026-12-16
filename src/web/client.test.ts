@@ -41,3 +41,42 @@ it('forgets keys even after the tab has already signed out', async () => {
   await s.client.invoke('auth_sign_out'); expect(s.session.get('yoke.sub')).toBeUndefined();
   await s.client.invoke('web_forget'); expect((await s.store.snapshot()).rooms).toEqual([]); expect((await s.store.snapshot()).record).toBeUndefined(); s.client.dispose();
 });
+
+for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {
+  const { encode } = await import('./seal');
+  const factory = new IDBFactory(), database = 'reload-pending';
+  const store = await BrowserStore.open(factory, database);
+  await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
+  const session = new Map([['yoke.sub', 'A'], ['yoke.refresh', 'refresh']]);
+  const authEnv: WebAuthEnv = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: k => { session.delete(k); } }, channel: null, navigate: () => {}, now: () => 1000,
+    fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
+  let redeems = 0;
+  const sockets: WebSocket[] = [], wire: unknown[] = [];
+  const transport = { fetch: (async () => {
+    redeems++;
+    if (redeems === 1) throw new Error('response lost');
+    return new Response(JSON.stringify({ member: 'member-A', name: 'Alice', role: 'collaborator', admitted: true }), { status: 201 });
+  }) as typeof fetch,
+    socket: () => { const socket = { close: () => {}, send: (data: string) => { wire.push(JSON.parse(data)); } } as WebSocket; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => 1000 };
+  const room = 'c'.repeat(32), key = encode(new Uint8Array(32));
+  const link = `${cfg.relay}/join/${room}#k=${key}&i=single-use`;
+  const before = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, store);
+  await expect(before.invoke('guest_join', { link, name: 'Alice' })).rejects.toThrow('response lost');
+  expect(redeems).toBe(1); before.dispose(); store.db.close();
+  const reopened = await BrowserStore.open(factory, database);
+  const after = await createWebClient(cfg, authEnv, transport, [cfg.relay], async () => true, reopened);
+  try {
+    expect(sockets).toHaveLength(1);
+    expect(await after.invoke('list_projects')).toEqual([]);
+    // A repeated click during recovery shares the startup socket and keeps the stored secret.
+    await after.invoke('guest_join', { link, name: 'Alice' }); expect(sockets).toHaveLength(1); expect(redeems).toBe(1);
+    sockets[0].onopen!({} as Event);
+    expect(wire).toMatchObject([{ type: 'auth', since: 0 }]); expect(JSON.stringify(wire)).not.toContain('single-use');
+    if (recovery === 'hello') sockets[0].onmessage!({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'collaborator' }) } as MessageEvent);
+    else sockets[0].onclose!({ code: 4003, reason: 'not a member' } as CloseEvent);
+    await expect.poll(async () => (await reopened.rooms('A'))[0].member).toBe('member-A');
+    expect((await reopened.rooms('A'))[0]).toMatchObject({ room, key, member: 'member-A' });
+    expect((await reopened.rooms('A'))[0].secret).toBeUndefined(); expect(redeems).toBe(recovery === 'hello' ? 1 : 2);
+    expect(await after.invoke('list_projects')).toMatchObject([{ id: room }]);
+  } finally { after.dispose(); reopened.db.close(); }
+});
