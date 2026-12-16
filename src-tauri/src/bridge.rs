@@ -188,9 +188,8 @@ impl Sent {
 }
 
 /// A person's message to an agent on this Mac, followed by what an agent needs to use each
-/// Library item it names, from the Library of `thread`'s project. A guest's message, and any
-/// message to an agent on another Mac, goes as written: guests don't see the Library, and the
-/// Library's files stay on this Mac.
+/// Library item it names, from the Library of `thread`'s project. Messages from a room member
+/// go as written. Messages to another Mac also go as written because the files stay here.
 fn with_library(
     store: &Path,
     project: &Project,
