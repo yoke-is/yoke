@@ -1,6 +1,7 @@
 // UI icons from Lucide (lucide 1.90.0, ISC; see LICENSES/ISC-lucide.txt), drawn as inline SVG.
 import { createElement, type IconNode } from "lucide";
 import canvasSvg from "../assets/canvas.svg?raw";
+import exportSvg from "../assets/export.svg?raw";
 import memorySvg from "../assets/memory.svg?raw";
 import { button } from "../dom";
 import { trustedSvg } from "../trustedMarkup";
@@ -9,6 +10,8 @@ import { trustedSvg } from "../trustedMarkup";
 export const MemoryIcon = memorySvg;
 // Original Yoke artwork, MIT; see NOTICE-canvas-icon.
 export const CanvasIcon = canvasSvg;
+// Phosphor Icons regular/export (PiExport), MIT. The asset carries its source and license.
+export const ExportIcon = exportSvg;
 export type Icon = IconNode | typeof MemoryIcon;
 
 /** A Lucide icon as a CSS mask image: a button draws it with one pseudo-element instead of an
