@@ -2,8 +2,9 @@
 //   python3 scripts/check-ui.py -- node dev/settingsNav.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
 
-const out = process.argv[2] ?? '.';
+const out = process.argv[2] ?? tmpdir();
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
@@ -13,14 +14,16 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
   const nav = page.locator('nav.settings-nav');
-  await nav.locator('button').first().waitFor();
-  // Sections that load later (integrations) settle before measuring.
-  await page.waitForTimeout(500);
+  // Integrations add their sections as they load: measure once the list matches them.
+  await page.waitForFunction(() => {
+    const listed = document.querySelectorAll('nav.settings-nav button').length;
+    return listed > 0 && listed === document.querySelectorAll('.settings-content > section:not([hidden]) > h2').length;
+  });
   const seen = [];
+  const failures = [];
   // The window's smallest size (tauri.conf.json minWidth and minHeight) up to a large one.
   for (const [width, height] of [[760, 520], [760, 600], [1024, 760], [1280, 820], [1440, 1000]]) {
     await page.setViewportSize({ width, height });
-    await page.waitForTimeout(100);
     const fit = await page.evaluate(() => {
       const nav = document.querySelector('nav.settings-nav');
       const box = nav.getBoundingClientRect();
@@ -32,14 +35,15 @@ try {
       return { headings, buttons, scrolls: nav.scrollHeight > nav.clientHeight + 1 };
     });
     const labels = fit.buttons.map((b) => b.label);
-    assert.deepEqual(labels, fit.headings, `${width}x${height}: one entry per section, in order`);
     const hidden = fit.buttons.filter((b) => !b.inNav || !b.inWindow).map((b) => b.label);
-    assert.deepEqual(hidden, [], `${width}x${height}: entries out of view`);
-    assert.equal(fit.scrolls, false, `${width}x${height}: the list scrolls inside itself`);
+    if (labels.join('|') !== fit.headings.join('|')) failures.push(`${width}x${height}: entries ${labels} for sections ${fit.headings}`);
+    if (hidden.length) failures.push(`${width}x${height}: out of view: ${hidden.join(', ')}`);
+    if (fit.scrolls) failures.push(`${width}x${height}: the list scrolls inside itself`);
     seen.push({ size: `${width}x${height}`, entries: labels.length, last: labels.at(-1) });
     await page.screenshot({ path: `${out}/settings-nav-${width}x${height}.png` });
   }
   console.log(JSON.stringify(seen));
+  assert.deepEqual(failures, []);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
