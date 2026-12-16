@@ -751,12 +751,19 @@ fn host_response(e: &Event) -> Option<u64> {
     }
 }
 fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+    let (quiet, urgent) = match e {
+        Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
+        _ => (false, false),
+    };
+    if quiet {
+        return None;
+    }
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
         Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
-        Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || !text.trim_start().starts_with("<!-- yoke:room-conversation -->")) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
         _ => None,
     }
@@ -1869,4 +1876,50 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             std::time::Duration::from_secs(2)
         ));
     }
+}
+
+#[cfg(test)]
+mod hands_feedback_tests {
+    use super::*;
+    #[test]
+    fn routine_reviewed_posts_stay_in_yoke_and_urgent_posts_remain_eligible() {
+        let quiet = Event::Posted {
+            id: "quiet".into(),
+            at: 1,
+            file: "quiet.md".into(),
+            text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+        };
+        assert!(feedback(&[], &quiet).is_none());
+        let urgent = Event::Posted {
+            id: "urgent".into(),
+            at: 2,
+            file: "urgent.md".into(),
+            text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+        };
+        assert!(feedback(&[], &urgent).is_some());
+    }
+}
+
+/// Attention markers are leading protocol data; an urgent request overrides quiet.
+fn feedback_markers(mut text: &str) -> (bool, bool) {
+    let mut quiet = false;
+    let mut urgent = false;
+    loop {
+        text = text.trim_start();
+        if let Some(rest) = text.strip_prefix("<!-- yoke:quiet -->") {
+            quiet = true;
+            text = rest;
+        } else if let Some(rest) = text
+            .strip_prefix("<!-- yoke:urgent -->")
+            .or_else(|| text.strip_prefix("<!-- yoke:needs-answer -->"))
+        {
+            urgent = true;
+            text = rest;
+        } else if let Some(rest) = text.strip_prefix("<!-- yoke:room-conversation -->") {
+            text = rest;
+        } else {
+            break;
+        }
+    }
+    (quiet && !urgent, urgent)
 }

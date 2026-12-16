@@ -1559,7 +1559,7 @@ impl Threads {
                         }
                     }
                 } else {
-                    match crate::reply_review::candidate_text(
+                    match crate::reply_review::reviewed_text(
                         bridge,
                         self,
                         project,
@@ -1604,10 +1604,20 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        let raw = bridge.poll_replies(&project, id)?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let owner_reply = !bridge.config().no_reply_review && self.load(thread)?.iter().any(|e| matches!(e, Event::Sent {id: asked, author, ..} if asked == id && author.role == Role::Host));
         let mut replies = Vec::new();
         let mut failed = None;
-        for mut reply in bridge.poll_replies(&project, id)? {
-            match crate::reply_review::candidate_text(
+        for mut reply in raw {
+            let review = if owner_reply {
+                crate::reply_review::reviewed_text
+            } else {
+                crate::reply_review::candidate_text
+            };
+            match review(
                 bridge,
                 self,
                 &project,
