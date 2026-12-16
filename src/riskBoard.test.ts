@@ -57,6 +57,40 @@ describe("risk pills", () => {
     await vi.waitFor(() => expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.getAttribute("title")).toBe("Very high risk: Irreversible.\nThe highest among its rated open tasks."));
     await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toBe("Very high risk: Irreversible."));
   });
+  it("shows no definition the host's settings couldn't read, and asks again", async () => {
+    const task = { ...beads[0], id: "risk-u", labels: ["risk:high"] };
+    let unreadable = true;
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [task];
+      if (cmd === "bead_show") return { bead: task, comments: [] };
+      // The backend answers with factory defaults, and says the saved ones couldn't be read.
+      if (cmd === "get_settings") return unreadable
+        ? { risk_levels: { low: "x", medium: "x", high: "Factory default.", very_high: "x" }, risk_levels_error: "couldn't read risk-levels.json" }
+        : { risk_levels: { low: "x", medium: "x", high: "The host's own.", very_high: "x" }, risk_levels_error: null };
+      return null;
+    });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(call.mock.calls.filter(([cmd]) => cmd === "get_settings")).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(el.querySelector('[data-bead="risk-u"] .risk-pill')?.getAttribute("title")).toBe("High risk");
+    unreadable = false;
+    await openBead(task.id);
+    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toBe("High risk: The host's own."));
+  });
+
+  it("shows the risk the task's own read has, when an agent changed it since the last poll", async () => {
+    const listed = { ...beads[0], id: "risk-n", labels: ["risk:low"] };
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "beads_list") return [listed];
+      if (cmd === "bead_show") return { bead: { ...listed, labels: ["risk:high"] }, comments: [] };
+      return null;
+    });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead="risk-n"]')).not.toBeNull());
+    await openBead(listed.id);
+    await vi.waitFor(() => expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("High risk"));
+  });
+
   it("on a guest's board, where the host's settings can't be read, still says it's a risk", async () => {
     const task = { ...beads[0], labels: ["risk:low"] };
     const call = vi.fn(async (_cmd: string) => [task]);
