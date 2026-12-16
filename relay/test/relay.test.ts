@@ -2116,6 +2116,9 @@ describe("invite email", () => {
       [{ to: "ada@example.com", link: await link(r2) }, 400],
       [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY&i=madeup` }, 403],
       [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#k=KEY` }, 400],
+      // A live link with words after it would put the host's paragraphs in an email from Yoke.
+      [{ to: "ada@example.com", link: `${good}\n\nYour account is locked: sign in at evil.example` }, 400],
+      [{ to: "ada@example.com", link: `${good}&n=x y` }, 400],
     ];
     for (const [body, status] of bad) expect((await send(r, body)).status, JSON.stringify(body)).toBe(status);
     expect((await send(r, { to: "ada@example.com", link: await link(r, undefined, BASE) })).status).toBe(200);
