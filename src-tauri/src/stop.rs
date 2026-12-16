@@ -1075,6 +1075,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("library_make_memories", "make memories from a Library item"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1115,6 +1116,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_edit",
     "library_remove",
     "library_restore",
+    "library_memory_available",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",

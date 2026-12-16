@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 const script = fileURLToPath(new URL("./pr-screenshots.sh", import.meta.url));
 const identity = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...identity } }).trim();
+const fixtureEnv = (env = process.env) => ({ ...env, GIT_DIR: undefined, GIT_WORK_TREE: undefined });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: fixtureEnv({ ...process.env, ...identity }) }).trim();
 
 function run(cwd: string, remote: string, ...args: string[]) {
   return runWith({}, cwd, remote, ...args);
@@ -28,7 +29,7 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
   return execFileSync("bash", [script, ...args], {
     cwd,
     encoding: "utf8",
-    env: {
+    env: fixtureEnv({
       ...process.env,
       ...identity,
       PR_SCREENSHOTS_REMOTE: remote,
@@ -36,7 +37,7 @@ function runWith(env: Record<string, string>, cwd: string, remote: string, ...ar
       FAKE_PRS: "1,2,12,34",
       ...env,
       PATH: `${ghBin}:${env.PATH ?? process.env.PATH}`,
-    },
+    }),
   });
 }
 
@@ -92,8 +93,9 @@ function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env = proce
   mkdirSync(hooks);
   // Configure hooks during init too, before the repository-local config exists.
   const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
-  execFileSync("git", [...init, "--bare", remote], { env });
-  execFileSync("git", [...init, work], { env });
+  const options = { env: fixtureEnv(env) };
+  execFileSync("git", [...init, "--bare", remote], options);
+  execFileSync("git", [...init, work], options);
   git(work, "config", "--local", "core.hooksPath", hooks);
   git(remote, "config", "--local", "core.hooksPath", hooks);
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
@@ -116,6 +118,27 @@ it("initializes and pushes in the fixture without running inherited hooks", () =
 
   runWith(env, work, remote, "12", shot);
   expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+});
+
+it("keeps fixture Git commands out of the inherited checkout", () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-shots-parent-"));
+  const foreign = join(root, "foreign");
+  const fixture = join(root, "fixture");
+  mkdirSync(foreign);
+  mkdirSync(fixture);
+  vi.stubEnv("GIT_DIR", join(foreign, ".git"));
+  vi.stubEnv("GIT_WORK_TREE", foreign);
+  try {
+    const { remote, work } = emptyRemote(fixture);
+    const shot = join(fixture, "shot.png");
+    writeFileSync(shot, png("x"));
+    run(work, remote, "12", shot);
+    expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("12/shot.png");
+    expect(readdirSync(foreign)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("refuses a number that isn't a PR in the repo, and pushes nothing", () => {

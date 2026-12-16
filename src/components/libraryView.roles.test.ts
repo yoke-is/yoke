@@ -68,6 +68,38 @@ describe("the Library page at each role", () => {
     expect(el.querySelector(".lib-guest")).toBeNull();
   });
 
+  it("offers finding memories only to the host when the project is enabled", async () => {
+    call.mockImplementation(async (cmd) => cmd === "library_memory_available" ? true : answer(cmd));
+    const guest = await page("guest", "owner");
+    expect(call).not.toHaveBeenCalledWith("library_memory_available", { id: "p" });
+    expect(guest.querySelector(".lib-find")).toBeNull();
+
+    const host = await page("host");
+    expect(host.querySelector(".lib-find")).not.toBeNull();
+
+    call.mockImplementation(answer);
+    const disabled = await page("host");
+    expect(disabled.querySelector(".lib-find")).toBeNull();
+  });
+
+  it("reports the Library save even when finding memories fails", async () => {
+    call.mockImplementation(async (cmd) => {
+      if (cmd === "library_memory_available") return true;
+      if (cmd === "library_add") return item;
+      if (cmd === "library_make_memories") throw { message: "Sparkle timed out." };
+      return answer(cmd);
+    });
+    const el = await page("host");
+    const { observeStop } = await import("../stopSignal");
+    observeStop(false);
+    el.querySelector<HTMLButtonElement>('.lib-adders button[aria-expanded="false"]')!.click();
+    const { libraryView } = await import("./libraryView");
+    const panel = libraryView(p as never);
+    panel.querySelector<HTMLTextAreaElement>('.lib-paste')!.value = "meeting notes";
+    [...panel.querySelectorAll<HTMLButtonElement>(".lib-panel button")].find((button) => button.textContent === "Add and find memories")!.click();
+    await vi.waitFor(() => expect(libraryView(p as never).querySelector('[role="alert"]')?.textContent).toContain("Added Meeting notes to the Library. Finding memories failed. Sparkle timed out."));
+  });
+
   it("edits a text item's title and words, and Undo puts both back", async () => {
     const words = (t: string) => ({ mime: "text/plain", data: btoa(t) });
     call.mockImplementation(async (cmd: string, args?: unknown) => {
