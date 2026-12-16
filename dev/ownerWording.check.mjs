@@ -75,7 +75,7 @@ try {
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');
     await facts.screenshot({ path: `${out}/people-owner-${tag}.png` });
-    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner$/);
+    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner · runs this project$/);
     await page.close();
   }
   console.log(check ? 'owner wording: OK' : 'owner wording: pictures taken');
