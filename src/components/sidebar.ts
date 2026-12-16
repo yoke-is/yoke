@@ -5,7 +5,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Inbox, Library, MessagesSquare, Plus } from "lucide";
+import { Inbox, Library, MessagesSquare, Plus, Users } from "lucide";
 import { hasAgentTalk, inboxBadge, unreadCount } from "./inboxView";
 import { agentChatLogOpen, openAgentChatLog } from "./agentChatLogPanel";
 import { allocationBadge, syncAllocation } from "./allocation";
@@ -70,6 +70,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     h("div", { class: "side-lists" }, list, agentConversations(navigate)),
     h("div", { class: "grow" }),
     inboxRow(navigate),
+    peopleRow(navigate),
     libraryRow(navigate),
     memoryRow(),
     commandPaletteButton(beforeCommand),
@@ -109,6 +110,14 @@ function inboxRow(navigate: Navigate): HTMLElement | null {
   const row = button([icon(Inbox), "Inbox", n ? h("span", { class: "inbox-badge", "aria-label": `${n} waiting` }, String(n)) : null], () => navigate(() => setMode({ kind: "inbox" })), "add");
   if (state.mode.kind === "inbox") row.setAttribute("aria-current", "page");
   return withContext(row, controlContext("Show what waits on you across every project: questions, mentions and replies"));
+}
+
+/** Opens who's who: each person in the host's projects, what they can do, and their agents. */
+function peopleRow(navigate: Navigate): HTMLElement | null {
+  if (state.role === "guest") return null;
+  const row = button([icon(Users), "People"], () => navigate(() => setMode({ kind: "people" })), "add");
+  if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show who's in your projects, what they can do, and whose agents are whose"));
 }
 
 /** A small count of what's unread, or nothing at none. */
