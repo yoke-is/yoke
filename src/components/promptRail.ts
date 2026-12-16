@@ -3,7 +3,7 @@
 // and sized by how much it says.
 
 import { ago } from "../agoLogic";
-import { h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 
 export { ago };
 
@@ -12,6 +12,12 @@ export interface RailPrompt {
   text: string;
   at: number;
   who: string;
+}
+
+export interface RailAnswer {
+  el: HTMLElement;
+  label: string;
+  open: () => void;
 }
 
 /** One dot on the rail: prompts `first`..`last` (one, or a cluster), at `y` px. */
@@ -103,15 +109,18 @@ export interface Rail {
   /** Measure the prompts and draw the dots; call once the thread is laid out. */
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
-  update: (next: RailPrompt[]) => void;
+  update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
 }
 
 /** The rail for `thread`, which shows `prompts`. */
 export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const line = h("div", { class: "rail-line" });
+  const answerMarks = h("div", { class: "rail-line rail-answers" });
   const card = h("div", { class: "rail-card" });
   card.hidden = true;
-  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, card);
+  const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, answerMarks, card);
+  let answers: RailAnswer[] = [];
+  let answerEls: HTMLButtonElement[] = [];
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
   let hot: HTMLElement | null = null;
@@ -137,6 +146,15 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       return dot;
     });
     line.replaceChildren(...dotEls);
+    // Give each answer its own target, even where ordinary prompt marks would cluster.
+    const gap = Math.min(16, view / Math.max(1, answers.length));
+    let y = -gap / 2;
+    for (let i = 0; i < answers.length; i++) {
+      const pos = (answers[i].el.offsetTop / (total || 1)) * view;
+      y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
+      answerEls[i].style.top = `${y}px`;
+      answerEls[i].style.height = `${gap}px`;
+    }
     mark();
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
@@ -171,6 +189,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
 
   el.addEventListener("pointerdown", (e) => {
+    if ((e.target as Element).closest(".rail-answer")) return;
     drag = { y0: e.clientY, moved: false };
     el.classList.add("scrub");
     el.setPointerCapture?.(e.pointerId);
@@ -179,7 +198,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
     hoverY = y;
-    showCard(nearest(y));
+    showCard(!drag && (e.target as Element).closest(".rail-answer") ? null : nearest(y));
     if (!drag) return;
     drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
     if (!drag.moved) return;
@@ -224,8 +243,16 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     } };
   };
   claim();
-  const update = (next: RailPrompt[]) => {
+  const update = (next: RailPrompt[], nextAnswers: RailAnswer[] = []) => {
     prompts = next;
+    answers = nextAnswers;
+    answerEls = answers.map((a) => {
+      const tick = button(null, a.open, "rail-answer");
+      tick.setAttribute("aria-label", a.label);
+      tick.title = a.label;
+      return focusKeyed(tick, `rail-answer:${a.el.dataset.msg}`);
+    });
+    answerMarks.replaceChildren(...answerEls);
     claim();
   };
   return { el, layout, update };

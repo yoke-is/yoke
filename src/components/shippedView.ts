@@ -1,4 +1,4 @@
-import { ExternalLink, Globe, Lock } from "lucide";
+import { Globe, Link, Lock } from "lucide";
 import { call, render, setView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
@@ -158,7 +158,7 @@ function peopleOf(pr: Product, s: Shelf): People | undefined {
 function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const people = peopleOf(pr, s);
   const hint = s.loading ? null : switchHint(pr);
-  const go = button([icon(ExternalLink, 14), "Go to"], () => goTo(pr, s), "btn primary shipped-go");
+  const go = button([icon(Link, 14), "Go to"], () => goTo(pr, s), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
   const el = sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
     thumbnail(pr, true),

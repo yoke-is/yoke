@@ -1,6 +1,8 @@
+import { Link } from "lucide";
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import { writeClipboard } from "./copyButton";
+import { icon } from "./icons";
 import { linkLine, type Product, type ProductLink } from "./shippedLogic";
 
 /** A private product's links while its panel is open, and the form that makes one. */
@@ -70,7 +72,7 @@ async function remove(pr: Product, s: People, link: string) {
 
 function addForm(pr: Product, s: People, field: HTMLInputElement): HTMLElement {
   field.readOnly = !!s.busy;
-  const copy = h("button", { type: "submit", class: "btn" }, s.busy === "make" ? "Copying…" : "Copy link");
+  const copy = h("button", { type: "submit", class: "btn link-action" }, icon(Link, 14), s.busy === "make" ? "Copying…" : "Copy link");
   copy.disabled = !!s.busy;
   const form = h("form", { class: "shipped-add" },
     h("div", { class: "row" }, field, focusKeyed(copy, "shipped-people:copy", ADD)),

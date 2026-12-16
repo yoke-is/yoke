@@ -20,7 +20,7 @@ import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
-import { Plus, SquareTerminal } from "lucide";
+import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 
@@ -538,9 +538,10 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
       case "starting":
         return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
       case "open": {
-        const copy = button("Copy link", () => {
-          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
-        }, "btn");
+        const copyLabel = document.createTextNode("Copy link");
+        const copy = button([icon(Link, 14), copyLabel], () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copyLabel.data = "Link copied"), () => (copyLabel.data = "Couldn't copy"));
+        }, "btn link-action");
         const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch(() => (open.textContent = "Couldn't open: copy the link")), "btn primary");
         const parts: Node[] = [note];
         if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));

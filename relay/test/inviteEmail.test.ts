@@ -54,6 +54,21 @@ describe("invite email", () => {
       expect(linkSecret(link.replace("{room}", ROOM).replace("{token}", TOKEN), ROOM, ["https://yoke.is", relay]), link).toBe("abc_-1");
   });
 
+  it("takes a readable link only for this room on an allowed origin", () => {
+    const origin = "https://yoke.is";
+    const at = `${origin}/join/caf%C3%A9-tools/viewer/${ROOM}`;
+    const frag = `i=abc_-1&w=${TOKEN}&r=viewer&n=Caf%C3%A9%20tools`;
+    const good = `${at}#${frag}`;
+    expect(linkSecret(good, ROOM, [origin])).toBe("abc_-1");
+    for (const bad of [
+      good.replace(origin, `${origin}.example`),
+      good.replace(ROOM, "f".repeat(32)),
+      good.replace("/viewer/", "/admin/"),
+      good.replace("caf%C3%A9-tools", "caf%40example.com"),
+      `${at}#k=KEY&${frag}`,
+    ]) expect(linkSecret(bad, ROOM, [origin]), bad).toBeNull();
+  });
+
   it("takes only this room's single-use invite, and never a link with the room key", () => {
     const o = ["https://yoke.is"];
     const at = `https://yoke.is/join/${ROOM}`;
