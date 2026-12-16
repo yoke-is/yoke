@@ -885,7 +885,7 @@ impl Threads {
             .iter()
             .any(|a| a.name == cook && a.role != "sous")
         {
-            return Err(BridgeError::Invalid(format!(
+            return Err(BridgeError::Refused(format!(
                 "{cook} isn't an agent in {} any more.",
                 to.name
             )));
@@ -2588,7 +2588,9 @@ mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.contains("couldn't confirm") && text.contains("before sending it again")),
+                    && text.contains("couldn't confirm")
+                    && text.contains("supervisor response uses kitchen format version 8")
+                    && text.contains("before sending it again")),
             "{thread:?}"
         );
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);

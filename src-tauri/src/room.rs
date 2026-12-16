@@ -1994,28 +1994,24 @@ impl AppSous<'_> {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event, String> {
-        self.project()
-            .and_then(|p| {
-                match cook {
-                    Some(cook) => self.threads.send_to_cook_as(
-                        self.bridge,
-                        &p.id,
-                        &p,
-                        cook,
-                        text,
-                        context,
-                        author,
-                    ),
-                    None => self
-                        .threads
-                        .send_with(self.bridge, &p.id, &p, text, context, author),
-                }
-                .map_err(|e| e.to_string())
-            })
-            .map_err(|detail| {
-                eprintln!("yoke: room message failed: {detail}");
-                "The host's Yoke couldn't send this message. Try again.".into()
-            })
+        let report_failure = |detail: String| {
+            eprintln!("yoke: room message failed: {detail}");
+            "The host's Yoke couldn't send this message. Try again.".to_string()
+        };
+        let p = self.project().map_err(report_failure)?;
+        let sent = match cook {
+            Some(cook) => {
+                self.threads
+                    .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
+            }
+            None => self
+                .threads
+                .send_with(self.bridge, &p.id, &p, text, context, author),
+        };
+        sent.map_err(|error| match error {
+            crate::bridge::BridgeError::Refused(detail) => detail,
+            other => report_failure(other.to_string()),
+        })
     }
 }
 
@@ -3144,6 +3140,49 @@ pub(crate) mod tests {
             &thread[..],
             [Event::Sent { author, cook: Some(c), .. }] if author.role == Role::Guest && c == "app"
         ));
+    }
+
+    #[test]
+    fn a_room_send_names_an_agent_that_has_left() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
+        assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_room_send_explains_when_remote_delivery_is_stopped() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        std::fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send("Please check the chart.", None, &Author::guest("m1", "Sam"))
+            .unwrap_err();
+        assert_eq!(error, "Yoke is stopped. The message was not delivered.");
+        assert!(threads.load(&p.id).unwrap().is_empty());
+        assert!(rig.calls().iter().all(|call| call[0] != "ticket"));
     }
 
     #[test]
