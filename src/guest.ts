@@ -224,7 +224,12 @@ export function watchGuest() {
   window.addEventListener("focus", () => void refreshGuest());
   // Canvas parts come on their own event: the canvas code takes them in, not the whole view.
   // A take that fails leaves the parts in Rust for the next one.
-  void listen("guest-canvas", () => void import("./canvas/live").then((m) => m.guestTake(call)).catch(() => {}));
+  void listen("guest-canvas", () => {
+    const id = state.joined?.room;
+    if (id) void import("./canvas/live").then((m) => {
+      if (state.joined?.room === id) return m.guestTake(id, call);
+    }).catch(() => {});
+  });
 }
 
 /** Whether the host was online at the last refresh: a canvas edited while it was away syncs when it's back. */
@@ -236,9 +241,10 @@ let telling: ReturnType<typeof setTimeout> | undefined;
 let tellBy = 0;
 
 async function refreshGuest() {
+  const room = state.joined?.room;
+  if (!room || leavePending) return;
   const v = await call<GuestView | null>("guest_view").catch(() => null);
-  // Left while this was being read.
-  if (!v || !state.joined) return;
+  if (!v || v.room !== room || state.joined?.room !== room || leavePending) return;
   state.joined = v;
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
@@ -290,18 +296,22 @@ export function guestBanner(p?: Project): HTMLElement | null {
 }
 
 let leaving = false;
+let leavePending = false;
 
 /** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
   const v = state.joined!;
+  const confirmLeave = button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(), "link");
+  const stay = button("Stay", () => ((leaving = false), render()), "link");
+  confirmLeave.disabled = stay.disabled = leavePending;
   const leave = leaving
     ? h(
         "span",
         {},
         "Leave for good? You'd need a new invite to come back. ",
-        button("Leave project", () => void leaveRoom(), "link"),
+        confirmLeave,
         " · ",
-        button("Stay", () => ((leaving = false), render()), "link"),
+        stay,
       )
     : withContext(
         button("Leave project…", () => ((leaving = true), render()), "link"),
@@ -324,21 +334,33 @@ export function guestFacts(p?: Project): HTMLElement {
 }
 
 async function leaveRoom() {
-  await call("guest_leave");
-  if (state.role === "guest") return location.reload();
-  // A Mac that hosts keeps its window as it is, with its own projects' drafts and terminals.
-  const { room } = state.joined!;
-  leaving = false;
-  state.joined = null;
-  forgetThread(room);
-  state.status.delete(room);
-  state.projects = state.projects.filter((p) => p.id !== room);
-  // Another project may have been opened while this one was being left.
-  if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
-  hostWasOnline = true;
-  (await import("./canvas/live")).guestLeft();
-  (await import("./components/libraryView")).forgetLibrary(room);
-  await loadProjects();
+  const room = state.joined?.room;
+  if (!room || leavePending) return;
+  leavePending = true;
+  render();
+  try {
+    const [canvas, library] = await Promise.all([import("./canvas/live"), import("./components/libraryView")]);
+    await call("guest_leave");
+    if (state.role === "guest") return location.reload();
+    // The host's own drafts and terminals stay on screen.
+    canvas.guestLeft();
+    library.forgetLibrary(room);
+    clearTimeout(telling);
+    tellBy = 0;
+    hostWasOnline = true;
+    leaving = false;
+    state.joined = null;
+    forgetThread(room);
+    state.status.delete(room);
+    state.projects = state.projects.filter((p) => p.id !== room);
+    if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
+    await loadProjects();
+  } catch (e) {
+    toast((e as UiError).message);
+  } finally {
+    leavePending = false;
+    render();
+  }
 }
 
 function ackLine(p: Pending, v: GuestView): string {
@@ -381,7 +403,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
         ackLine(m, v),
         ahead ? ` · Queued behind ${authorName(ahead.author)}'s message` : null,
         done ? " · " : null,
-        done ? button("Dismiss", () => void call("guest_dismiss", { msg: m.id }).then(refreshGuest), "link") : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest), "link") : null,
       ),
     );
   });

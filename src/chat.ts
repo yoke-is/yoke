@@ -552,7 +552,10 @@ async function sendTo(p: Project, to: string, text: string, context?: string, co
     const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
-    else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
+    else {
+      const joined = await call<GuestView | null>("guest_view");
+      if (joined?.room === p.id && state.joined?.room === p.id) state.joined = joined;
+    }
     render();
     if (to !== p.id) refreshProject(to);
     return true;

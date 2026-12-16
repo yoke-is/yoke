@@ -969,8 +969,8 @@ async fn guest_leave(b: State<'_, Bridge>, g: GuestState<'_>) -> R<()> {
 
 /// Canvas parts from the host since the last call, and whether to sync again.
 #[tauri::command]
-fn guest_canvas_take(g: GuestState<'_>) -> guest::CanvasTake {
-    g.take_canvas()
+fn guest_canvas_take(g: GuestState<'_>, id: String) -> guest::CanvasTake {
+    g.take_canvas(&id)
 }
 
 /// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest.
@@ -988,20 +988,20 @@ async fn guest_canvas_ask(
 
 /// Send canvas parts to the host.
 #[tauri::command]
-fn guest_canvas_send(g: GuestState<'_>, parts: Vec<canvas_room::Part>) -> R<()> {
-    from_room(g.send_canvas(&parts))
+fn guest_canvas_send(g: GuestState<'_>, id: String, parts: Vec<canvas_room::Part>) -> R<()> {
+    from_room(g.send_canvas(&id, &parts))
 }
 
 /// Send this window's cursor to the host, which passes it on to the room.
 #[tauri::command]
-fn guest_canvas_cursor(g: GuestState<'_>, cursor: canvas_room::Cursor) -> R<()> {
-    from_room(g.send_cursor(&cursor))
+fn guest_canvas_cursor(g: GuestState<'_>, id: String, cursor: canvas_room::Cursor) -> R<()> {
+    from_room(g.send_cursor(&id, &cursor))
 }
 
 /// Forget a message the host refused, or one that failed.
 #[tauri::command]
-fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
-    from_room(g.with("", |r| r.dismiss(&msg)))
+fn guest_dismiss(g: GuestState<'_>, id: String, msg: String) -> R<()> {
+    from_room(g.with(&id, |r| r.dismiss(&msg)))
 }
 
 /// An Owner guest's invite link for `role`, made by the host's app (it lets one person join:
@@ -1010,12 +1010,13 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
 async fn guest_invite(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    id: String,
     name: String,
     role: Option<String>,
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.invite(role, &name))).await
+    blocking(&b, move |_| from_room(g.invite(&id, role, &name))).await
 }
 
 /// An Owner guest lists the room's members (`act` "list"), or asks the host's app to admit or
@@ -1024,6 +1025,7 @@ async fn guest_invite(
 async fn guest_members(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    id: String,
     act: String,
     member: Option<String>,
 ) -> R<Vec<room::Member>> {
@@ -1037,7 +1039,7 @@ async fn guest_members(
         }
     };
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.members(ask))).await
+    blocking(&b, move |_| from_room(g.members(&id, ask))).await
 }
 
 /// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
@@ -1047,13 +1049,14 @@ async fn guest_members(
 async fn guest_link(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    id: String,
     name: String,
     role: String,
 ) -> R<Vec<room::LinkView>> {
     let role = invite_role(Some(&role))?;
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.links(room::OwnerAsk::Link { role }, &name))
+        from_room(g.links(&id, room::OwnerAsk::Link { role }, &name))
     })
     .await
 }
@@ -1064,11 +1067,12 @@ async fn guest_link(
 async fn guest_links(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    id: String,
     name: String,
 ) -> R<Vec<room::LinkView>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.links(room::OwnerAsk::Links, &name))
+        from_room(g.links(&id, room::OwnerAsk::Links, &name))
     })
     .await
 }
@@ -1078,12 +1082,13 @@ async fn guest_links(
 async fn guest_link_revoke(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
+    id: String,
     name: String,
     link: String,
 ) -> R<Vec<room::LinkView>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.links(room::OwnerAsk::RevokeLink { link }, &name))
+        from_room(g.links(&id, room::OwnerAsk::RevokeLink { link }, &name))
     })
     .await
 }
@@ -1915,7 +1920,7 @@ async fn chat_send(
     if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
-            (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
+            (true, Some(cook)) => from_room(g.steer(&id, cook, &text)).map(Some),
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, cook) => {
@@ -2442,13 +2447,15 @@ async fn accountable_set(
     if g.mode_in(&id) != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.set_accountable(&bead, &name, expect.as_deref(), version)).map(|done| {
-                // A host from before the check: changed, but it can't check an Undo first.
-                done.map_or_else(
-                    || serde_json::json!({ "changed": true, "undo": false }),
-                    accountable_answer,
-                )
-            })
+            from_room(g.set_accountable(&id, &bead, &name, expect.as_deref(), version)).map(
+                |done| {
+                    // A host from before the check: changed, but it can't check an Undo first.
+                    done.map_or_else(
+                        || serde_json::json!({ "changed": true, "undo": false }),
+                        accountable_answer,
+                    )
+                },
+            )
         })
         .await;
     }

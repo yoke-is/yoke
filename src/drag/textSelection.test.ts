@@ -34,12 +34,12 @@ const status = () => document.querySelector(".yk-copy-status")?.textContent;
 it("keeps the selection, never asks automatically, and does not copy an ordinary click", async () => {
   drag("a click", 2);
   expect(writeText).not.toHaveBeenCalled();
-  drag();
+  const p = drag();
   await vi.waitFor(() => expect(status()).toBe("Copied"));
   expect(window.getSelection()?.toString()).toBe("chosen words");
   expect(document.querySelector(".yk-copy-status svg")).not.toBeNull();
   expect(asked).not.toHaveBeenCalled();
-  expect(makeAsk).toHaveBeenCalledWith("chosen words", expect.objectContaining({ left: 20, bottom: 40 }));
+  expect(makeAsk).toHaveBeenCalledWith("chosen words", expect.objectContaining({ left: 20, bottom: 40 }), p);
   const button = document.querySelector(".yk-copy-ask") as HTMLButtonElement;
   button.click();
   button.click();
