@@ -240,6 +240,8 @@ struct ActionsFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preview_cleanup: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -386,18 +388,25 @@ impl Store {
         write_json(&self.path("allocation-announced.json"), a)
     }
 
-    /// `None` until the first save: that is the first-run signal.
-    pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
-        Ok(read_json::<ProjectsFile>(&self.path("projects.json"))?.map(|f| f.projects))
+    fn load_projects_file(&self) -> io::Result<Option<ProjectsFile>> {
+        read_json(&self.path("projects.json"))
     }
 
+    fn save_projects_file(&self, file: &ProjectsFile) -> io::Result<()> {
+        write_json(&self.path("projects.json"), file)
+    }
+
+    /// `None` until the first save: that is the first-run signal.
+    pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
+        Ok(self.load_projects_file()?.map(|file| file.projects))
+    }
+
+    /// Preserve pending preview cleanup when replacing the project list.
+    /// The caller holds `Store::lock` across reading and saving the list.
     pub fn save_projects(&self, projects: &[Project]) -> io::Result<()> {
-        write_json(
-            &self.path("projects.json"),
-            &ProjectsFile {
-                projects: projects.to_vec(),
-            },
-        )
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        file.projects = projects.to_vec();
+        self.save_projects_file(&file)
     }
 
     pub fn load_seed(&self) -> io::Result<Option<Vec<SeedProject>>> {
@@ -411,7 +420,7 @@ impl Store {
         kitchen: KitchenRef,
     ) -> io::Result<Project> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
             id: new_id(),
             name: name.trim().to_string(),
@@ -423,8 +432,8 @@ impl Store {
             improving: false,
         };
         validate(&p)?;
-        all.push(p.clone());
-        self.save_projects(&all)?;
+        file.projects.push(p.clone());
+        self.save_projects_file(&file)?;
         Ok(p)
     }
 
@@ -436,8 +445,9 @@ impl Store {
         change: impl FnOnce(&mut Project),
     ) -> io::Result<Project> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
-        let slot = all
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let slot = file
+            .projects
             .iter_mut()
             .find(|x| x.id == id)
             .ok_or_else(|| not_found(id))?;
@@ -445,7 +455,7 @@ impl Store {
         change(&mut p);
         validate(&p)?;
         *slot = p.clone();
-        self.save_projects(&all)?;
+        self.save_projects_file(&file)?;
         Ok(p)
     }
 
@@ -481,14 +491,43 @@ impl Store {
 
     /// Forget a project. Never touches its folder.
     pub fn remove_project(&self, id: &str) -> io::Result<()> {
+        self.remove_project_record(id, None)
+    }
+
+    /// Forget a project and record a local project's preview cleanup in the same write.
+    pub fn remove_project_with_preview_cleanup(&self, id: &str, relay: &str) -> io::Result<()> {
+        self.remove_project_record(id, Some(relay))
+    }
+
+    fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
         let _g = self.lock();
-        let mut all = self.load_projects()?.unwrap_or_default();
-        let before = all.len();
-        all.retain(|p| p.id != id);
-        if all.len() == before {
-            return Err(not_found(id));
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        let project = file
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if let Some(relay) = relay.filter(|_| project.is_local()) {
+            file.preview_cleanup.insert(id.into(), relay.into());
         }
-        self.save_projects(&all)
+        file.projects.retain(|p| p.id != id);
+        self.save_projects_file(&file)
+    }
+
+    pub fn pending_preview_cleanup(&self) -> io::Result<BTreeMap<String, String>> {
+        Ok(self
+            .load_projects_file()?
+            .unwrap_or_default()
+            .preview_cleanup)
+    }
+
+    pub fn finish_preview_cleanup(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        if file.preview_cleanup.remove(id).is_some() {
+            self.save_projects_file(&file)?;
+        }
+        Ok(())
     }
 
     /// Every logged action, oldest first.
@@ -763,6 +802,44 @@ mod tests {
             ""
         );
         assert_eq!(all[0].id, a.id);
+    }
+
+    #[test]
+    fn forgetting_keeps_local_preview_cleanup_until_it_finishes() {
+        let (d, s) = store();
+        let kept = s.add_project("Kept", "/tmp/kept", local("kept")).unwrap();
+        let gone = s.add_project("Gone", "/tmp/gone", local("gone")).unwrap();
+        let remote = s
+            .add_project(
+                "Remote",
+                "/tmp/remote",
+                KitchenRef {
+                    host: "imac".into(),
+                    name: "remote".into(),
+                },
+            )
+            .unwrap();
+        let relay = "https://relay.example";
+
+        assert!(s.pending_preview_cleanup().unwrap().is_empty());
+        s.remove_project_with_preview_cleanup(&gone.id, relay)
+            .unwrap();
+        s.remove_project_with_preview_cleanup(&remote.id, relay)
+            .unwrap();
+        s.save_projects(std::slice::from_ref(&kept)).unwrap();
+        s.rename_project(&kept.id, "Still here", None).unwrap();
+
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        let projects = reopened.load_projects().unwrap().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "Still here");
+        assert_eq!(
+            reopened.pending_preview_cleanup().unwrap(),
+            BTreeMap::from([(gone.id.clone(), relay.into())])
+        );
+        reopened.finish_preview_cleanup(&gone.id).unwrap();
+        assert!(s.pending_preview_cleanup().unwrap().is_empty());
+        assert_eq!(s.load_projects().unwrap(), Some(projects));
     }
 
     #[test]

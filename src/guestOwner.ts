@@ -90,13 +90,13 @@ const invite = (at: At) =>
   ask(at.room, async (s) => {
     const role = s.role;
     // The invite works once, so a refused copy shows it rather than losing it.
-    await copy(call<string>("guest_invite", { name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
+    await copy(call<string>("guest_invite", { id: at.room, name: at.name, role }), (url) => `Couldn't copy the invite link. Select it here instead: ${url}`);
     s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
   });
 
 const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
   ask(at.room, async (s) => {
-    s.people = await call<Member[]>("guest_members", member ? { act, member } : { act });
+    s.people = await call<Member[]>("guest_members", { id: at.room, act, ...(member ? { member } : {}) });
   });
 
 /** The Owner's row in a guest's facts: a role, Copy invite link, and the people the host lists. */
@@ -145,12 +145,12 @@ const linkAsk = (at: At, f: (s: Sharing) => Promise<void>) => ask(at.room, f, "l
 
 const listLinks = (at: At) =>
   linkAsk(at, async (s) => {
-    s.links = await call<LinkView[]>("guest_links", { name: at.name });
+    s.links = await call<LinkView[]>("guest_links", { id: at.room, name: at.name });
   });
 
 const createLink = (at: At, r: RoomRole) =>
   linkAsk(at, async (s) => {
-    const url = call<LinkView[]>("guest_link", { name: at.name, role: r }).then((links) => {
+    const url = call<LinkView[]>("guest_link", { id: at.room, name: at.name, role: r }).then((links) => {
       s.links = links;
       const l = linkFor(links, r);
       if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
@@ -168,7 +168,7 @@ const copyLink = (at: At, l: LinkView) =>
 
 const revokeLink = (at: At, l: LinkView) =>
   linkAsk(at, async (s) => {
-    s.links = await call<LinkView[]>("guest_link_revoke", { name: at.name, link: l.id });
+    s.links = await call<LinkView[]>("guest_link_revoke", { id: at.room, name: at.name, link: l.id });
     s.linkNote = `${label(l.role)} link revoked. No one else can join with it.`;
   });
 

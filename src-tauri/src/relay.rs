@@ -1397,7 +1397,7 @@ mod tests {
             ),
             (Some("auth"), Some(expect_token), Some(expect_since))
         );
-        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
+        let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
         ws.send(Message::text(hello.to_string())).unwrap();
         // In one burst: the host has them all once it has the first.
         for f in frames {
@@ -1945,7 +1945,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
-                serde_json::json!({"host": "online", "libraryRecipient": true})
+                serde_json::json!({"host": "online", "libraryRecipient": true, "libraryUnicast": true})
             );
         }
     }

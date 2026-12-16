@@ -153,10 +153,10 @@ describe("turns", () => {
     expect(isMine(fromSam, { id: "m2", name: "Alex", role: "guest" })).toBe(false);
     // Two guests may share a name; the member id tells them apart.
     expect(isMine(fromSam, { id: "m2", name: "Sam", role: "guest" })).toBe(false);
-    expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Host", "Sam", "Pat"]);
+    expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Owner", "Sam", "Pat"]);
     // Someone invited is an Owner, Collaborator or Viewer, never a "guest", even with no name.
     expect(authorName({ id: "m9", name: " ", role: "guest" })).toBe("Invited person");
-    expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["host", "invited"]);
+    expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["owner", "invited"]);
     const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
   });

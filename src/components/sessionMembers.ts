@@ -2,10 +2,11 @@
 // connects one, in Add agent, and their rows in the Agents panel. The core keeps the names and
 // decides which are free (`session_members.rs`).
 
-import { call, render, showNotice, state } from "../app";
+import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
@@ -96,7 +97,7 @@ export function connectSessionForm(p: Project): HTMLFormElement {
 
 /** The panel's Sessions group, the host's only; null when none is connected. */
 export function sessionGroup(p: Project): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (isGuestIn(p.id)) return null;
   const list = sessions.get(p.id);
   if (!list) {
     void read(p.id);
