@@ -17,6 +17,14 @@ function safeHref(href: string | null): string | null {
   }
 }
 
+/** Whether anything after `node`, among its siblings, will show as words. */
+function hasWordsAfter(node: Node): boolean {
+  for (let n = node.nextSibling; n; n = n.nextSibling) {
+    if (n instanceof Element ? !DROP.has(n.tagName) && n.textContent?.trim() : n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) return true;
+  }
+  return false;
+}
+
 /** The inline HTML for `node`'s children: formatting kept, anything else unwrapped. */
 function inline(node: Node): string {
   let out = "";
@@ -25,7 +33,7 @@ function inline(node: Node): string {
     if (!(c instanceof Element) || DROP.has(c.tagName)) continue;
     // A block inside a block (a quote's paragraphs, a list in a list item) starts a new line.
     const block = !!BLOCK[c.tagName];
-    if (block && out && !out.endsWith("<br>")) out += "<br>";
+    if (block && out.trim() && !/<br>\s*$/.test(out)) out += "<br>";
     const tag = INLINE[c.tagName];
     if (tag === "br") out += "<br>";
     else if (tag) {
@@ -36,7 +44,7 @@ function inline(node: Node): string {
       const inner = inline(c);
       out += href && inner ? `<a href="${href}">${inner}</a>` : inner;
     } else out += inline(c);
-    if (block && c.nextSibling) out += "<br>";
+    if (block && hasWordsAfter(c)) out += "<br>";
   }
   return out;
 }

@@ -62,6 +62,8 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
         const drafted = await (await call())<Drafted>("blog_draft", { id: blog.id, title: title.value, html, picture });
         savedAs.set(blog.id, now);
         saved.push(blog.name);
+        // One line per blog: a new draft there replaces the line about its last one.
+        result.querySelector(`[data-blog="${CSS.escape(blog.id)}"]`)?.remove();
         result.append(draftRow(blog, drafted));
       }
     } finally {
@@ -85,7 +87,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
   }
 
   function draftRow(blog: Blog, drafted: Drafted): HTMLElement {
-    const row = h("p", {}, `Draft on ${blog.name}.`);
+    const row = h("p", { "data-blog": blog.id }, `Draft on ${blog.name}.`);
     if (drafted.preview) row.append(" ", button("Open draft", () => void run(async () => {
       await (await call())("open_url", { url: drafted.preview });
       return "";
@@ -99,6 +101,7 @@ export function blogShare(caption: HTMLTextAreaElement, captionField: HTMLElemen
           undo.disabled = false;
         }
         savedAs.delete(blog.id);
+        sync();
         row.replaceChildren(`Draft on ${blog.name} deleted.`);
         return "";
       }, `Couldn't delete the draft on ${blog.name}. Try again.`, true));

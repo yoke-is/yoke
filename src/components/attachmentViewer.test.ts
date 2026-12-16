@@ -278,6 +278,8 @@ describe("the attachment viewer", () => {
     await flush();
     expect(blogCall).toHaveBeenCalledWith("blog_undo", { id: "b1", content: "c1" });
     expect(viewer.querySelector(".blog-result")!.textContent).toBe("Draft on Team blog deleted.");
+    // Deleted there, the same post can be saved again.
+    expect(save.disabled).toBe(false);
   });
 
   it("saves a post once on each blog: ticking another blog saves it only there", async () => {

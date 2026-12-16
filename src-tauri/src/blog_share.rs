@@ -514,10 +514,15 @@ pub fn draft(
                 Entry {
                     ok: false,
                     reason: Some(if uploaded {
-                        format!(
-                            "{}. The picture was already uploaded to the blog.",
-                            why.trim_end_matches(['.', ' '])
-                        )
+                        {
+                            let why = why.trim_end();
+                            let stop = if why.ends_with(['.', '!', '?', '…']) {
+                                ""
+                            } else {
+                                "."
+                            };
+                            format!("{why}{stop} The picture was already uploaded to the blog.")
+                        }
                     } else {
                         why
                     }),
