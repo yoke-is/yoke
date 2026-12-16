@@ -36,8 +36,13 @@ export function keepFocus(...spots: FocusSpot[]): () => void {
     if (had.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
     const now = controlsIn(spot);
     const same = key !== null ? now.find((el) => el.getAttribute(spot.key!) === key) : now[at];
-    const to = canTakeFocus(same) ? same : spot.fallback ? document.querySelector<HTMLElement>(spot.fallback) ?? undefined : undefined;
-    if (canTakeFocus(to)) to.focus({ preventScroll: true });
+    const fallback = spot.fallback ? document.querySelector<HTMLElement>(spot.fallback) ?? undefined : undefined;
+    // A control that can't take focus in a way this can't see (hidden by CSS) hands it on too.
+    for (const to of [same, fallback]) {
+      if (!canTakeFocus(to)) continue;
+      to.focus({ preventScroll: true });
+      if (document.activeElement === to) return;
+    }
   };
 }
 
