@@ -300,7 +300,7 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
   return runs.length ? runs : [{ text, bead: false }];
 }
 
-function eventKey(e: ChatEvent): string {
+export function eventKey(e: ChatEvent): string {
   if (e.type === "agent_chat") return `agent_chat|${e.id}`;
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
@@ -309,30 +309,26 @@ function eventKey(e: ChatEvent): string {
   return `sent|${e.id}`;
 }
 
-/** A reply that begins with this is the agent saying the message it answers was room
+/** A reply containing this is the agent saying the message it answers was room
  *  conversation or stray sound, not meant for it. It never shows. */
 export const ROOM_MARKER = "<!-- yoke:room-conversation -->";
-export const isRoomConversation = (text: string) => text.trimStart().startsWith(ROOM_MARKER);
+export const isRoomConversation = (text: string) => hasMarker(text, ROOM_MARKER);
 
-/** An agent's message that begins with this asks the person something it can't go on without.
+/** An agent's message containing this asks the person something it can't go on without.
  *  Until they write in the thread again, it waits on them. It never shows. */
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
-export const needsAnswer = (text: string) => leadingMarkers(text).markers.includes(NEEDS_ANSWER_MARKER);
+export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
+// Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
+const hasMarker = (text: string, marker: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+  .split(/\r?\n/).some(line => line.trim() === marker);
 
-/** The markers a text begins with, which are for Yoke, not for reading, and the rest. */
-function leadingMarkers(text: string): { markers: string[]; rest: string } {
-  const markers: string[] = [];
-  let rest = text;
-  for (;;) {
-    const s = rest.trimStart();
-    const m = [ROOM_MARKER, NEEDS_ANSWER_MARKER].find((x) => s.startsWith(x));
-    if (!m) return { markers, rest };
-    markers.push(m);
-    rest = s.slice(m.length).trimStart();
-  }
-}
-
-export const stripMarkers = (text: string) => leadingMarkers(text).rest;
+/** The two notices emitted by reply_review are metadata, including in saved quotes. */
+const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
+const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_(?:\r?\n|$)\s*/;
+export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
+/** Internal markers can follow a review notice or sit between paragraphs. */
+export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
+  .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
@@ -341,16 +337,37 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
   return waitingAsks(events, viewer, reachable).length;
 }
 
+/** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
+const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
+
+/** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
+export function pickupDoubted(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
+}
+
+/** The agent message `id` went to, or CONCIERGE. */
+function sentTo(events: ChatEvent[], id: string): string {
+  for (const e of events) {
+    if (e.id === id && e.type === "sent") return e.cook ?? CONCIERGE;
+    if (e.id === id && e.type === "agent_chat") return e.to.name;
+  }
+  return CONCIERGE;
+}
+
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
  * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
- * project, is answered by the viewer's next message to no agent instead.
+ * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
+ * message wasn't picked up, which also closes once that message is answered, cancelled or picked
+ * up, or the viewer writes to its agent again.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
+  const movedOn = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -362,12 +379,16 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
       continue;
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
-    if (open && "text" in e && needsAnswer(e.text)) asks.push(e);
+    const about = yokeLineOn(e);
+    const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(sentTo(events, about)));
+    if (open && "text" in e && needsAnswer(e.text) && !moot()) asks.push(e);
+    if (e.type === "reply" || e.type === "cancelled") movedOn.add(e.id);
+    else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
 }
 
-/** Stands for the project's Concierge in askersWaiting. */
+/** Stands for the project's Concierge in askersWaiting and sentTo. */
 export const CONCIERGE = "";
 
 /**

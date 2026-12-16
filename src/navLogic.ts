@@ -3,7 +3,7 @@ import type { View } from "./context";
 /** Where the person is: a project's view with the task open beside it, or a full-window screen. */
 export interface Place {
   project: string | null;
-  mode: "view" | "settings" | "add";
+  mode: "view" | "settings" | "add" | "inbox" | "people";
   view: View;
   /** The task open on the Board, or beside Chat. */
   task: string | null;

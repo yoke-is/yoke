@@ -70,6 +70,31 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a message Yoke says wasn't picked up", () => {
+  it("isn't also shown as being worked on while its agent looks busy", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] }]]);
+    const sent = { type: "sent", id: "m1", at: Date.now(), text: "Fix the login page", to: "p", label: "Concierge" } as const;
+    const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
+    const note = { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge isn't working on your message." } as const;
+    const wait = () => chatView(p as never).querySelector(".working")!.textContent;
+    chat.threads.set("p", [sent]);
+    expect(wait()).toMatch(/^Concierge is working on it, /);
+    chat.threads.set("p", [sent, note]);
+    expect(wait()).toMatch(/^Waiting for Concierge, /);
+    const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
+    const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    for (const since of [pickedUp, progress]) {
+      chat.threads.set("p", [sent, note, since]);
+      expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
+    }
+    app.state.status = new Map();
+  });
+});
+
 describe("a sent message's attachments", () => {
   const pic = "data:image/png;base64,AAAA";
   const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;

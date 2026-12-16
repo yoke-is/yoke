@@ -9,7 +9,7 @@ const history = new NavHistory();
 /** Where the window is now, or null while there's nothing to come back to (no project yet, renaming). */
 function here(): Place | null {
   const mode = state.mode.kind;
-  if (mode === "settings" || mode === "add") return { project: state.selected, mode, view: state.view, task: null };
+  if (mode === "settings" || mode === "add" || mode === "inbox" || mode === "people") return { project: state.selected, mode, view: state.view, task: null };
   if (mode !== "view" || !state.selected) return null;
   const p = state.selected;
   const task = state.view === "board" ? boardTask(p) : state.view === "chat" ? chatTask(p) : null;
