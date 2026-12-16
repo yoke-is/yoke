@@ -1413,6 +1413,9 @@ impl Threads {
             for post in posts {
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
+                        if let Err(error) = self.held_agent_note(thread, &post, held) {
+                            failed.get_or_insert(error);
+                        }
                         continue;
                     }
                     match self.agent_outbox(bridge, project, &post, deliver) {
