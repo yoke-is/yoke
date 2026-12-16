@@ -38,7 +38,7 @@ fn main() {
     let (out, leaf) = (env::var("OUT_DIR").unwrap(), env::var("LEAF").unwrap_or_default());
     if let Some(folder) = leaf.strip_prefix("waits in ") {
         fs::write(format!("{folder}/building"), "").unwrap();
-        while !Path::new(folder).join("go").exists() { std::thread::sleep(std::time::Duration::from_millis(50)); }
+        while Path::new(folder).exists() && !Path::new(folder).join("go").exists() { std::thread::sleep(std::time::Duration::from_millis(50)); }
     }
     let kept = match leaf.as_str() {
         "outside" => Path::new(&out).ancestors().nth(5).unwrap().join("kept").display().to_string(),
@@ -80,7 +80,7 @@ compiled() { grep -oE '^ +(Compiling|Checking) [^ ]+ v[0-9.]+' "$tmp/$1.log" | a
 says() { "$tmp/$1/target/debug/app" | sed -n "$2p"; }
 stand_in() { printf '#!/bin/bash\n%s\n' "$2" > "$tmp/$1"; chmod +x "$tmp/$1"; } # name script, for YOKE_CARGO
 # Gives up after a minute, so whatever never happened fails the check that needed it.
-wait_for() { for _ in $(seq 600); do [ ! -e "$1" ] || break; sleep 0.1; done; }
+wait_for() { for _ in $(seq 600); do [ ! -e "$1" ] || return 0; sleep 0.1; done; echo "timed out waiting for $1" >&2; }
 export -f wait_for
 everything="app v0.1.0,app v9.9.9,leaf v1.0.0"
 
