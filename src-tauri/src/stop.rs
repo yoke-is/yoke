@@ -1018,6 +1018,7 @@ impl Stop {
 pub const REFUSED: &[(&str, &str)] = &[
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
+    ("auth_photo", "load your photo"),
     ("person_photo", "load people's photos"),
     ("capacity_estimate", "estimate available room"),
     ("autoscale_undo", "undo the latest staffing change"),
@@ -1146,8 +1147,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
-    // The signed-in person's own name and photo, which they read and change like their sign-in.
-    "auth_photo",
+    // The signed-in person's own name and photo, changed only when they press Save.
     "auth_set_name",
     "auth_set_photo",
     "auth_remove_photo",
