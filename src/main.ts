@@ -228,7 +228,7 @@ function draw(top: HTMLElement[]) {
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${taskPanel ? " with-task-panel" : ""}${compact ? " compact-guest" : ""}` },
       compact ? bar : nav, compact ? nav : bar, main, panel,
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
-      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), noticeStack(updatePrompt(), hostInviteNotice()), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
+      liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), noticeStack(updatePrompt(), hostInviteNotice(), autonomyReviewCard(upgradeNoticeOpen())), whatsNewModal(), reportModal(), shortcutSheet(), profileOverlay(), signInOverlay()),
   );
   notePlace();
 }

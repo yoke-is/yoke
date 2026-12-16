@@ -1013,9 +1013,9 @@ mockIPC(async (cmd, args) => {
       inviteTaken = true;
       return link;
     }
-    // A hosting Yoke opened with `?invite=1`: the project the link names.
+    // A hosting Yoke opened with `?invite=1`: the project the link names (`&invite-name=` for another).
     case "host_invite":
-      return "Yoke";
+      return params.get("invite-name") ?? "Yoke";
     case "relay_up":
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
