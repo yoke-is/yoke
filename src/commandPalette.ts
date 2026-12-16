@@ -3,11 +3,11 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { openBead } from "./board";
 import { h, button } from "./dom";
 import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { showInChat } from "./components/chatView";
+import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
 import { openReport } from "./components/reportProblem";
@@ -147,12 +147,13 @@ function highlight(current: Palette) {
   else current.input.removeAttribute("aria-activedescendant");
 }
 function activate(entry: PaletteEntry) {
+  const returnTo = palette?.returnTo ?? null;
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
   closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
-  else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
+  else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
