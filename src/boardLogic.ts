@@ -169,9 +169,10 @@ export function needsYou(b: Bead): boolean {
 
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
- * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
- * you, green on track (it or a task is under way, or some are done), gray not started, and the
- * board's done colour once it's closed or all its tasks are.
+ * follow its status from its tasks (epicColumn): red when it or an open task needs you, amber
+ * when it or a task is blocked, green on track (it or a task is under way, or some are done),
+ * gray not started, and the board's done colour once it's closed or all its tasks are, unless
+ * it still needs you.
  */
 export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
   if (!isEpic(b)) {
