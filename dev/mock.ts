@@ -1361,7 +1361,7 @@ mockIPC(async (cmd, args) => {
       if (name) accountable.set(a.bead, name);
       else accountable.delete(a.bead);
       if (before !== (name || null)) accountableLog.push({ bead: a.bead, at: Date.now(), by: "Me", before, after: name || null });
-      return "Me";
+      return { changed: before !== (name || null), before: before ?? "" };
     }
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);

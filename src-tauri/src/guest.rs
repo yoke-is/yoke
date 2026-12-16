@@ -403,6 +403,8 @@ const LIBRARY_OFFLINE: &str =
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+/// Why a guest's change of who is Accountable isn't sent while everything is stopped.
+const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
 pub const HOST_TOO_OLD_FOR_AGENTS: &str =
@@ -1243,16 +1245,21 @@ impl GuestRoom {
     }
 
     /// The host's picks as its answer to a change gave them, until its next beads say otherwise.
-    fn note_accountable(&mut self, chosen: &std::collections::BTreeMap<String, String>) {
-        if let Some(a) = self
+    fn note_accountable(&mut self, bead: &str, after: Option<&str>) {
+        let Some(chosen) = self
             .j
             .beads
             .as_mut()
             .and_then(|b| b.get_mut("accountable"))
-            .filter(|a| a.is_object())
-        {
-            a["chosen"] = serde_json::json!(chosen);
-        }
+            .and_then(|a| a.get_mut("chosen"))
+            .and_then(|c| c.as_object_mut())
+        else {
+            return;
+        };
+        match after {
+            Some(name) => chosen.insert(bead.into(), name.into()),
+            None => chosen.remove(bead),
+        };
     }
 
     /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen}`.
@@ -1692,6 +1699,11 @@ impl Guest {
             .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
+            // Stop ends the wait; the host may still have done it, as when it doesn't answer.
+            if self.halted.load(Ordering::SeqCst) {
+                let _ = self.with("", |r| r.forget_ask(&id));
+                return Err(AskFailed::NoAnswer);
+            }
             // Once sent, a failed read (the room left mid-wait) doesn't say the host didn't do it.
             if let Some(a) = self
                 .with("", |r| r.answer(&id))
@@ -1744,16 +1756,23 @@ impl Guest {
         &self,
         bead: &str,
         name: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+    ) -> Result<(Option<String>, Option<String>), String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(ACCOUNTABLE_STOPPED.into());
+        }
         let ask = OwnerAsk::Accountable {
             bead: bead.into(),
             name: name.into(),
         };
         match self.ask_host(ask, ASK_WAIT)? {
-            Answer::Accountable(chosen) => {
+            Answer::Accountable {
+                bead: done,
+                before,
+                after,
+            } if done == bead => {
                 // Shown at once, not put back by the snapshot from before the change.
-                let _ = self.with("", |r| r.note_accountable(&chosen));
-                Ok(chosen)
+                let _ = self.with("", |r| r.note_accountable(bead, after.as_deref()));
+                Ok((before, after))
             }
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -3957,6 +3976,33 @@ mod tests {
     }
 
     #[test]
+    fn stop_ends_a_waiting_ask_and_refuses_a_new_accountable_change() {
+        use crate::room::RoomRole::Collaborator;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(Collaborator));
+        // Nothing listens here, so no host ever answers.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        g.connect(room);
+        std::thread::scope(|s| {
+            let started = Instant::now();
+            let change = s.spawn(|| g.set_accountable("demo-1", "Kim"));
+            wait_for("the change to be sent", 10, || {
+                g.with("", |r| !r.asks.is_empty()).unwrap()
+            });
+            crate::stop::Halt::halt(&g);
+            // Not the whole wait for an answer: Stop ends it, saying the host may not have it.
+            assert_eq!(change.join().unwrap(), Err(super::NO_ANSWER.to_string()));
+            assert!(started.elapsed() < ASK_WAIT);
+        });
+        assert_eq!(
+            g.set_accountable("demo-1", "Kim"),
+            Err(super::ACCOUNTABLE_STOPPED.to_string())
+        );
+    }
+
+    #[test]
     fn an_unanswered_steer_says_it_may_have_gone_rather_than_inviting_a_resend() {
         use crate::room::RoomRole::Owner;
         let d = tempfile::tempdir().unwrap();
@@ -4082,10 +4128,27 @@ mod tests {
         );
         h.tick(&sous, true);
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
-        let Some(Ok(Answer::Accountable(chosen))) = g.answer(&id) else {
+        let Some(Ok(Answer::Accountable {
+            bead,
+            before,
+            after,
+        })) = g.answer(&id)
+        else {
             panic!("not set: {:?}", g.answer(&id));
         };
-        assert_eq!(chosen.get("demo-1").map(String::as_str), Some("Kim"));
+        // Only the task changed, from nobody to Kim; no other picks travel with it.
+        assert_eq!(
+            (bead.as_str(), before, after.as_deref()),
+            ("demo-1", None, Some("Kim"))
+        );
+        // The next round sends the tasks again, though nothing else changed since the last.
+        assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
+        // The same pick again changes nothing, and says so.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set("Kim"), &mut seq, &sous);
+        assert!(matches!(
+            g.answer(&id),
+            Some(Ok(Answer::Accountable { before: Some(b), after: Some(a), .. })) if b == "Kim" && a == "Kim"
+        ));
         // Logged under the asker's name from the host's own list.
         let log = std::fs::read_to_string(picks.join(crate::accountable::LOG)).unwrap();
         assert!(log.contains(r#""by":"Sam""#), "{log}");
@@ -4161,7 +4224,7 @@ mod tests {
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
         // The host's answer to a guest's change shows at once, before its next beads.
-        g.note_accountable(&[("demo-1".to_string(), "Dan".to_string())].into());
+        g.note_accountable("demo-1", Some("Dan"));
         assert_eq!(
             g.accountable().unwrap()["chosen"],
             serde_json::json!({"demo-1": "Dan"})

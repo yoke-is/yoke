@@ -72,7 +72,8 @@ struct Logged {
 }
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
-/// default. Both must be among `people`: an agent can neither be chosen nor choose.
+/// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
+/// choice before and after, read under the same lock: the same when nothing changed.
 pub fn set(
     dir: &Path,
     project: &str,
@@ -80,7 +81,7 @@ pub fn set(
     name: &str,
     by: &str,
     people: &[String],
-) -> Result<()> {
+) -> Result<(Option<String>, Option<String>)> {
     crate::beads::check_bead_id(bead)?;
     let person = |n: &str| {
         people
@@ -110,7 +111,7 @@ pub fn set(
         None => beads.remove(bead),
     };
     if before == after {
-        return Ok(());
+        return Ok((before, after));
     }
     if beads.is_empty() {
         saved.remove(project);
@@ -122,8 +123,8 @@ pub fn set(
         change: Change {
             at: crate::chat::now_ms(),
             by,
-            before,
-            after,
+            before: before.clone(),
+            after: after.clone(),
         },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
@@ -132,7 +133,7 @@ pub fn set(
         .append(true)
         .open(dir.join(LOG))
         .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    Ok((before, after))
 }
 
 /// Every change of who is Accountable for `bead` in `project`, oldest first. A line that
