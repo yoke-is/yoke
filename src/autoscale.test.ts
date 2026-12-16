@@ -33,3 +33,30 @@ describe("automatic staffing settings", () => {
     expect(el.textContent).toContain("could not be updated");
   });
 });
+
+it("explains Keep before Undo and reloads the backend's confirmed Off state after refusal", async () => {
+  let enabled = true;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "autoscale_undo") { enabled = false; throw "This agent is kept. Turn off Keep before undoing its addition."; }
+    return { enabled, note: "Added Atlas (codex)", last: { name: "Atlas" }, pending: null };
+  });
+  const el = autoscaleSection(call as never); await flush();
+  el.querySelector("button")!.click(); await flush();
+  expect(el.querySelector("input")!.checked).toBe(false);
+  expect(el.textContent).toContain("Atlas is kept. Turn off Keep");
+});
+
+it("does not name a stale agent when Undo is refused and the reload fails", async () => {
+  let reads = 0;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "autoscale_undo") throw "This agent is kept.";
+    if (reads++ > 0) throw Error("offline");
+    return { enabled: true, note: "Added Atlas (codex)", last: { name: "Atlas" }, pending: null };
+  });
+  const el = autoscaleSection(call as never); await flush();
+  el.querySelector("button")!.click(); await flush();
+  expect(el.querySelector("input")!.disabled).toBe(true);
+  expect(el.querySelector("button")!.disabled).toBe(true);
+  expect(el.textContent).not.toContain("Atlas is kept");
+  expect(el.textContent).toContain("Refresh staffing status");
+});

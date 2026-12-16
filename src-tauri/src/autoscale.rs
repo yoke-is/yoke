@@ -133,6 +133,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
 fn managed(state: &State, pool: &Pool, a: &AgentState) -> bool {
     state.managed.iter().any(|m| {
         m.change.project == pool.project.id
+            && m.change.host == pool.project.kitchen.host
             && m.change.name == a.name
             && a.backend.as_deref() == Some(m.change.backend.as_str())
             && pool.owned.get(&a.name) == Some(&m.owner_since)
@@ -144,6 +145,9 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
             state.managed.retain(|m| {
                 if m.change.project != p.project.id {
                     return true;
+                }
+                if m.change.host != p.project.kitchen.host {
+                    return false;
                 }
                 if p.owned
                     .get(&m.change.name)
@@ -344,6 +348,22 @@ impl Runner {
         .map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())
     }
+    fn record_outcome(&self, state: &mut State, change: &Change, outcome: &str) -> Result<()> {
+        // The state is authoritative for ownership and Undo; try both records even if one fails.
+        let saved = self.save(state);
+        let audited = self.audit(change, outcome);
+        saved?;
+        if let Err(error) = audited {
+            state
+                .note
+                .push_str(". The staffing audit log needs checking.");
+            let _ = self.save(state);
+            crate::applog::write(&format!(
+                "Automatic staffing audit could not be written: {error}"
+            ));
+        }
+        Ok(())
+    }
     pub(crate) fn tick(&self, world: &dyn World, now: i64) -> Result<()> {
         let s = self.state()?;
         if !s.enabled || world.paused() {
@@ -420,7 +440,14 @@ impl Runner {
             current.pending = Some(c.clone());
             current.changed.insert(c.host.clone(), c.at);
             self.save(&current)?;
-            self.audit(&c, "attempted")?;
+            if let Err(error) = self.audit(&c, "attempted") {
+                current.pending = None;
+                current.note =
+                    "Staffing did not start because its audit log needs checking.".into();
+                self.save(&current)?;
+                *state = current;
+                return Err(error);
+            }
             self.inflight.store(true, Ordering::SeqCst);
             *state = current;
         }
@@ -433,11 +460,15 @@ impl Runner {
         let _lock = self.lock.lock().map_err(|e| e.to_string())?;
         let mut current = self.state()?;
         if current.pending.as_ref() != Some(&c) {
+            current.note="The staffing record changed during a command. Check that agent's swarm before continuing.".into();
+            let _ = self.record_outcome(&mut current, &c, "unconfirmed_metadata_changed");
+            *state = current;
+            flight.finish();
             return Err(
                 "The staffing record changed during the command; check its outcome.".into(),
             );
         }
-        let confirmed = match result {
+        let (confirmed, outcome) = match result {
             Ok(applied) => {
                 if !c.work {
                     current
@@ -475,15 +506,15 @@ impl Runner {
                     };
                 }
                 current.pending = None;
-                self.audit(
-                    &c,
+                (
+                    true,
                     if applied.follow_up {
                         "confirmed_needs_check"
                     } else {
                         "confirmed"
-                    },
-                )?;
-                true
+                    }
+                    .to_string(),
+                )
             }
             Err(ApplyError::Refused(reason)) => {
                 current.pending = None;
@@ -491,19 +522,17 @@ impl Runner {
                     current.note =
                         "Staffing skipped because conditions changed; it will check again.".into();
                 }
-                self.audit(&c, &format!("refused: {reason}"))?;
-                false
+                (false, format!("refused: {reason}"))
             }
             Err(ApplyError::Unknown(error)) => {
                 current.note="Staffing stopped. Check this Mac's runtime sign-in and agent list before switching it off and on.".into();
-                self.audit(&c, "unconfirmed")?;
-                self.save(&current)?;
+                self.record_outcome(&mut current, &c, "unconfirmed")?;
                 *state = current;
                 flight.finish();
                 return Err(error);
             }
         };
-        self.save(&current)?;
+        self.record_outcome(&mut current, &c, &outcome)?;
         *state = current;
         flight.finish();
         Ok(confirmed)
@@ -524,6 +553,11 @@ impl Runner {
         };
         let mut c = original.clone();
         if c.hire {
+            if state.kept.contains(&format!("{}:{}", c.project, c.name)) {
+                return Err(
+                    "This agent is kept. Turn off Keep before undoing its addition.".into(),
+                );
+            }
             let hosts = world.snapshot(&state)?;
             let safe = hosts.iter().flat_map(|h| &h.pools).any(|p| {
                 p.project.id == c.project
@@ -1526,6 +1560,88 @@ mod tests {
                 "--limit",
                 "0"
             ]));
+    }
+    #[test]
+    fn a_failed_confirmation_audit_cannot_erase_a_confirmed_hire() {
+        struct BrokenAudit(PathBuf);
+        impl World for BrokenAudit {
+            fn paused(&self) -> bool {
+                false
+            }
+            fn snapshot(&self, _: &State) -> Result<Vec<Host>> {
+                Ok(vec![host()])
+            }
+            fn apply(&self, _: &Change) -> std::result::Result<Applied, ApplyError> {
+                let path = self.0.join("autoscaler-actions.jsonl");
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                Ok(Applied {
+                    owner_since: Some(42),
+                    follow_up: false,
+                })
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        r.tick(&BrokenAudit(d.path().into()), 100).unwrap();
+        let s = r.state().unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        assert!(s.last.unwrap().hire);
+        assert!(s.note.contains("audit"));
+    }
+    #[test]
+    fn undo_explains_that_keep_must_be_released_and_preserves_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        let mut s = r.set(true).unwrap();
+        let c = pick(&mut State::default(), &[host()], 100).unwrap();
+        s.last = Some(c);
+        r.save(&s).unwrap();
+        r.keep(BTreeSet::from(["p:Atlas".into()])).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        let error = r.undo(&w, 200).err().unwrap();
+        assert!(error.contains("kept"));
+        let s = r.state().unwrap();
+        assert!(!s.enabled);
+        assert!(s.last.is_some());
+        assert!(w.calls.borrow().is_empty());
+    }
+    #[test]
+    fn moving_a_project_never_adopts_a_same_named_agent_on_another_mac() {
+        let mut state = State::default();
+        let mut h = host();
+        h.pools[0].ready = 0;
+        track(&mut state, &mut h.pools[0]);
+        state.idle_since.insert(key("p", "Atlas"), 0);
+        h.name = "another-mac".into();
+        h.pools[0].project.kitchen.host = h.name.clone();
+        assert!(pick(&mut state, &[h], 1000).is_none());
+        assert!(state.managed.is_empty());
+    }
+    #[test]
+    fn an_unwritable_attempt_log_starts_nothing_and_does_not_create_an_unknown_outcome() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Runner::new(d.path());
+        r.set(true).unwrap();
+        let path = d.path().join("autoscaler-actions.jsonl");
+        std::fs::create_dir(&path).unwrap();
+        let w = Fake {
+            paused: std::cell::Cell::new(false),
+            fail: false,
+            calls: Default::default(),
+        };
+        assert!(r.tick(&w, 100).is_err());
+        assert!(w.calls.borrow().is_empty());
+        assert!(r.state().unwrap().pending.is_none());
+        std::fs::remove_dir(&path).unwrap();
+        r.tick(&w, 400).unwrap();
+        assert_eq!(w.calls.borrow().len(), 1);
     }
     fn agent(name: &str, backend: &str) -> AgentState {
         AgentState {
