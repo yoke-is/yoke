@@ -5556,6 +5556,9 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             h.room.invited_by.get("00000000000000aa"),
             Some(&crate::room::Maker::Owner("m1".into()))
         );
+        // Its key token is kept, and the link carries it, so the guest's ask for the room key works.
+        let token = crate::room::tests::key_token(&h, "00000000000000aa").expect("a key token");
+        assert!(link.contains(&format!("&w={token}")), "{link}");
         // Another guest holds the room key: it can open the ack, but not the link inside it.
         let (_, plain) = g
             .key
