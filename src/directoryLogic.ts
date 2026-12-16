@@ -72,7 +72,7 @@ export interface Person {
 
 /** What each room role may do, in the words the Share dialog uses. */
 export const CAN: Record<string, string> = {
-  host: "runs the project and its agents on this Mac, and approves what ships",
+  host: "runs the project from this Mac and approves what ships",
   owner: "invites people, steers agents and edits the Library",
   collaborator: "messages the agents and adds to the Library",
   viewer: "can look, not act",

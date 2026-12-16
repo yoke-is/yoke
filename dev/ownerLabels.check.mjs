@@ -28,7 +28,7 @@ try {
     if (check) {
       const lines = await roles.locator('li strong').allTextContents();
       assert.ok(lines.length > 0 && lines.every((l) => l === 'Owner'), JSON.stringify(lines));
-      assert.match(await roles.textContent(), /runs the project and its agents on this Mac/);
+      assert.match(await roles.textContent(), /runs the project from this Mac/);
       assert.deepEqual(errors, []);
     }
     await page.close();
