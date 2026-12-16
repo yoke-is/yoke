@@ -143,10 +143,10 @@ it("keeps the Deploy tab's copy true after a change on Shipped, and unread when 
   const id = (p as { id: string }).id;
   await shown(p, [product({ project: id, visibility: "private" })]);
   const answer = app.call.getMockImplementation()!;
-  let refuse = false;
+  let refuse: unknown;
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "site_deploy_state") return { local: true, site: "dist", live: "https://ydp-p1.yoke-is.workers.dev", access: "permissioned" };
-    if (cmd === "site_access_set" && refuse) throw new Error("offline");
+    if (cmd === "site_access_set" && refuse) throw refuse;
     return answer(cmd);
   });
   sitePreview(p);
@@ -156,11 +156,16 @@ it("keeps the Deploy tab's copy true after a change on Shipped, and unread when 
   press(".shipped-tile", "Make public");
   await flush(); await flush();
   expect(sitePreview(p)!.textContent).toContain("Public: anyone with the address can open it.");
-  refuse = true;
-  press(".shipped-tile", "Public");
-  press(".shipped-tile", "Make public");
-  await flush(); await flush();
-  expect(sitePreview(p)!.textContent).toContain("Preview access couldn't be read.");
+  for (const [why, says] of [
+    [{ kind: "stopped", message: "Everything is stopped. Resume first." }, "Public: anyone with the address can open it."],
+    [new Error("offline"), "Preview access couldn't be read."],
+  ] as const) {
+    refuse = why;
+    press(".shipped-tile", "Public");
+    press(".shipped-tile", "Make public");
+    await flush(); await flush();
+    expect(sitePreview(p)!.textContent).toContain(says);
+  }
 });
 
 it("reads paused when a product is paused", async () => {

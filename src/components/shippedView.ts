@@ -55,8 +55,12 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   try { await call("site_access_set", { id: pr.project, access }); noteAccess(pr.project, access); }
   catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    failed = err?.kind === "stopped" && err.message ? err.message : `Couldn't finish changing who can open ${pr.name}. Check the setting before retrying.`;
-    noteAccess(pr.project, null);
+    // Stopped: nothing was sent, so nothing changed.
+    if (err?.kind === "stopped" && err.message) failed = err.message;
+    else {
+      failed = `Couldn't finish changing who can open ${pr.name}. Check the setting before retrying.`;
+      noteAccess(pr.project, null);
+    }
   }
   await load(s);
   if (failed) { s.error = failed; render(); }
@@ -89,8 +93,9 @@ function visibility(pr: Product, s: Shelf, place: "tile" | "panel", home: string
  *  address would ask them to sign in. */
 function goTo(pr: Product, s: Shelf) {
   if (pr.visibility !== "private" || pr.state !== "live") return void call("open_url", { url: pr.url }).catch(() => {});
+  const failed = `Couldn't open ${pr.name}. Sign in and try again.`;
   const say = (error?: string) => { s.error = error; render(); };
-  void call("site_preview_open", { id: pr.project }).then(() => say(), () => say(`Couldn't open ${pr.name}. Sign in and try again.`));
+  void call("site_preview_open", { id: pr.project }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
 
 function builder(name: string | null): HTMLElement | null {
