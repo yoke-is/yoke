@@ -3,7 +3,7 @@
 import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
-import { icon, iconButton } from "./icons";
+import { icon, iconButton, type Icon } from "./icons";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { writeClipboard } from "./copyButton";
 
@@ -20,7 +20,7 @@ export interface ViewerActions {
   /** True after saving the image, false when the person dismisses the picker. */
   download: () => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
-  chat: () => void;
+  chat?: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -132,14 +132,17 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = h("button", {
-    type: "button", class: "viewer-action", "aria-label": "Annotate", "aria-disabled": "true", title: "Annotate (coming soon)",
-  }, icon(Pencil));
-  const chat = iconButton(MessageSquare, "Chat", () => {
+  const unavailable = (node: Icon, name: string, title = `${name} (coming soon)`) => h("button", {
+    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title,
+  }, icon(node));
+  const ask = actions.chat;
+  const noContext = "No text or labeled items in this selection.";
+  if (!ask) note.textContent = noContext;
+  const chat = ask ? iconButton(MessageSquare, "Chat", () => {
     close();
-    actions.chat();
-  }, "viewer-action");
-  return [copy, download, annotate, ...(share ? [share] : []), chat];
+    ask();
+  }, "viewer-action") : unavailable(MessageSquare, "Chat", noContext);
+  return [copy, download, unavailable(Pencil, "Annotate"), ...(share ? [share] : []), chat];
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
