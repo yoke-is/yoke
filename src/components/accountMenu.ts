@@ -14,6 +14,8 @@ let accountShown = false;
 let outside: AbortController | null = null;
 
 function setOpen(on: boolean) {
+  const was = open;
+  const inside = !!document.activeElement?.closest(".account");
   open = on;
   accountShown = false;
   outside?.abort();
@@ -26,6 +28,20 @@ function setOpen(on: boolean) {
     }, { capture: true, signal: outside.signal });
   }
   render();
+  // Keyboard focus goes into the menu when it opens and back to the row when it closes.
+  if (on && !was) document.querySelector<HTMLElement>(".account-menu .item")?.focus();
+  else if (!on && was && inside) document.querySelector<HTMLElement>(".account .account-row, .account .account-more")?.focus();
+}
+
+/** Up and Down move between the menu's items, wrapping at the ends. */
+function arrows(e: KeyboardEvent) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(".item")];
+  const at = items.indexOf(document.activeElement as HTMLElement);
+  const down = e.key === "ArrowDown";
+  const next = at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : items.length - 1)) % items.length;
+  items[next]?.focus();
+  e.preventDefault();
 }
 
 const close = () => setOpen(false);
@@ -45,7 +61,7 @@ export function resetAccountMenu() {
 }
 
 function avatar(p: Person): HTMLElement {
-  return h("span", { class: "avatar", "aria-hidden": "true" }, (shownName(p)[0] ?? "?").toUpperCase());
+  return h("span", { class: "avatar", "aria-hidden": "true" }, (Array.from(shownName(p))[0] ?? "?").toUpperCase());
 }
 
 function item(label: string, onClick: () => void): HTMLButtonElement {
@@ -64,7 +80,7 @@ function menu(p: Person | null): HTMLElement {
     : null;
   head?.setAttribute("aria-expanded", String(accountShown));
   const updates = updateMenuItems(close);
-  return h(
+  const el = h(
     "div",
     { class: "account-menu", role: "menu", "aria-label": "Account" },
     head,
@@ -80,9 +96,11 @@ function menu(p: Person | null): HTMLElement {
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
     item("Help", then(openHelp)),
     p ? item("Sign out", then(() => void signOut())) : null,
-    updates.length ? h("hr", {}) : null,
+    updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
+  el.addEventListener("keydown", arrows);
+  return el;
 }
 
 /** The account row and, while open, its menu. */
