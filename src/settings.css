@@ -2,7 +2,7 @@
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
 /* Every section stays listed down to the smallest window (520 px tall): the box starts 92 px below
    the window's top and ends 12 px above its bottom. Rows are about 26 px in a window taller than
-   740 px (room for a section or two more than there are), and about 17 px in one 740 px or shorter. */
+   740 px (room for about one section more than there are), and about 17 px in one 740 px or shorter. */
 .settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 0; max-height: calc(100vh - 104px); overflow-y: auto; padding: 6px 0; }
 .settings .settings-nav button { border: 0; background: none; padding: 4px 10px; line-height: 1.3; text-align: left; color: var(--ink-2); }
 @media (max-height: 740px) {
