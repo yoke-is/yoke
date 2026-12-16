@@ -361,7 +361,7 @@ fn emailable(link: &str) -> bool {
         fields.split('&').all(|f| {
             matches!(
                 f.split_once('='),
-                Some(("i" | "relay" | "w" | "b" | "r" | "n", _))
+                Some(("i" | "relay" | "w" | "b" | "c" | "r" | "n", _))
             )
         })
     })

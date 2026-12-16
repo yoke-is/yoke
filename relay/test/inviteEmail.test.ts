@@ -96,6 +96,10 @@ describe("invite email", () => {
       `${good}&n=caf\u00e9`,
       `${good}&n=${"x".repeat(481)}`,
       `${good.replace("&r=", `&b=${"x".repeat(81)}&r=`)}`,
+      // A canvas with no task, or whose id isn't one the app makes.
+      good.replace("&r=", "&c=c2&r="),
+      good.replace("&r=", "&c=c2&b=card-2&r="),
+      ...["", "x".repeat(41), "C2", "-c2", "your_account"].map((c) => good.replace("&r=", `&b=card-2&c=${c}&r=`)),
       // A field twice, or out of the app's order.
       `${at}#i=S&w=${TOKEN}&w=${TOKEN}&r=viewer`,
       `${at}#w=${TOKEN}&i=S&r=viewer`,
