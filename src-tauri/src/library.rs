@@ -847,8 +847,9 @@ impl Library {
         }
         if let Some(t) = title {
             next.title = t;
-            // Undo may bring back a title that was made from the item.
-            next.titled = op == "edit";
+            // A renamed title may keep words made from the item, and Undo may bring them back:
+            // only a typed title stays typed.
+            next.titled &= op == "edit";
         }
         next.host_added &= !from_room;
         index.items[at] = next.clone();
@@ -1358,10 +1359,49 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(l.edit(&pasted_token.id, labelled, "AD", 8).unwrap().titled);
+        assert!(!l.edit(&pasted_token.id, labelled, "AD", 8).unwrap().titled);
+        // So does a password in a pasted address, which redaction wouldn't catch.
+        let pasted_site = add_text(&l, "", "https://pat:SITEPASSMARK@example.com/");
+        let labelled = Edit {
+            title: Some(format!("{} (staging)", pasted_site.title)),
+            expected: EditVersion {
+                title: Some(pasted_site.title.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!l.edit(&pasted_site.id, labelled, "AD", 9).unwrap().titled);
+        // A typed title, renamed, stays typed; a token typed into it is still kept out.
+        let plan = add_text(&l, "Plan", "the plan");
+        let renamed = Edit {
+            title: Some(format!("Plan {token}")),
+            expected: EditVersion {
+                title: Some("Plan".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(l.edit(&plan.id, renamed, "AD", 10).unwrap().titled);
+        // A file's name counts as typed whatever path added it.
+        let runbook = add_file(&l, "Runbook.md", "text/markdown", b"# Runbook");
         let brief = l.agents_brief().unwrap();
         assert!(!brief.contains(&token), "{brief}");
-        assert!(brief.contains(crate::secrets::MARKER), "{brief}");
+        assert!(!brief.contains("SITEPASSMARK"), "{brief}");
+        assert!(
+            brief.contains(&format!(
+                "lib-{}: pasted text \"Plan {}\"",
+                plan.id,
+                crate::secrets::MARKER
+            )),
+            "{brief}"
+        );
+        assert!(
+            brief.contains(&format!(
+                "lib-{}: file (text/markdown) \"Runbook.md\"",
+                runbook.id
+            )),
+            "{brief}"
+        );
         let line = |id: &str| -> String {
             let brief = l.agents_brief().unwrap();
             let start = brief.find(&format!("lib-{id}: ")).unwrap();
@@ -1393,7 +1433,7 @@ mod tests {
         ] {
             assert!(!brief.contains(mark), "{mark}: {brief}");
         }
-        // The host's rename is a typed title; undoing it brings back the made one, unshown.
+        // Renaming a made title doesn't make it typed, and Undo leaves it unshown too.
         let rename = Edit {
             title: Some("Notes".into()),
             expected: EditVersion {
@@ -1403,7 +1443,7 @@ mod tests {
             ..Default::default()
         };
         l.edit(&notes.id, rename, "AD", 4).unwrap();
-        assert!(line(&notes.id).contains("pasted text \"Notes\""));
+        assert!(line(&notes.id).starts_with(&format!("lib-{}: pasted text, file", notes.id)));
         let undo = UndoEdit {
             before: EditVersion {
                 title: Some(notes.title.clone()),
