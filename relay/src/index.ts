@@ -2,11 +2,14 @@ import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech } from "./speech";
+import { browserAccess } from "./browser";
 import type { GoogleTtsEnv } from "./googleTts";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
+import { previewAccess, previewLogin } from "./deployAccess";
+import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
@@ -22,6 +25,7 @@ export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
+  WEB_JOIN_RELAY?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -116,10 +120,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
-import { previewAccess, previewLogin } from "./deployAccess";
-import { verifyHostingCheck } from "./hostingCheck";
-
-export default {
+const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
@@ -177,8 +178,14 @@ export default {
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse();
+    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse(env.WEB_JOIN_RELAY);
 
     return json({ error: "not_found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;
+
+export default {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return browserAccess(request, () => handler.fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<Env>;
