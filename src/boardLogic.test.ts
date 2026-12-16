@@ -455,6 +455,22 @@ describe("unblockPlan", () => {
     // Someone else's approval isn't the person's.
     expect(unblockPlan(t, byId, [c("Unblock: approve the deploy"), c("Approved by legal last week, but this still needs you.")])!.approve).toBe(true);
   });
+  it("reads the three Needs-you fields and checks approval only in the requested action", () => {
+    const t = bead("t", { labels: ["needs-you"] });
+    const byId = new Map([["t", t]]);
+    const text = "Unblock:\nThe blocker: The certificate expired.\nProposed fix: Approve a new certificate.\nWhat you can do: Send the new certificate.";
+    expect(unblockPlan(t, byId, [c(text)])).toMatchObject({
+      blocker: "The certificate expired.", proposal: "Approve a new certificate.", how: "Send the new certificate.", approve: false,
+    });
+    const approval = c(text.replace("Send the new certificate.", "Approve the certificate change."));
+    expect(unblockPlan(t, byId, [approval])?.approve).toBe(true);
+    expect(unblockPlan(t, byId, [approval, c(APPROVED)])).toMatchObject({ how: "Approve the certificate change.", approve: false });
+  });
+  it("offers approval from a structured note on a blocked task without the Needs-you label", () => {
+    const t = bead("t", { status: "blocked" });
+    const note = "The blocker: Staging is out of date.\nProposed fix: Deploy the new build.\nWhat you can do: Approve the deploy.";
+    expect(unblockPlan(t, new Map([[t.id, t]]), [c(`Unblock:\n${note}`)])).toMatchObject({ how: note, approve: true });
+  });
   it("reads instructions on the next line, across lines up to a blank one, and with Windows line ends", () => {
     const t = bead("t", { status: "blocked" });
     const byId = new Map([["t", t]]);
