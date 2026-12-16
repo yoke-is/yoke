@@ -101,12 +101,8 @@ pub fn ask_from(token: &str, ask: &([u8; 32], [u8; 32]), room: &str, member: &st
     let Some(t) = decode32(token) else {
         return false;
     };
-    let want = ask_mac(&t, room, member, &ask.0);
     // Constant time, so how much of a guess matched doesn't show.
-    want.iter()
-        .zip(ask.1.iter())
-        .fold(0u8, |d, (a, b)| d | (a ^ b))
-        == 0
+    hmac::Mac::verify_slice(ask_hmac(&t, room, member, &ask.0), &ask.1).is_ok()
 }
 
 fn framed(label: &[u8], parts: &[&[u8]]) -> Vec<u8> {
@@ -118,16 +114,22 @@ fn framed(label: &[u8], parts: &[&[u8]]) -> Vec<u8> {
     v
 }
 
-/// HKDF-Expand is HMAC-SHA256 under a key derived from the token: a MAC over the ask.
-fn ask_mac(token: &[u8; 32], room: &str, member: &str, pk: &[u8; 32]) -> [u8; 32] {
-    let mut mac = [0u8; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(Some(token), b"yoke keyask v1")
-        .expand(
-            &framed(b"ask", &[room.as_bytes(), member.as_bytes(), pk]),
-            &mut mac,
-        )
-        .expect("32 bytes is a valid HKDF-SHA256 length");
+/// HMAC-SHA256 under the token, over the room, the member and the guest's public key.
+fn ask_hmac(token: &[u8; 32], room: &str, member: &str, pk: &[u8; 32]) -> hmac::Hmac<sha2::Sha256> {
+    use hmac::Mac;
+    let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(token)
+        .expect("HMAC takes a key of any length");
+    mac.update(&framed(
+        b"yoke keyask v1",
+        &[room.as_bytes(), member.as_bytes(), pk],
+    ));
     mac
+}
+
+fn ask_mac(token: &[u8; 32], room: &str, member: &str, pk: &[u8; 32]) -> [u8; 32] {
+    hmac::Mac::finalize(ask_hmac(token, room, member, pk))
+        .into_bytes()
+        .into()
 }
 
 #[derive(Serialize, Deserialize)]

@@ -334,8 +334,8 @@ pub struct GuestRoom {
     key: RoomKey,
     /// Waiting for the host's app to hand over the room key, wrapped to this secret.
     key_ask: Option<crate::keywrap::GuestSecret>,
-    /// The host's frames that came while waiting, read once the key comes.
-    keyless_frames: Vec<Frame>,
+    /// The key came: reconnect, so the relay replays what came while waiting for it.
+    rejoin: bool,
     path: PathBuf,
     connected: bool,
     host_seen: Option<Instant>,
@@ -525,7 +525,7 @@ impl GuestRoom {
             j,
             key,
             key_ask,
-            keyless_frames: Vec::new(),
+            rejoin: false,
             path: dir.join(FILE),
             connected: false,
             host_seen: None,
@@ -909,9 +909,7 @@ impl GuestRoom {
             return;
         }
         if self.key_ask.is_some() {
-            // Read once the key comes; `last_seq` stays put, so a restart asks the relay again.
-            // No more come than the relay's backlog holds, and what the host sends meanwhile.
-            self.keyless_frames.push(f);
+            // Not readable yet. `last_seq` stays put, so the relay replays it once the key comes.
             return;
         }
         if matches!(
@@ -1016,13 +1014,15 @@ impl GuestRoom {
         self.key = key;
         self.key_ask = None;
         self.canvas_resync = true;
-        for f in std::mem::take(&mut self.keyless_frames) {
-            self.on_frame(f, now);
-        }
-        if let Some(s) = seq {
-            self.j.last_seq = self.j.last_seq.max(s);
-        }
+        self.host_seen = Some(now);
+        // `last_seq` stays where it was: the relay replays everything after it on the new socket.
+        self.rejoin = true;
         self.persist();
+    }
+
+    /// Whether the socket should reconnect now, once.
+    fn take_rejoin(&mut self) -> bool {
+        std::mem::take(&mut self.rejoin)
     }
 
     /// Err while the room key hasn't come yet, so nothing is sealed without it.
@@ -1469,6 +1469,10 @@ fn session(
         if online != shown {
             shown = online;
             changed();
+        }
+        if lock().take_rejoin() {
+            let _ = ws.close(None);
+            return greeted;
         }
         if greeted {
             let out = lock().outgoing(&sent);
@@ -2945,10 +2949,13 @@ mod tests {
             &mut seq,
         );
         g.hello(true, Some(HOST), Some(RoomRole::Owner));
-        for f in said {
-            g.on_frame(f, now);
+        // Replayed on every reconnect while waiting: none of it is read or counted as read.
+        for _ in 0..2 {
+            for f in said.clone() {
+                g.on_frame(f, now);
+            }
         }
-        assert!(g.thread().is_empty() && g.j.last_seq == 0, "held, not lost");
+        assert!(g.thread().is_empty() && g.j.last_seq == 0, "not lost");
         assert_eq!(g.view(now).problem.as_deref(), Some(WAITING_FOR_KEY));
         assert_eq!(
             g.ask(OwnerAsk::Invite {
@@ -2963,11 +2970,17 @@ mod tests {
         assert!(crate::keywrap::is_keywrap(
             frames[0].body.as_deref().unwrap()
         ));
-        for f in frames {
+        for f in frames.clone() {
             g.on_frame(f, now);
         }
         assert_eq!(g.j.key, h.room.key);
         assert!(g.view(now).problem.is_none());
+        // The socket reconnects, once, and the relay replays from where the guest was.
+        assert!(g.take_rejoin() && !g.take_rejoin());
+        assert_eq!(g.j.last_seq, 0);
+        for f in said.into_iter().chain(frames) {
+            g.on_frame(f, now);
+        }
         assert_eq!(g.thread().len(), 1, "what came before the key is read");
         assert_eq!(g.j.last_seq, seq);
         // The key is kept, and the message that waited now goes, sealed with it.
@@ -3002,6 +3015,8 @@ mod tests {
         h.on_frame(ask(&relay, &forged, &mut seq), &sous, &sam());
         let first = g.key_ask.as_ref().unwrap();
         h.on_frame(ask(first, &token, &mut seq), &sous, &sam());
+        // A forged ask after the real one doesn't displace it.
+        h.on_frame(ask(&relay, &forged, &mut seq), &sous, &sam());
         // The token is used up: a second key with it, before Admit, doesn't replace the first.
         let other = crate::keywrap::GuestSecret::random();
         h.on_frame(ask(&other, &token, &mut seq), &sous, &sam());
