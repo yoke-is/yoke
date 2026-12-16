@@ -758,21 +758,23 @@ pub fn classify_library_held(
         // conversation and merges duplicate moment IDs without sending the item again.
         if last.take().is_some() {
             checkpoint(&mut cache, &job)?;
+            return Err(
+                "Sparkle lost its place. Try again to collect this item's memories.".into(),
+            );
         }
-        return Err("Sparkle lost its place. Try again to collect this item's memories.".into());
+        return Err("Sparkle couldn't replay this item's complete results.".into());
     }
-    if got.ended && got.end_reason.as_deref() != Some("requested") {
-        let reason = got.end_reason.as_deref();
-        if matches!(reason, Some("failed" | "idle" | "plan_limit")) {
-            // Only a confirmed unsuccessful end permits another upload, after a fresh click.
-            keep(&cache)?;
-            return Err(if reason == Some("plan_limit") {
-                "Sparkle reached a limit while reading this item. Check your Memory credits and try again."
-            } else {
-                "Sparkle couldn't finish reading this item. Try again to start a new read."
-            }.into());
-        }
-        return Err("Sparkle didn't confirm it finished reading this item.".into());
+    // Sparkle treats unknown reasons like a requested end. Only an explicit failure permits
+    // another upload after a fresh click; an idle conversation has already flushed its moments.
+    if let (true, Some(reason @ ("failed" | "plan_limit"))) = (got.ended, got.end_reason.as_deref())
+    {
+        cache.library.remove(&input.key);
+        keep(&cache)?;
+        return Err(if reason == "plan_limit" {
+            "Sparkle reached a limit while reading this item. Check your Memory credits and try again."
+        } else {
+            "Sparkle couldn't finish reading this item. Try again to start a new read."
+        }.into());
     }
     if got.last.is_some() {
         *last = got.last;
@@ -1685,36 +1687,46 @@ mod tests {
 
     #[test]
     fn library_only_reuploads_after_an_explicit_retry_of_a_confirmed_failure() {
-        for (reason, retryable) in [
-            (None, false),
-            (Some("failed"), true),
-            (Some("plan_limit"), true),
-        ] {
+        for reason in ["failed", "plan_limit"] {
             let dir = tempfile::tempdir().unwrap();
             let api = LibraryFake::default();
             let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
             api.seconds.set(input.seconds());
             api.replies.borrow_mut().push_back(Followed {
                 ended: true,
-                end_reason: reason.map(str::to_owned),
+                end_reason: Some(reason.to_owned()),
                 ..Followed::default()
             });
             assert!(find_library(&api, dir.path(), &input).is_err());
-            let progress = if retryable {
-                LibraryProgress::Upload
-            } else {
-                LibraryProgress::Collect
-            };
             assert_eq!(
                 library_progress(dir.path(), "project", &input),
-                Ok(progress)
+                Ok(LibraryProgress::Upload)
             );
             assert_eq!(api.opened.get(), 1);
             assert_eq!(api.sent.borrow().len(), 1);
 
             api.replies.borrow_mut().push_back(library_finished(vec![]));
             assert_eq!(find_library(&api, dir.path(), &input), Ok(0));
-            assert_eq!(api.opened.get(), if retryable { 2 } else { 1 });
+            assert_eq!(api.opened.get(), 2);
+        }
+    }
+
+    #[test]
+    fn library_keeps_results_when_the_end_is_idle_or_has_no_reason() {
+        for reason in [Some("idle"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let api = LibraryFake::default();
+            let input = LibraryInput::new("item", "Keep this", 5, "Person").unwrap();
+            api.seconds.set(input.seconds());
+            api.replies.borrow_mut().push_back(Followed {
+                moments: vec![found_in_library("memory-1", "memory")],
+                ended: true,
+                end_reason: reason.map(str::to_owned),
+                ..Followed::default()
+            });
+            assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+            assert_eq!(find_library(&api, dir.path(), &input), Ok(1));
+            assert_eq!(api.sent.borrow().len(), 1);
         }
     }
 
