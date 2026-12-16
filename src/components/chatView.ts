@@ -14,7 +14,7 @@ import { beadChip } from "./beadChip";
 import { markIcon } from "./beadMark";
 import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
-import { button, h, type Child } from "../dom";
+import { button, focusKeyed, h, type Child } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -728,9 +728,9 @@ function startHere(p: Project): HTMLElement | null {
     h(
       "div",
       { class: "actions" },
-      withContext(button("Add agent", () => openDialog("bots", p.id), "btn primary"), controlContext(`Add an agent to ${p.name}`, p)),
+      withContext(focusKeyed(button("Add agent", () => openDialog("bots", p.id), "btn primary"), "start-add-agent"), controlContext(`Add an agent to ${p.name}`, p)),
       // Until the room relay answers, an invite could only fail.
-      state.relayUp ? withContext(button("Invite people", () => openDialog("invite", p.id), "btn"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+      state.relayUp ? withContext(focusKeyed(button("Invite people", () => openDialog("invite", p.id), "btn"), "start-invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
     ),
   );
 }
