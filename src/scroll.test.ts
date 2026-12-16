@@ -27,7 +27,7 @@ it("reads retained descendants before the render moves them, restoring both scro
 
 it.each([
   ['main', '<main></main>'],
-  ['.projects', '<ul class="projects"></ul>'],
+  ['.side-lists', '<div class="side-lists"></div>'],
   ['.panel', '<aside class="panel"></aside>'],
   ['.epics', '<nav class="epics"></nav>'],
   ['.lane-cards', '<div data-column="backlog"><div class="lane-cards"></div></div>'],
@@ -129,4 +129,18 @@ it("leaves synchronous owner-managed speech follow in control", () => {
     text.scrollTop = 0;
   });
   expect(text.scrollTop).toBe(900);
+});
+
+it("never reads the scroll of what a closed <details> hides, and still keeps an open one's", () => {
+  const root = mount('<main><details class="msg-menu"><summary>⋯</summary><div class="items"><button>Copy</button></div></details><details open><summary>Facts</summary><pre>wide line</pre></details></main>');
+  const hidden = root.querySelector<HTMLElement>(".items")!;
+  let reads = 0;
+  for (const el of [hidden, hidden.querySelector("button")!]) {
+    Object.defineProperty(el, "scrollTop", { get: () => (reads++, 0), configurable: true });
+    Object.defineProperty(el, "scrollLeft", { get: () => (reads++, 0), configurable: true });
+  }
+  root.querySelector("pre")!.scrollLeft = 60;
+  keepingScroll(root, () => { root.innerHTML = '<main><details open><summary>Facts</summary><pre>wide line</pre></details></main>'; });
+  expect(reads).toBe(0);
+  expect(root.querySelector("pre")!.scrollLeft).toBe(60);
 });

@@ -234,6 +234,7 @@ impl Rooms {
                 bridge: &bridge,
                 threads: &threads,
                 project: project.clone(),
+                tickets: Default::default(),
             };
             let changed = || {
                 if let Some(n) = &notify {
@@ -437,6 +438,7 @@ impl Rooms {
             bridge: &self.bridge,
             threads: &self.threads,
             project: project.into(),
+            tickets: Default::default(),
         };
         let api = Api::new(&h.room);
         let (t, frames) = f(&mut h, &sous, &api);
@@ -461,8 +463,12 @@ impl Rooms {
         self.with(project, |h, _, api| {
             let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
-                room::invite_link_on(&h.room, &secret, bead)
-                    .map(|l| room::invite_link_named(l, name.unwrap_or_default()))
+                room::invite_link_on(&h.room, &secret, bead).map(|l| {
+                    room::invite_link_named(
+                        room::invite_link_role(l, role),
+                        name.unwrap_or_default(),
+                    )
+                })
             });
             (link, Vec::new())
         })

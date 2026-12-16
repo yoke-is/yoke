@@ -96,9 +96,17 @@ describe("auto-retire", () => {
   it("counts down in hours to one decimal, then minutes in the last hour, then seconds", () => {
     const [M, H] = [60_000, 3600_000];
     expect([2 * H, 1.96 * H, H, H - 1, 36 * M + 59_000, M, M - 1, 35_200, 1].map((ms) => retireText(ms, false))).toEqual([
-      "2.0 hrs until retired", "1.9 hrs until retired", "1.0 hrs until retired", "59 min until retired", "36 min until retired",
+      "2.0 h until retired", "1.9 h until retired", "1.0 h until retired", "59 min until retired", "36 min until retired",
       "1 min until retired", "60 sec until retired", "36 sec until retired", "1 sec until retired",
     ]);
     expect([retireText(1.96 * H, true), retireCount(36 * M).unit]).toEqual(["1.9", "min"]);
+  });
+});
+
+describe("automatic staffing owns its own retirement clocks", () => {
+  it("does not show or execute the separate idle-retire timer for staffed agents", () => {
+    const s = fresh(); s.staffed = new Set([clockKey("p", "Atlas")]);
+    expect(watch(s, [agent("Atlas"), agent("manual")], 0, 2 * H)).toEqual(["manual"]);
+    expect(retiresIn(s, "p", "Atlas", 2 * H)).toBeNull();
   });
 });

@@ -16,7 +16,7 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
-export function stateWord(a: AgentState): string {
+export function stateWord(a: Pick<AgentState, "state" | "blocked"> & Partial<AgentState>): string {
   if (a.state === "stopped") return "stopped";
   const tone = agentTone(a);
   if (tone === "ok") return "working";
@@ -163,12 +163,19 @@ export function leadingBead(text: string | undefined, known: ReadonlySet<string>
  * in-progress bead assigned to it by name (`claims`: assignee → bead id).
  */
 export function taskBead(
-  a: Pick<AgentState, "name" | "active">,
+  a: Pick<AgentState, "name" | "active" | "task">,
   tickets: Record<string, string> | undefined,
   known: ReadonlySet<string>,
   claims: ReadonlyMap<string, string> | undefined,
 ): string | null {
-  return (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+  const shared = a.task && known.has(a.task) ? a.task : null;
+  return shared ?? (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+}
+
+/** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */
+export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | undefined): string {
+  if (a.state !== "busy") return "";
+  return title?.trim() || "Working";
 }
 
 /** Assignee → the in-progress bead they touched last. */

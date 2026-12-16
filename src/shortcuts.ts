@@ -6,10 +6,12 @@ import { isRemoteAgent } from "./logic";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
+import { escapeAccountMenu } from "./components/accountMenu";
 import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -32,6 +34,15 @@ function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
   document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  return true;
+}
+
+/** A screenshot into the message box on screen, as its button takes one; ⌘⇧2 reaches it from any app. */
+function captureAnywhere(): boolean {
+  const p = selectedProject();
+  if (!p || state.role === "guest") return false;
+  show("chat");
+  void screenshot(p);
   return true;
 }
 
@@ -60,7 +71,6 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
-  swarms: () => host({ kind: "kitchens" }),
   back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
@@ -78,6 +88,7 @@ const ACTIONS: Record<string, () => boolean> = {
     toggle?.click();
     return !!toggle;
   },
+  screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
     confirmEmergencyStop(() => void stopAll("button"));
@@ -132,7 +143,7 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
  *  stay up for hours, so it doesn't count. */
 const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
 
-/** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
+/** Escape leaves a full-window panel (Settings, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
   // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
@@ -144,10 +155,10 @@ function closePanel(e: KeyboardEvent): boolean {
     render();
     return true;
   }
-  if (escapeReport() || escapeWhatsNew()) return true;
+  if (escapeReport() || escapeWhatsNew() || escapeAccountMenu()) return true;
   if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
-  if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
+  if (!["settings", "add", "inbox", "people"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
 }
@@ -181,7 +192,7 @@ export function installShortcuts(): () => void {
     console.error("Menu shortcuts unavailable", error);
     return () => {};
   };
-  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet)];
+  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet), listen("capture-anywhere", () => !disposed && run("screenshot", "menu")).catch(quiet)];
   return () => {
     if (disposed) return;
     disposed = true;

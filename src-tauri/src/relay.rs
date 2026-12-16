@@ -12,9 +12,15 @@ use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
+/// Yoke's production relay, which also serves every invite link's join page.
+pub const PRODUCTION_RELAY: &str = "https://yoke.is";
+/// Yoke's staging relay. Rooms made on it stay on it, whatever the default later becomes.
+pub const STAGING_RELAY: &str = "https://relay-staging.yoke.is";
 /// Staging until the relay is reviewed for yoke.is; `YOKE_RELAY` overrides.
-pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
+pub const DEFAULT_RELAY: &str = STAGING_RELAY;
 const TICK: Duration = Duration::from_secs(4);
+/// The most one round may spend making oversize images smaller for the room.
+const SHRINK_FOR: Duration = Duration::from_secs(2);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 /// Unchanged snapshots go again this often (and on each connection), well
 /// inside the relay's backlog, so a guest back from days away isn't left stale.
@@ -22,10 +28,6 @@ const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_EVERY: Duration = Duration::from_millis(250);
-/// Library parts sent per pass of a room's loop, about 640 KB: while the loop idles a 25 MB
-/// open goes out in about 13 s, near the 2 MB/s a guest's budget allows, with chat, canvas
-/// and cursors sent between its parts.
-const LIBRARY_PARTS_PER_PASS: usize = 4;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
@@ -38,7 +40,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = ["https://yoke.is", DEFAULT_RELAY];
+const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
@@ -105,19 +107,35 @@ fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, 
             if codes.contains(&code.as_str()) {
                 Ok(true)
             } else {
-                Err(format!("the relay answered 404 {code}"))
+                eprintln!("yoke: the relay answered 404 {code}");
+                Err(SHARING_FAILED.into())
             }
         }
         Err(e) => Err(identity(e)),
     }
 }
 
+/// Any other failure, in words; what the relay or the network said goes to the log.
 fn why(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(code, r) => format!("the relay answered {code} {}", r.status_text()),
-        ureq::Error::Transport(t) => format!("couldn't reach the relay ({t})"),
+        ureq::Error::Status(code, r) => {
+            eprintln!("yoke: the relay answered {code} {}", r.status_text());
+            SHARING_FAILED.into()
+        }
+        ureq::Error::Transport(t) => {
+            eprintln!("yoke: couldn't reach the relay ({t})");
+            UNREACHABLE.into()
+        }
     }
 }
+
+/// The relay couldn't be reached at all.
+pub const UNREACHABLE: &str =
+    "Yoke can't reach the sharing service. Check your connection, then try again.";
+
+/// What a sharing request the relay refused or failed says, when nothing more specific is true.
+pub const SHARING_FAILED: &str =
+    "Sharing didn't work just now. Try again; if it keeps failing, use Report a problem.";
 
 /// Where a Clerk access token comes from: the signed-in session, or a stand-in in tests.
 pub type Token = std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
@@ -147,13 +165,16 @@ fn identity(e: ureq::Error) -> String {
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
                 Some("host_only") => "Only the person who shared this project can do that.".into(),
-                Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
+                Some("org_refused") => "Yoke couldn't set up sharing for your account. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
                     Some(m) if !m.is_empty() && m.len() <= 300 => m.into(),
                     _ => ROOM_QUOTA.into(),
                 },
-                other => format!("the relay refused this ({})", other.unwrap_or("403")),
+                other => {
+                    eprintln!("yoke: the relay refused this ({})", other.unwrap_or("403"));
+                    SHARING_FAILED.into()
+                }
             }
         }
         ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
@@ -230,9 +251,10 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
-/// The relay's 403 `not_member`, in words.
+/// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
+/// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "You aren't on this team yet. Ask the team's owner to add the email you signed in with.";
+    "Sharing for this project doesn't recognize your signed-in account. Sign in as whoever shared it; if that's you, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
@@ -544,52 +566,6 @@ impl Outgoing {
     }
 }
 
-/// Library answers being sent, a part from each in turn, so one big open doesn't hold up
-/// another guest's small one. Each is kept with the guest who asked.
-#[derive(Default)]
-struct Paced {
-    answers: VecDeque<(String, VecDeque<Frame>)>,
-}
-
-impl Paced {
-    /// `member`'s answer; with no parts to send it is done at once, and `member` comes back.
-    fn add(&mut self, member: String, parts: Vec<Frame>) -> Option<String> {
-        if parts.is_empty() {
-            return Some(member);
-        }
-        self.answers.push_back((member, parts.into()));
-        None
-    }
-    /// Up to `n` parts to send now, and the guests whose answer they finish.
-    fn pass(&mut self, n: usize) -> (Vec<Frame>, Vec<String>) {
-        let (mut out, mut done) = (Vec::new(), Vec::new());
-        while out.len() < n {
-            let Some((member, mut parts)) = self.answers.pop_front() else {
-                break;
-            };
-            out.extend(parts.pop_front());
-            if parts.is_empty() {
-                done.push(member);
-            } else {
-                self.answers.push_back((member, parts));
-            }
-        }
-        (out, done)
-    }
-    /// Drops the answers of guests `keep` refuses; returns whose they were.
-    fn keep_only(&mut self, keep: impl Fn(&str) -> bool) -> Vec<String> {
-        let mut dropped = Vec::new();
-        self.answers.retain(|(m, _)| {
-            let kept = keep(m);
-            if !kept {
-                dropped.push(m.clone());
-            }
-            kept
-        });
-        dropped
-    }
-}
-
 /// Keep `room` connected until `stop`: reconnect with exponential backoff, and
 /// send what arrives on `outbox` (frames the host's own actions produced).
 /// Frames not yet sent wait for the next connection. `changed` is called when
@@ -717,33 +693,6 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
-    // Library opens are read and sealed by one worker per connection, one at a time; it ends
-    // with the connection. Their parts are never stored by the relay, so not resent on another
-    // connection: a guest's wait ends when the socket drops.
-    lock().forget_library_opens();
-    let (work, to_seal) = std::sync::mpsc::channel::<crate::room::LibraryWork>();
-    let (sealed_tx, sealed) = std::sync::mpsc::channel::<(String, Vec<Frame>)>();
-    // Set when this connection's loop returns, a stop included: nothing still queued is read.
-    struct Ended(std::sync::Arc<AtomicBool>);
-    impl Drop for Ended {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-    }
-    let ended = Ended(std::sync::Arc::default());
-    let over = std::sync::Arc::clone(&ended.0);
-    crate::stop::spawn("room-library", move || {
-        for w in to_seal {
-            if over.load(Ordering::Relaxed) {
-                return;
-            }
-            let member = w.member.clone();
-            if sealed_tx.send((member, w.run())).is_err() {
-                return;
-            }
-        }
-    });
-    let mut paced = Paced::default();
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = ws.close(None);
@@ -768,7 +717,16 @@ fn session(
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
-            let found = crate::room::gather(sous, snap);
+            let mut found = crate::room::gather(sous, snap);
+            let deadline = Instant::now() + SHRINK_FOR;
+            // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+            let from = lock().shown();
+            found.shrink(from, &|| {
+                stop.load(Ordering::Relaxed) || Instant::now() >= deadline
+            });
+            if stop.load(Ordering::Relaxed) {
+                continue;
+            }
             out.queue.extend(lock().apply(found));
             ticked = Instant::now();
             if snap {
@@ -810,22 +768,11 @@ fn session(
                             changed();
                         }
                         Ok(f) => {
-                            let (replies, opens) = {
-                                let mut h = lock();
-                                (h.on_frame(f, sous, members), h.take_library_work())
-                            };
+                            let replies = lock().on_frame(f, sous, members);
                             if !replies.is_empty() {
                                 changed();
                             }
                             out.queue.extend(replies);
-                            for w in opens {
-                                let member = w.member.clone();
-                                if work.send(w).is_err() {
-                                    // The worker ended (it panicked): this open won't come.
-                                    eprintln!("yoke: the room's Library worker stopped; a guest's open was dropped");
-                                    lock().library_sent(&member);
-                                }
-                            }
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
@@ -861,31 +808,6 @@ fn session(
                     return end(greeted, Err(e.to_string()));
                 }
                 out.sent();
-            }
-            let mut done: Vec<String> = sealed
-                .try_iter()
-                .filter_map(|(member, parts)| paced.add(member, parts))
-                .collect();
-            if !paced.answers.is_empty() {
-                // A guest removed since they asked gets nothing more: every online member
-                // would receive the parts.
-                let h = lock();
-                done.extend(paced.keep_only(|m| h.lets_in(m)));
-            }
-            let (parts, finished) = paced.pass(LIBRARY_PARTS_PER_PASS);
-            done.extend(finished);
-            if !done.is_empty() {
-                let mut h = lock();
-                for m in &done {
-                    h.library_sent(m);
-                }
-            }
-            for f in parts {
-                if let Err(e) = ws.send(Message::text(
-                    serde_json::to_string(&f).expect("serializable"),
-                )) {
-                    return end(greeted, Err(e.to_string()));
-                }
             }
         }
     }
@@ -1124,7 +1046,7 @@ mod tests {
             (json_reply("404 Not Found", "{}"), "needs updating"),
             (
                 json_reply("403 Forbidden", r#"{"error":"org_refused"}"#),
-                "couldn't set up your team",
+                "couldn't set up sharing for your account",
             ),
             (
                 json_reply("503 Service Unavailable", "{}"),
@@ -1347,7 +1269,15 @@ mod tests {
         assert!(gone(r(500, "{}"), &["no_member"]).is_err());
         // Identity problems read as sign-in messages, not a bare status.
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
-        assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
+        assert_eq!(said(403, r#"{"error":"not_member"}"#), NOT_MEMBER);
+        assert!(!NOT_MEMBER.contains("team") && !NOT_MEMBER.contains("organization"));
+        // Codes and statuses the app has no words for go to the log, not the screen.
+        assert_eq!(said(403, r#"{"error":"something_new"}"#), SHARING_FAILED);
+        assert_eq!(said(500, "{}"), SHARING_FAILED);
+        assert_eq!(
+            gone(r(404, r#"{"error":"not_found"}"#), &["no_member"]),
+            Err(SHARING_FAILED.into())
+        );
         assert!(said(403, r#"{"error":"host_only"}"#).contains("shared this project"));
         assert_eq!(said(401, "{}"), SIGN_IN_REFUSED);
         assert!(said(503, "{}").contains("sign-in service"));
@@ -1595,162 +1525,6 @@ mod tests {
         );
         assert!(matches!(said[1], Ack::Answered { .. }));
         assert_eq!(h.room.revoked, ["m2"]);
-    }
-
-    #[test]
-    fn library_answers_go_a_part_from_each_in_turn() {
-        let part = |s: &str| Frame {
-            body: Some(s.into()),
-            ..Frame::default()
-        };
-        let mut p = Paced::default();
-        assert_eq!(
-            p.add(
-                "m1".into(),
-                (0..5).map(|i| part(&format!("a{i}"))).collect()
-            ),
-            None
-        );
-        assert_eq!(
-            p.add("m3".into(), Vec::new()),
-            Some("m3".into()),
-            "nothing to send"
-        );
-        assert_eq!(p.add("m2".into(), vec![part("b0"), part("b1")]), None);
-        let bodies = |fs: Vec<Frame>| fs.into_iter().map(|f| f.body.unwrap()).collect::<Vec<_>>();
-        let (sent, done) = p.pass(4);
-        assert_eq!(
-            (bodies(sent), done),
-            (
-                ["a0", "b0", "a1", "b1"].map(String::from).to_vec(),
-                vec!["m2".to_string()]
-            )
-        );
-        p.add("m2".into(), vec![part("c0"), part("c1")]);
-        // A guest no longer let in: their answer goes no further.
-        assert_eq!(p.keep_only(|m| m != "m2"), ["m2"]);
-        let (sent, done) = p.pass(4);
-        assert_eq!(
-            (bodies(sent), done),
-            (
-                vec!["a2".to_string(), "a3".into(), "a4".into()],
-                vec!["m1".to_string()]
-            )
-        );
-        assert!(p.pass(4).0.is_empty());
-    }
-
-    #[test]
-    fn a_big_library_open_leaves_room_for_chat_between_its_parts() {
-        use crate::library::{Kind, Library, NewItem};
-        use base64::Engine;
-        let d = tempfile::tempdir().unwrap();
-        let sous = FakeSous::default();
-        let mut h = host_room(d.path());
-        h.admit("m1", &sous, &sam()).1.unwrap();
-        // About 26 parts.
-        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
-        let item = Library::of(d.path(), "P")
-            .unwrap()
-            .add(
-                NewItem {
-                    kind: Some(Kind::File),
-                    mime: "application/octet-stream".into(),
-                    data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-                    ..NewItem::default()
-                },
-                "DROdio",
-                1,
-            )
-            .unwrap();
-        // How many parts the answer takes, sealed the same way under any key.
-        let (mime, stored) = Library::of(d.path(), "P").unwrap().bytes(&item.id).unwrap();
-        let expected = crate::library_room::seal(
-            &crate::seal::RoomKey::random(),
-            crate::seal::Sender::Host,
-            "r1",
-            "q1",
-            &crate::library_room::Reply::Content { mime },
-            &stored,
-        )
-        .unwrap()
-        .len();
-        let get = crate::library_room::Ask::Get { item: item.id };
-        let mut frames = crate::room::tests::library_ask(&h, "m1", "q1", &get);
-        frames.push(send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"})));
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut room = h.room.clone();
-        room.relay = format!("http://{}", l.local_addr().unwrap());
-        let url = socket_url(&room);
-        let room = Mutex::new(h);
-        let (_tx, rx) = mpsc::channel();
-        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
-        let got = std::thread::scope(|s| {
-            let relay = s.spawn(|| {
-                let (tcp, _) = l.accept().unwrap();
-                tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-                let mut ws = tungstenite::accept(tcp).unwrap();
-                ws.read().unwrap();
-                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
-                ws.send(Message::text(hello.to_string())).unwrap();
-                for f in &frames {
-                    ws.send(Message::text(serde_json::to_string(f).unwrap()))
-                        .unwrap();
-                }
-                // Until every part and the ack are in.
-                let mut got: Vec<Frame> = Vec::new();
-                let in_full = |got: &[Frame]| {
-                    got.iter().any(|f| f.kind == "ack")
-                        && got
-                            .iter()
-                            .filter(|f| {
-                                f.body
-                                    .as_deref()
-                                    .is_some_and(crate::library_room::is_library)
-                            })
-                            .count()
-                            == expected
-                };
-                while !in_full(&got) {
-                    if let Message::Text(t) = ws.read().unwrap() {
-                        got.push(serde_json::from_str(&t).unwrap());
-                    }
-                }
-                stop.store(true, Ordering::Relaxed);
-                got
-            });
-            run(
-                &room,
-                &sous,
-                &sam(),
-                &tokens(),
-                &url,
-                &rx,
-                &stop,
-                &online,
-                &|| {},
-            );
-            relay.join().unwrap()
-        });
-        let is_part = |f: &Frame| {
-            f.kind == "presence"
-                && f.body
-                    .as_deref()
-                    .is_some_and(crate::library_room::is_library)
-        };
-        let parts: Vec<usize> = (0..got.len()).filter(|&i| is_part(&got[i])).collect();
-        let ack = got.iter().position(|f| f.kind == "ack").expect("acked");
-        assert!(expected > 20, "{expected} parts");
-        assert_eq!(
-            room.lock().unwrap().opening("m1"),
-            0,
-            "sent, so not counted"
-        );
-        // The chat message was answered while the open was still going out.
-        assert!(
-            ack < *parts.last().unwrap(),
-            "ack at {ack}, parts {parts:?}"
-        );
     }
 
     #[test]

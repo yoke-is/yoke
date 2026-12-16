@@ -12,16 +12,22 @@ export interface ListWindow {
   atBottom: boolean;
   /** "Show earlier" was just pressed (see `drewAllAfterPress`). */
   pressed: boolean;
+  /** The newest drawn row, when the window was moved up to a row far from the end (`showAround`);
+   *  null draws to the end. */
+  last: string | null;
 }
 
-export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false });
+export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false, last: null });
 
 /** The index of the first row to draw. `include` lists rows that must be drawn, such as one the
  *  person asked to be shown or a question still waiting on them; the window grows to reach the
  *  oldest of them. */
 export function windowStart(w: ListWindow, ids: string[], include: string[] = []): number {
   // Back at the bottom, the window shrinks to one page again (still reaching any `include`).
-  if (w.atBottom) w.shown = w.page;
+  if (w.atBottom) {
+    w.shown = w.page;
+    w.last = null;
+  }
   const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
   let start = kept >= 0 ? kept : Math.max(0, ids.length - w.shown);
   const wanted = new Set(include);
@@ -31,6 +37,42 @@ export function windowStart(w: ListWindow, ids: string[], include: string[] = []
   w.first = ids[start] ?? null;
   return start;
 }
+
+/** The index after the last row to draw. */
+export function windowEnd(w: ListWindow, ids: string[]): number {
+  const at = w.last ? ids.indexOf(w.last) : -1;
+  if (at < 0) w.last = null;
+  return at < 0 ? ids.length : at + 1;
+}
+
+/** Rows drawn above a row brought into view with `showAround`. */
+const ABOVE = 5;
+
+/** Bring row `id` into the window. One far from the end gets a page of its own, starting just
+ *  above it, rather than a window from it to the end: drawing costs about as much as the rows it
+ *  draws, and a long thread holds thousands. */
+export function showAround(w: ListWindow, ids: string[], id: string): void {
+  const at = ids.indexOf(id);
+  if (at < 0) return;
+  const kept = !w.atBottom && w.first ? ids.indexOf(w.first) : -1;
+  const start = kept >= 0 ? kept : Math.max(0, ids.length - (w.atBottom ? w.page : w.shown));
+  const end = windowEnd(w, ids);
+  if (start <= at && at < end) return;
+  const from = Math.max(0, at - ABOVE);
+  const to = from + w.page;
+  w.first = ids[from];
+  w.last = to < ids.length ? ids[to - 1] : null;
+  w.atBottom = false;
+  w.shown = ids.length - from;
+}
+
+/** Draw one more page below a window that stops short of the end. */
+export function showLater(w: ListWindow, ids: string[]): void {
+  const at = windowEnd(w, ids);
+  w.last = at + w.page < ids.length ? ids[at + w.page - 1] : null;
+}
+
+export const laterLabel = (w: ListWindow, hidden: number) => `Show ${Math.min(w.page, hidden)} later (${hidden} more)`;
 
 /** Draw one more page above. The caller keeps the reader's place on screen. */
 export function showEarlier(w: ListWindow): void {

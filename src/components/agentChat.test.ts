@@ -37,7 +37,11 @@ it("keeps routine agent lines out of the project chat and shows both directions 
     { type: "posted", id: "post", at: 5, file: "update.md", text: "Update for you" },
   ]);
   const ids = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
-  expect(ids(chatView(p as never))).toEqual(["human", "human#0", "post#0"]);
+  // Routine lines stay in the log; the chat says agents talked, in one row after the turn.
+  const view = chatView(p as never);
+  expect(ids(view)).toEqual(["human", "human#0", "run-a", "post#0"]);
+  expect(view.querySelector(".agent-chat-summary")?.textContent).toBe("Agents exchanged 2 messages · Open log");
+  expect(view.textContent).not.toContain("Check delivery");
   const panel = agentChatLogPanel(p as never);
   expect(panel.querySelector(".side-panel-head h3")?.textContent).toBe("Agent-to-agent chat log");
   expect(ids(panel)).toEqual(["a", "b"]);
@@ -108,7 +112,7 @@ it("keeps overlapping human turns grouped with agent conversations out of the ch
     { type: "agent_chat", id: "agent", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
   ]);
   const order = () => [...chatView(p as never).querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
-  expect(order()).toEqual(["first", "first#0", "second", "second#0"]);
+  expect(order()).toEqual(["first", "first#0", "run-agent", "second", "second#0"]);
 });
 
 it("collapses routine activity to a native one-line summary and retains expansion through redraw", async () => {
@@ -145,11 +149,12 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
+  chat.threads.set("p", [{ type: "agent_chat", id: "urgent", at: 1, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `_Unreviewed: its reviewer is unavailable._\n\n${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt on Pool House iMac` }]);
   const view = chatView(p as never);
   expect(view.querySelector('.agent-needs-you')?.textContent).toContain("AP is waiting on a permission prompt");
   expect(view.querySelector('details.agent-needs-you')).toBeNull();
   expect(view.querySelector('.agent-needs-you')?.textContent).not.toContain("yoke:needs-answer");
+  expect(view.querySelector(".agent-needs-you .review-badge")?.textContent).toBe("Unreviewed");
 });
 
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
@@ -273,4 +278,52 @@ it("names the Macs of a real cross-Mac exchange from its projects, and none for 
   } finally {
     app.state.projects = [p];
   }
+});
+
+it("opens the agent-to-agent chat log from a summary row, and leaves it open when it already is", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const log = await import("./agentChatLogPanel");
+  if (log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
+  chat.threads.set("p", [
+    { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
+    { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
+  ]);
+  const open = () => [...chatView(p as never).querySelectorAll<HTMLButtonElement>(".agent-chat-summary button")].find((b) => b.textContent === "Open log")!;
+  open().click();
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  open().click();
+  expect(log.agentChatLogOpen("p")).toBe(true);
+  log.toggleAgentChatLog("p");
+});
+
+it("keeps keyboard focus on Open log when the redraw replaces its row", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { keepingFocus } = await import("../dom");
+  chat.threads.set("p", [
+    { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
+    { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
+  ]);
+  const root = document.createElement("div");
+  document.body.append(root);
+  root.replaceChildren(chatView(p as never));
+  const open = () => [...root.querySelectorAll<HTMLButtonElement>(".agent-chat-summary button")].find((b) => b.textContent === "Open log")!;
+  const before = open();
+  before.focus();
+  keepingFocus(() => root.replaceChildren(chatView(p as never)));
+  expect(open()).not.toBe(before);
+  expect(document.activeElement).toBe(open());
+  root.remove();
+});
+
+it("sums only the agent lines beside the turns drawn, not those under Show earlier", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, CHAT_PAGE } = await import("./chatView");
+  const old = Array.from({ length: 5 }, (_, i) => ({ type: "agent_chat" as const, id: `old${i}`, at: 1 + i, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Earlier" }));
+  const asks = Array.from({ length: CHAT_PAGE + 2 }, (_, i) => ({ type: "sent" as const, id: `q${i}`, at: 100 + i * 10, to: "p", label: "AD", text: `Question ${i}` }));
+  const recent = { type: "agent_chat" as const, id: "recent", at: 100 + (CHAT_PAGE + 1) * 10 + 5, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Now" };
+  chat.threads.set("p", [...old, ...asks, recent]);
+  const rows = [...chatView(p as never).querySelectorAll<HTMLElement>(".agent-chat-summary")].map((r) => r.firstChild?.textContent);
+  expect(rows).toEqual(["Agents exchanged 1 message"]);
 });

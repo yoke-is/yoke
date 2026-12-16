@@ -1,8 +1,17 @@
 /* Status colours: the agent's mark and the project's initial carry them. */
 :root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #a61b1b; }
 
-/* Agent rows: kind mark (status colour) · name (click to rename) · task pill and ⋯ (Keep, Retire, instructions); the line or its live working line below (click for the live view). */
-.agent { grid-template-columns: 16px 1fr auto; position: relative; }
+/* Agent rows: kind mark (status colour) · caret · name (click to rename) · ⋯ (Keep, Retire, instructions). Open, the task pill and the line or its live working line follow (click for the live view). No lines between rows. */
+.agent { grid-template-columns: 16px 1fr auto; position: relative; padding: 4px 0; border-bottom: none; }
+.agent:has(.caret[aria-expanded="true"]) { padding-block: 4px 10px; }
+.agent button.agent-pill .name:hover { background: none; }
+.agent .caret { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0; border-radius: 5px; color: var(--muted); }
+/* After .caret: the closed pill is a .caret too, and takes the pill's padding and corners. */
+.agent .agent-pill { display: inline-flex; align-items: center; gap: 3px; min-width: 0; padding: 2px 8px 2px 5px; border-radius: 6px; background: rgba(21, 20, 15, 0.05); color: inherit; }
+.agent .caret.agent-pill { flex: 0 1 auto; color: inherit; }
+.agent .caret > svg { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform 0.12s; }
+.agent .caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.agent button.agent-pill:hover, .agent .agent-pill .caret:hover { background: rgba(21, 20, 15, 0.09); }
 .agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
 .agent .kind:empty::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .agent .kind svg, .live-view .kind svg { width: 100%; height: 100%; }
@@ -13,13 +22,14 @@
 .agent.mark-amber .kind, .live-name.mark-amber .kind, .app-bar .concierge-mark.mark-amber .kind { color: var(--warn); }
 .agent.mark-red .kind, .live-name.mark-red .kind, .app-bar .concierge-mark.mark-red .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
-.agent .who { grid-row: 1; grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
-.agent .who .role { margin-left: 0; }
+.agent .who { grid-row: 1; grid-column: 1 / 3; display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* The name keeps its width; the role and model take what's left, on one line. */
+.agent .who .role { margin-left: 0; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .name { font-weight: 600; text-align: left; border-radius: 4px; padding: 0 2px; margin: 0 -2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent button.name { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
 .agent button.name .label { overflow: hidden; text-overflow: ellipsis; }
 .agent button.name .pencil { flex: none; color: var(--muted); opacity: 0; }
-.agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }
+.agent button.name:is(:hover, :focus-visible) .pencil { opacity: 1; }
 .agent.idle .name { font-weight: 500; }
 .agent .name:hover { background: rgba(21, 20, 15, 0.06); }
 .agent-rename input { width: 120px; font: inherit; font-style: normal; color: var(--ink); padding: 1px 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--white); }
@@ -35,7 +45,6 @@
 .agent .preview[hidden] { display: none; }
 .agent .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 /* Whose agent it is, under the name. */
-.agent .voice-line { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent .owner { grid-column: 2 / 4; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trash { width: 22px; height: 22px; border-radius: 5px; color: var(--faint); display: inline-flex; align-items: center; justify-content: center; opacity: 0; }
 .trash svg { width: 14px; height: 14px; }
@@ -47,6 +56,9 @@
 .agent .mark .count { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; font: 600 8px/1 var(--display, inherit); font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark .count { display: flex; }
 .agent:is(:hover, :focus-within, :has(.agent-menu)) .mark:has(.count) .kind { visibility: hidden; }
+.agent .retire-line { grid-column: 2 / 4; display: none; font-size: 11px; color: var(--muted); }
+.agent:is(:hover, :focus-within, :has(.agent-menu)) .retire-line { display: block; }
+.agent .retire-line .link { font-size: inherit; }
 .agent .mark .ring { position: absolute; inset: 0; pointer-events: none; }
 .agent .mark .ring svg { display: block; width: 22px; height: 22px; overflow: visible; }
 .agent .mark .ring .arc { fill: none; stroke: #c9c7c0; stroke-width: 1.5; }
@@ -130,21 +142,6 @@
 /* Kitchen's own words for a held agent wrap inside the panel. */
 .agent-menu:has(.held-details) { max-width: 100%; }
 .agent-menu .menu-note.held-details { white-space: normal; overflow-wrap: anywhere; }
-
-/* Read aloud: the Voice submenu opens in place, under its toggle; speeds are a row of chips. */
-.agent-menu .voice-toggle { display: flex; align-items: baseline; gap: 8px; }
-.agent-menu .voice-toggle .voice-current { margin-left: auto; font-size: 11px; color: var(--muted); }
-.agent-menu .voice-toggle .chev { font-size: 10px; color: var(--muted); }
-.agent-menu .voice-sub { display: flex; flex-direction: column; max-height: 260px; overflow-y: auto; margin: 0 0 4px 8px; padding-left: 4px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
-.agent-menu .voice-row { display: flex; align-items: center; }
-.agent-menu .voice-row [role="menuitemradio"] { flex: 1; }
-.agent-menu [role="menuitemradio"][aria-checked="true"] { font-weight: 600; }
-.agent-menu .voice-sub [role="menuitemradio"][aria-checked="true"]::before { content: "✓ "; }
-.agent-menu .voice-accent { padding-top: 8px; }
-.agent-menu .voice-preview { padding: 4px 8px; font-size: 10px; color: var(--muted); }
-.agent-menu .speed-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px; }
-.agent-menu .speed-chips .speed-chip { padding: 3px 7px; font-size: 11.5px; border-radius: 5px; box-shadow: 0 0 0 1px var(--line); }
-.agent-menu .speed-chips .speed-chip[aria-checked="true"] { background: var(--ink); color: #fff; box-shadow: none; }
 
 /* A remote failure stays visible, separate from an agent's idle state. */
 .remote-problem { grid-column: 2 / 4; display: grid; gap: 4px; margin: 6px 0 2px; font-size: 12px; line-height: 1.45; }

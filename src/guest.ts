@@ -47,7 +47,9 @@ let joinError: string | null = null;
 let hostError: string | null = null;
 let hosting = false;
 let busy = false;
-// Built once, so a render (the version label, an update check) keeps what was typed.
+/** Yoke was opened with an invite: its Join form shows without waiting for the relay check. */
+let invited = false;
+// Built once, so a render (an update check) keeps what was typed.
 let fields: { link: HTMLTextAreaElement } | null = null;
 
 function linkField(): HTMLTextAreaElement {
@@ -64,6 +66,7 @@ export async function takeJoinLink() {
   if (state.role === "host") return toast("This Yoke hosts projects; join a project from another Mac or user.");
   if (state.role === "guest") return toast("Leave this project before joining another.");
   linkField().value = link;
+  invited = true;
   joinError = null;
   render();
 }
@@ -86,6 +89,7 @@ export function welcome(start: () => void): HTMLElement {
     h("h2", {}, "Join with a link"),
     h("p", { class: "note" }, "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
+    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its relay yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
@@ -150,7 +154,7 @@ export function welcome(start: () => void): HTMLElement {
       hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
     ),
-    state.relayUp ? form : null,
+    state.relayUp || invited ? form : null,
   );
 }
 
@@ -193,7 +197,7 @@ export function guestBanner(): HTMLElement | null {
   const why = v.deleted
     ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
-    ? "You're no longer in the host's organization, so this project is closed to you. Leave it to join another."
+    ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.problem

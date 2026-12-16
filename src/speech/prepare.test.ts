@@ -47,6 +47,21 @@ describe("prepareSpeech", () => {
     expect(words(p)).toEqual([["one", "one"], ["two", "two"], ["three", "three"]]);
   });
 
+  it("screens a whole secret before splitting and preserves provider offsets", () => {
+    const fake = "ghp_" + "SYNTHETIC_TOKEN_ONLY_".repeat(3);
+    const paragraphs = prepareSpeech(reply(`<p>Before ${fake} and after.</p>`), 24);
+    expect(paragraphs.length).toBeGreaterThan(2);
+    for (const p of paragraphs) {
+      const spoken = p.naturalText ?? p.text;
+      expect(spoken).toHaveLength(p.text.length);
+      expect(spoken).not.toMatch(/ghp_|SYNTHETIC|TOKEN_ONLY/);
+    }
+    const last = paragraphs.at(-1)!;
+    const after = (last.naturalText ?? last.text).indexOf("after");
+    expect(after).toBeGreaterThanOrEqual(0);
+    expect(spokenRange(last, after, after + 5)?.toString()).toBe("after");
+  });
+
   it("drops fenced code, says 'code omitted' and maps that phrase to the code", () => {
     const el = reply(`<p>Run this:</p>${CODE_BLOCK}<p>Then restart.</p>`);
     const ps = prepareSpeech(el);

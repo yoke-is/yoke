@@ -38,7 +38,7 @@ check merge_group present
 check workflow_dispatch present
 check schedule present
 check push absent
-# Execute the classifier block as Actions does; no GitHub token or changed-file API is needed.
+# Execute the classifier block as Actions does, with git and gh stubbed below.
 classify=$(awk '
   /      - id: classify/ { step = 1; next }
   step && /^        run: \|/ { body = 1; next }
@@ -63,43 +63,128 @@ git() {
   esac
 }
 export -f git
+# gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
+# runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
+# fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
+gh() {
+  local runs="api repos/yoke-is/yoke/actions/workflows/ci.yml/runs?event=merge_group&per_page=50"
+  case "$*" in
+    "$runs --jq "*)
+      [ "$RUNS" = fail ] && { echo "gh: HTTP 502" >&2; return 1; }
+      for r in $RUNS; do echo "${r%%:*}"; done
+      ;;
+    "api repos/yoke-is/yoke/actions/runs/"*"/jobs?per_page=100 --jq "*)
+      local id=${2#repos/yoke-is/yoke/actions/runs/}
+      id=${id%%/*}
+      for r in $RUNS; do
+        [ "${r%%:*}" = "$id" ] || continue
+        case "${r#*:}" in
+          fail) echo "gh: HTTP 502" >&2; return 1 ;;
+          bad) echo null ;;
+          *) echo "${r#*:}" ;;
+        esac
+        return 0
+      done
+      echo "unexpected run $id" >&2; return 2
+      ;;
+    *) echo "unexpected gh $*" >&2; return 2 ;;
+  esac
+}
+export -f gh
 output=$(mktemp)
 fetched=$(mktemp)
 export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
-classify_case() { # event, changed paths, want macOS build, want app-bar fit
+# Only a merge group diffs against its base, so only it fetches the base commit first.
+classify_case() { # event, changed paths, want macOS build, want app-bar fit[, merge-group runs]
   : > "$output"
   : > "$fetched"
-  if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
-      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output"; then
-    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4"
+  want_fetch=""
+  [ "$1" = merge_group ] && want_fetch='fetch --no-tags --depth=1 origin base123'
+  if BASE=base123 CHANGED="$2" RUNS="${5:-}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null 2>&1 && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
+      [ "$(cat "$fetched")" = "$want_fetch" ]; then
+    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 fetched=[${want_fetch:-nothing}]"
   else
-    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4"
+    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4 and fetch [${want_fetch:-nothing}], fetched [$(cat "$fetched")]"
     fail=1
   fi
 }
-# A PR or merge group runs the macOS legs only when it changes something they check, compared
-# with the base commit, which the shallow clone has to fetch first.
-for event in pull_request merge_group; do
-  classify_case $event src-tauri/src/lib.rs true false
-  classify_case $event "src/main.ts src-tauri/Cargo.lock" true true
-  classify_case $event "src/main.ts docs/ci.md" false true
-  classify_case $event src/styles.css false true
-  classify_case $event src/components/toolbar.ts false true
-  classify_case $event package-lock.json true true
-  classify_case $event scripts/check-app-bar-fit.mjs true true
-  classify_case $event docs/ci.md false false
-  classify_case $event relay/src/worker.ts false false
-  if grep -qx 'fetch --no-tags --depth=1 origin base123' "$fetched"; then
-    echo "ok   $event fetches its base commit"
-  else
-    echo "FAIL $event must fetch its base commit before diffing"
-    fail=1
-  fi
+# GitHub runs only 5 macOS jobs at once, so a PR never runs them: the merge queue does, before
+# anything lands. ci-gate accepts the skipped legs because they are not wanted.
+for changed in src-tauri/src/lib.rs "src/main.ts src-tauri/Cargo.lock" src/styles.css package-lock.json \
+  scripts/check-app-bar-fit.mjs .github/workflows/ci.yml docs/ci.md; do
+  classify_case pull_request "$changed" false false
 done
+# A merge group runs the macOS legs only when it changes something they check, compared with the
+# base commit, which the shallow clone has to fetch first.
+classify_case merge_group src-tauri/src/lib.rs true false
+classify_case merge_group "src/main.ts src-tauri/Cargo.lock" true true
+classify_case merge_group "src/main.ts docs/ci.md" false true
+classify_case merge_group src/styles.css false true
+classify_case merge_group src/components/toolbar.ts false true
+classify_case merge_group package-lock.json true true
+classify_case merge_group scripts/check-app-bar-fit.mjs true true
+classify_case merge_group docs/ci.md false false
+classify_case merge_group relay/src/worker.ts false false
+# A PR skips the macOS legs, so a Linux job checks Rust formatting on every run, and ci-gate
+# requires it: a fmt slip shows on the PR instead of dropping it from the merge queue.
+fmt_job=$(awk '
+  /^  rust-fmt:/ { job = 1; print; next }
+  job && /^  [^ ]/ { exit }
+  job { print }
+' .github/workflows/ci.yml)
+gate=$(awk '/^  ci-gate:/ { g = 1 } g' .github/workflows/ci.yml)
+if grep -q 'runs-on: ubuntu-latest' <<<"$fmt_job" && grep -q 'run: cargo fmt --check' <<<"$fmt_job" &&
+    ! grep -q '^    if:' <<<"$fmt_job"; then
+  echo "ok   rust-fmt runs cargo fmt --check on Linux, on every run"
+else
+  echo "FAIL ci.yml needs a rust-fmt job on ubuntu-latest that always runs cargo fmt --check"
+  fail=1
+fi
+if grep -qE '^    needs: \[(.*[[:space:],])?rust-fmt[],]' <<<"$gate" &&
+    grep -qF 'RUST_FMT: ${{ needs.rust-fmt.result }}' <<<"$gate" && grep -qF '[ "$RUST_FMT" = success ]' <<<"$gate"; then
+  echo "ok   ci-gate requires rust-fmt"
+else
+  echo "FAIL ci-gate must need rust-fmt and require its result to be success"
+  fail=1
+fi
 # Main runs seed caches, so they always run the macOS legs.
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true
+# GitHub starts scheduled runs hours late, often while the queue is busy; a scheduled run then
+# leaves the Macs to queued or running macOS jobs of merge groups. A group with none (UI or docs
+# only, or done with its Macs) doesn't count. If the runs can't be read, it runs them as before.
+classify_case schedule "" false false "11:0 12:1"
+classify_case schedule "" true true "11:0 12:0"
+classify_case schedule "" true true fail
+classify_case schedule "" true true "11:2 12:fail"
+classify_case schedule "" true true "11:bad"
+classify_case workflow_dispatch src/main.ts true true "11:2"
+
+# The screenshot captures (standard and release scenes) run on Linux in a merge group that touches
+# what they render or read, so a UI change that strands one can't land; a PR runs them in the
+# App screenshots workflow instead.
+capture_case() { # event, changed paths, want capture
+  : > "$output"
+  if BASE=base123 CHANGED="$2" RUNS= GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "capture=$3" "$output"; then
+    echo "ok   $1 [$2] capture=$3"
+  else
+    echo "FAIL $1 [$2] must set capture=$3, set [$(grep capture= "$output")]"
+    fail=1
+  fi
+}
+capture_case pull_request src/main.ts false
+for changed in src/main.ts dev/mock.ts scripts/screenshots/capture.mjs scripts/screenshots/release-scenes.mjs \
+  scripts/check-ui.py src-tauri/tauri.conf.json package-lock.json .github/workflows/ci.yml; do
+  capture_case merge_group "$changed" true
+done
+for changed in docs/ci.md src-tauri/src/lib.rs relay/src/worker.ts; do
+  capture_case merge_group "$changed" false
+done
+capture_case workflow_dispatch "" true
+capture_case schedule "" true
 
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`

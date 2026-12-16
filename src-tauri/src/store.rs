@@ -114,6 +114,15 @@ pub struct Config {
     /// Credit-based AI is on by default; this preference survives an empty balance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_ai_enabled: bool,
+    /// Allow proactive reviews for projects with Keep improving enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backlog_sweep: bool,
+    /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub natural_speech: bool,
+    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_reply_review: bool,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
@@ -195,6 +204,9 @@ pub enum ActionKind {
     Added,
     /// Moved off a shared kitchen to its own. Undo points it back at `before`.
     OwnTeam,
+    /// Wrote a one-line CLAUDE.md pointing at the folder's AGENTS.md. Undo deletes it while it
+    /// still holds just that line; `after` is the project's kitchen then, which Undo doesn't need.
+    ClaudePointer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -210,6 +222,9 @@ pub struct ProjectAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KitchenRef>,
     pub after: KitchenRef,
+    /// The file the action wrote, for one that wrote a file; Undo acts on this path only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     #[serde(default)]
     pub undone: bool,
     /// The person closed its Undo with Done; it stays in the log.
@@ -636,6 +651,7 @@ mod tests {
                 host: LOCAL.into(),
                 name: "old".into(),
             }),
+            file: None,
             after: KitchenRef {
                 host: LOCAL.into(),
                 name: "new".into(),

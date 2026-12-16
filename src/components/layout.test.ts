@@ -12,6 +12,8 @@ let setupFails = "";
 /** Holds `setup_install` until it settles, for a step still running. */
 let setupGate: Promise<void> | null = null;
 let accounts: unknown = null;
+/** What `agent_models` offers; null as a core without it answers. */
+let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
@@ -48,6 +50,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     if (setupFails) throw { kind: "failed", message: setupFails };
     return null;
   }
+  if (cmd === "agent_models") return modelOffer;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -71,7 +74,7 @@ const app = {
 vi.mock("../app", () => app);
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), loadBots: vi.fn(async () => {}) }));
 vi.mock("../statusLights", () => ({ ensureLights: () => {}, lightOf: () => ({ color: "green", why: "All going" }) }));
-vi.mock("./versionLabel", () => ({ versionLabel: () => null }));
+vi.mock("./versionLabel", () => ({ updateMenuItems: () => [], updateReady: () => false }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/Users/me/picked") }));
 
 const drawn = async (el: Element | null | undefined, name: string) => {
@@ -86,6 +89,7 @@ const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLE
 
 beforeEach(() => {
   accounts = null;
+  modelOffer = null;
   vi.resetModules();
   vi.clearAllMocks();
   Object.assign(app.state, { role: "host", relayUp: true, view: "chat", mode: { kind: "view" } });
@@ -226,7 +230,8 @@ describe("sidebar", () => {
     expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
     plus.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
-    expect(await drawn(withText(el, "Settings")!, "Settings")).toBe(true);
+    // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
+    expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     app.state.role = "guest";
     expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).toBeNull();
@@ -308,20 +313,32 @@ describe("toolbar", () => {
     stop.state = null;
   });
 
-  it("puts Build, Deploy and Shipped right after the project name, with Chat and Board under Build", async () => {
-    const bar = (await import("./toolbar")).toolbar();
-    const toggle = bar.querySelector("h1 + .view-toggle")!;
-    expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"], ["Deploy", "false"], ["Shipped", "false"]]);
-    const [build, chat, board, deploy, shipped] = toggle.querySelectorAll("button");
-    expect([await drawn(build, "Hammer"), await drawn(chat, "MessageSquare"), await drawn(board, "SquareKanban"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true, true, true]);
-    expect(chat.parentElement?.getAttribute("aria-label")).toBe("Build views");
-    // Chat | Board sits inside Build's own segment, under its name.
-    const segment = build.parentElement!;
-    expect([segment.className, segment.firstElementChild, segment.lastElementChild]).toEqual(["build-seg", build, chat.parentElement]);
+  it("puts Build, Deploy and Shipped in one row right after the project name, and Chat | Board in Build's own bar", async () => {
+    const { buildBar, toolbar } = await import("./toolbar");
+    const toggle = toolbar().querySelector("h1 + .view-toggle")!;
+    expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Deploy", "false"], ["Shipped", "false"]]);
+    expect([...toggle.children].every((c) => c.tagName === "BUTTON")).toBe(true);
+    const [build, deploy, shipped] = toggle.querySelectorAll("button");
+    expect([await drawn(build, "Hammer"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true]);
     expect(toggle.textContent).not.toContain("Memory");
+    const sub = buildBar(p);
+    expect(sub.className).toBe("sub-bar build-bar");
+    const seg = sub.querySelector(".sub-seg")!;
+    expect(seg.getAttribute("aria-label")).toBe("Build views");
+    // Words only, like Memory's History filters.
+    expect([...seg.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.querySelector("svg")])).toEqual([["Chat", "true", null], ["Board", "false", null]]);
+    const [chat, board] = seg.querySelectorAll("button");
+    // ⌘⇧C and ⌘⇧B are marked on the tabs that now carry them.
+    expect([chat.getAttribute("aria-keyshortcuts"), board.getAttribute("aria-keyshortcuts")]).toEqual(["Meta+Shift+C", "Meta+Shift+B"]);
     board.click();
+    chat.click();
     shipped.click();
-    expect(app.setView.mock.calls.slice(-2)).toEqual([["board"], ["shipped"]]);
+    expect(app.setView.mock.calls.slice(-3)).toEqual([["board"], ["chat"], ["shipped"]]);
+    app.state.view = "board";
+    try {
+      expect([...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+      expect(toolbar().querySelector(".view-toggle button")!.getAttribute("aria-pressed")).toBe("true");
+    } finally { app.state.view = "chat"; }
   });
 
   it("keeps the view switch right after the project name, ahead of the members' circles", async () => {
@@ -333,13 +350,24 @@ describe("toolbar", () => {
     } finally { vi.doUnmock("../room"); }
   });
 
+  it("puts Build's bar at the top of Chat and Board only, and only in a project's view", async () => {
+    const { withBuildBar } = await import("./toolbar");
+    const main = (cls: string) => { const m = document.createElement("main"); m.className = cls; m.append(document.createElement("div")); return m; };
+    const first = (m: HTMLElement) => m.firstElementChild?.className ?? "";
+    expect([first(withBuildBar(main("chat"), p)), first(withBuildBar(main("board"), p))]).toEqual(["sub-bar build-bar", "sub-bar build-bar"]);
+    expect(["memory", "deploy", "shipped", "library", "empty"].map((c) => first(withBuildBar(main(c), p)))).toEqual(["", "", "", "", ""]);
+    expect(first(withBuildBar(main("chat"), undefined))).toBe("");
+    app.state.mode = { kind: "settings" };
+    try { expect(first(withBuildBar(main("chat"), p))).toBe(""); } finally { app.state.mode = { kind: "view" }; }
+  });
+
   it("gives a guest Build alone: Deploy and Shipped are the host's", async () => {
     app.state.role = "guest";
-    const bar = (await import("./toolbar")).toolbar();
-    expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Chat", "Board"]);
-    // A view of the host's saved from before shows a guest Chat, and the bar says so.
+    const { buildBar, toolbar } = await import("./toolbar");
+    expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build"]);
+    // A view of the host's saved from before shows a guest Chat, and the bars say so.
     app.state.view = "deploy";
-    const tabs = [...(await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")];
+    const tabs = [...toolbar().querySelectorAll(".view-toggle button"), ...buildBar(p).querySelectorAll(".sub-seg button")];
     expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
@@ -355,18 +383,19 @@ describe("toolbar", () => {
     } finally { app.state.view = "chat"; }
   });
 
-  it("moves Board's counts onto Build while Board's tab is out of sight", async () => {
+  it("keeps Board's counts off Build, whichever view is open", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     const { toolbar } = await import("./toolbar");
     try {
       app.state.view = "deploy";
       noteBeads("p", [task("a"), task("b")]);
-      let build = toolbar().querySelector(".view-toggle button")!;
-      expect([build.getAttribute("aria-label"), build.querySelector(".badge.waiting")?.textContent]).toEqual(["Build, 2 blocked", "2"]);
+      const counts = () => { const bar = toolbar(); return [bar.querySelector(".view-toggle button")!.getAttribute("aria-label"), bar.querySelectorAll(".badge").length]; };
+      expect(counts()).toEqual(["Build", 0]);
       noteBeads("p", [task("a"), task("c", { status: "open", labels: ["needs-you"] })]);
-      build = toolbar().querySelector(".view-toggle button")!;
-      expect([build.getAttribute("aria-label"), build.nextElementSibling?.className, build.nextElementSibling?.textContent]).toEqual(["Build, 1 task needs you, 2 blocked", "badge needs-step", "1"]);
+      expect(counts()).toEqual(["Build", 0]);
+      app.state.view = "board";
+      expect(counts()).toEqual(["Build", 0]);
     } finally { app.state.view = "chat"; }
   });
 
@@ -377,7 +406,7 @@ describe("toolbar", () => {
     const blocked = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     // Two blocked tasks; an epic and a closed task don't count, as on the board.
     noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })]);
-    const board = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
+    const board = (await import("./toolbar")).buildBar(p).querySelector(".build-views button[aria-label^=Board]")!;
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
     // The count follows the tab's name, hidden from screen readers, which hear it in the label.
@@ -385,10 +414,10 @@ describe("toolbar", () => {
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
-    expect((await import("./toolbar")).toolbar().querySelector(".view-toggle .badge")?.textContent).toBe("99+");
+    expect((await import("./toolbar")).buildBar(p).querySelector(".build-views .badge")?.textContent).toBe("99+");
     expect(noteBeads("p", [blocked("d", { status: "open" })])).toBe(true);
     expect(chat.blocked.get("p")).toBe(0);
-    const none = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
+    const none = (await import("./toolbar")).buildBar(p).querySelector(".build-views button[aria-label^=Board]")!;
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
   });
 
@@ -396,27 +425,29 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("a"), task("b"), task("e", { issue_type: "epic", status: "open", labels: ["needs-you"] })]);
-    let board = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
+    let board = (await import("./toolbar")).buildBar(p).querySelector(".build-views button[aria-label^=Board]")!;
     expect([board.querySelector(".badge")?.className, board.querySelector(".badge")?.textContent, board.getAttribute("aria-label")]).toEqual(["badge waiting", "2", "Board, 2 blocked"]);
     noteBeads("p", [task("a"), task("b"), task("c", { status: "open", labels: ["needs-you"] })]);
-    const bar = (await import("./toolbar")).toolbar();
+    const bar = (await import("./toolbar")).buildBar(p);
     board = bar.querySelector(".build-views button[aria-label^=Board]")!;
-    // The red count is a button of its own right after the tab, which still says the count.
-    const count = board.nextElementSibling!;
+    // The red count is a button of its own right after Board's segment; the tab still says the count.
+    const count = board.parentElement!.nextElementSibling!;
     expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Go through the task that needs you", "Board, 1 task needs you, 3 blocked"]);
-    // The Board badge is the one count: no separate needs-you chip repeats it in the bar.
+    // The Board badge is the one count: no separate needs-you chip repeats it in either bar.
     expect(bar.querySelectorAll(".badge").length).toBe(1);
-    expect(bar.querySelectorAll(".needs-you-review, .review-needs-you").length).toBe(0);
+    const top = (await import("./toolbar")).toolbar();
+    expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
   });
 
   it("steps through the tasks that need you from the Board tab's red count, one per click", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
-    const { toolbar } = await import("./toolbar");
+    const { buildBar } = await import("./toolbar");
+    const toolbar = () => buildBar(p);
     const board = await import("../board");
     const opened = vi.spyOn(board, "openBead");
-    const count = () => toolbar().querySelector<HTMLButtonElement>(".view-toggle button.needs-step")!;
+    const count = () => toolbar().querySelector<HTMLButtonElement>("button.needs-step")!;
     expect(count().getAttribute("aria-label")).toBe("Go through the 2 tasks that need you");
     expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
     app.state.view = "board";
@@ -453,7 +484,8 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [task("a"), task("b"), task("c")]);
-    const { toolbar } = await import("./toolbar");
+    const { buildBar } = await import("./toolbar");
+    const toolbar = () => buildBar(p);
     app.state.view = "board";
     const redraw = () => document.body.replaceChildren(toolbar());
     app.render.mockImplementation(redraw);
@@ -480,7 +512,8 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     noteBeads("p", [task("a"), task("c")]);
-    const { toolbar } = await import("./toolbar");
+    const { buildBar } = await import("./toolbar");
+    const toolbar = () => buildBar(p);
     const opened = vi.spyOn(await import("../board"), "openBead");
     app.state.view = "board";
     toolbar().querySelector<HTMLButtonElement>("button.needs-step")!.click();
@@ -495,10 +528,11 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const blocked = { id: "a", title: "a", description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
     noteBeads("p", [blocked]);
-    const { toolbar } = await import("./toolbar");
+    const { buildBar } = await import("./toolbar");
+    const toolbar = () => buildBar(p);
     const opened = vi.spyOn(await import("../board"), "openBead");
     expect(toolbar().querySelector(".needs-step")).toBeNull();
-    toolbar().querySelector<HTMLElement>(".view-toggle .badge.waiting")!.click();
+    toolbar().querySelector<HTMLElement>(".build-views .badge.waiting")!.click();
     expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
     expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
   });
@@ -510,7 +544,7 @@ describe("toolbar", () => {
     invite.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
-    expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share this Project");
+    expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
     expect(d.textContent).not.toContain("single-use link");
     // An X in the corner closes it; there is no Done footer.
     expect(withText(d, "Done")).toBeUndefined();
@@ -773,6 +807,31 @@ describe("toolbar", () => {
     pick.value = "claude-default";
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Cedar", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
+  it("offers the runtime's models and efforts, starts on the project's last choice, and hires with the pick", async () => {
+    modelOffer = { models: ["sol", "luna", "astra"], efforts: ["low", "medium", "high", "xhigh", "max"], saved: { model: "luna", effort: "high" } };
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "Codex")!.click();
+    const model = byLabel(d, "Model") as HTMLSelectElement;
+    const effort = byLabel(d, "Effort") as HTMLSelectElement;
+    await vi.waitFor(() => expect(model.value).toBe("luna"));
+    expect(call).toHaveBeenCalledWith("agent_models", { id: "p", backend: "codex" });
+    expect([...model.options].map((o) => o.textContent)).toEqual(["Default", "Sol", "Luna", "Astra"]);
+    expect([...effort.options].map((o) => o.textContent)).toEqual(["Default", "Low", "Medium", "High", "Extra high", "Max"]);
+    expect(effort.value).toBe("high");
+    effort.value = "xhigh";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", expect.objectContaining({ name: "Atlas", backend: "codex", model: "luna", effort: "xhigh" })));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("(Luna, extra high effort)"));
+    // Back to Default sends neither, so the runtime chooses.
+    model.value = "";
+    effort.value = "";
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(call.mock.calls.filter(([c]) => c === "agent_hire").length).toBe(2));
+    const last = call.mock.calls.filter(([c]) => c === "agent_hire").at(-1)![1] as Record<string, unknown>;
+    expect(["model" in last, "effort" in last]).toEqual([false, false]);
   });
 
   it("starts a Claude account sign-in directly from Add agent without hiring", async () => {

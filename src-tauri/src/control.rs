@@ -252,9 +252,10 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => {
-                        prompts.extend(asks::prompt(&s).map(|p| asks::prompt_ask(&id, &a.name, &p)))
-                    }
+                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                        let p = p.answerable(|| a.backend.clone());
+                        asks::prompt_ask(&id, &a.name, &p)
+                    })),
                     Err(_) => unread = true,
                 }
             }
@@ -284,6 +285,15 @@ fn mentions(text: &str, me: &str) -> bool {
         !text[..i].chars().next_back().is_some_and(part)
             && !text[i + tag.len()..].chars().next().is_some_and(part)
     })
+}
+
+/// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
+/// progress with nobody Responsible goes back to Backlog (In progress would be refused).
+fn undo_column(card: &crate::beads::Bead) -> &str {
+    if card.status == "in_progress" && crate::beads::start_refusal(card).is_some() {
+        return "backlog";
+    }
+    column_of(&card.status)
 }
 
 /// The board column a card in `status` sits in, so a move can be undone.
@@ -681,10 +691,15 @@ impl Control {
                 else {
                     return refuse("No such card on that board.");
                 };
+                if to == "in_progress" {
+                    if let Some(why) = crate::beads::start_refusal(&card) {
+                        return refuse(&why);
+                    }
+                }
                 let r = host.move_card(&project, &bead, &to);
                 if r.is_ok() {
                     self.note = Some(serde_json::json!({
-                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": undo_column(&card)}
                     }));
                 }
                 done(r)
@@ -699,6 +714,12 @@ impl Control {
                 };
                 match a.kind {
                     Kind::Prompt => {
+                        if a.multi_select {
+                            return refuse("This question takes several answers. Answer it on the Mac, in the agent's own terminal.");
+                        }
+                        if a.options.is_empty() {
+                            return refuse("The start of this prompt is off the agent's screen. Answer it on the Mac, in the agent's own terminal.");
+                        }
                         let Some(n) = option.filter(|n| *n >= 1 && *n <= a.options.len()) else {
                             return refuse("Pick one of the options.");
                         };
@@ -707,7 +728,13 @@ impl Control {
                         let now = host
                             .screen(&a.project, &agent)
                             .ok()
-                            .and_then(|s| asks::prompt(&s));
+                            .and_then(|s| asks::prompt(&s))
+                            .map(|p| {
+                                p.answerable(|| {
+                                    let agents = host.agents(&a.project).ok()?;
+                                    agents.into_iter().find(|x| x.name == agent)?.backend
+                                })
+                            });
                         let Some(p) =
                             now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
                         else {
@@ -3015,6 +3042,71 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_whose_top_is_off_screen_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // No `backend` in this status: only a known Codex agent keeps its options.
+        h.blocked(" && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No");
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert_eq!(ask["question"], "Do you want to proceed?");
+        assert!(ask.get("options").is_none(), "{ask}");
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert!(h.calls().is_empty());
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_multi_select_question_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n  Which colours do you like?\n  ❯ 1. [ ] Red\n    2. [ ] Blue",
+            "─".repeat(60)
+        ));
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert!(ask.get("options").is_none(), "{ask}");
+        assert_eq!(ask["multi_select"], true);
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(ack.to_string().contains("several answers"), "{ack}");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // The lines in view are the same before and after the rule scrolls off.
+        let cut = " && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+        h.blocked(&format!("{}\n{cut}", "─".repeat(40)));
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        *h.screen.borrow_mut() = cut.into();
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c2", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
+    }
+
+    #[test]
     fn an_option_that_isnt_offered_is_refused_and_the_ask_stays_open() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3110,6 +3202,27 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_cant_move_a_task_nobody_holds_to_in_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-1", "title": "Ship", "status": "open", "issue_type": "task", "labels": []},
+            {"id": "yoke-2", "title": "Held", "status": "open", "issue_type": "task", "assignee": "eng1", "labels": []}
+        ]);
+        let start = |b: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": "in_progress"});
+        let out = c.on_frame(cmd(&c, 1, "s1", start("yoke-1")), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(
+            ack["error"].as_str().unwrap().contains("Responsible"),
+            "{ack}"
+        );
+        let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
     fn every_command_is_logged_and_a_move_says_how_to_undo_it() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3125,9 +3238,11 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["command"]["to"], "done");
         assert_eq!(lines[0]["ack"]["status"], "done");
+        // yoke-1 is in progress with nobody on it, which the Board shows in Backlog: the undo
+        // puts it back there, since a move to In progress would be refused.
         assert_eq!(
             lines[0]["undo"],
-            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "in_progress"})
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "backlog"})
         );
         assert_eq!(lines[1]["ack"]["status"], "refused");
         use std::os::unix::fs::PermissionsExt;
@@ -3277,6 +3392,7 @@ mod tests {
 
     fn sent(id: &str, text: &str, author: Author) -> Event {
         Event::Sent {
+            ticket: None,
             id: id.into(),
             at: 1,
             text: text.into(),
