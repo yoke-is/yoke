@@ -3,14 +3,16 @@
 
 /** The Mac voice reports one RMS reading per 20 ms of output (`speech/output.rs`). */
 export const LEVEL_WINDOW_S = 0.02;
-/** Larger clips skip measurement rather than hold a long decoded copy in memory. */
-const MAX_CLIP_BYTES = 8 * 1024 * 1024;
+/** A relay clip carries at most 1,000 characters, about a minute of speech and well under this;
+ *  anything larger skips measurement rather than hold a long decoded copy in memory. */
+const MAX_CLIP_BYTES = 2 * 1024 * 1024;
 /** WebKit's lowest accepted OfflineAudioContext rate; plenty for a speech envelope. */
 const DECODE_RATE = 22050;
 
 type Decoded = { sampleRate: number; numberOfChannels: number; getChannelData(channel: number): Float32Array };
 
-/** RMS of the channels' mono mix over consecutive windows; a short final window still counts. */
+/** RMS of the channels' mono mix over consecutive windows, as the Mac voice measures its mono
+ *  output; a short final window still counts. */
 export function rmsWindows(channels: Float32Array[], sampleRate: number, windowS = LEVEL_WINDOW_S): Float32Array {
   const length = channels[0]?.length ?? 0;
   const size = Math.max(1, Math.round(sampleRate * windowS));

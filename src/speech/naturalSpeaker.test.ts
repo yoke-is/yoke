@@ -136,12 +136,9 @@ it("feeds the waveform with levels measured from the delivered clip, also while 
   const frame = frames();
   await x.player.play("reply", x.body, { muted: true });
   await vi.waitFor(() => expect(x.clips).toHaveLength(1));
-  await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
-  await Promise.resolve();
   const audio = x.clips[0];
   audio.currentTime = 0.005;
-  frame();
-  expect(x.player.state.level?.value).toBeCloseTo(0.5);
+  await vi.waitFor(() => { frame(); expect(x.player.state.level?.value).toBeCloseTo(0.5); });
   audio.currentTime = 0.025;
   frame();
   expect(x.player.state.level?.value).toBeCloseTo(0.2);

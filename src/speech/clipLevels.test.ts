@@ -40,6 +40,6 @@ it("gives no levels, without throwing, when the clip can't be decoded or is too 
   await expect(decodeClipLevels(new Uint8Array([1]))).resolves.toBeNull();
   const decode = vi.fn();
   vi.stubGlobal("OfflineAudioContext", class { decodeAudioData = decode; });
-  await expect(decodeClipLevels(new Uint8Array(9 * 1024 * 1024))).resolves.toBeNull();
+  await expect(decodeClipLevels(new Uint8Array(3 * 1024 * 1024))).resolves.toBeNull();
   expect(decode).not.toHaveBeenCalled();
 });

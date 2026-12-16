@@ -23,13 +23,13 @@ function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: Speak
   let levels: Float32Array | null = null;
   // Measured alongside playback: the waveform starts once decoding finishes, and a clip that
   // can't be decoded still plays.
-  void decodeClipLevels(bytes).then((measured) => { levels = measured; });
+  let closed = false;
+  void decodeClipLevels(bytes).then((measured) => { if (!closed) levels = measured; });
   return new Promise((resolve, reject) => {
     let frame = 0;
     let index = 0;
     let reported = -1;
     let shownWindow = -1;
-    let closed = false;
     function highlight() {
       const level = levels && levelAt(levels, audio.currentTime);
       if (level && level.index !== shownWindow) {
@@ -48,6 +48,7 @@ function playClip(clip: Clip, rate: number, signal: AbortSignal, handlers: Speak
     function clean() {
       if (closed) return;
       closed = true;
+      levels = null;
       cancelAnimationFrame(frame);
       signal.removeEventListener("abort", finish);
       audio.onended = null;
