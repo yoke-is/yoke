@@ -4686,9 +4686,12 @@ mod tests {
         let (base, t) = http_once(500, r#"{"error":"down"}"#);
         room.j.relay = base;
         let g = Guest::new(d.path().join("guest"));
+        assert_eq!(g.mode(), Mode::Guest);
         *g.live.lock().unwrap() =
             Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
         g.leave_with(Arc::new(|| Ok("guest-tok".into()))).unwrap();
+        // Leaving never makes a host: this Mac goes back to choosing.
+        assert_eq!(g.mode(), Mode::Fresh);
         let req = t.join().unwrap();
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
@@ -4724,6 +4727,47 @@ mod tests {
         let (_, again) = pair(&d.path().join("second"));
         g.connect(again);
         assert_eq!(stop(&g), Some(true));
+    }
+
+    #[test]
+    fn the_global_stop_disconnects_a_joined_room() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        // Nothing listens here, so the test reaches no relay.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Arc::new(Guest::new(d.path().join("guest")));
+        g.connect(room);
+        let stop = Arc::new(crate::stop::Stop::load(&d.path().join("stop")));
+        stop.govern(Arc::clone(&g) as Arc<dyn crate::stop::Halt>);
+        stop.stop("key");
+        let live = g.live.lock().unwrap();
+        assert!(live.as_ref().unwrap().1.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_hosting_mac_refuses_an_invite_and_joins_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        choose_host(d.path()).unwrap();
+        let g = Guest::new(d.path().to_path_buf());
+        assert_eq!(g.mode(), Mode::Host);
+        // Refused before the link is read, so no relay is asked.
+        let e = g.join("https://relay.test/join/room#k=key&s=secret", "Sam");
+        assert_eq!(
+            e.unwrap_err(),
+            "This Yoke hosts projects; join a project from another Mac or user."
+        );
+        assert_eq!(g.mode(), Mode::Host);
+        assert!(g.live.lock().unwrap().is_none());
+        assert!(!d.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_joined_room_on_disk_makes_a_guest_even_beside_hosted_projects() {
+        let d = tempfile::tempdir().unwrap();
+        choose_host(d.path()).unwrap();
+        std::fs::write(d.path().join("projects.json"), "[]").unwrap();
+        std::fs::write(d.path().join(FILE), "{}").unwrap();
+        assert_eq!(launch_mode(d.path()), Mode::Guest);
     }
 
     #[test]
