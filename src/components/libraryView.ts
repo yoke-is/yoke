@@ -2,7 +2,7 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, Copy, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Search, Square, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
@@ -150,6 +150,30 @@ async function remove(p: Project, item: LibraryItem) {
   const card = next ? main?.querySelector<HTMLElement>(`.lib-item[data-item="${CSS.escape(next)}"]`) : null;
   // Nothing left to move to: Undo, on the line that says what was removed.
   (card?.querySelector<HTMLElement>(".lib-remove") ?? main?.querySelector<HTMLElement>(".lib-undo"))?.focus();
+}
+
+/** Open an item's saved file in its default app on the host Mac. */
+async function openItem(p: Project, item: LibraryItem) {
+  const s = shelf(p.id);
+  try {
+    await call("library_open", { id: p.id, item: item.id });
+    s.error = undefined;
+  } catch (e) {
+    s.error = `Couldn't open ${item.title}: ${(e as UiError).message}`;
+  }
+  render();
+}
+
+/** Save a copy in Downloads; Finder comes forward with it selected. */
+async function downloadItem(p: Project, item: LibraryItem) {
+  const s = shelf(p.id);
+  try {
+    await call("library_download", { id: p.id, item: item.id });
+    s.error = undefined;
+  } catch (e) {
+    s.error = `Couldn't download ${item.title}: ${(e as UiError).message}`;
+  }
+  render();
 }
 
 async function undoRemove(p: Project) {
@@ -432,6 +456,8 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
     iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
+    i.file ? iconButton(ExternalLink, `Open ${i.title}`, () => void openItem(p, i), "lib-icon") : null,
+    i.file ? iconButton(Download, `Download ${i.title}`, () => void downloadItem(p, i), "lib-icon") : null,
     iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon lib-remove"),
   );
 }
@@ -473,7 +499,11 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
 }
 
 function card(p: Project, i: LibraryItem): HTMLElement {
-  const title = i.url ? button(i.title, () => openLink(i.url!), "lib-name link") : h("span", { class: "lib-name" }, i.title);
+  const title = i.url
+    ? button(i.title, () => openLink(i.url!), "lib-name link")
+    : i.file
+      ? button(i.title, () => void openItem(p, i), "lib-name link")
+      : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
