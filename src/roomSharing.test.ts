@@ -741,7 +741,12 @@ it("reads the history again when someone joins, and hides it while a read is fai
   failing = false;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
-    if (cmd === "room_history") return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee", "user_eve"] }];
+    // Eve came through an invite of her own: a single-use invite lets in one person.
+    if (cmd === "room_history")
+      return [
+        { id: "twice", role: "viewer", reusable: false, created: dec(15), expires: dec(22), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_eve"] },
+        { id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee"] },
+      ];
     return [];
   });
   room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[], invites: 4 } as typeof room;
