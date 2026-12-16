@@ -130,6 +130,14 @@ try {
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
   assert.equal(duringReply.text, true);
   assert.equal(duringReply.after, duringReply.before, 'keeps the scroll done before the next scroll event');
+  await record({
+    type: 'reply', id: 'wait4', at: Date.now(), file: 'wait4.md', seq: null, is_final: true,
+    text: Array.from({ length: 12 }, (_, i) => `Final streaming answer, paragraph ${i + 1}.`).join('\n\n'),
+  });
+  await page.getByText('Final streaming answer, paragraph 12.', { exact: true }).waitFor({ state: 'attached' });
+  await settled('after the final reply');
+  assert.equal((await place()).top, duringReply.before);
+  assert.ok((await place()).fromEnd > 1);
   if (out) await page.locator('.thread').screenshot({ path: `${out}/chat-scroll.png` });
   assert.deepEqual(errors, []);
 } finally {
