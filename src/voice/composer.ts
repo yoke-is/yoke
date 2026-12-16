@@ -88,6 +88,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const stateDot = stateEl.appendChild(el("span", "vc-dot"));
   const stateText = stateEl.appendChild(el("span"));
   const hintEl = el("span", "vc-hint");
+  const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
+  returnKey.textContent = "↩";
   void stateDot;
   listen.append(level, stateEl, hintEl);
 
@@ -220,7 +222,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       autosize();
     }
     text.classList.toggle("vc-hush", !!v.interim);
-    hintEl.replaceChildren(...(bar.sendNow ? [Object.assign(el("kbd", "kbd-pill", { "aria-label": "Return" }), { textContent: "↩" }), " to send now"] : [bar.hint ?? ""]));
+    const hint = bar.sendNow ? "↩ to send now" : bar.hint ?? "";
+    if (hintEl.textContent !== hint) hintEl.replaceChildren(...(bar.sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
@@ -280,11 +283,6 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     e.preventDefault();
     if (!disabled) controller.sendNow();
   });
-  root.addEventListener("keydown", (e) => {
-    if (!modeBtns.includes(e.target as HTMLButtonElement) || e.key !== "Enter" || e.shiftKey || e.isComposing || e.defaultPrevented || disabled || !controller.view().countdown) return;
-    e.preventDefault();
-    controller.sendNow();
-  });
   sendBtn.addEventListener("click", () => controller.sendNow());
   toggle.addEventListener("click", () => controller.setAutoSend(!controller.view().autoSend));
   settingsBtn.addEventListener("click", () => controller.openSettings());
@@ -309,6 +307,18 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   pttBtn.addEventListener("pointercancel", () => controller.pttAbandon());
 
   const keyTarget = opts.keyTarget ?? window;
+  const onReturn = (event: Event) => {
+    const e = event as KeyboardEvent;
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || disabled || !root.isConnected || !onScreen() || !barState(controller.view()).sendNow) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const owner = target?.closest(".vc");
+    if (owner && owner !== root) return;
+    const control = target?.closest("input, textarea, select, button, [contenteditable=true]");
+    if (control && control !== text && !modeBtns.includes(control as HTMLButtonElement)) return;
+    e.preventDefault();
+    controller.sendNow();
+  };
+  keyTarget.addEventListener("keydown", onReturn);
   const unbindPtt = bindPushToTalk(keyTarget, {
     onHoldStart: () => {
       if (!disabled && onScreen()) controller.pttDown();
@@ -350,6 +360,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
       unbindPtt();
+      keyTarget.removeEventListener("keydown", onReturn);
       unstop();
       activeControllers.delete(controller);
       controller.destroy();

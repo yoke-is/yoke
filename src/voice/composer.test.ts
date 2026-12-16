@@ -481,3 +481,24 @@ it("Return on the voice-mode control sends a counting draft immediately", async 
     expect(vc.controller.view().countdown).toBeNull();
   } finally { vc.destroy(); }
 });
+
+it("Return sends a countdown while focus is on the page", async () => {
+  document.body.replaceChildren();
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    document.body.dispatchEvent(key); await flush();
+    expect(key.defaultPrevented).toBe(true); expect(sent).toEqual(["Ship the memo."]);
+  } finally { vc.destroy(); }
+});
+it("Return on a mode control does not send a paused countdown", async () => {
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." }); emit({ type: "speech-end" });
+    vc.controller.gesture();
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    vc.el.querySelector('[data-mode="speak"]')!.dispatchEvent(key); await flush();
+    expect(key.defaultPrevented).toBe(false); expect(sent).toEqual([]);
+  } finally { vc.destroy(); }
+});
