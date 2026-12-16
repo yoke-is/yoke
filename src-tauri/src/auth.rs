@@ -3,6 +3,7 @@
 //! The refresh token lives in the macOS Keychain; the access token only in memory.
 //! Nothing here prints, and errors never carry a token or a response body.
 
+use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use security_framework::passwords;
@@ -405,6 +406,24 @@ impl Auth {
                 left.join(" ")
             )))
         }
+    }
+
+    /// A current token of `expected`'s, refused once someone else is signed in.
+    pub fn token_of(&mut self, expected: &str) -> Result<String, AuthError> {
+        self.confirm(expected)?;
+        self.access_token()
+    }
+
+    /// `expected` changed their own name or photo and Clerk now holds `kept`, whose name this Mac
+    /// shows from here on. Refused, like any account action, once someone else is signed in.
+    pub fn edited(&mut self, expected: &str, kept: Profile) -> Result<Person, AuthError> {
+        let mut person = self.confirm(expected)?;
+        // Empty is someone who never set a name: they keep showing as they did.
+        if !kept.name.is_empty() {
+            person.name = kept.name;
+        }
+        self.person = Some(person.clone());
+        Ok(person)
     }
 
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
@@ -898,6 +917,22 @@ pub fn remove_mac(
     clear: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), AuthError> {
     with(|a| a.remove_mac(expected, clear))
+}
+
+pub fn token_of(expected: &str) -> Result<String, AuthError> {
+    with(|a| a.token_of(expected))
+}
+
+/// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
+/// back what Clerk then holds. The lock isn't held while it asks, so a slow upload holds up
+/// nothing else that needs the sign-in.
+pub fn edit_profile(
+    expected: &str,
+    change: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let token = token_of(expected)?;
+    let kept = change(&token).map_err(AuthError::Account)?;
+    with(|a| a.edited(expected, kept))
 }
 
 pub fn delete_account(
@@ -1510,6 +1545,49 @@ mod tests {
             Err(AuthError::SignedOut)
         );
         assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_token_is_handed_out_only_for_the_person_it_was_asked_for() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(
+            auth.token_of("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(auth.token_of("user_1").unwrap().starts_with("h."));
+    }
+
+    #[test]
+    fn an_edited_name_shows_at_once_and_never_on_someone_elses_sign_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let before = auth.person().unwrap().unwrap();
+        let kept = |name: &str| Profile {
+            name: name.into(),
+            photo: None,
+        };
+        // Someone else signed in while the relay was saving it.
+        assert_eq!(
+            auth.edited("user_other", kept("OTHER")),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(before.clone()));
+        let after = auth.edited("user_1", kept("JANE")).unwrap();
+        assert_eq!(
+            after,
+            Person {
+                name: "JANE".into(),
+                ..before
+            }
+        );
+        assert_eq!(auth.person().unwrap(), Some(after.clone()));
+        // Someone with no name in Clerk keeps showing as they did.
+        assert_eq!(auth.edited("user_1", kept("")), Ok(after));
     }
 
     #[test]

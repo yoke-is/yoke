@@ -47,6 +47,23 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     out
 }
 
+/// Someone in `project` was called `old` and is called `new` now: what they were
+/// chosen for stays theirs, each a line in the log that says they were renamed. Their
+/// role doesn't matter: as when only that changes, a Viewer's choices are kept and
+/// count again once they may be Accountable. It is left as it was when one of
+/// `others`, the rest of the project's people, goes by either name: whose is
+/// whose couldn't be told.
+pub fn renamed(dir: &Path, project: &str, old: &str, new: &str, others: &[String]) -> Result<()> {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if others.iter().any(|p| is(p, old) || is(p, new)) {
+        return Ok(());
+    }
+    for (bead, _) in list(dir, project)?.iter().filter(|(_, n)| is(n, old)) {
+        record(dir, project, bead, Some(new.into()), new.into(), true, None)?;
+    }
+    Ok(())
+}
+
 /// Bead id → who was chosen as Accountable for it, in `project`.
 pub fn list(dir: &Path, project: &str) -> Result<BTreeMap<String, String>> {
     let saved: Saved = read_json(&dir.join(FILE))?.unwrap_or_default();
@@ -60,6 +77,9 @@ pub struct Change {
     pub by: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// The same person, who goes by another name now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
 }
 
 /// A line of `accountable.jsonl`.
@@ -74,8 +94,8 @@ struct Logged {
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
 /// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
 /// choice before and after, read under the same lock: the same when nothing changed. With
-/// `expect` (Undo's case: "" for the default), nothing changes unless the task's choice is still
-/// that one, so an Undo never takes away a change someone made since.
+/// `expect` ("" for the default), nothing changes unless the task's choice is still that one,
+/// so a change from a stale view, or an Undo, never takes away one someone made since.
 pub fn set(
     dir: &Path,
     project: &str,
@@ -105,6 +125,20 @@ pub fn set(
             ))
         })?)
     };
+    record(dir, project, bead, after, by, false, expect)
+}
+
+/// Keep `after` as the person Accountable for `bead`, or the default when there is
+/// none, and log it as `by`'s change: only if it's still `expect`, when given. Before and after.
+fn record(
+    dir: &Path,
+    project: &str,
+    bead: &str,
+    after: Option<String>,
+    by: String,
+    renamed: bool,
+    expect: Option<&str>,
+) -> Result<(Option<String>, Option<String>)> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
@@ -137,6 +171,7 @@ pub fn set(
             by,
             before: before.clone(),
             after: after.clone(),
+            renamed,
         },
     })
     .map_err(|e| BridgeError::Failed(e.to_string()))?;
@@ -174,6 +209,7 @@ mod tests {
             name: name.into(),
             admitted,
             role,
+            ..Default::default()
         }
     }
 
