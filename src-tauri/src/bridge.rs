@@ -575,6 +575,20 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    pub fn set_natural_speech(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Natural voices weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.natural_speech = on;
+        self.save_config(&next)?;
+        *c = next;
+        Ok(on)
+    }
+
     /// Set (or clear) where `.env` backups go; answers the choice it replaced, for Undo.
     pub fn set_onepassword(
         &self,
