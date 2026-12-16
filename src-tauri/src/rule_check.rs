@@ -82,7 +82,6 @@ fn judge(check: &Check, assignee: Option<&str>, roles: &Roles) -> Seen {
     }
 }
 
-/// Whether the owner accepted `bead` staying with `assignee` under `rule` of `job`.
 /// The newest acceptance still standing for `bead` under `rule` of `job`: the assignee it is for.
 fn standing<'a>(noted: &'a [Noted], job: &str, rule: &str, bead: &str) -> Option<&'a str> {
     noted
