@@ -11,6 +11,7 @@ import { clock, DENSITIES, focusAfterRemove, kindWord, libraryRights, loadsConte
 import { icon, iconButton, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 
 const DENSITY_KEY = "yoke.library.view";
 type Adder = "paste" | "url" | "record";
@@ -373,6 +374,10 @@ async function addUrl(p: Project) {
 async function startRecording(p: Project) {
   const s = shelf(p.id);
   if (asking || recording) return render();
+  if (!connectionsRunning()) {
+    s.error = connectionPauseReason("recording");
+    return render();
+  }
   discardTake();
   const turn = micTurn;
   asking = p.id;
@@ -413,6 +418,13 @@ async function startRecording(p: Project) {
 function stopRecording() {
   if (recording?.recorder.state === "recording") recording.recorder.stop();
 }
+
+// One key stops everything: the microphone goes off, what was recorded waits for Save or Discard,
+// and a microphone macOS grants afterwards isn't used.
+onStop(() => {
+  micTurn++;
+  stopRecording();
+});
 
 function discardTake() {
   if (take) URL.revokeObjectURL(take.url);
