@@ -25,6 +25,7 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
+import { withArci } from "./arciPill";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { isReaction } from "../imageFeedbackLogic";
@@ -415,7 +416,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     h(
       "div",
       { class: "bubble" },
-      ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+      ...markdown(files ? files.body : t.text, withArci((run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text)))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       // A guest's message names its files itself: the host's Finder never goes where a guest points it.
       files ? sentAttachmentStrip(files.files, state.role === "host" && t.author.role !== "guest", t.id) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
@@ -620,12 +621,12 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
   return markdown(
     text,
-    (t) =>
+    withArci((t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
       agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      ))),
+      )))),
     runAction(p),
     scope,
     images,
