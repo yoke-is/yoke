@@ -24,6 +24,7 @@ const scenes = [
   ['start-invite', (p) => p.locator('.chat-start button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.chat-start button:has-text("Invite people")'],
   ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agent' }).click(), /^Add agent$/, 'scrim', '.chat-start button:has-text("Add agent")'],
   ['keyboard-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.locator('.bar-acts button', { hasText: 'Add agent' }).focus(); await p.keyboard.press('Enter'); }, /^Add agent$/, 'Escape', '.bar-acts button:has-text("Add agent")'],
+  ['shortcut-composer', async (p) => { await p.locator('.composer-wrap textarea').first().focus(); await p.keyboard.press(`${mod}+Shift+KeyI`); }, /^Share the .+ project$/, 'Escape', '.composer-wrap textarea'],
   ['board-responsible', async (p) => {
     await p.evaluate(async () => (await import('/src/app.ts')).setView('board'));
     await p.locator('.board-view [data-bead="yoke-7k2.6"]').click();
