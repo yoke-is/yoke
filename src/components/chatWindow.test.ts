@@ -92,6 +92,20 @@ it("grows a window around an old message downward, and returns to the newest whe
   expect(view.querySelector(".chat-later")).toBeNull();
 });
 
+it("still draws a question waiting on the person below a window around an old message", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  dropScrollers(new Set());
+  chat.threads.set("w", [...thread(500), { type: "posted" as const, id: "ask", at: 99_999, file: "ask.md", text: `${NEEDS_ANSWER_MARKER}\nShip it?` }]);
+  chatView(p as never);
+  showInChat("w", "t200");
+  const view = chatView(p as never);
+  const order = [...view.querySelectorAll<HTMLElement>("[data-msg], .chat-later")].map((n) => n.classList.contains("chat-later") ? "later" : n.dataset.msg!.split("#")[0]);
+  expect(order.slice(-3)).toEqual(["t294", "later", "ask"]);
+  expect(order).not.toContain("t295");
+});
+
 it("keeps an old agent question that still needs the person on screen", async () => {
   const { chat } = await import("../chat");
   const { chatView, dropScrollers } = await import("./chatView");

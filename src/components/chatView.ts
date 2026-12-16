@@ -118,7 +118,7 @@ export function chatView(p: Project): HTMLElement {
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start, end), known, prompts), ...(end < ids.length ? [s.later] : []), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, turns, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -165,6 +165,20 @@ export function chatView(p: Project): HTMLElement {
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
+/** The turns from `start` to `end`. A window that stops short of the end ends with `later`, and
+ *  below it any turn of `waiting` past the window: a question still waiting on the person is
+ *  never left undrawn. */
+function windowed(p: Project, turns: Turn[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  if (end >= turns.length) return chatMessages(p, turns.slice(start), known, prompts);
+  const wait = new Set(waiting);
+  const beyond = turns.slice(end).filter((t) => wait.has(t.id));
+  const nodes = chatMessages(p, [...turns.slice(start, end), ...beyond], known, prompts);
+  const from = new Set(beyond.map((t) => t.id));
+  const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
+  nodes.splice(at < 0 ? nodes.length : at, 0, later);
+  return nodes;
+}
+
 function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
   const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);

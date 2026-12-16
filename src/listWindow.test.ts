@@ -84,3 +84,12 @@ it("leaves a row already drawn, or in the newest page, to the plain window", () 
   showLater(w, ids(100));
   expect([windowEnd(w, ids(100)), w.last]).toEqual([100, null]);
 });
+
+it("moves to a row the window has scrolled past, even in the newest page", () => {
+  const w = listWindow(10);
+  windowStart(w, ids(100));
+  w.atBottom = false;
+  w.first = "r98";
+  showAround(w, ids(100), "r93");
+  expect([windowStart(w, ids(100)), windowEnd(w, ids(100))]).toEqual([88, 98]);
+});
