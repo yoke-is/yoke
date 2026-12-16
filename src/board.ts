@@ -17,7 +17,7 @@ import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { accountableFor, accountablePeople, defaultLabel, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
-import { arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
+import { arciKey, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -1878,9 +1878,10 @@ class Board {
     const everyone: ArciEntry[] = [];
     for (const entry of [host, ...guests, ...this.roster().map((n) => n.trim())]) {
       if (!arciName(entry)) continue;
-      const exists = everyone.some((p) => typeof p === "string" && typeof entry === "string"
-        ? p.toLowerCase() === entry.toLowerCase()
-        : typeof p !== "string" && typeof entry !== "string" && p.id === entry.id);
+      // A person is listed once per ID; a roster name already a person's isn't listed again.
+      const exists = everyone.some((p) => typeof entry === "string"
+        ? arciName(p).toLowerCase() === entry.toLowerCase()
+        : typeof p !== "string" && p.id === entry.id);
       if (!exists) everyone.push(entry);
     }
     const identity = { members: p.members, priorNames: p.memberNames, hostId };
@@ -1888,7 +1889,7 @@ class Board {
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
-      const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames));
+      const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
       const left = everyone.filter((entry) => !selected.includes(entry));
       const labels = names.map((entry, i) => arciName(selected[i] ?? entry));
       const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
@@ -1946,7 +1947,7 @@ class Board {
     this.listGen++;
     if (!ok) put(before);
     this.render();
-    const added = names.find((n) => !before.includes(n));
+    const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
     const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
