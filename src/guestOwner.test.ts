@@ -24,6 +24,32 @@ const project = { id: "r", name: "Yoke" } as never;
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const yoke = { room: "r", name: "Yoke" };
 
+/** A clipboard that, like WebKit's, refuses any write that starts after the click's own turn. */
+function strictClipboard() {
+  let inClick = false;
+  const copied: string[] = [];
+  const refuse = () => Promise.reject(new DOMException("The request is not allowed", "NotAllowedError"));
+  class ClipboardItem {
+    constructor(readonly items: Record<string, Promise<Blob>>) {}
+  }
+  vi.stubGlobal("ClipboardItem", ClipboardItem);
+  vi.stubGlobal("navigator", {
+    clipboard: {
+      writeText: (t: string) => (inClick ? (copied.push(t), Promise.resolve()) : refuse()),
+      write: (items: ClipboardItem[]) => (inClick ? Promise.resolve(items[0].items["text/plain"]).then((b) => b.text()).then((t) => void copied.push(t)) : refuse()),
+    },
+  });
+  const click = (el: HTMLElement, text: string) => {
+    inClick = true;
+    try {
+      [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    } finally {
+      inClick = false;
+    }
+  };
+  return { copied, click };
+}
+
 describe("an Owner guest's people", () => {
   it("shows only to an admitted Owner still in the room", () => {
     app.state.joined = view({ access: "owner" });
@@ -185,5 +211,46 @@ describe("an Owner guest's people", () => {
     click(ownerLinks(ours), "Copy Owner link");
     await settle();
     expect(writeText).toHaveBeenLastCalledWith(alphaOwner.url);
+  });
+});
+
+describe("copying in the app's webview, which allows a write only within the click", () => {
+  it("copies the invite link the host's app makes after the click", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockResolvedValueOnce("https://relay/join/r#k=K&i=I&n=Yoke");
+    click(ownerPeople(yoke, "m1"), "Copy invite link");
+    await settle();
+    expect(copied).toEqual(["https://relay/join/r#k=K&i=I&n=Yoke"]);
+    expect(ownerPeople(yoke, "m1").textContent).toContain("Invite link copied.");
+  });
+
+  it("copies a new secret link the host's app makes after the click", async () => {
+    const { copied, click } = strictClipboard();
+    const owner = { id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke", created: 2, joined: 0 };
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    app.call.mockResolvedValueOnce([owner]);
+    click(ownerLinks(yoke), "Create Owner link");
+    await settle();
+    expect(copied).toEqual([owner.url]);
+    expect(ownerLinks(yoke).textContent).toContain("Owner link copied.");
+  });
+
+  it("says what the host's app answered when it couldn't make the link, not that the clipboard failed", async () => {
+    const { copied, click } = strictClipboard();
+    app.call.mockRejectedValueOnce({ kind: "failed", message: "The host's Yoke didn't answer. It has to be open and online for this; try again." });
+    click(ownerPeople(yoke, "m1"), "Copy invite link");
+    await settle();
+    expect(copied).toEqual([]);
+    expect(ownerPeople(yoke, "m1").textContent).toContain("didn't answer");
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "See secret links");
+    await settle();
+    app.call.mockResolvedValueOnce([]);
+    click(ownerLinks(yoke), "Create Owner link");
+    await settle();
+    expect(copied).toEqual([]);
+    expect(ownerLinks(yoke).textContent).toContain("didn't make the link");
   });
 });
