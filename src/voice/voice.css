@@ -42,6 +42,8 @@
 .vc-hint:empty { display: none; }
 /* The send countdown fills the level strip left to right, so a pause visibly arms the send. */
 .vc-listen[data-tone="counting"] .vc-level {
+  min-width: 0;
+  overflow: hidden;
   border-radius: 3px;
   background: linear-gradient(to right, rgb(255 178 0 / 0.45) var(--vc-progress, 0%), transparent var(--vc-progress, 0%));
 }

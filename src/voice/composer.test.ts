@@ -158,14 +158,15 @@ describe("Speak mode composer (yoke-07q)", () => {
     expect(setMode).not.toHaveBeenCalled();
   });
 
-  it("shows one countdown, in the bar, with no hint beside it", async () => {
+  it("shows the countdown with a Return chip and immediate-send hint", async () => {
     const { vc, emit } = await mount();
     const hint = () => vc.el.querySelector(".vc-hint")!.textContent;
     expect(hint()).toBe("");
     emit({ type: "partial", text: "What should we ship next?" });
     emit({ type: "speech-end" });
-    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Sending in 3 s");
-    expect(hint()).toBe("");
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("Sending in 3s");
+    expect(hint()).toBe("↩ to send now");
+    expect(vc.el.querySelector(".vc-hint kbd")?.getAttribute("aria-label")).toBe("Return");
     expect(vc.el.querySelector(".vc-row")!.textContent).not.toMatch(/Sending/);
     expect(vc.el.querySelector(".vc-countdown, .vc-ring")).toBeNull();
   });
@@ -462,4 +463,21 @@ describe("marked words in the draft", () => {
     vc.destroy();
     vc.el.remove();
   });
+});
+
+it("Return on the voice-mode control sends a counting draft immediately", async () => {
+  const { vc, sent, emit } = await mount();
+  try {
+    emit({ type: "partial", text: "Ship the memo." });
+    emit({ type: "speech-end" });
+    expect(vc.controller.view().countdown).not.toBeNull();
+    const speak = vc.el.querySelector<HTMLButtonElement>('[data-mode="speak"]')!;
+    speak.focus();
+    const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    speak.dispatchEvent(key);
+    await flush();
+    expect(key.defaultPrevented).toBe(true);
+    expect(sent).toEqual(["Ship the memo."]);
+    expect(vc.controller.view().countdown).toBeNull();
+  } finally { vc.destroy(); }
 });

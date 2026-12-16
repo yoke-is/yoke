@@ -391,7 +391,7 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual(["Okay. Ship the memo."]);
   });
 
-  it("shows the countdown in the listening bar with no hint beside it", async () => {
+  it("shows the countdown with the immediate-send affordance", async () => {
     const { c, fb, advance } = await setup("speak");
     expect(barState(c.view()).hint).toBe("");
     fb.emit({ type: "partial", text: "Ship the memo." });
@@ -399,7 +399,8 @@ describe("hands-free sends (yoke-07q)", () => {
     const counting = barState(c.view());
     expect(counting.tone).toBe("counting");
     expect(counting.hint).toBeUndefined();
-    expect(counting.caption).toMatch(/^Sending in \d s$/);
+    expect(counting.caption).toMatch(/^Sending in \d+s$/);
+    expect(counting.sendNow).toBe(true);
     advance(1_000);
     expect(barState(c.view()).progress).toBeGreaterThan(counting.progress!);
   });
