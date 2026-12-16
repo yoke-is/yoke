@@ -84,7 +84,7 @@ let botPolls = 0;
 // otherwise a few made-up chats.
 const chatsMode = params.get("chats") ?? "ready";
 const bdTimingOut = () => params.get("bd") === "timeout" && !!(window as unknown as { __bdTimeout?: boolean }).__bdTimeout;
-const BD_TIMEOUT = { kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 30s" };
+const BD_TIMEOUT = { kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 180s" };
 const mockChats = [
   { uid: "cht_mockgrok", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
   { uid: "cht_mockcodex", name: "Codex", members: ["You", "Codex"], kind: "agent", people: [] },

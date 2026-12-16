@@ -64,6 +64,21 @@ it("a failed poll keeps the last list on screen with a line saying so, and the n
   expect(el.textContent).toContain("Before the failure");
 });
 
+it("a failure the next read won't fix replaces the cards with why, and isn't kept for the next open", async () => {
+  const first = slow();
+  const shown = boardView(project as never, first.call as never);
+  first.give([task("demo-1", "Before the failure")]);
+  await vi.waitFor(() => expect(shown.textContent).toContain("Before the failure"));
+  stopBoard();
+  const failing = vi.fn(async (cmd: string) => (cmd === "beads_list" ? Promise.reject({ kind: "failed", message: "bd list: locked out" }) : null));
+  let el = boardView(project as never, failing as never);
+  await vi.waitFor(() => expect(el.textContent).toContain("bd list: locked out"));
+  expect(el.textContent).not.toContain("Before the failure");
+  stopBoard();
+  el = boardView(project as never, slow().call as never);
+  expect(el.textContent).toContain("Loading tasks…");
+});
+
 it("a first read that fails, with nothing to show yet, still says why", async () => {
   const failing = vi.fn(async (cmd: string) => (cmd === "beads_list" ? Promise.reject({ kind: "failed", message: "bd list: locked" }) : null));
   const el = boardView(other as never, failing as never);
