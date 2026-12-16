@@ -3,9 +3,10 @@
 # fails there, so unformatted code isn't committed and pushed. Like CI's fmt step, it checks the
 # working tree. Without cargo on PATH it says so and lets the commit through.
 #
-# Run it from the pre-commit hook this Mac's checkout uses (`git config core.hooksPath`), outside
-# beads' markers. The if (not `[ -f ] &&`, whose false test would fail the hook) lets a branch
-# without this script commit as before:
+# Off until someone turns it on: add this line to the end of the checkout's pre-commit hook
+# (`$(git config core.hooksPath)/pre-commit`, else .git/hooks/pre-commit), after beads' END marker.
+# The if (not `[ -f ] &&`, whose false test would fail the hook) lets a branch without this script
+# commit as before:
 #   if [ -f scripts/pre-commit-fmt.sh ]; then bash scripts/pre-commit-fmt.sh || exit 1; fi
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 0
