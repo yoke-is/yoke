@@ -57,7 +57,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 
 The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings; a stack per project: Chat and Board) built from the existing components, not the desktop layout squeezed down. If the WKWebView feel fails DROdio's bar after Chunk 4, the Rust core stays and only the view layer is redone in SwiftUI, calling it through UniFFI.
 
-**Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios:/oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. Tokens go in the Keychain.
+**Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. Tokens go in the Keychain.
 
 **Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for guests, D10). The desktop's whisper model is too big to ship in the app.
 
@@ -86,7 +86,7 @@ What DROdio must do (about 30 minutes):
 6. **TestFlight → Internal Testing:** create a group "Yoke team" and add himself and any App Store Connect users. Internal builds need no review.
 7. **Export compliance**, once: the app uses standard encryption (TLS and XChaCha20-Poly1305) only. Answer as "standard encryption, exempt" if he agrees; then `ITSAppUsesNonExemptEncryption=false` goes in the Info.plist.
 8. **For external testers later:** a privacy policy URL (yoke.is/privacy), Beta App Description, feedback email, and a review sign-in (demo mode, or a Clerk test account).
-9. **Clerk dashboard (not Apple):** add the redirect `is.yoke.ios:/oauth/callback` to the "Yoke desktop" OAuth application, or create a "Yoke iOS" OAuth application with the same settings.
+9. **Clerk dashboard (not Apple):** add the redirect `is.yoke.ios://oauth/callback` to the "Yoke desktop" OAuth application, or create a "Yoke iOS" OAuth application with the same settings.
 10. On the iPhone: install **TestFlight** and accept the invite.
 
 ## Chunks
