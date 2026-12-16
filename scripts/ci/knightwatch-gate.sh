@@ -2,7 +2,8 @@
 # Set the `knightwatch-gate` commit status on each named PR's head. It passes once KnightWatch
 # approved the head, or once every blocking, high, medium and open finding in its latest review is
 # answered in a `KnightWatch round:` comment (.agents/skills/knightwatch-round) from the PR's author
-# or a collaborator. It waits while a review runs, and passes a PR that KnightWatch has not reached
+# or a collaborator; when KnightWatch failed the head, only its review of that head counts. It waits
+# while a review runs, and passes a PR that KnightWatch has not reached
 # within 45 minutes, so a busy reviewer never stalls a merge.
 #
 # Usage: knightwatch-gate.sh PR...
@@ -26,7 +27,7 @@ post() {
 
 # Prints "head<TAB>state<TAB>description" for PR $1.
 decide() {
-  local at head author created kw comments review missing
+  local at head author created kw comments review missing reviewed
   at=${AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
   read -r head author created < <(gh api "repos/$repo/pulls/$1" --jq '"\(.head.sha) \(.user.login) \(.created_at)"')
   kw=$(gh api --paginate "repos/$repo/commits/$head/statuses" \
@@ -43,6 +44,14 @@ decide() {
     else
       printf '%s\tpending\tWaiting for a KnightWatch review\n' "$head"
     fi
+    return
+  fi
+
+  # KnightWatch failed this head: only its review of this head says what to answer. Answers to an
+  # earlier head's review would pass findings they never saw, so wait for that review.
+  reviewed=$(jq -r '[.body | capture("reviewed `(?<sha>[0-9a-f]{7,40})`") | .sha] | first // ""' <<<"$review")
+  if [ -n "$kw" ] && { [ -z "$reviewed" ] || [[ $head != "$reviewed"* ]]; }; then
+    printf '%s\tpending\tWaiting for KnightWatch'"'"'s review of this head\n' "$head"
     return
   fi
 
