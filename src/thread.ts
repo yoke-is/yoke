@@ -300,7 +300,7 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
   return runs.length ? runs : [{ text, bead: false }];
 }
 
-function eventKey(e: ChatEvent): string {
+export function eventKey(e: ChatEvent): string {
   if (e.type === "agent_chat") return `agent_chat|${e.id}`;
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;

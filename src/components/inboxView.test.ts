@@ -39,11 +39,14 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(found["Needs your answer"]).toHaveLength(1);
   expect(found["Needs your answer"][0]).toContain("Deploy now?");
   expect([found.Mentions, found["New in your threads"]]).toEqual([[], []]);
-  expect(el.textContent).toContain("No new mentions of you.");
+  // Until the host's name is read, mentions of them can't be found, and the section says so.
+  expect(el.textContent).toContain("Mentions show once Yoke knows your name.");
+  await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+  expect(inboxView().textContent).toContain("No new mentions of you.");
 });
 
 it("a reply after the cursor shows under your threads, opens in its chat, and Mark all read clears it", async () => {
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: 15 } }));
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: "sent|s1" } }));
   const { inboxView, inboxBadge } = await import("./inboxView");
   let el = inboxView();
   expect(sections(el)["New in your threads"]).toHaveLength(1);
@@ -59,13 +62,13 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
 });
 
 it("looking at a project's chat marks it read up to its newest message; another view doesn't", async () => {
-  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: 15 } }));
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: "sent|s1" } }));
   const { noteInboxSeen } = await import("./inboxView");
   const { readCursors } = await import("../inboxRead");
   app.state.mode = { kind: "inbox" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toBe(15);
+  expect(readCursors(HOST).p).toBe("sent|s1");
   app.state.mode = { kind: "view" };
   noteInboxSeen();
-  expect(readCursors(HOST).p).toBe(30);
+  expect(readCursors(HOST).p).toBe("posted|q1");
 });

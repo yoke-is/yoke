@@ -1,6 +1,7 @@
-/** Each person's inbox read cursors: project id → the time of the last message they've seen there.
+/** Each person's inbox read cursors: project id → the key of the last event they've seen there.
  *  Kept on this Mac, apart for each person who signs in to it. */
 import type { Author } from "./thread";
+import type { Cursors } from "./inboxLogic";
 
 const KEY = "yoke.inbox.read";
 
@@ -8,32 +9,33 @@ type Store = Pick<Storage, "getItem" | "setItem">;
 
 const whose = (viewer: Author) => (viewer.role === "host" ? "host" : `guest:${viewer.id ?? ""}`);
 
-export function readCursors(viewer: Author, store: Store | undefined = globalThis.localStorage): Record<string, number> {
+function all(store: Store | undefined): Record<string, Cursors> {
   try {
-    const all = JSON.parse(store?.getItem(KEY) ?? "{}") as Record<string, Record<string, number>>;
-    const mine = all[whose(viewer)];
-    return mine && typeof mine === "object" ? { ...mine } : {};
+    const v = JSON.parse(store?.getItem(KEY) ?? "{}");
+    return v && typeof v === "object" ? v : {};
   } catch {
     return {};
   }
 }
 
-/** Move cursors forward (never back) and save them. */
-export function advanceCursors(viewer: Author, to: Record<string, number>, store: Store | undefined = globalThis.localStorage): Record<string, number> {
-  let all: Record<string, Record<string, number>> = {};
-  try {
-    all = JSON.parse(store?.getItem(KEY) ?? "{}") ?? {};
-  } catch {
-    all = {};
-  }
-  const mine = { ...(all[whose(viewer)] ?? {}) };
+export function readCursors(viewer: Author, store: Store | undefined = globalThis.localStorage): Cursors {
+  const mine = all(store)[whose(viewer)];
+  if (!mine || typeof mine !== "object") return {};
+  // Only keys: a cursor saved as anything else (an older time) starts that project over.
+  return Object.fromEntries(Object.entries(mine).filter(([, v]) => typeof v === "string"));
+}
+
+/** Set some projects' cursors and save them; returns the viewer's cursors after. */
+export function saveCursors(viewer: Author, to: Cursors, store: Store | undefined = globalThis.localStorage): Cursors {
+  const everyone = all(store);
+  const mine = { ...readCursors(viewer, store) };
   let moved = false;
-  for (const [p, at] of Object.entries(to)) {
-    if (!(p in mine) || at > mine[p]) {
-      mine[p] = at;
+  for (const [p, key] of Object.entries(to)) {
+    if (mine[p] !== key) {
+      mine[p] = key;
       moved = true;
     }
   }
-  if (moved) store?.setItem(KEY, JSON.stringify({ ...all, [whose(viewer)]: mine }));
+  if (moved) store?.setItem(KEY, JSON.stringify({ ...everyone, [whose(viewer)]: mine }));
   return mine;
 }
