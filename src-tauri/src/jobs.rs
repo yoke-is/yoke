@@ -28,6 +28,8 @@ const MAX_RULES: usize = 20;
 const MAX_TEXT: usize = 400;
 const MAX_LABEL: usize = 64;
 const MAX_PEOPLE: usize = 50;
+/// An agent's name, a role or a rule id, in characters.
+const MAX_NAME: usize = 64;
 
 /// Why a change is refused when the job changed since the window read it.
 pub const CHANGED_SINCE: &str =
@@ -266,6 +268,9 @@ fn checked(mut job: Job, before: Option<&Job>, others: &[&Job]) -> Result<Job> {
         return bad("A job can have at most 50 agents");
     }
     for (i, p) in people.iter().enumerate() {
+        if p.chars().count() > MAX_NAME {
+            return bad("An agent's name is at most 64 characters");
+        }
         if p.eq_ignore_ascii_case("sous") {
             return bad("The Concierge can't lead or work in a job");
         }
@@ -293,6 +298,14 @@ fn checked(mut job: Job, before: Option<&Job>, others: &[&Job]) -> Result<Job> {
         .filter_map(|r| r.id.strip_prefix('r')?.parse::<u32>().ok())
         .max()
         .unwrap_or(0);
+    // Ids are Yoke's own: `r` and a number. A window sends back only ids it was given.
+    let is_id = |id: &str| {
+        id.strip_prefix('r')
+            .is_some_and(|n| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if job.rules.iter().any(|r| !r.id.is_empty() && !is_id(&r.id)) {
+        return bad("A rule's id is r and a number");
+    }
     let mut ids: Vec<String> = Vec::new();
     for rule in &mut job.rules {
         rule.text = rule.text.trim().to_string();
@@ -316,8 +329,9 @@ fn checked(mut job: Job, before: Option<&Job>, others: &[&Job]) -> Result<Job> {
             if !label_ok {
                 return bad("A rule's label is one bd label: letters, digits, - _ : or .");
             }
-            if c.allowed.is_empty() || c.allowed.len() > MAX_PEOPLE {
-                return bad("A checked rule names who may do the work");
+            let too_long = c.allowed.iter().any(|a| a.chars().count() > MAX_NAME);
+            if c.allowed.is_empty() || c.allowed.len() > MAX_PEOPLE || too_long {
+                return bad("A checked rule names who may do the work, each at most 64 characters");
             }
             if c.fallback.is_empty() || c.fallback.chars().count() > MAX_TEXT {
                 return bad("A checked rule says what happens otherwise, at most 400 characters");
@@ -503,6 +517,14 @@ mod tests {
         let mut j = marketing();
         j.rules[0].check.as_mut().unwrap().allowed = vec![" ".into()];
         assert!(refused(j).contains("who may"));
+
+        let mut j = marketing();
+        j.rules[0].id = "r4294967295".into();
+        assert!(refused(j).contains("id"));
+
+        let mut j = marketing();
+        j.workers.push("x".repeat(65));
+        assert!(refused(j).contains("64 characters"));
 
         assert!(set(d, "p", "design", marketing(), "DROdio", 0).is_err());
 

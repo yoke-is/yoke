@@ -72,6 +72,35 @@ describe("the Jobs dialog", () => {
     expect((args as { after: { rules: { text: string }[] } }).after.rules[0].text).toBe("Only the Copywriter writes copy.");
   });
 
+  it("offers no Undo after a save that changed nothing, which would take back an earlier change", async () => {
+    isGuestIn.mockReturnValue(false);
+    admittedOwner.mockReturnValue(null);
+    // The backend logs nothing for an unchanged job: the count stays at 1.
+    call.mockImplementation(async () => structuredClone(saved));
+    const el = jobsForm(project);
+    await settle();
+    [...el.querySelectorAll<HTMLButtonElement>("[data-job=marketing] button")].find((b) => b.textContent === "Save")!.click();
+    await settle();
+    const job = el.querySelector("[data-job=marketing]")!;
+    expect(job.textContent).toContain("Nothing changed.");
+    expect([...job.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Undo");
+  });
+
+  it("still shows a lead or worker who is no longer in the project, as Save keeps them", async () => {
+    isGuestIn.mockReturnValue(false);
+    admittedOwner.mockReturnValue(null);
+    const gone = structuredClone(saved);
+    gone.jobs.marketing.lead = "oak";
+    gone.jobs.marketing.workers = ["reed", "birch"];
+    call.mockImplementation(async (cmd: string) => (cmd === "jobs_list" ? structuredClone(gone) : null));
+    const el = jobsForm(project);
+    await settle();
+    const lead = el.querySelector<HTMLSelectElement>('[aria-label="Marketing lead"]')!;
+    expect(lead.value).toBe("oak");
+    expect(lead.selectedOptions[0].textContent).toBe("oak (not in this project now)");
+    expect(el.querySelector("[data-job=marketing]")!.textContent).toContain("birch (not in this project now)");
+  });
+
   it("offers the host a fresh start when the saved jobs can't be read", async () => {
     isGuestIn.mockReturnValue(false);
     admittedOwner.mockReturnValue(null);
