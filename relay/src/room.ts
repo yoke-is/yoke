@@ -207,7 +207,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
-    // A preview session keeps no issuer: the first instance (yoke-cz1.18.15).
+    // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
     return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
