@@ -293,21 +293,28 @@ impl Threads {
             }
             self.append(&source.id, &[event])?;
         }
-        if let Err(error) = transport.send(&target, &cook, &message) {
-            eprintln!("yoke: agent request {id}: {error}");
-            if matches!(error, BridgeError::NotDelivered(_)) {
-                self.not_delivered_note(&source.id, &id, deliver())?;
-                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
-                    crate::report::record(&format!(
-                        "not-delivered receipt could not be saved: {error}"
-                    ));
+        match transport.send(&target, &cook, &message) {
+            Err(error) => {
+                eprintln!("yoke: agent request {id}: {error}");
+                if matches!(error, BridgeError::NotDelivered(_)) {
+                    self.not_delivered_note(&source.id, &id, deliver())?;
+                    if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                        crate::report::record(&format!(
+                            "not-delivered receipt could not be saved: {error}"
+                        ));
+                    }
+                } else {
+                    self.uncertain_note(&source.id, &id)?;
+                    crate::store::write_json(&self.dispatch_path(&id), &false)?;
                 }
-            } else {
-                self.uncertain_note(&source.id, &id)?;
-                crate::store::write_json(&self.dispatch_path(&id), &false)?;
             }
-        } else {
-            crate::store::write_json(&self.dispatch_path(&id), &true)?;
+            // The receipt names the recipient's ticket when there is one, so a later check can
+            // ask its kitchen whether it was picked up.
+            Ok(Some(ticket)) => crate::store::write_json(
+                &self.dispatch_path(&id),
+                &serde_json::json!({ "ticket": ticket }),
+            )?,
+            Ok(None) => crate::store::write_json(&self.dispatch_path(&id), &true)?,
         }
         Ok(true)
     }
@@ -405,11 +412,17 @@ impl Threads {
         Ok(())
     }
 
+    /// A receipt is `true` or `{"ticket": …}` once kitchen took the request, `false` otherwise.
+    fn receipt(&self, id: &str) -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(self.dispatch_path(id)).ok()?).ok()
+    }
+
     pub(super) fn dispatch_confirmed(&self, id: &str) -> bool {
-        fs::read(self.dispatch_path(id))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
-            == Some(true)
+        match self.receipt(id) {
+            Some(serde_json::Value::Bool(ok)) => ok,
+            Some(serde_json::Value::Object(o)) => o.contains_key("ticket"),
+            _ => false,
+        }
     }
 
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
@@ -494,7 +507,7 @@ mod tests {
         use crate::agent_transport::{Message, Transport};
         struct Uncertain(std::cell::Cell<usize>);
         impl Transport for Uncertain {
-            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<()> {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
                 self.0.set(self.0.get() + 1);
                 Err(invalid("connection lost after acceptance"))
             }
@@ -534,7 +547,12 @@ mod tests {
             calls: std::cell::RefCell<Vec<Message>>,
         }
         impl Transport for Capture<'_> {
-            fn send(&self, target: &Project, agent: &str, message: &Message) -> Result<()> {
+            fn send(
+                &self,
+                target: &Project,
+                agent: &str,
+                message: &Message,
+            ) -> Result<Option<String>> {
                 assert_eq!(target.id, message.to.project);
                 assert_eq!(agent, "sous");
                 let stored = serde_json::to_value(self.threads.load(self.source)?).unwrap();
@@ -550,7 +568,7 @@ mod tests {
                 }
                 assert!(wire.get("ts").is_none() && wire.get("project").is_none());
                 self.calls.borrow_mut().push(message.clone());
-                Ok(())
+                Ok(Some("t9".into()))
             }
         }
         let rig = crate::bridge::tests::Rig::new();
@@ -572,7 +590,13 @@ mod tests {
         }
         assert_eq!(capture.calls.borrow().len(), 1);
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
-        assert!(threads.dispatch_confirmed(&capture.calls.borrow()[0].id));
+        let id = &capture.calls.borrow()[0].id;
+        assert!(threads.dispatch_confirmed(id));
+        // The receipt names the recipient's ticket.
+        assert_eq!(
+            threads.receipt(id),
+            Some(serde_json::json!({ "ticket": "t9" }))
+        );
     }
 
     #[test]

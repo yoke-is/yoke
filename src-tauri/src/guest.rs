@@ -2169,6 +2169,7 @@ mod tests {
             text: "Done.".into(),
         };
         let sent = Event::Sent {
+            ticket: None,
             id: "T0".into(),
             at: 0,
             text: "make the button blue".into(),
@@ -2205,6 +2206,7 @@ mod tests {
         g.j.events.insert(
             0,
             Event::Sent {
+                ticket: None,
                 id: "T0".into(),
                 at: 0,
                 text: "hi".into(),
@@ -2345,6 +2347,7 @@ mod tests {
             let mut t = self.0.lock().unwrap();
             let id = format!("T{}", t.len());
             let e = Event::Sent {
+                ticket: None,
                 id: id.clone(),
                 at: now_ms(),
                 text: text.into(),
