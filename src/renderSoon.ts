@@ -4,3 +4,8 @@
  *  wait while the window is hidden. It lives apart from app.ts so
  *  tests that stand in for app.ts need not provide it. */
 export const SOON = Object.freeze({ soon: true });
+
+/** How long after any redraw a background read's redraw waits, so reads that land a few frames
+ *  apart (at launch: memory, voices, briefs, limits, task ids within about half a second) share
+ *  one redraw of the window. Zero draws at the next frame, as before (`?nobatch` in the dev mock). */
+export const SOON_BATCH = { ms: 300 };
