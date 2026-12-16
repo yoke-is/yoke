@@ -71,6 +71,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod session_inbox;
 pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
