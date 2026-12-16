@@ -5324,7 +5324,7 @@ mod tests {
         fn revoke(&self, m: &str) -> Result<(), String> {
             self.people.revoke(m)
         }
-        fn drop_invite(&self, id: &str) -> Result<(), String> {
+        fn drop_invite(&self, id: &str) -> Result<bool, String> {
             crate::room::Members::drop_invite(&self.links, id)
         }
         fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
