@@ -5,10 +5,9 @@ import { call, loadProjects, removeProject, select, setMode, showNotice, state }
 import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type Project, type UiError } from "../logic";
+import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
 import { ensureBrief } from "../agents";
 import { ensureBeadIds } from "../chat";
-import { remoteAgentRow } from "./agentsPanel";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -20,17 +19,20 @@ import { CircleAlert, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 
+/** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
+export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
+
 /** Remote agents other than `here`, under a Remote heading; null when there are none. */
-export function remoteGroup(here: Project): HTMLElement | null {
+export function remoteGroup(here: Project, agentRow: AgentRowOf): HTMLElement | null {
   const remote = state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
   if (!remote.length) return null;
   const ul = h("ul", { class: "agents remote" });
-  for (const r of remote) ul.append(remoteRow(r), remoteCooks(r));
+  for (const r of remote) ul.append(remoteRow(r), remoteCooks(r, agentRow));
   return h("section", { class: "remote-group" }, h("h2", {}, "Remote"), ul);
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project): HTMLElement {
+function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
   if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
@@ -41,7 +43,7 @@ function remoteCooks(r: Project): HTMLElement {
   }
   const cooks = orderAgents(st.agents.filter((a) => a.role !== "sous"));
   if (!cooks.length) return wrap(h("p", { class: "note remote-cook-state" }, "No other agents"));
-  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => remoteAgentRow(r, a))));
+  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => agentRow(r, a))));
 }
 
 function remoteRow(r: Project): HTMLElement {
