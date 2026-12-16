@@ -399,8 +399,8 @@ pub struct GuestRoom {
     library_sent: HashMap<String, Instant>,
     /// The live connection, for Stop to shut down even mid-write.
     tcp: Option<std::net::TcpStream>,
-    /// Whether the host's latest heartbeat advertised recipient-bound Library replies.
-    library_recipient_supported: Option<bool>,
+    /// Whether the host's latest heartbeat advertised private Library delivery.
+    library_unicast: Option<bool>,
     /// The host's Library answers coming in, and each whole answer by request until taken.
     library_in: crate::library_room::Assembler,
     library_waiting: HashSet<String>,
@@ -483,7 +483,8 @@ const LIBRARY_LAST: &str = "library-last:";
 /// Why a guest's Library can't be shown or added to.
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
-const LIBRARY_HOST_UPDATE: &str = "Ask the host to update Yoke to use their Library.";
+const LIBRARY_HOST_UPDATE: &str =
+    "The host’s Yoke or relay needs an update before you can use their Library.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -631,7 +632,7 @@ impl GuestRoom {
             library_out: Default::default(),
             library_sent: HashMap::new(),
             tcp: None,
-            library_recipient_supported: None,
+            library_unicast: None,
             library_in: crate::library_room::Assembler::default(),
             library_waiting: HashSet::new(),
             library_done: HashMap::new(),
@@ -935,7 +936,7 @@ impl GuestRoom {
         self.tcp = None;
         self.library_out.clear();
         self.library_sent.clear();
-        self.library_recipient_supported = None;
+        self.library_unicast = None;
         for req in std::mem::take(&mut self.library_waiting) {
             self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
         }
@@ -1043,8 +1044,7 @@ impl GuestRoom {
                     if id == crate::canvas_room::CURSOR_ID {
                         self.on_cursor(v);
                     } else if id == HOST {
-                        self.library_recipient_supported =
-                            Some(v["libraryRecipient"].as_bool() == Some(true));
+                        self.library_unicast = Some(v["libraryUnicast"].as_bool() == Some(true));
                     }
                 }
                 return;
@@ -1258,8 +1258,10 @@ impl GuestRoom {
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
         }
-        if self.library_recipient_supported == Some(false) {
-            return Err(LIBRARY_HOST_UPDATE.into());
+        match self.library_unicast {
+            Some(true) => {}
+            Some(false) => return Err(LIBRARY_HOST_UPDATE.into()),
+            None => return Err("Waiting for the host’s Library. Try again.".into()),
         }
         let req = crate::library_room::new_req();
         let frames = crate::library_room::seal_ask(
@@ -2270,6 +2272,7 @@ mod tests {
             v: 1,
             kind: "hello".into(),
             seq,
+            library_unicast: Some(true),
             ..Frame::default()
         }
     }
@@ -2293,12 +2296,16 @@ mod tests {
         (h, g)
     }
 
-    /// Frames as the relay forwards them: `from` and `seq` stamped.
+    /// Frames as the relay forwards them to this fixture's recipient.
     fn relayed(frames: Vec<Frame>, from: &str, seq: &mut u64) -> Vec<Frame> {
         frames
             .into_iter()
             .map(|mut f| {
                 f.from = Some(from.into());
+                if f.kind == crate::library_room::REPLY_KIND {
+                    f.kind = crate::library_room::KIND.into();
+                    f.to = None;
+                }
                 if f.kind != "presence" {
                     *seq += 1;
                     f.seq = Some(*seq);
@@ -3231,8 +3238,11 @@ mod tests {
             .unwrap();
         let part: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
         assert_eq!(part["recipient"].as_str(), Some(g.j.member.as_str()));
+        assert_eq!(part["private_reply"], true);
         let answers = h.on_frame(ask, &sous, &viewer);
         assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].kind, crate::library_room::REPLY_KIND);
+        assert_eq!(answers[0].to.as_deref(), Some(g.j.member.as_str()));
         let (_, plaintext) = g
             .key
             .open(
@@ -3286,7 +3296,7 @@ mod tests {
             "presence",
             &g.j.room,
             HOST,
-            br#"{"host":"online"}"#,
+            br#"{"host":"online","libraryRecipient":true}"#,
         ));
         for f in relayed(vec![old_heartbeat], HOST, &mut 0) {
             g.on_frame(f, Instant::now());
@@ -3294,7 +3304,7 @@ mod tests {
         assert!(g.host_online(Instant::now()));
         assert_eq!(
             g.queue_library(&Ask::List {}, &[]).unwrap_err(),
-            "Ask the host to update Yoke to use their Library."
+            LIBRARY_HOST_UPDATE
         );
         assert!(!g.library_pending());
 
@@ -3302,6 +3312,41 @@ mod tests {
             g.on_frame(f, Instant::now());
         }
         assert!(g.queue_library(&Ask::List {}, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_relay_without_private_replies_cannot_apply_a_library_write() {
+        use crate::library::{Kind, Library};
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let collaborator = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&collaborator).unwrap();
+        h.admit("m1", &sous, &collaborator).1.unwrap();
+        g.hello(true, None, Some(RoomRole::Collaborator));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let add = Ask::Add {
+            kind: Kind::Text,
+            title: "notes".into(),
+            mime: String::new(),
+            url: None,
+        };
+        g.queue_library(&add, b"meeting notes").unwrap();
+        let (_, ask) = g.outgoing(&HashSet::new()).pop().unwrap();
+
+        let mut older_hello = host_hello(Some(0));
+        older_hello.library_unicast = None;
+        h.on_frame(older_hello, &sous, &collaborator);
+        let ask = relayed(vec![ask], "m1", &mut 0).pop().unwrap();
+        assert!(h.on_frame(ask, &sous, &collaborator).is_empty());
+        assert!(Library::of(&d.path().join("host"), "P")
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
