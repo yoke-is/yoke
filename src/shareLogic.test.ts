@@ -26,9 +26,11 @@ describe("share logic", () => {
       expect(inviteTitle(base)).toBe("Viewer secret link");
       expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
     });
-    it("says who made it, and when", () => {
-      expect(inviteMade(base)).toBe("Made by you · Dec 14");
-      expect(inviteMade({ ...base, by: "Ana", created: null })).toBe("Made by Ana");
+    it("says who made it, and when, claiming no one when it isn't known", () => {
+      expect(inviteMade({ ...base, by: { kind: "you" } })).toBe("Made by you · Dec 14");
+      expect(inviteMade({ ...base, by: { kind: "owner", name: "Ana" }, created: null })).toBe("Made by Ana");
+      expect(inviteMade(base)).toBe("Made Dec 14");
+      expect(inviteMade({ ...base, created: null })).toBe("");
     });
     it("says whether it is open, used, expired or revoked", () => {
       expect(inviteState(base)).toBe("Open · never expires");
@@ -36,7 +38,8 @@ describe("share logic", () => {
       expect(inviteState({ ...base, reusable: false, status: "used" })).toBe("Used");
       expect(inviteState({ ...base, reusable: false, status: "expired", expires: dec(10) })).toBe("Expired Dec 10");
       expect(inviteState({ ...base, status: "revoked", revoked: dec(15) })).toBe("Revoked Dec 15");
-      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: "Ana" })).toBe("Revoked Dec 15 by Ana");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: { kind: "owner", name: "Ana" } })).toBe("Revoked Dec 15 by Ana");
+      expect(inviteState({ ...base, status: "revoked", revoked: dec(15), revoked_by: { kind: "you" } })).toBe("Revoked Dec 15 by you");
     });
     it("says what became of each person", () => {
       expect([personOutcome({ admitted: true }), personOutcome({ admitted: false })]).toEqual(["In the project", "Waiting for Admit"]);
