@@ -63,6 +63,22 @@ describe("Settings > Read aloud", () => {
     s.dispose();
   });
 
+  it("says a voice or speed saved for one agent is no longer used, only to someone who has one", async () => {
+    const text = async (saved: object) => {
+      const call = fakeCall(true);
+      const base = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, args?: any) => (cmd === "voices_get" ? saved : base(cmd, args)));
+      const s = readAloudSection(call);
+      await settle();
+      s.dispose();
+      return s.element.textContent;
+    };
+    const notice = "A voice or speed you picked for one agent is no longer used.";
+    expect(await text({ voices: { system: { agents: { "p/app": "dan" } } }, speed: { agents: {} } })).toContain(notice);
+    expect(await text({ voices: {}, speed: { agents: { "p/app": 1.5 } } })).toContain(notice);
+    expect(await text({ voices: { system: { default: "dan", agents: {} } }, speed: { default: 1.5, agents: {} } })).not.toContain(notice);
+  });
+
   it("stays hidden while AI Enabled can't be read", async () => {
     const call = fakeCall(true);
     const base = call.getMockImplementation()!;
