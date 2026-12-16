@@ -21,6 +21,7 @@ it("adds CORS to actual responses, including authentication failures", async () 
   for (const [path, method] of routes) {
     const r = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: origins[0] } });
     expect(r.headers.get("access-control-allow-origin")).toBe(origins[0]);
+    if (path === "/api/health") expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2 });
     expect(r.status).toBe(path === "/api/health" ? 200 : path === "/api/account" ? 401 : 404);
   }
 });
@@ -65,4 +66,13 @@ it("does not reflect extra requested methods or headers into preflight permissio
   } });
   expect(r.headers.get("access-control-allow-methods")).toBe("GET");
   expect(r.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
+});
+it("leaves status and body unchanged without granting foreign actual requests CORS", async () => {
+  for (const [path, method] of routes) {
+    const plain = await SELF.fetch(`https://relay.test${path}`, { method });
+    const foreign = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: "https://evil.example" } });
+    expect(foreign.status).toBe(plain.status);
+    expect(await foreign.text()).toBe(await plain.text());
+    expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
+  }
 });

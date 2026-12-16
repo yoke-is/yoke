@@ -1,6 +1,6 @@
 const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
 
-/** CORS grants browser access, never authentication. Native clients send no Origin. */
+/** Guest browser policy; native control-mail sockets retain their separate challenge auth. */
 export async function browserAccess(request: Request, next: () => Promise<Response>): Promise<Response> {
   const path = new URL(request.url).pathname;
   const origin = request.headers.get("origin");
@@ -11,12 +11,13 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
     : /^\/api\/rooms\/[0-9a-f]{32}\/redeem$/.test(path) ? "POST" : null;
   if (!method) return next();
   const response = request.method === "OPTIONS" && allowed ? new Response(null, { status: 204 }) : await next();
-  const headers = new Headers(response.headers);
+  const result = new Response(response.body, response);
+  const headers = result.headers;
   headers.append("vary", "Origin");
   if (allowed) {
     headers.set("access-control-allow-origin", origin!);
     headers.set("access-control-allow-methods", method);
     headers.set("access-control-allow-headers", "authorization, content-type");
   }
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return result;
 }

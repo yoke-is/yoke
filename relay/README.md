@@ -275,11 +275,14 @@ on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
-native clients without an Origin retain their existing behavior.
+native clients without an Origin retain their existing behavior. Other room
+Origins get 403 `origin_not_allowed`; native control-mail sockets keep their
+separate challenge authentication.
 
 Invitations offer Open in browser first, then a Mac app text link. The fragment
 keeps `r=` as the role hint and `relay=` as the original relay; staging links use
-app-staging. The key and secret stay in the fragment and the page's network access
+app-staging. Unsupported relay values keep only the existing Mac link; they are
+not mapped to a different relay. The key and secret stay in the fragment and the page's network access
 remains blocked. Deploy this browser-first page with the corresponding web app.
 
 ### Read-aloud charges
