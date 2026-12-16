@@ -118,8 +118,7 @@ export function textUnder(runs: { text: string; rects: Rect[] }[], sel: Rect, ma
 }
 
 /**
- * What a selection sends: the described elements under it; failing those, the visible text
- * under it; else nothing, and the drag asks nothing.
+ * What Chat can describe from a box: the elements under it, or the visible text if none are described.
  */
 export function selectionFor(items: YokeContext[], text: string): YokeContext[] {
   if (items.length) return items;

@@ -1210,6 +1210,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_canvas_send",
     "room_canvas_refuse",
     "canvas_export",
+    // The current window's pixels stay here, like reading a canvas or opening a picture.
+    "selection_capture",
     "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",
