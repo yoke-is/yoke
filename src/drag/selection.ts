@@ -132,11 +132,15 @@ const CLOSE = "[End of selection]";
  * The block sent ahead of the message: a line saying what it is, then one JSON
  * object per selected element, as the app describes it.
  */
-export function contextBlock(items: YokeContext[], where: string): string {
+export function contextBlock(items: YokeContext[], where: string, source: "selection" | "screenshot" = "selection"): string {
   return [
     OPEN,
-    `${redactSecrets(where)}: the user dragged a box over part of the Yoke window and is asking about what it covers.`,
-    "Each line below is one element under the box, as Yoke describes it (no screenshot):",
+    source === "screenshot"
+      ? `${redactSecrets(where)}: the user is asking about a screenshot in chat.`
+      : `${redactSecrets(where)}: the user dragged a box over part of the Yoke window and is asking about what it covers.`,
+    source === "screenshot"
+      ? "The line below identifies the original attachment:"
+      : "Each line below is one element under the box, as Yoke describes it (no screenshot):",
     ...items.map((c) => JSON.stringify(c, (_key, value) => typeof value === "string" ? redactSecrets(value) : value)),
     CLOSE,
   ].join("\n");

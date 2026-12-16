@@ -61,6 +61,43 @@ describe("join page", () => {
     expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
+  it("offers the existing staging shell for key-bearing yoke.is invites when opted in", async () => {
+    const production = "https://yoke.is";
+    const staging = "https://relay-staging.yoke.is";
+    const app = "https://app-staging.yoke.is";
+    const url = `${production}/join/${ROOM}`;
+    const configured = { ...env as Env, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: "true" };
+    const page = await worker.fetch(new Request(url), configured);
+    const html = await page.text();
+    const [, webRelay, webApp] = html.match(/data-web-join-relay="([^"]*)" data-web-join-app="([^"]*)"/)!;
+    expect([webRelay, webApp]).toEqual([staging, app]);
+    expect(page.headers.get("content-security-policy")).toContain("connect-src 'none'");
+
+    const fragment = `k=KEY&i=INV&relay=${staging}&r=viewer`;
+    const releasedLink = fakeWindow(`${url}#${fragment}`);
+    joinPage(releasedLink.w, webRelay, webApp);
+    expect(releasedLink.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#${fragment}` });
+    expect(releasedLink.els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
+    expect(releasedLink.replaced).toEqual([`/join/${ROOM}`]);
+    for (const otherFragment of ["k=KEY&i=INV", `w=TOKEN&i=INV&relay=${staging}`, `k=KEY&i=INV&relay=${staging}.example`]) {
+      const other = fakeWindow(`${url}#${otherFragment}`);
+      joinPage(other.w, webRelay, webApp);
+      expect(other.els.open.hidden).toBe(true);
+    }
+  });
+
+  it("keeps the staged invite option scoped to yoke.is and respects the configured browser relay", async () => {
+    const production = "https://yoke.is";
+    const staging = "https://relay-staging.yoke.is";
+    const configured = { ...env as Env, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: "true" };
+    const offHost = await worker.fetch(new Request(`${staging}/join/${ROOM}`), configured);
+    expect(await offHost.text()).toContain('data-web-join-app=""');
+    const off = await worker.fetch(new Request(`${production}/join/${ROOM}`), { ...configured, WEB_STAGING_INVITES: undefined });
+    expect(await off.text()).toContain('data-web-join-app=""');
+    const explicitlyProduction = await worker.fetch(new Request(`${production}/join/${ROOM}`), { ...configured, WEB_JOIN_RELAY: production });
+    expect(await explicitlyProduction.text()).toContain('data-web-join-app="https://app.yoke.is"');
+  });
+
   it("serves the staging browser destination with no outside scripts, no analytics and no network access", async () => {
     const res = await SELF.fetch(`https://relay-staging.yoke.is/join/${ROOM}`);
     expect(res.status).toBe(200);

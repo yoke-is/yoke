@@ -227,13 +227,13 @@ export const SCENES = {
     query: 'relay=up',
     steps: [
       { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .muted' },
-      { text: 'Pick someone from the list, or Invite people to add someone new.', at: '.drawer .task-assignee select.assignee-pick' },
+      { text: 'Type a name to pick someone, or choose Invite people to add someone new.', at: '.drawer .task-assignee .assignee-pick' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .card').first().click();
       // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
-      await page.locator('.drawer .task-assignee select.assignee-pick').waitFor();
+      await page.locator('.drawer .task-assignee .assignee-pick').waitFor();
       return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
@@ -688,7 +688,7 @@ export const SCENES = {
       await view(page, 'board');
       await page.locator('main.board [data-bead="srch-43"]').click();
       await page.locator('.drawer .assignee-pick').waitFor();
-      await page.locator('.drawer .arci-consulted .arci-add').waitFor();
+      await page.locator('.drawer').getByRole('combobox', { name: 'Consulted', exact: true }).waitFor();
       return { selector: '.drawer dl:has(.arci-list)', pad: 90 };
     },
   },

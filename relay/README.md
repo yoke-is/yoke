@@ -347,6 +347,12 @@ Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
 is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
 relay. The page cannot make network requests.
 
+Set `WEB_STAGING_INVITES=true` on the production Relay to offer the existing
+staging web app from `https://yoke.is/join/` for invitations that explicitly name
+the staging Relay and carry a room key. This option is only used when
+`WEB_JOIN_RELAY` is unset. Remove it or set it to `false` to roll back the join-page
+option. The shared-item routes keep using `WEB_JOIN_RELAY`.
+
 From the repository root, rerun the rendered join/CSP check with
 `python3 scripts/check-ui.py -- node dev/joinBrowser.check.mjs`.
 

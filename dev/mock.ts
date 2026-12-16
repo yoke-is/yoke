@@ -26,6 +26,8 @@ import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
+/** The project's deployment note once one is saved in the Deploy tab. */
+let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
@@ -2277,6 +2279,10 @@ mockIPC(async (cmd, args) => {
     case "install_knightwatch":
       mockKwInstalled = true;
       return { ready: true, installed: true, missing: [] };
+    // The note the person typed in the Deploy tab, as .yoke/deploy.md would hold it.
+    case "deploy_note_save":
+      mockDeployNote = String(a.text).trim();
+      return null;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
@@ -2285,7 +2291,7 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
-        instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        instructions: mockDeployNote, warnings: [], needs_instructions: params.get("shipping") === "unknown" && !mockDeployNote,
         // `?checks=failing|pending|none|unknown`: the head's GitHub checks (passing by default).
         head_checks: params.get("shipping") === "unknown" ? null : {
           sha: "c92d8104e1b7a3f5d60c4e9a8b21f37d5e0a6c11",
