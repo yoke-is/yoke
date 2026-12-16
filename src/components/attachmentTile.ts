@@ -72,12 +72,12 @@ export function useReveal(r: Reveal) {
 
 /** A picture's file name under its thumbnail: for the host, a link that shows the file in
  *  Finder; for a guest, or a file with no path, just the name. */
-function caption(f: SentFile, host: boolean, msg?: string): HTMLElement {
+function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
   const path = f.path;
   if (!host || !path) return h("span", { class: "attach-caption", title: f.name }, f.name);
   const link = h("button", { type: "button", class: "attach-caption link", title: `Show ${f.name} in Finder` }, f.name) as HTMLButtonElement;
   // A redraw builds the name anew; keepingFocus hands focus to the one with the same key.
-  if (msg) link.dataset.focusKey = `attach:${msg}\n${path}`;
+  if (msg) link.dataset.focusKey = `attach:${msg}\n${i}\n${path}`;
   link.addEventListener("click", () => {
     reveal(path).catch((e: Partial<UiError>) => {
       // Stop's refusal and "not on this Mac" are written for the person; anything else isn't.
@@ -95,9 +95,9 @@ export function sentAttachmentStrip(files: SentFile[], host = false, msg?: strin
   return h(
     "div",
     { class: "attach-strip sent" },
-    ...files.map((f) =>
+    ...files.map((f, i) =>
       f.picture
-        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host, msg))
+        ? h("div", { class: "attach-sent" }, attachmentTile({ name: f.name, picture: f.picture, pdf: f.pdf, path: f.path }), caption(f, host, msg, i))
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name)),
     ),
   );

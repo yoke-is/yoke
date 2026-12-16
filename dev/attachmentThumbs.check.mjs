@@ -66,6 +66,7 @@ try {
   // A redraw builds the file names anew; the one with keyboard focus keeps it.
   await names.first().focus();
   await names.first().evaluate((el) => { el.dataset.old = '1'; });
+  // main.ts answers the window's focus event with refreshProject, which redraws the chat.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(() => { const n = document.querySelector('button.attach-caption'); return n && !n.dataset.old; });
   assert.equal(await page.evaluate(() => document.activeElement?.matches('button.attach-caption:not([data-old])') ?? false), true, 'focus stays on the file name through a redraw');
