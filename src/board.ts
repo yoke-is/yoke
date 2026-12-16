@@ -162,6 +162,9 @@ class Board {
   private detailError: UiError | null = null;
   /** Cards being read: a copy shown meanwhile says so, and Try again waits for the read. */
   private readonly readingDetails = new Set<string>();
+  /** Each card's latest read started. bd may take minutes, so an older read can answer after
+   *  a newer one; only the latest is applied. */
+  private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
   private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
   private timer: number | undefined;
@@ -350,14 +353,17 @@ class Board {
   private async readDetail(id: string) {
     if (this.readingDetails.has(id)) return;
     this.readingDetails.add(id);
+    const latest = this.startDetailRead(id);
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
+      if (!latest()) return;
       keepDetail(this.project, id, d);
       if (this.detail?.id === id) {
         this.detail.data = d;
         this.detailError = null;
       }
     } catch (e) {
+      if (!latest()) return;
       const err = asUiError(e);
       // Only a slow or unreachable bd leaves the copy standing; any other answer may mean the
       // task is gone.
@@ -371,8 +377,15 @@ class Board {
       }
     } finally {
       this.readingDetails.delete(id);
+      this.render();
     }
-    this.render();
+  }
+
+  /** Note a read of `id` starting; the answer says whether it is still the latest. */
+  private startDetailRead(id: string): () => boolean {
+    const n = (this.detailReads.get(id) ?? 0) + 1;
+    this.detailReads.set(id, n);
+    return () => this.detailReads.get(id) === n;
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -437,8 +450,10 @@ class Board {
 
   /** Fetch an open card again, drawing it only if it changed. */
   private async reload(id: string) {
+    const latest = this.startDetailRead(id);
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
+      if (!latest()) return;
       keepDetail(this.project, id, d);
       if (this.detail?.id !== id) return;
       const fixed = this.detailError !== null;
@@ -447,6 +462,7 @@ class Board {
       this.detail.data = d;
       this.render();
     } catch (e) {
+      if (!latest()) return;
       // The last good copy stays while bd is slow or out of reach; the next poll tries again.
       // Any other failure may mean the task is gone, so it isn't offered on the next open.
       if (!isUnreachable(asUiError(e))) forgetDetail(this.project, id);
