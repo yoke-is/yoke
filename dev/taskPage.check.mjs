@@ -61,6 +61,8 @@ async function checkNarrowTaskHeader(browser) {
     await id.waitFor();
     assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    assert.equal(await header.getByRole('button', { name: 'Secret link', exact: true }).count(), 1,
+      'the narrow header includes the Secret link action');
     const layout = await id.evaluate(element => {
       const style = getComputedStyle(element);
       return {
@@ -77,9 +79,10 @@ async function checkNarrowTaskHeader(browser) {
       const style = getComputedStyle(element);
       const canvas = document.createElement('canvas').getContext('2d');
       canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       // Leave room for the title's 12 px fade beyond the fully readable text.
       return {
-        readable: element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 12,
+        readable: Math.max(0, element.clientWidth - padding - 12),
         firstWord: canvas.measureText(element.value.split(' ')[0]).width,
       };
     });
