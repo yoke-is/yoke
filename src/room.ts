@@ -55,7 +55,7 @@ function setRoom(id: string, view: RoomView | null) {
   // Someone joined, or rejoined with another role: they came through an invite, so its row
   // changes. An Admit or a removal changes nothing there that the members don't already show.
   const joined = (v: RoomView) => v.members.some((m) => !was?.members.some((x) => x.id === m.id && x.role === m.role));
-  if (view && was && history.has(id) && joined(view)) void loadHistory(id);
+  if (view && was && (history.has(id) || historyErrors.has(id)) && joined(view)) void loadHistory(id);
   if (view) return;
   edited(id);
   for (const m of [links, linkErrors, history, historyErrors]) m.delete(id);
@@ -230,7 +230,7 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), error ? "Invite history: couldn't load" : `Invite history (${all?.length ?? 0})`),
-    error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => (historyErrors.delete(p.id), void loadHistory(p.id)), "link")) : null,
+    error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => void loadHistory(p.id), "link")) : null,
     // After a failed read the rows may be out of date: show only the error and Try again.
     all?.length && !error ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
   ) as HTMLDetailsElement;
