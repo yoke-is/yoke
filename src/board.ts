@@ -526,7 +526,7 @@ class Board {
     const pick = taskPeoplePicker({
       key, label: "Responsible", inputClass: "assignee-pick",
       names: current ? [current] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
-      title: worker ? workerLine([worker]) : undefined,
+      chipTitle: worker ? workerLine([worker]) : undefined,
     });
     if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
     return h("div", { class: "assignee-label" }, h("label", { for: key, class: "muted" }, "Responsible"), pick);

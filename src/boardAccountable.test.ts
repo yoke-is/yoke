@@ -14,7 +14,7 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null) {
+async function setup(fail = false, guest = false, list?: () => Promise<Record<string, string>>, save?: () => Promise<void>, assignee: string | null = null, workers?: Parameters<typeof boardView>[6]) {
   let chosen: Record<string, string> = {};
   const bead = { ...task, assignee };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
@@ -32,7 +32,7 @@ async function setup(fail = false, guest = false, list?: () => Promise<Record<st
     }
     return null;
   });
-  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"]);
+  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, workers, undefined, undefined, () => ["fern", "cl-106"]);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
@@ -64,12 +64,15 @@ it("Responsible offers people, then the project's agents", async () => {
   expect(selectedPerson(resp())).toBeUndefined();
 });
 
-it("uses a pill shape on the Responsible tag when an agent is selected", async () => {
-  const { resp } = await setup(false, false, undefined, undefined, "fern");
+it("shows a Responsible agent tag with its worker tooltip", async () => {
+  const workers = () => new Map([["demo-1", [{ agent: "fern", owner: { name: "DROdio", this_mac: false } }]]]);
+  const { resp } = await setup(false, false, undefined, undefined, "fern", workers);
   expect(selectedPerson(resp())).toBe("fern");
   const picker = peoplePicker(resp())!;
   expect(picker.matches(".task-agent-pick")).toBe(true);
-  expect(picker.querySelector(".arci-chip")?.textContent).toContain("fern");
+  const chip = picker.querySelector(".arci-chip");
+  expect(chip?.textContent).toContain("fern");
+  expect(chip?.getAttribute("title")).toBe("fern · DROdio's agent");
 });
 
 it("picking someone saves them as Accountable through Yoke, never bd, with an Undo", async () => {
