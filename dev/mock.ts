@@ -386,7 +386,10 @@ let ownerGuests = [
 ];
 /** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
 let joined = false;
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) } });
+/** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
+const asRead = (events: ChatEvent[]): ChatEvent[] =>
+  params.get("mode") !== "guest" ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -1168,7 +1171,7 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return wire("chat_history", referImages(a.id, thread(a.id)));
+      return wire("chat_history", referImages(a.id, asRead(thread(a.id))));
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
@@ -1217,9 +1220,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return agentSnapshot("chat_poll", a.id, due(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_poll", a.id, asRead(due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return agentSnapshot("chat_outbox", a.id, thread(a.id), (args as { since?: unknown }).since);
+      return agentSnapshot("chat_outbox", a.id, asRead(thread(a.id)), (args as { since?: unknown }).since);
     case "chat_agent_action": {
       if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};

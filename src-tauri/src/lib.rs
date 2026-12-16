@@ -344,7 +344,8 @@ const GUEST_SAFE: &[&str] = &[
     "auth_set_name",
     "auth_set_photo",
     "auth_remove_photo",
-    // Clerk's image host only: the photos of the people an Owner guest's list names.
+    // Clerk's image host only: the photos of the room's host, and of the people an Owner guest's
+    // list names.
     "person_photo",
     "app_mode",
     "choose_host",
@@ -804,13 +805,15 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
 #[tauri::command]
 async fn auth_photo(expected_user: String) -> R<Option<String>> {
     on_auth(move || {
-        let token = auth::token_of(&expected_user)?;
-        let unread = || auth::AuthError::Account("Your photo couldn't be loaded.".into());
-        let kept = yoke_account::profile(&relay::base(), &token).map_err(|_| unread())?;
-        let Some(photo) = kept.photo else {
+        let unread = || "Your photo couldn't be loaded.".to_string();
+        let person = auth::read_profile(&expected_user, |token| {
+            yoke_account::profile(&relay::base(), token).map_err(|_| unread())
+        })?;
+        let Some(photo) = person.photo else {
             return Ok(None);
         };
-        photo::load(&photo).map(Some).ok_or_else(unread)
+        let shown = photo::load(&photo).map(Some);
+        shown.ok_or_else(|| auth::AuthError::Account(unread()))
     })
     .await
 }

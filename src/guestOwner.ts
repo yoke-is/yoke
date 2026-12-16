@@ -2,7 +2,7 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
-import { call, render } from "./app";
+import { call, render, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
@@ -103,6 +103,7 @@ const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
 export function ownerPeople(at: At, me: string): HTMLElement {
   const st = sharing(at.room);
   const { people, note, busy, removing } = st;
+  const host = state.joined?.host;
   const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
   pick.value = st.role;
   pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
@@ -113,6 +114,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
     "div",
     { class: "room" },
     h("div", {}, pick, " ", copy, " · ", show, busy ? " · Asking the host's Yoke…" : null),
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Host`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) =>
