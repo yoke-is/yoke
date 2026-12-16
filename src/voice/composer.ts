@@ -233,8 +233,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       autosize();
     }
     text.classList.toggle("vc-hush", !!v.interim);
-    const hint = bar.sendNow ? "↩ to send now" : bar.hint ?? "";
-    if (hintEl.textContent !== hint) hintEl.replaceChildren(...(bar.sendNow ? [returnKey, " to send now"] : [hint]));
+    const sendNow = !!bar.sendNow && !disabled;
+    root.dataset.sendNow = String(sendNow);
+    const hint = sendNow ? "↩ to send now" : bar.hint ?? "";
+    if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const heights = barHeights(bar.levels ? v.levels : [], LEVEL_HISTORY);
     heights.forEach((h, i) => {
@@ -325,7 +327,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const modeButton = modeBtns.includes(target as HTMLButtonElement);
     const page = !target || target === document.body || target === document.documentElement || target === root;
     if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
-    if (!modeButton && [...shortcutRoots].filter(visibleForReturn).at(-1) !== root) return;
+    if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
     e.preventDefault();
     controller.sendNow();
   };

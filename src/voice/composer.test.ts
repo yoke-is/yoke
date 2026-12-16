@@ -529,3 +529,13 @@ it("the countdown shortcut preserves Enter on links and custom controls", async 
     }
   } finally { vc.destroy(); }
 });
+
+it("page Return still serves a countdown when a newer composer is idle", async () => {
+  document.body.replaceChildren();
+  const first = await mount(), second = await mount();
+  try {
+    first.emit({ type: "partial", text: "Ship the memo." }); first.emit({ type: "speech-end" });
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush(); expect(first.sent).toEqual(["Ship the memo."]); expect(second.sent).toEqual([]);
+  } finally { first.vc.destroy(); second.vc.destroy(); }
+});
