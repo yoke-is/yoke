@@ -6,10 +6,11 @@ vi.mock("../app", () => app);
 const { shippedView } = await import("./shippedView");
 const { keepingFocus } = await import("../dom");
 const { canGo, stateLabel } = await import("./shippedLogic");
+const { sitePreview } = await import("./sitePreview");
 
 const now = Date.now() / 1000;
 const product = (o: Partial<Product> = {}): Product => ({
-  project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "public",
+  project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "public", can_switch: true,
   state: "live", description: "Signups at a glance.", built_by: "Wren Ito", deployed_at: now - 7200, ...o,
 });
 let n = 0;
@@ -54,12 +55,191 @@ it("shows a tile as loading until the relay's answer comes, then the project's p
   expect(tile.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,AAAA");
 });
 
-it("never offers Private, and a paused product reads paused", async () => {
-  const { main } = await shown(project(), [product({ state: "paused" })]);
-  const [priv, pub] = main.querySelectorAll<HTMLButtonElement>(".shipped-visibility button");
-  expect([priv.disabled, priv.title, priv.getAttribute("aria-pressed")]).toEqual([true, "Private coming soon", "false"]);
-  expect([pub.textContent, pub.getAttribute("aria-pressed")]).toEqual(["Public", "true"]);
+/** The switch in `place` as drawn: each side's name, whether it's pressed, and whether it's off. */
+const sides = (place: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} .shipped-visibility button`)]
+  .map((b) => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? " pressed" : ""}${b.disabled ? " off" : ""}`);
+const press = (place: string, label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(`${place} button`)].find((b) => b.textContent === label)!.click();
+const accessSet = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_access_set").map(([, a]) => a);
+
+it("shows who can open a product as the relay answers, and what can't be switched now", async () => {
+  const cases: [Partial<Product>, string[], string, string][] = [
+    [{ visibility: "private" }, ["Private pressed", "Public"], "Signed-in project members", ""],
+    [{ visibility: "public" }, ["Private", "Public pressed"], "Anyone with the link", ""],
+    // Deployed before previews had a sign-in gate: it is public until it's deployed again.
+    [{ visibility: "public", can_switch: false }, ["Private off", "Public pressed off"], "Anyone with the link", "Deploy again to change this"],
+    [{ visibility: "private", can_switch: false, state: "paused" }, ["Private pressed off", "Public off"], "No one while it's paused", "Deploy again to change this"],
+    [{ visibility: null, can_switch: false, state: "unknown" }, ["Private off", "Public off"], "Couldn't be read", ""],
+    [{ visibility: null, can_switch: false, state: "down" }, ["Private off", "Public off"], "No one while it's down", ""],
+  ];
+  for (const [is, buttons, access, hint] of cases) {
+    const { main } = await shown(project(), [product(is)]);
+    expect(sides(".shipped-tile")).toEqual(buttons);
+    main.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+    expect(sides(".side-panel")).toEqual(buttons);
+    expect(document.querySelector(".shipped-access")!.textContent).toBe(access);
+    expect(document.querySelector(".shipped-hint")?.textContent ?? "").toBe(hint);
+    document.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+  }
+});
+
+it("asks before a product goes public, where it was pressed, and Cancel changes nothing", async () => {
+  const { main } = await shown(project(), [product({ visibility: "private" })]);
+  main.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  for (const [place, other] of [[".shipped-tile", ".side-panel"], [".side-panel", ".shipped-tile"]]) {
+    const pub = [...document.querySelectorAll<HTMLButtonElement>(`${place} .shipped-visibility button`)].at(-1)!;
+    pub.focus();
+    pub.click();
+    expect(document.querySelector(`${place} .ask-public`)!.textContent).toContain("Once public, anyone with the link can open it.");
+    expect(document.querySelector(`${other} .ask-public`)).toBeNull();
+    expect(document.activeElement!.textContent).toBe("Cancel");
+    press(place, "Cancel");
+    expect(document.querySelector(".ask-public")).toBeNull();
+    expect(sides(place)).toEqual(["Private pressed", "Public"]);
+    expect(document.activeElement!.textContent).toBe("Public");
+  }
+  expect(accessSet()).toEqual([]);
+});
+
+it("saves a change and shows the relay's answer, asking nothing to go private", async () => {
+  const pr = product({ project: "flip", visibility: "private" });
+  await shown(project(), [pr]);
+  press(".shipped-tile", "Public");
+  const yes = [...document.querySelectorAll<HTMLButtonElement>(".shipped-tile button")].find((b) => b.textContent === "Make public")!;
+  yes.focus();
+  yes.click();
+  expect(sides(".shipped-tile")).toEqual(["Private off", "Public off"]);
+  expect(document.activeElement).toBe(document.querySelector(".shipped-open"));
+  pr.visibility = "public";
+  await flush(); await flush();
+  expect(sides(".shipped-tile")).toEqual(["Private", "Public pressed"]);
+  press(".shipped-tile", "Public");
+  expect(document.querySelector(".ask-public")).toBeNull();
+  press(".shipped-tile", "Private");
+  pr.visibility = "private";
+  await flush(); await flush();
+  expect(sides(".shipped-tile")).toEqual(["Private pressed", "Public"]);
+  expect(accessSet()).toEqual([{ id: "flip", access: "public" }, { id: "flip", access: "permissioned" }]);
+});
+
+it("says when a change failed, and keeps showing who can really open it", async () => {
+  for (const [error, words] of [
+    [{ kind: "failed", message: "relay HTTP 502" }, "Couldn't finish changing who can open Metrics dashboard. Check the setting before retrying."],
+    [{ kind: "stopped", message: "Everything is stopped. Resume first." }, "Everything is stopped. Resume first."],
+  ] as const) {
+    const pr = product({ visibility: "public" });
+    await shown(project(), [pr]);
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string) => { if (cmd === "site_access_set") throw error; return answer(cmd); });
+    press(".shipped-tile", "Private");
+    await flush(); await flush(); await flush();
+    expect(document.querySelector("[role=alert]")!.textContent).toBe(words);
+    expect(sides(".shipped-tile")).toEqual(["Private", "Public pressed"]);
+  }
+});
+
+it("keeps the Deploy tab's copy true after a change on Shipped, and unread when the change failed", async () => {
+  const p = project();
+  const id = (p as { id: string }).id;
+  await shown(p, [product({ project: id, visibility: "private" })]);
+  const answer = app.call.getMockImplementation()!;
+  let refuse: unknown;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "site_deploy_state") return { local: true, site: "dist", live: "https://ydp-p1.yoke-is.workers.dev", access: "permissioned" };
+    if (cmd === "site_access_set" && refuse) throw refuse;
+    return answer(cmd);
+  });
+  sitePreview(p);
+  await flush();
+  expect(sitePreview(p)!.textContent).toContain("only signed-in project members");
+  press(".shipped-tile", "Public");
+  press(".shipped-tile", "Make public");
+  await flush(); await flush();
+  expect(sitePreview(p)!.textContent).toContain("Public: anyone with the address can open it.");
+  for (const [why, says] of [
+    [{ kind: "stopped", message: "Everything is stopped. Resume first." }, "Public: anyone with the address can open it."],
+    [new Error("offline"), "Preview access couldn't be read."],
+  ] as const) {
+    refuse = why;
+    press(".shipped-tile", "Public");
+    press(".shipped-tile", "Make public");
+    await flush(); await flush();
+    expect(sitePreview(p)!.textContent).toContain(says);
+  }
+});
+
+/** A relay that answers with the setting as it was when asked, and holds each `slow` answer until
+ *  it's let go. A change lands when its answer is let go. */
+function slowRelay(id: string) {
+  const relay = { access: "permissioned", slow: "", held: [] as (() => void)[] };
+  app.call.mockImplementation((cmd: string, args?: { access: string }) => new Promise((resolve) => {
+    const answer = cmd === "products" ? [product({ project: id, visibility: relay.access === "public" ? "public" : "private" })]
+      : cmd === "site_deploy_state" ? { local: true, site: "dist", live: "https://ydp-p1.yoke-is.workers.dev", access: relay.access }
+        : cmd === "site_deploy" ? { at: 1, project: id, action: "deploy", ok: true, url: "https://ydp-p1.yoke-is.workers.dev" } : null;
+    const go = () => { if (cmd === "site_access_set") relay.access = args!.access; resolve(answer); };
+    if (cmd === relay.slow) relay.held.push(go); else go();
+  }));
+  return relay;
+}
+
+it.each([
+  ["Shipped opened while the Deploy tab's change was on its way", "site_access_set"],
+  ["a change on the Deploy tab while Shipped was still reading", "products"],
+  ["a change on the Deploy tab while its read after a deploy was on its way", "site_deploy_state"],
+])("never calls a public page private: %s", async (_, slow) => {
+  const p = project();
+  const relay = slowRelay((p as { id: string }).id);
+  const settle = async () => { for (let i = 0; i < 4; i++) await flush(); };
+  /** Put a view on screen, where every render draws it again, and let what isn't held arrive. */
+  const open = async (view: () => HTMLElement | null) => {
+    app.render.mockImplementation(() => drawn(() => view() ?? document.createElement("main")));
+    app.render();
+    await settle();
+  };
+  const deployTab = () => sitePreview(p);
+  const shipped = () => shippedView(p);
+  await open(deployTab);
+  relay.slow = slow;
+  if (slow === "products") { await open(shipped); await open(deployTab); }
+  if (slow === "site_deploy_state") { press(".deploy-preview", "Deploy again"); await settle(); }
+  const select = document.querySelector<HTMLSelectElement>(".deploy-preview select")!;
+  select.value = "public";
+  select.dispatchEvent(new Event("change"));
+  press(".deploy-preview", "Make public");
+  await settle();
+  await open(shipped);
+  // The newest answer comes first, then the ones asked for before it.
+  while (relay.held.length) { relay.held.pop()!(); await settle(); }
+  expect(sides(".shipped-tile")).toEqual(["Private", "Public pressed"]);
+  await open(deployTab);
+  expect(document.body.textContent).toContain("Public: anyone with the address can open it.");
+});
+
+it("reads paused when a product is paused", async () => {
+  const { main } = await shown(project(), [product({ state: "paused", can_switch: false })]);
   expect(main.querySelector(".shipped-state")!.textContent).toBe("Paused");
+});
+
+it("opens a private page as the host, whose bare address would ask for a sign-in", async () => {
+  await shown(project(), [product({ project: "mine", visibility: "private" })]);
+  document.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  const answer = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string) => { if (cmd === "site_preview_open") throw new Error("signed out"); return answer(cmd); });
+  document.querySelector<HTMLButtonElement>(".shipped-go")!.click();
+  expect(app.call).toHaveBeenCalledWith("site_preview_open", { id: "mine" });
+  expect(app.call).not.toHaveBeenCalledWith("open_url", expect.anything());
+  await flush();
+  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't open Metrics dashboard. Sign in and try again.");
+  app.call.mockImplementation(answer);
+  document.querySelector<HTMLButtonElement>(".shipped-go")!.click();
+  await flush();
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  // A paused page has no gate left: its address shows why it's paused.
+  const paused = product({ visibility: "private", state: "paused", can_switch: false });
+  await shown(project(), [paused]);
+  document.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  document.querySelector<HTMLButtonElement>(".shipped-go")!.click();
+  expect(app.call).toHaveBeenLastCalledWith("open_url", { url: paused.url });
 });
 
 it("opens a side panel whose Go to opens the address, and closes it", async () => {
@@ -67,7 +247,6 @@ it("opens a side panel whose Go to opens the address, and closes it", async () =
   main.querySelector<HTMLButtonElement>(".shipped-open")!.click();
   const panel = document.querySelector(".side-panel")!;
   expect(panel.querySelector("h3")!.textContent).toBe("Metrics dashboard");
-  expect(panel.textContent).toContain("Private coming soon");
   expect(panel.querySelector(".shipped-url")!.textContent).toBe("ydp-p1.yoke-is.workers.dev");
   const go = panel.querySelector<HTMLButtonElement>(".shipped-go")!;
   expect(go.disabled).toBe(false);
@@ -91,9 +270,11 @@ it("asks again each time the view is opened, not on every render", async () => {
   const { draw } = await shown(p, [product()]);
   draw(); await flush();
   expect(app.call.mock.calls.filter(([c]) => c === "products")).toHaveLength(1);
+  expect(sides(".shipped-tile")).toEqual(["Private", "Public pressed"]);
   document.body.replaceChildren();
   const again = draw();
   expect(again.querySelector(".shipped-state")!.textContent).toBe("Checking…");
+  expect(sides(".shipped-tile")).toEqual(["Private off", "Public off"]);
   await flush(); await flush();
   expect(app.call.mock.calls.filter(([c]) => c === "products")).toHaveLength(2);
 });
@@ -118,6 +299,7 @@ it("asks again for a screenshot that wasn't there, and a failed reload vouches f
   expect(document.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,BBBB");
   expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't list what this project shipped.");
   expect(document.querySelector(".shipped-state")!.textContent).toBe("Status unknown");
+  expect(sides(".shipped-tile")).toEqual(["Private off", "Public off"]);
 });
 
 it("words each state and never offers Go to for a page that's down", () => {

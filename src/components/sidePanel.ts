@@ -3,7 +3,7 @@
 // width the person picks is kept per panel name and window, and outlasts every render.
 import { X } from "lucide";
 import { button, h } from "../dom";
-import { icon } from "./icons";
+import { icon, type Icon } from "./icons";
 
 export const PANEL_MIN = 280;
 export const PANEL_MAX = 900;
@@ -17,6 +17,8 @@ export interface SidePanelOptions {
   /** What a screen reader calls the panel and its resize edge. */
   label: string;
   kicker?: string;
+  /** Drawn before the title. */
+  icon?: Icon;
   title: string;
   onClose: () => void;
 }
@@ -77,6 +79,7 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
   const panel = h("aside", { class: "side-panel", "aria-label": o.label, "data-panel": o.name },
     edge,
     h("header", { class: "side-panel-head" },
+      o.icon ? icon(o.icon, 18) : null,
       h("div", { class: "side-panel-titles" }, o.kicker ? h("span", { class: "side-panel-kicker" }, o.kicker) : null, h("h3", {}, o.title)),
       close),
     h("div", { class: "side-panel-body" }, ...content));

@@ -8,7 +8,8 @@ export interface ListWindow {
   shown: number;
   /** The oldest drawn row: while the reader is scrolled up, the window stays put as rows arrive. */
   first: string | null;
-  /** Whether the reader is at the bottom; there the window follows the newest rows. */
+  /** Whether the reader is at the newest row: the bottom, or the top of a list drawn newest first.
+   *  There the window follows the newest rows. */
   atBottom: boolean;
   /** "Show earlier" was just pressed (see `drewAllAfterPress`). */
   pressed: boolean;
@@ -23,7 +24,7 @@ export const listWindow = (page: number): ListWindow => ({ page, shown: page, fi
  *  person asked to be shown or a question still waiting on them; the window grows to reach the
  *  oldest of them. */
 export function windowStart(w: ListWindow, ids: string[], include: string[] = []): number {
-  // Back at the bottom, the window shrinks to one page again (still reaching any `include`).
+  // Back at the newest row, the window shrinks to one page again (still reaching any `include`).
   if (w.atBottom) {
     w.shown = w.page;
     w.last = null;

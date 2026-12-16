@@ -3,8 +3,8 @@ import { expect, it } from "vitest";
 import { browserAccess } from "../src/browser";
 const room = "0123456789abcdef0123456789abcdef";
 const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
-const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], ["/api/account", "DELETE"]];
-for (const origin of origins) it(`limits browser preflight to the three guest routes for ${origin}`, async () => {
+const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], [`/api/rooms/${room}/leave`, "POST"], ["/api/account", "DELETE"]];
+for (const origin of origins) it(`limits browser preflight to the four guest routes for ${origin}`, async () => {
   for (const [path, method] of routes) {
     const r = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: {
       origin, "access-control-request-method": method, "access-control-request-headers": "authorization, content-type",
@@ -17,12 +17,16 @@ for (const origin of origins) it(`limits browser preflight to the three guest ro
     expect(r.headers.get("vary")).toContain("Origin");
   }
 });
+/** Each route's answer to a request with no sign-in, in this fixture with no rooms. */
+const statuses: Record<string, number> = { "/api/health": 200, "/api/account": 401, [`/api/rooms/${room}/redeem`]: 404, [`/api/rooms/${room}/leave`]: 404 };
 it("adds CORS to actual responses, including authentication failures", async () => {
   for (const [path, method] of routes) {
+    const plain = await SELF.fetch(`https://relay.test${path}`, { method });
     const r = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: origins[0] } });
     expect(r.headers.get("access-control-allow-origin")).toBe(origins[0]);
     if (path === "/api/health") expect(await r.json()).toEqual({ service: "yoke-relay", protocol: 2 });
-    expect(r.status).toBe(path === "/api/health" ? 200 : path === "/api/account" ? 401 : 404);
+    expect(r.status).toBe(plain.status);
+    expect(`${path} ${r.status}`).toBe(`${path} ${statuses[path]}`);
   }
 });
 it("grants a route's own method only, so a page that may delete the account can't read or rename it", async () => {
@@ -42,7 +46,7 @@ it("never grants CORS to lookalikes, http, null or absent origins", async () => 
   }
 });
 it("leaves other routes and token exchange outside CORS", async () => {
-  for (const path of ["/api/credits", "/api/oauth/token", `/api/rooms/${room}/members`, `/join/${room}`, "/api/health/extra", "/api/account/photo"]) {
+  for (const path of ["/api/credits", "/api/oauth/token", `/api/rooms/${room}/members`, `/api/rooms/${room}/leave/extra`, `/api/rooms/${room}x/leave`, `/join/${room}`, "/api/health/extra", "/api/account/photo"]) {
     const plain = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS" });
     const web = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: { origin: origins[0] } });
     expect(web.status).toBe(plain.status);

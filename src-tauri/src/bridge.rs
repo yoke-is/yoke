@@ -12,7 +12,7 @@ use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -135,10 +135,14 @@ pub struct AgentState {
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub owner: Option<crate::owners::OwnerView>,
-    /// The saved account Add agent hired it on (`hired_on.rs`); none for its
-    /// kitchen's usual login. Yoke's own record, never read from kitchen.
+    /// The saved account it runs on, filled in by `hired_on::stamp`; none for its kitchen's
+    /// usual login.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The account kitchen says it was hired on, by its name in `kitchen.json`; null for the
+    /// usual login, and from a kitchen too old to say.
+    #[serde(default, rename(deserialize = "account"), skip_serializing)]
+    pub kitchen_account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1165,18 +1169,19 @@ impl KitchenBridge {
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
-    /// Claude Code's status-line windows, which kitchen shows per cook, and the kitchen.json
-    /// account the cook was hired under (none for this Mac's own login). A kitchen that can't be
-    /// read is skipped.
+    /// Claude Code's status-line windows, which kitchen shows per cook, and the saved account the
+    /// cook runs on (none for this Mac's own login). A kitchen that can't be read is skipped.
     pub fn cook_usage(&self) -> Vec<(Option<String>, serde_json::Value)> {
         let Ok(kitchens) = self.list_kitchens(LOCAL) else {
             return Vec::new();
         };
+        let root = crate::account_launch::kitchen_root();
+        let saved = crate::account_launch::kitchen_accounts(self.store(), &root);
         kitchens
             .iter()
             .filter(|k| k.running)
             .filter_map(|k| self.kitchen_call(LOCAL, &k.id, &["status"]).ok())
-            .flat_map(|out| parse_usage(&out))
+            .flat_map(|out| parse_usage(&out, &saved))
             .collect()
     }
 
@@ -2528,7 +2533,12 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
         .map_err(|e| BridgeError::Parse(format!("kitchen ls: {e}")))
 }
 
-fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
+/// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
+/// of it, else that name.
+fn parse_usage(
+    stdout: &str,
+    saved: &BTreeMap<String, String>,
+) -> Vec<(Option<String>, serde_json::Value)> {
     let status: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
     status["agents"]
         .as_array()
@@ -2536,7 +2546,9 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
         .flatten()
         .filter(|a| a["rate_limits"].is_object())
         .map(|a| {
-            let account = a["account"].as_str().map(str::to_string);
+            let account = a["account"]
+                .as_str()
+                .map(|name| saved.get(name).cloned().unwrap_or_else(|| name.into()));
             (account, a["rate_limits"].clone())
         })
         .collect()
@@ -2935,21 +2947,24 @@ pub(crate) mod tests {
             {"name":"sous","ctx_percent":3.0},
             {"name":"a","rate_limits":{"five_hour":{"used_percentage":10,"resets_at":5}}},
             {"name":"b","account":"work","rate_limits":{"seven_day":{"used_percentage":20,"resets_at":9}}},
-            {"name":"c","account":"work","rate_limits":null}]}"#;
+            {"name":"c","account":"work","rate_limits":null},
+            {"name":"d","account":"other","rate_limits":{}}]}"#;
+        let saved = BTreeMap::from([("work".to_string(), "01work".to_string())]);
         assert_eq!(
-            parse_usage(out),
+            parse_usage(out, &saved),
             vec![
                 (
                     None,
                     serde_json::json!({"five_hour":{"used_percentage":10,"resets_at":5}})
                 ),
                 (
-                    Some("work".into()),
+                    Some("01work".into()),
                     serde_json::json!({"seven_day":{"used_percentage":20,"resets_at":9}})
                 ),
+                (Some("other".into()), serde_json::json!({})),
             ]
         );
-        assert!(parse_usage("not json").is_empty());
+        assert!(parse_usage("not json", &saved).is_empty());
     }
 
     /// Every SSH invocation is handled by this private script, including failures.
