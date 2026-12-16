@@ -1,0 +1,93 @@
+// python3 scripts/check-ui.py -- node dev/webGuestLayout.check.mjs [evidence/web]
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium, webkit } from 'playwright-core';
+
+const out = process.argv[2] ?? 'evidence/web';
+await mkdir(out, { recursive: true });
+
+for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+      const phone = viewport.width === 390;
+      const page = await browser.newPage({ viewport, isMobile: phone, hasTouch: phone });
+      const shot = (view) => page.screenshot({ path: `${out}/guest-layout-${name}-${viewport.width}-${view}.png` });
+      await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none&filed=1`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+      const message = page.getByText('Make the board load faster on big projects');
+      await message.waitFor({ state: 'attached' });
+      const chat = page.locator('main.chat');
+      const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+      const side = page.getByRole('navigation', { name: 'Projects' });
+      const agents = page.locator('aside.panel');
+      const width = async (el) => (await el.boundingBox())?.width ?? 0;
+      const chatWidth = await width(chat);
+      assert.ok(chatWidth >= (phone ? 380 : 650), `${name} ${viewport.width}: chat width was ${chatWidth}px`);
+      await message.waitFor();
+      await composer.waitFor();
+      const sizes = await chat.evaluate((el) => ({
+        text: el.querySelector('.thread > .col').getBoundingClientRect().width,
+        composer: el.querySelector('textarea[aria-label="Message"]').getBoundingClientRect().width,
+        page: document.documentElement.scrollWidth,
+      }));
+      assert.ok(sizes.text >= (phone ? 310 : 560), `${name} ${viewport.width}: chat text width was ${sizes.text}px`);
+      assert.ok(sizes.composer >= (phone ? 315 : 550), `${name} ${viewport.width}: composer width was ${sizes.composer}px`);
+      assert.equal(sizes.page, viewport.width);
+      await shot('chat');
+
+      const projectsToggle = page.getByRole('button', { name: 'Projects', exact: true });
+      const agentsToggle = page.getByRole('button', { name: 'Agents', exact: true });
+      const agent = agents.getByRole('button', { name: /^Details for / }).first();
+      if (phone) {
+        assert.equal(await side.isVisible(), false);
+        assert.equal(await agents.isVisible(), false);
+        await composer.fill('Draft kept while switching panes');
+        await agentsToggle.click();
+        assert.equal(await agentsToggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await composer.isVisible(), false);
+      } else {
+        await side.waitFor();
+        await agents.waitFor();
+        assert.equal(await projectsToggle.count(), 0);
+      }
+      await agent.click();
+      assert.equal(await agent.getAttribute('aria-expanded'), 'true');
+      if (phone) {
+        await shot('agents');
+        await page.keyboard.press('Escape');
+        await composer.waitFor();
+        assert.equal(await composer.inputValue(), 'Draft kept while switching panes');
+        const logName = 'Agent-to-agent chat log';
+        await page.getByRole('button', { name: logName, exact: true }).click();
+        const log = page.getByRole('complementary', { name: logName });
+        assert.equal(await width(log), viewport.width);
+        await projectsToggle.click();
+        assert.equal(await log.count(), 0);
+        await page.keyboard.press('Escape');
+        await log.waitFor();
+        await log.getByRole('button', { name: `Close ${logName}` }).click();
+        await chat.waitFor();
+        await projectsToggle.click();
+        assert.equal(await projectsToggle.getAttribute('aria-expanded'), 'true');
+        await side.locator('.proj[aria-current="true"]').click();
+        await chat.waitFor();
+        await projectsToggle.click();
+        await shot('projects');
+      }
+      await side.locator('button.account-row').click();
+      await page.getByRole('menuitem', { name: 'Sign out' }).click();
+      await side.getByRole('button', { name: 'Sign up / Sign in' }).waitFor();
+      if (phone) await projectsToggle.click();
+
+      await page.getByRole('button', { name: /^Board/ }).first().click();
+      await page.locator('main.board').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+      await shot('board');
+      console.log(`${name} ${viewport.width}×${viewport.height}: chat, composer, projects, sign-out, agents and board passed`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+}
