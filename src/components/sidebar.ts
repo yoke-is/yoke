@@ -44,7 +44,7 @@ export function sidebar(): HTMLElement {
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
-        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays.`, "Forget", () => removeProject(p)));
+        li.append(trashButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}? Its folder stays; its Library is deleted.`, "Forget", () => removeProject(p)));
       }
     }
     list.append(li);

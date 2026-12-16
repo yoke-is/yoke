@@ -30,7 +30,7 @@ import { sidebar } from "./components/sidebar";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
-import { toolbar } from "./components/toolbar";
+import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
@@ -120,6 +120,7 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
+  withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The open agent-to-agent chat log takes the right-hand column in any project view; a task

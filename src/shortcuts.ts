@@ -6,6 +6,7 @@ import { isRemoteAgent } from "./logic";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { screenshot } from "./components/attachments";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
@@ -33,6 +34,15 @@ function focusComposer(): boolean {
   if (!selectedProject()) return false;
   if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
   document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  return true;
+}
+
+/** A screenshot into the message box on screen, as its button takes one; ⌘⇧2 reaches it from any app. */
+function captureAnywhere(): boolean {
+  const p = selectedProject();
+  if (!p || state.role === "guest") return false;
+  show("chat");
+  void screenshot(p);
   return true;
 }
 
@@ -78,6 +88,7 @@ const ACTIONS: Record<string, () => boolean> = {
     toggle?.click();
     return !!toggle;
   },
+  screenshot: captureAnywhere,
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
     confirmEmergencyStop(() => void stopAll("button"));
@@ -181,7 +192,7 @@ export function installShortcuts(): () => void {
     console.error("Menu shortcuts unavailable", error);
     return () => {};
   };
-  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet)];
+  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet), listen("capture-anywhere", () => !disposed && run("screenshot", "menu")).catch(quiet)];
   return () => {
     if (disposed) return;
     disposed = true;

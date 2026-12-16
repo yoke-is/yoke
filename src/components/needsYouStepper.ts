@@ -17,7 +17,7 @@ function show(project: string, id: string) {
   setView("board");
   openBead(id);
   render();
-  if (asked && ["count", "previous", "next"].includes(asked)) document.querySelector<HTMLElement>(`.app-bar [data-step="${asked}"]`)?.focus();
+  if (asked && ["count", "previous", "next"].includes(asked)) document.querySelector<HTMLElement>(`.build-bar [data-step="${asked}"]`)?.focus();
 }
 
 /** What the red count does: opens the first task that needs the person, then each press opens
@@ -39,8 +39,8 @@ export function needsYouCount(project: string, count: number): HTMLButtonElement
   return b;
 }
 
-/** While stepping on the board: "2 of 5", Previous, Next and Done, laid below the tabs
- *  (styles.css). Null elsewhere, and once the task it was on no longer needs the person. */
+/** While stepping on the board: "2 of 5", Previous, Next and Done, beside Chat | Board
+ *  in Build's bar. Null elsewhere, and once the task it was on no longer needs the person. */
 export function needsYouStepper(project: string): HTMLElement | null {
   const ids = needsYouTasks(project);
   const at = ids.indexOf(reviewing.get(project) ?? "");
