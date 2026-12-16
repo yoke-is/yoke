@@ -917,6 +917,16 @@ impl Threads {
             )));
         };
         let label = cook_label(bridge, to, cook)?;
+        let line = steer_line(bridge, thread, to, author, text);
+        if line != text.trim()
+            && line.trim().chars().count() > crate::agents::MAX_LINE
+            && text.trim().chars().count() <= crate::agents::MAX_LINE
+        {
+            return Err(BridgeError::Invalid(format!(
+                "With its Library items spelled out, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                crate::agents::MAX_LINE
+            )));
+        }
         // A line and Enter typed over a question would answer it: a permission the person
         // never read could be granted. A blocked agent isn't working to steer. Best effort: a
         // question drawn after this read and before the typing isn't seen.
@@ -934,7 +944,7 @@ impl Threads {
                 "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
             )));
         }
-        let typed = crate::agents::type_line(bridge, to, cook, text)?;
+        let typed = crate::agents::type_line(bridge, to, cook, &line)?;
         let e = Event::Steered {
             id: crate::store::new_id(),
             at: now_ms(),
@@ -1770,6 +1780,25 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
+/// A steer's line as typed into an agent on this Mac: the person's words, then each Library
+/// item they name, in brief, from the Library of `thread`'s project. An agent on another Mac,
+/// and an Owner guest's steer, get the words as written, as a queued message does.
+fn steer_line(
+    bridge: &KitchenBridge,
+    thread: &str,
+    to: &Project,
+    author: &Author,
+    text: &str,
+) -> String {
+    if to.kitchen.host != crate::store::LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(bridge.store().dir(), thread) {
+        Ok(library) => library.with_refs_line(text.trim()),
+        Err(_) => text.to_string(),
+    }
+}
+
 /// Whether `agent` waits on the person: blocked, or a question on its screen that a typed line
 /// would answer and Escape would decline. A blocked agent isn't working to steer or interrupt.
 fn asking(agent: &crate::bridge::AgentState, lines: &[String]) -> bool {
@@ -2166,6 +2195,89 @@ mod tests {
         }
         assert_eq!(t.load(&p.id).unwrap().len(), 2);
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "type").count(), 2);
+    }
+
+    #[test]
+    fn a_steer_spells_out_its_library_items_for_an_agent_on_this_mac_only() {
+        for host in [crate::store::LOCAL, "box"] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            );
+            let p = rig.project(host, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            let lib = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+            let add = |title: &str| {
+                lib.add(
+                    crate::library::NewItem {
+                        kind: Some(crate::library::Kind::Text),
+                        title: title.into(),
+                        text: Some("the plan".into()),
+                        ..Default::default()
+                    },
+                    "AD",
+                    1,
+                )
+                .unwrap()
+            };
+            let item = add("Brief");
+            let text = format!("follow lib-{}", item.id);
+            let e = t.steer_cook(&rig.bridge, &p.id, &p, "eng1", &text).unwrap();
+            let calls = rig.calls();
+            let typed = calls
+                .iter()
+                .find(|c| c[0] == "type")
+                .unwrap()
+                .last()
+                .unwrap();
+            assert!(typed.starts_with(&text), "{host}: {typed}");
+            assert_eq!(
+                typed.contains(&format!("lib-{} is \"Brief\", pasted text at ", item.id)),
+                host == crate::store::LOCAL,
+                "{host}: {typed}"
+            );
+            // The thread keeps the words as written, so people still see the pill.
+            assert!(
+                matches!(&e, Event::Steered { text: t, .. } if *t == text),
+                "{e:?}"
+            );
+            if host != crate::store::LOCAL {
+                continue;
+            }
+            // An Owner guest's steer goes as written, as a guest's queued message does.
+            let guest = Author {
+                role: Role::Guest,
+                name: "Sam".into(),
+                ..Author::default()
+            };
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest)
+                .unwrap();
+            let calls = rig.calls();
+            let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
+            assert_eq!(typed.last().unwrap(), &text);
+            // Spelled out, a steer that no longer fits one line is refused, typing nothing.
+            let long = add(&"x".repeat(150));
+            let text = format!("lib-{} lib-{} lib-{}", item.id, long.id, long.id);
+            let more = add(&"y".repeat(150));
+            let text = format!("{text} lib-{}", more.id);
+            assert!(
+                lib.with_refs_line(&text).chars().count() > crate::agents::MAX_LINE,
+                "the case needs a spelled-out line over one line's length"
+            );
+            let before = rig.calls().iter().filter(|c| c[0] == "type").count();
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
+                .unwrap_err();
+            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert_eq!(
+                rig.calls().iter().filter(|c| c[0] == "type").count(),
+                before
+            );
+            // Words already too long for a line get type_line's own refusal, not the Library's.
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &"z".repeat(501))
+                .unwrap_err();
+            assert!(e.to_string().contains("Type one line"), "{e}");
+        }
     }
 
     #[test]

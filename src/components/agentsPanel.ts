@@ -117,6 +117,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
+  const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
@@ -131,6 +132,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  // Hovered or focused, the countdown in words, with Retire now beside it.
+  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only; the Concierge's holds only its read-aloud voice.
   const reading = readAloudItems(p.id, a.name, shown);
@@ -162,13 +165,14 @@ function row(p: Project, a: AgentState): HTMLElement {
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
+    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
     owner,
     voiced ? h("span", { class: "voice-line" }, voiced) : null,
     peek,
+    retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
@@ -217,9 +221,10 @@ export function countdownRing(share: number): HTMLElement {
   return ring;
 }
 
-function retireNow(p: Project, cook: string, shown: string): HTMLElement {
-  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", `Retire ${shown}`);
+/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
+function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
+  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
   return b;
 }
 
@@ -236,7 +241,8 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
 
-/** The role and model beside an open agent's name; the whole text on hover when it's cut short. */
+/** The role beside an agent's name, and the model too when it's open; the whole text on hover
+ *  when it's cut short. */
 function roleText(text: string): HTMLElement {
   return h("span", { class: "role", title: text }, text);
 }
