@@ -96,6 +96,7 @@ describe("a relay that accepts two Clerk instances", () => {
   it("finds a second-instance person while the first instance is down, and fails only when neither can say", async () => {
     let asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next7"] }, { [MAIN_SECRET]: 503 });
     expect(await profile(settings, "user_next7")).toMatchObject({ name: "Sam" });
+    expect(asked.map((a) => a.split(" ").pop())).toEqual([MAIN_SECRET, ALT.CLERK_ALT_SECRET_KEY, ALT.CLERK_ALT_SECRET_KEY]);
     vi.restoreAllMocks();
     asked = clerk({}, { [MAIN_SECRET]: 503 });
     await expect(profile(settings, "user_next8")).rejects.toThrow(ClerkUnavailable);
