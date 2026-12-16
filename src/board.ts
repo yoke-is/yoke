@@ -1832,14 +1832,13 @@ class Board {
     if (needsYou(b)) {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
-      const legacyApproval = !plan.proposal && canApprove;
-      const proposal = plan.proposal ?? (legacyApproval ? plan.how : missing ?? "No separate fix was recorded.");
+      const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
       return h("section", { class: "unblock needs-you", "aria-label": "What it needs from you" },
         h("h3", {}, "Needs you"),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
         h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
-          legacyApproval ? null : h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
+          h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
       );
     }
     return h(
