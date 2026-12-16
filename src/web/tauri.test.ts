@@ -121,8 +121,11 @@ it('gives the changes the host sent only while the person is at the tab, which h
   vi.stubGlobal('document', { hasFocus: () => here });
   try {
     expect(await bridge.invoke('room_task_changes', { id: 'r' })).toBeNull();
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: true })).toBeNull();
     await bridge.invoke('guest_open', { room: 'r' });
-    expect(await bridge.invoke('room_task_changes', { id: 'r' })).toBeNull();
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: false })).toBeNull();
+    // A first look shows nothing: it only notes where to start.
+    expect(await bridge.invoke('room_task_changes', { id: 'r', first: true })).toEqual(changes);
     here = true;
     expect(await bridge.invoke('room_task_changes', { id: 'r' })).toEqual(changes);
   } finally { vi.unstubAllGlobals(); bridge.dispose(); }

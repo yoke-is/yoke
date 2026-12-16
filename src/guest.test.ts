@@ -245,7 +245,7 @@ describe("tasks that concern the guest", () => {
     await frames(5);
     expect(asked()).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(asked()).toEqual([["room_task_changes", { id: "r" }]]);
+    expect(asked()).toEqual([["room_task_changes", { id: "r", first: true }]]);
   });
 
   it("are told within 10 s in a room that is never quiet", async () => {
