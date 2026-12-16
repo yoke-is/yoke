@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import type { Bead } from "./boardLogic";
+import { changesBetween, hostHears, noticeFor } from "./arciNotice";
+
+const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
+
+describe("changesBetween", () => {
+  it("finds tasks that became blocked or done, not ones already so, new ones or epics", () => {
+    const before = [bead({ id: "a" }), bead({ id: "b" }), bead({ id: "c", status: "blocked" }), bead({ id: "e", issue_type: "epic" })];
+    const after = [
+      bead({ id: "a", status: "blocked", updated_at: "u2" }),
+      bead({ id: "b", status: "closed", closed_at: "c1" }),
+      bead({ id: "c", status: "blocked" }),
+      bead({ id: "d", status: "closed" }),
+      bead({ id: "e", issue_type: "epic", status: "closed" }),
+    ];
+    expect(changesBetween(before, after).map((c) => [c.id, c.to, c.key])).toEqual([["a", "blocked", "a|blocked|u2"], ["b", "done", "b|done|c1"]]);
+  });
+
+  it("a task with the blocked label counts as blocked", () => {
+    expect(changesBetween([bead({})], [bead({ labels: ["blocked"] })]).map((c) => c.to)).toEqual(["blocked"]);
+  });
+});
+
+describe("hostHears", () => {
+  const epic = bead({ id: "e", issue_type: "epic", created_by: "Ana" });
+  const task = bead({ id: "t", parent: "e", created_by: "fern" });
+  const byId = new Map([["e", epic], ["t", task]]);
+  const members = [{ name: "Ana", admitted: true, role: "owner" }];
+
+  it("the host hears when they're Accountable", () => {
+    expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
+  });
+
+  it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
+    expect(hostHears(task, byId, {}, { t: { informed: ["drodio"] } }, "DROdio", members)).toBe("informed");
+    expect(hostHears(task, byId, {}, { t: { consulted: ["DROdio"] } }, "DROdio", members)).toBeNull();
+  });
+
+  it("with no host name, no one hears", () => {
+    expect(hostHears(task, byId, {}, {}, " ", [])).toBeNull();
+  });
+});
+
+it("the notice names the change and why the host hears it", () => {
+  const c = { id: "t", title: "Ship it", to: "done" as const, key: "k" };
+  expect(noticeFor(c, "accountable")).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
+  expect(noticeFor({ ...c, to: "blocked" }, "informed")).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+});

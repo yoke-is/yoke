@@ -12,6 +12,7 @@ import { riskOf } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
+import type { ArciLists } from "./arciNotice";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -175,6 +176,12 @@ class Board {
   private accountable: Record<string, string> = {};
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
+  /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
+  private lists: Record<string, ArciLists> = {};
+  /** Tasks whose Consulted or Informed list is being saved: their controls wait. */
+  private readonly listing = new Set<string>();
+  /** Like `accountableGen`, for the lists. */
+  private listGen = 0;
   /** Bumped when a pick starts and when its save settles: a list read that overlapped either is dropped. */
   private accountableGen = 0;
   private timer: number | undefined;
@@ -405,15 +412,18 @@ class Board {
   /** Read again at each card: someone may have joined the room since. */
   private async loadPeople() {
     const gen = this.accountableGen;
-    const [host, room, relayUp, chosen] = await Promise.all([
+    const lgen = this.listGen;
+    const [host, room, relayUp, chosen, lists] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
       this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
+      this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
+    if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
   }
 
@@ -1486,6 +1496,7 @@ class Board {
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
+          ...this.arciRows(known, byId),
         )),
         this.unblockSection(known, byId, data.comments),
         b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
@@ -1592,6 +1603,72 @@ class Board {
   }
 
   /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
+  /** Consulted and Informed, each a list of people and agents the host edits; the Accountable
+   *  person is told of blockers and finishes whatever the list says. A guest's board doesn't hold
+   *  the lists, so it shows neither row. */
+  private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
+    const p = this.people;
+    if (this.room || !p) return [];
+    const people = accountablePeople(p.host, p.members);
+    const everyone = [...people];
+    for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
+      if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host).name;
+    const row = (which: "consulted" | "informed", title: string) => {
+      const names = this.lists[b.id]?.[which] ?? [];
+      const busy = this.listing.has(b.id);
+      const chips = names.map((n) => {
+        const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
+        x.disabled = busy;
+        x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
+        return h("span", { class: "arci-chip" }, n, x);
+      });
+      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      const add = left.length
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
+        : null;
+      if (add) {
+        add.disabled = busy;
+        add.addEventListener("change", () => {
+          if (add.value) void this.setList(b, which, [...names, add.value]);
+        });
+      }
+      const note = which === "informed" && accountable
+        ? h("span", { class: "muted arci-note" }, `${accountable} (Accountable) is always told when it's blocked or done.`)
+        : null;
+      return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
+    };
+    return [...row("consulted", "Consulted"), ...row("informed", "Informed")];
+  }
+
+  /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
+  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+    if (this.listing.has(b.id)) return;
+    const before = this.lists[b.id]?.[which] ?? [];
+    const put = (list: string[]) => {
+      const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
+      this.lists = next;
+    };
+    this.listing.add(b.id);
+    this.listGen++;
+    put(names);
+    this.render();
+    let ok = true;
+    try {
+      await this.call<string>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names });
+    } catch (e) {
+      ok = false;
+      this.toast(`Couldn't change who is ${which === "consulted" ? "Consulted" : "Informed"} on ${b.id}: ${asUiError(e).message}`);
+    }
+    this.listing.delete(b.id);
+    this.listGen++;
+    if (!ok) put(before);
+    this.render();
+    const added = names.find((n) => !before.includes(n));
+    const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    if (ok) this.toast(said, () => void this.setList(b, which, before));
+  }
+
   private labelChip(label: string): HTMLElement {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
     chip.addEventListener("click", async () => {
