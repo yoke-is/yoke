@@ -17,15 +17,15 @@ for (const engine of [chromium, webkit]) {
   await page.evaluate(async () => (await import('/src/app.ts')).render());
   await page.mouse.up();
   await page.locator('main.library').waitFor({ timeout: 5000 });
-  // A redraw asked for during the press still happens after it.
-  const before = await page.evaluate(() => (window.__drawn = 0, new MutationObserver(() => window.__drawn++).observe(document.body, { childList: true, subtree: true })));
+  // A redraw asked for during the press waits, and still happens after it.
+  await page.evaluate(() => { window.__draws = 0; window.__drew = () => window.__draws++; });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
+  await page.waitForTimeout(50);
   await page.evaluate(async () => (await import('/src/app.ts')).render());
-  const held = await page.evaluate(() => window.__drawn);
+  const held = await page.evaluate(() => window.__draws);
   await page.mouse.up();
-  await page.waitForFunction(() => window.__drawn > 0, null, { timeout: 2000 });
-  assert.equal(before, undefined);
+  await page.waitForFunction(() => window.__draws > 0, null, { timeout: 2000 });
   assert.equal(held, 0, 'no redraw while the button is down');
   console.log(`${engine.name()}: the click landed through a redraw, and the held redraw ran after release`);
   await browser.close();
