@@ -83,8 +83,10 @@ it("render() waits for the click, then draws once", async () => {
 
 it("doesn't hold what the press itself redraws, or a push-to-talk button's", () => {
   const draw = vi.fn();
-  document.getElementById("b")!.addEventListener("pointerdown", () => expect(holdForPress(draw)).toBe(false), { once: true });
+  let duringPress: boolean | undefined;
+  document.getElementById("b")!.addEventListener("pointerdown", () => (duringPress = holdForPress(draw)), { once: true });
   press("b");
+  expect(duringPress).toBe(false);
   resetPressHold();
   document.body.innerHTML = `<button id="ptt" data-no-press-hold>Talk</button>`;
   press("ptt");
@@ -114,4 +116,16 @@ it("a click handler's own render draws at once, with the new page there to focus
   vi.advanceTimersByTime(0);
   expect(drawn).toBe(1);
   onRender(() => {});
+});
+
+it("holds a redraw that comes right after the press is handled, before any timer", () => {
+  fire("pointerdown", "b");
+  // A frame or a due poll can run here, before the press's next task.
+  expect(holdForPress(vi.fn())).toBe(true);
+});
+
+it("a click on something else doesn't end the hold", () => {
+  press("b");
+  document.getElementById("d")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(holdForPress(vi.fn())).toBe(true);
 });
