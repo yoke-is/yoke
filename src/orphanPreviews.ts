@@ -25,16 +25,16 @@ export function orphanPreviews(call: Call): HTMLElement {
   const box = h("section", { class: "orphan-previews" });
   const draw = () => {
     const check = h("button", { type: "button" }, checking ? "Checking…" : found === undefined ? "Check" : "Check again");
-    check.disabled = checking;
+    check.disabled = checking || !!found?.some((o) => o.busy);
     check.addEventListener("click", () => void run());
     const parts: (Node | null)[] = [
       h("h2", {}, "Previews from removed projects"),
       h("p", { class: "help" }, "Find previews still up, and charging credits, from projects no longer in Yoke."),
-      settingsHelp("A project removed before Yoke took previews down with it may have left its preview up, renewing with your credits. Check asks the relay which previews your account has up, and lists those whose project is no longer in Yoke."),
+      settingsHelp("A project removed before Yoke took previews down with it may have left its preview up, renewing with your credits. Check asks the relay which previews your account has up, and lists those this Mac deployed whose project is no longer in Yoke. Previews deployed from your other Macs aren't listed here."),
       h("div", { class: "row" }, check),
       failed ? h("p", { role: "alert" }, failed) : null,
       found === null ? h("p", { class: "help" }, "Couldn't reach the relay. Sign in and try again.") : null,
-      found?.length === 0 ? h("p", { class: "help" }, "None: every preview your account has up belongs to a project in Yoke.") : null,
+      found?.length === 0 ? h("p", { class: "help" }, "None: every preview this Mac deployed that is up belongs to a project in Yoke.") : null,
       found?.length ? h("ul", { class: "orphan-preview-list" }, ...found.map(row)) : null,
     ];
     box.replaceChildren(...parts.filter((part): part is Node => part !== null));
@@ -47,7 +47,9 @@ export function orphanPreviews(call: Call): HTMLElement {
     down.disabled = !!o.busy;
     down.setAttribute("aria-label", `Take down ${address}`);
     down.addEventListener("click", () => void takeDown(o));
-    return h("li", {}, link, h("p", { class: "help" }, packLine(o, true).text), down, o.error ? h("p", { role: "alert" }, o.error) : null);
+    // A removed project has no Deploy tab to deploy again from.
+    const pack = o.state === "paused" ? "Paused: its address shows a paused page until you take it down." : packLine(o, true).text;
+    return h("li", {}, link, h("p", { class: "help" }, pack), down, o.error ? h("p", { role: "alert" }, o.error) : null);
   };
   const run = async () => {
     if (checking) return;
@@ -61,7 +63,7 @@ export function orphanPreviews(call: Call): HTMLElement {
     o.busy = true; o.error = undefined; draw();
     try {
       const entry = await call<{ ok: boolean; reason?: string }>("orphan_take_down", { id: o.id });
-      if (entry.ok) found = found?.filter((x) => x !== o);
+      if (entry.ok) found = found?.filter((x) => x.id !== o.id);
       else o.error = entry.reason ?? "That didn't go through. Try again.";
     } catch (e) { o.error = reason(e, "That didn't go through. Try again."); }
     finally { o.busy = false; draw(); }

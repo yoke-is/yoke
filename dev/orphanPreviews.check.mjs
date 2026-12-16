@@ -28,7 +28,7 @@ try {
   await section.getByRole("button", { name: /^Take down / }).click();
   await section.locator("li").waitFor({ state: "detached" });
   await section.getByRole("button", { name: "Check again" }).click();
-  await section.getByText("None: every preview your account has up belongs to a project in Yoke.").waitFor();
+  await section.getByText("None: every preview this Mac deployed that is up belongs to a project in Yoke.").waitFor();
   await section.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? "after"}-orphans-none.png` });
   assert.deepEqual(errors, []);
   console.log("orphan previews check passed:", out);

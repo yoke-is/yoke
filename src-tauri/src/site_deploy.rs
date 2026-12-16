@@ -793,14 +793,35 @@ pub fn unlisted_while_quiet(
     read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
 }
 
-/// The previews the relay has up for the signed-in account whose project is in none of
-/// `projects`: forgotten by a Yoke from before Forget took previews down, or elsewhere. They
-/// renew until taken down, and no Deploy tab lists them.
-pub fn orphaned(projects: &[&str], hosted: Vec<Hosted>) -> Vec<Hosted> {
+/// The previews the relay has up for the signed-in account that this Mac's log says it deployed,
+/// whose project is in none of `projects`: forgotten by a Yoke from before Forget took previews
+/// down. They renew until taken down, and no Deploy tab lists them. The account's other Macs
+/// have projects this one doesn't know, so a preview this Mac never logged isn't one.
+pub fn orphaned(store: &Store, projects: &[&str], hosted: Vec<Hosted>) -> Vec<Hosted> {
+    let logged = logged_previews(store);
     hosted
         .into_iter()
-        .filter(|h| valid_id(&h.id) && h.pack.is_up() && !projects.contains(&project_of(&h.id)))
+        .filter(|h| {
+            valid_id(&h.id)
+                && h.pack.is_up()
+                && refuse_orphan_take_down(projects, &h.id, &logged).is_none()
+        })
         .collect()
+}
+
+/// Why preview `id` can't be taken down as a removed project's: its project is in Yoke, or this
+/// Mac never deployed it (`logged` is `logged_previews`).
+pub fn refuse_orphan_take_down(projects: &[&str], id: &str, logged: &[String]) -> Option<String> {
+    if projects.contains(&project_of(id)) {
+        Some("This preview's project is in Yoke. Take it down from its Deploy tab.".into())
+    } else if !logged.iter().any(|l| l == id) {
+        Some(
+            "This Mac never deployed this preview. Take it down from the Mac whose project it is."
+                .into(),
+        )
+    } else {
+        None
+    }
 }
 
 /// Why a takedown pressed on a preview listed as missing from this Mac is refused: a deploy since
@@ -2107,6 +2128,11 @@ pub(crate) mod tests {
 
     #[test]
     fn lists_up_previews_of_projects_no_longer_in_yoke() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        for id in ["p1", "gone", "gone.a", "old"] {
+            log(&store, id, "deploy", &deployed("https://x"), 1);
+        }
         let hosted = |id: &str, state: &str| Hosted {
             id: id.into(),
             url: Some(format!("https://{id}")),
@@ -2123,14 +2149,24 @@ pub(crate) mod tests {
             hosted("gone", "paused"),
             hosted("old", "down"),
             hosted("bad.id.x", "live"),
+            // Deployed from another Mac of the same account, whose projects this one doesn't know.
+            hosted("elsewhere", "live"),
         ];
         assert_eq!(
-            orphaned(&["p1", "p2"], all)
+            orphaned(&store, &["p1", "p2"], all)
                 .iter()
                 .map(|h| h.id.as_str())
                 .collect::<Vec<_>>(),
             ["gone.a", "gone"]
         );
+        let logged = logged_previews(&store);
+        assert_eq!(refuse_orphan_take_down(&["p1"], "gone.a", &logged), None);
+        assert!(refuse_orphan_take_down(&["p1"], "p1", &logged)
+            .unwrap()
+            .contains("is in Yoke"));
+        assert!(refuse_orphan_take_down(&["p1"], "elsewhere", &logged)
+            .unwrap()
+            .contains("never deployed"));
     }
 
     #[test]

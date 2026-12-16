@@ -1926,7 +1926,7 @@ async fn orphan_previews(
         let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
         Ok(
             site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
-                .map(|hosted| site_deploy::orphaned(&ids, hosted)),
+                .map(|hosted| site_deploy::orphaned(b.store(), &ids, hosted)),
         )
     })
     .await
@@ -1957,10 +1957,10 @@ async fn orphan_take_down(
             return Err(err);
         }
         let projects = b.store().load_projects()?.unwrap_or_default();
-        if projects.iter().any(|p| p.id == project) {
-            return Err(invalid(
-                "This preview's project is in Yoke. Take it down from its Deploy tab.",
-            ));
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        let logged = site_deploy::logged_previews(b.store());
+        if let Some(message) = site_deploy::refuse_orphan_take_down(&ids, &id, &logged) {
+            return Err(invalid(&message));
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
