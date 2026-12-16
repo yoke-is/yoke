@@ -82,6 +82,7 @@ mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod share_image;
 mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -135,9 +136,12 @@ const HOST_ONLY: &[&str] = &[
     "worker_folders",
     "deploy_inspect",
     "deploy_note_save",
+    "deploy_merged_count",
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "orphan_previews",
+    "orphan_take_down",
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
@@ -396,6 +400,7 @@ const GUEST_SAFE: &[&str] = &[
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
     "selection_capture",
+    "share_image",
     "take_join_link",
     "take_shared_item_link",
     // A guest's Library asks go to the host's app, which checks the guest's role.
@@ -1027,6 +1032,12 @@ async fn take_shared_item_link(
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
+    if let (true, Some(window)) = (
+        urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL),
+        app.get_webview_window("main"),
+    ) {
+        bring_forward(&window);
+    }
     keep_join_link(app, urls);
     if let Some(link) = urls.iter().find_map(shared_item_link::Link::parse) {
         *app.state::<SharedItemLink>()
@@ -1317,6 +1328,20 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
+#[tauri::command]
+async fn deploy_merged_count(
+    b: State<'_, Bridge>,
+    id: String,
+    repository: String,
+    since: String,
+) -> R<Option<u64>> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::merged_count(b, &p, &repository, &since))
+    })
+    .await
+}
+
 /// What the Deploy tab shows for a preview, the project's own or a named product's: whether it has
 /// a site, its live URL, the files that preview left out because they look private, its history,
 /// and whether Roll back has an earlier upload to go to.
@@ -1334,6 +1359,9 @@ struct SiteState {
     can_roll_back: bool,
     /// With the project's own preview: its named products that are up.
     products: Vec<site_deploy::Listed>,
+    /// With the project's own preview: its previews the relay has up that this Mac never logged
+    /// (`site_deploy::unlisted`).
+    unlisted: Vec<site_deploy::Hosted>,
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
@@ -1368,9 +1396,24 @@ async fn site_deploy_state(
                     .to_string()
             });
         let live = site_deploy::live_deploy(b.store(), &id);
-        let pack = (local && !stop.is_stopped())
-            .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
-            .flatten();
+        let write = b.preview_write(&p.id);
+        let store = b.store();
+        let (pack, unlisted) = std::thread::scope(|scope| {
+            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+                scope.spawn(|| {
+                    site_deploy::unlisted_while_quiet(store, &id, &write, || {
+                        site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                    })
+                })
+            });
+            let pack = (local && !stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten();
+            (
+                pack,
+                unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
+            )
+        });
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1389,6 +1432,7 @@ async fn site_deploy_state(
             } else {
                 Vec::new()
             },
+            unlisted,
         })
     })
     .await
@@ -1837,6 +1881,7 @@ async fn site_take_down(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
+    unlisted: Option<bool>,
 ) -> R<site_deploy::Entry> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -1846,6 +1891,84 @@ async fn site_take_down(
         let _write = write.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(err) = stopped_refusal(stop.is_stopped(), "site_take_down") {
             return Err(err);
+        }
+        // Pressed on a preview listed as missing from this Mac: a deploy since then may have
+        // logged it, and this would take down what was just deployed.
+        if let Some(message) =
+            site_deploy::refuse_unlisted_take_down(b.store(), &id, unlisted == Some(true))
+        {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message,
+            });
+        }
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        let entry = site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
+    })
+    .await
+}
+
+/// The signed-in account's previews that are up but whose project is no longer in Yoke; None when
+/// the relay can't say.
+#[tauri::command]
+async fn orphan_previews(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Option<Vec<site_deploy::Hosted>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_previews") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        Ok(
+            site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                .map(|hosted| site_deploy::orphaned(b.store(), &ids, hosted)),
+        )
+    })
+    .await
+}
+
+/// Take down preview `id` of a project no longer in Yoke, logged in `deploys.jsonl`. A project
+/// still in Yoke takes its previews down from its Deploy tab.
+#[tauri::command]
+async fn orphan_take_down(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let _changes = preview_cleanup::changing();
+        let invalid = |message: &str| UiError {
+            kind: "invalid".into(),
+            message: message.into(),
+        };
+        if !site_deploy::valid_id(&id) {
+            return Err(invalid("This preview has an invalid ID."));
+        }
+        let project = site_deploy::project_of(&id);
+        let write = b.preview_write(project);
+        let _write = write.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "orphan_take_down") {
+            return Err(err);
+        }
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        let logged = site_deploy::deployed_here(b.store());
+        if let Some(message) = site_deploy::refuse_orphan_take_down(&ids, &id, &logged) {
+            return Err(invalid(&message));
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
         let entry = site_deploy::log(
@@ -2089,6 +2212,7 @@ fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
 /// ahead of it if given. A guest's message goes to the room's project: to `cook`
 /// there, which the host checks, or else to its Concierge.
 /// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
+/// `sketches`: the ids of the sketches the host attached, for the project's Library.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -2102,6 +2226,7 @@ async fn chat_send(
     cook: Option<String>,
     steer: Option<bool>,
     group_id: Option<String>,
+    sketches: Option<Vec<String>>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2134,34 +2259,15 @@ async fn chat_send(
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
         let cook = cook.as_deref().filter(|c| *c != "sous");
-        if let Some(group_id) = group_id {
-            return Ok(Some(t.send_grouped(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-                group_id,
-            )?));
-        }
-        if let Some(cook) = cook {
-            return Ok(Some(t.send_to_cook(
-                b,
-                &id,
-                &to,
-                cook,
-                &text,
-                context.as_deref(),
-            )?));
-        }
-        Ok(Some(t.send_with(
+        Ok(Some(t.send_from_host(
             b,
             &id,
             &to,
+            cook,
             &text,
             context.as_deref(),
-            &b.host_author(),
+            group_id,
+            &sketches.unwrap_or_default(),
         )?))
     })
     .await
@@ -5283,6 +5389,16 @@ async fn selection_capture(window: tauri::WebviewWindow, rect: selection_image::
     Ok(selection_image::capture(window, rect).await?)
 }
 
+/// Present the Mac's share sheet with the image shown in this window.
+#[tauri::command]
+async fn share_image(
+    window: tauri::WebviewWindow,
+    picture: String,
+    rect: selection_image::Rect,
+) -> R<()> {
+    Ok(share_image::show(window, picture, rect).await?)
+}
+
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
 #[tauri::command]
 async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) -> R<String> {
@@ -5751,7 +5867,8 @@ pub fn run() {
             limit_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
-            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            let review = Arc::clone(&knightwatch_runner);
+            stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
             knightwatch_loop.start();
             #[cfg(feature = "voice")]
@@ -5798,12 +5915,15 @@ pub fn run() {
         Box::new(tauri::generate_handler![
             deploy_inspect,
             deploy_note_save,
+            deploy_merged_count,
             site_deploy_state,
             site_access_set,
             site_preview_open,
             site_deploy,
             page_preview_share,
             site_take_down,
+            orphan_previews,
+            orphan_take_down,
             site_roll_back,
             products,
             product_thumbnail,
@@ -6066,6 +6186,7 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             selection_capture,
+            share_image,
             drawing_save,
             sketch_draft,
             page_preview_open,
@@ -6832,6 +6953,7 @@ mod tests {
         for cmd in [
             "remove_project",
             "deploy_inspect",
+            "deploy_merged_count",
             "chat_interrupt",
             "chat_agent_action",
             "library_make_memories",

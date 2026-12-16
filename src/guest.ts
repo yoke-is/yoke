@@ -11,17 +11,18 @@ import { chat, forgetThread, replaceThread, threadTurns } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
-import { authorName, queuedBehind, type ChatEvent } from "./thread";
+import { HOST, authorName, queuedBehind, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
-import { isGuestIn, viewerIn, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { browserGuest } from "./platform";
+import { inviteRoom } from "./invitePath";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -74,12 +75,14 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  // The room id's first 8 characters: enough to match a room, and the log's redaction keeps them,
-  // where it hides the whole 32-character id as a key. The fragment, with the key, secret or token, never goes.
-  const room = /\/join\/([0-9a-fA-F]{8})/.exec(link)?.[1] ?? "?";
-  const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
+  const [head] = link.trim().split("#", 1);
+  const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
+  const room = inviteRoom(path.replace(/\/+$/, ""))?.toLowerCase();
+  // Eight characters identify the room in logs without being redacted as a key.
+  const prefix = room?.slice(0, 8) ?? "?";
+  const log = (what: string) => void call("log_ui", { line: `invite link for room ${prefix}: ${what}` }).catch(() => {});
   const joined = state.role === "fresh" ? undefined : state.joined?.room;
-  if (joined && link.includes(`/join/${joined}`)) {
+  if (joined && room === joined.toLowerCase()) {
     log("already joined, so opened the project");
     return select(joined);
   }
@@ -110,12 +113,15 @@ export async function watchJoinLinks() {
 export function browserMacBanner() {
   return h("aside", { class: "web-mac-banner", "aria-label": "Yoke for Mac" },
     "Join a project here. To run agents or host a project, use Yoke for Mac.",
-    h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac"));
+    downloadMac());
 }
+
+const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
 export async function openBrowserRoom(id: string, start?: () => void) {
+  if (busy) return;
   const opening = ++browserOpen;
   openingRoom = id;
   try {
@@ -130,6 +136,57 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
+}
+
+async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
+  if (busy) return;
+  busy = true;
+  joinError = null;
+  render();
+  try {
+    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    becomeGuest(room);
+    if (browserGuest) {
+      // An earlier project open can finish late. This successful join owns the selection.
+      ++browserOpen;
+      openingRoom = null;
+      leaving = false;
+      state.selected = room.room;
+      state.mode = { kind: "view" };
+    }
+    const card = cardOf(invite);
+    if (card) {
+      (await import("./board")).landOn(card, true, canvasOf(invite));
+      state.view = "board";
+    } else if (state.role === "host") state.view = "chat";
+    joined();
+  } catch (error) {
+    failed(error as UiError);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+/** The sign-in callback hands this tab the invitation it was opening. Keep it through a retry. */
+export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () => void) {
+  const status = h("p", { role: "status" }, "Opening your project…");
+  const fallback = button("Open Yoke", () => void open(), "btn primary");
+  const notice = h("aside", { class: "web-join-return" }, status, fallback);
+  async function open() {
+    if (busy || fallback.disabled) return;
+    fallback.disabled = true;
+    status.textContent = "Opening your project…";
+    await joinRoom(invite, () => {
+      notice.remove();
+      joined();
+    }, (error) => {
+      status.textContent = error.message;
+    });
+    fallback.disabled = false;
+  }
+  root.before(notice);
+  void open();
 }
 
 /** Join someone's room with their link; `joined` runs once the window is in it. */
@@ -151,37 +208,19 @@ function joinForm(joined: () => void): HTMLElement {
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
-  const joinRoom = async (invite: string, retried = false) => {
-    if (busy) return;
-    busy = true;
-    joinError = null;
-    render();
-    try {
-      const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
-      becomeGuest(room);
-      if (browserGuest) state.selected = room.room;
-      const card = cardOf(invite);
-      if (card) {
-        (await import("./board")).landOn(card, true, canvasOf(invite));
-        state.view = "board";
-      } else if (state.role === "host") state.view = "chat";
-      joined();
-    } catch (e) {
-      if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
-    } finally {
-      busy = false;
-      render();
-    }
-  };
+  const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
+    if (retried || !signInAgain(error, "join this project", () => void submit(invite, true))) joinError = error.message;
+  });
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (busy) return;
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
     if (browserGuest) {
       try { await call("web_prepare_invite", { link: invite }); }
       catch (error) { joinError = (error as UiError).message; render(); return; }
     }
-    signedIn("join this project", () => void joinRoom(invite));
+    signedIn("join this project", () => void submit(invite));
   });
   return form;
 }
@@ -202,6 +241,18 @@ export function welcome(start: () => void): HTMLElement {
       button("Forget this browser's projects", () => void call("web_forget"), "link"),
     );
   }
+  return h("main", { class: "form-view welcome" }, img(logoUrl, "lockup", "Yoke"),
+    hostSetup(start), state.relayUp || invited ? joinForm(start) : null);
+}
+
+/** Opened from the Owner's Add project button before this copy of Yoke hosts any projects. */
+export function guestAddProject(start: () => void) {
+  return browserGuest ? h("section", { class: "add-form" },
+    h("h2", {}, "Create a project in Yoke for Mac"),
+    h("p", { class: "note" }, "Set up Yoke on your Mac to create a project of your own."), downloadMac()) : hostSetup(start, true);
+}
+
+function hostSetup(start: () => void, joined = false): HTMLElement {
   const host = async () => {
     if (hosting) return;
     hosting = true;
@@ -220,23 +271,18 @@ export function welcome(start: () => void): HTMLElement {
     }
     // The setup checklist comes first, from the window's first render as host.
     state.role = "host";
+    if (joined) {
+      state.mode = { kind: "view" };
+      chat.viewer = HOST;
+    }
     void startSetup();
     start();
   };
-  return h(
-    "main",
-    { class: "form-view welcome" },
-    img(logoUrl, "lockup", "Yoke"),
-    h(
-      "div",
-      { class: "add-form" },
-      h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
-      h("p", { class: "note" }, `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
-      hostError ? h("p", { class: "error" }, hostError) : null,
-      h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
-    ),
-    state.relayUp || invited ? joinForm(start) : null,
-  );
+  return h("div", { class: "add-form" },
+    h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
+    h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+    hostError ? h("p", { class: "error" }, hostError) : null,
+    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
@@ -375,7 +421,7 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = !browserGuest && v.access === "owner" && v.admitted && !v.removed;
+  const owner = !browserGuest && admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
   const me = signedInPerson();
   // Keyed by the room joined, so one project's people and links never show in another's.

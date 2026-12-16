@@ -7,7 +7,9 @@ import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
-import { isGuestIn, ownProjects } from "../role";
+import { admittedOwner, isGuestIn, ownProjects } from "../role";
+import { ownerLinks, ownerPeople } from "../guestOwner";
+import { browserGuest } from "../platform";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
@@ -20,7 +22,7 @@ import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
-import { Plus, SquareTerminal } from "lucide";
+import { Link, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 
@@ -46,13 +48,15 @@ function noteOpener() {
 
 /** `bead` and `canvas`: Invite people opened from that canvas of that card, so the link opens on it. */
 export function openDialog(kind: "invite" | "bots", project: string, bead?: string, canvas?: string) {
+  const guest = isGuestIn(project);
+  if (guest && (kind !== "invite" || browserGuest || !admittedOwner(project))) return;
   noteOpener();
   open = { kind, project, bead, canvas };
   botsEl = null;
   invite = null;
   render();
   const p = selectedProject();
-  if (kind === "invite" && p?.id === project) prepareInvite(p);
+  if (kind === "invite" && !guest && p?.id === project) prepareInvite(p);
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
@@ -108,7 +112,9 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
-  if (!open || !p || p.id !== open.project || (open.kind === "session" && isGuestIn(p.id))) {
+  const guest = p && isGuestIn(p.id);
+  const owner = p && !browserGuest ? admittedOwner(p.id) : null;
+  if (!open || !p || p.id !== open.project || (guest && (open.kind !== "invite" || !owner))) {
     invite = null;
     opener = null;
     return (open = null);
@@ -118,7 +124,8 @@ export function dialogOverlay(): HTMLElement | null {
       const body = h("div", {});
       invite = { open, body, el: modal(`Share the ${p.name} project`, body) };
     }
-    invite.body.replaceChildren(roomFacts(p, open.bead, open.canvas));
+    const at = { room: p.id, name: p.name };
+    invite.body.replaceChildren(...(owner ? [ownerPeople(at, owner.member), ownerLinks(at)] : [roomFacts(p, open.bead, open.canvas)]));
     return invite.el;
   }
   if (open.kind === "instructions") {
@@ -538,9 +545,10 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
       case "starting":
         return panel.replaceChildren(note, h("div", { class: "row" }, cancelBtn));
       case "open": {
-        const copy = button("Copy link", () => {
-          void navigator.clipboard.writeText(s.url).then(() => (copy.textContent = "Link copied"), () => (copy.textContent = "Couldn't copy"));
-        }, "btn");
+        const copyLabel = document.createTextNode("Copy link");
+        const copy = button([icon(Link, 14), copyLabel], () => {
+          void navigator.clipboard.writeText(s.url).then(() => (copyLabel.data = "Link copied"), () => (copyLabel.data = "Couldn't copy"));
+        }, "btn link-action");
         const open = button("Open in browser", () => void call("open_url", { url: s.url }).catch(() => (open.textContent = "Couldn't open: copy the link")), "btn primary");
         const parts: Node[] = [note];
         if (s.code) parts.push(h("p", { class: "device-code", "aria-label": "One-time code" }, s.code));

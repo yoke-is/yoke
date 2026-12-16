@@ -35,7 +35,7 @@ export interface Popover {
 }
 
 /** `onClosed` runs once, however it closes. */
-export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>): Popover {
+export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
   const openedAt = Date.now();
   const thread = h("div", { class: "yk-pop-thread" });
@@ -44,10 +44,10 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   const failed = h("p", { class: "muted", hidden: "" });
   const el = h(
     "div",
-    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${prepareOpening ? "screenshot" : "selection"}` },
+    { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the ${subject}` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
-    h("p", { class: "muted", role: "status" }, prepareOpening ? "The screenshot is included with the opening question." : block.includes(SECRET_MARKER)
+    h("p", { class: "muted", role: "status" }, prepareOpening ? `The ${subject === "screenshot" ? "screenshot" : "annotated image"} is included with the opening question.` : block.includes(SECRET_MARKER)
       ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
       : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,

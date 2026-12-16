@@ -6,7 +6,7 @@ import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
-import { keepAttachmentButton, keepReplyButton } from "./keepInLibrary";
+import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
 import { drewAllAfterPress, earlierLabel, laterLabel, listWindow, showAround, showEarlier, showLater, windowEnd, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
@@ -42,7 +42,10 @@ import { sentAttachmentStrip } from "./attachmentTile";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
-import { promptRail, type Rail, type RailPrompt } from "./promptRail";
+import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { currentInbox } from "./inboxView";
+import type { InboxItem } from "../inboxLogic";
+import { firstLine } from "../attention";
 import { promptCards } from "./promptCard";
 import { waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -74,9 +77,14 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
 /** `pinned`: the scrollTop of the latest jump to the end, while the view follows the end (until
- *  the reader scrolls elsewhere or the view is put somewhere else). `grown` watches the drawn
- *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+ *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
+ *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
+ *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+/** The reader's place as the top visible message and how far its top sits from the view's top.
+ *  `id` names a reply by its event, not its place: a late progress note sorts before a turn's
+ *  final reply, so `key` (`turn#n`) can name a different reply after a redraw. */
+interface Anchor { id: string; key: string; offset: number }
 const scrollers = new Map<string, Scroller>();
 /** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
  *  pixel, and any real scroll up moves further than that. */
@@ -104,6 +112,25 @@ export function showInChat(project: string, key: string, onMissing?: () => void)
     if (state.selected === project && state.mode.kind === "view" && state.view === "chat") onMissing();
   }, 10_000);
   setView("chat");
+}
+
+/** A waiting reply opens the question itself, rather than the message it replied to. */
+function answerKey(item: InboxItem, turn: Turn | undefined): string {
+  const replies = turn?.replies ?? [];
+  let fallback = item.key;
+  for (let n = replies.length - 1; n >= 0; n--) {
+    const r = replies[n];
+    if (!r.isFinal || r.note || r.at !== item.at) continue;
+    const key = `${item.key}#${n}`;
+    if (r.text === item.text) return key;
+    // Publishing a linked page can rewrite the reply's text between storage and rendering.
+    if (fallback === item.key) fallback = key;
+  }
+  return fallback;
+}
+
+export function showAnswerInChat(item: InboxItem) {
+  showInChat(item.project, answerKey(item, threadTurns(item.project).find((t) => t.id === item.key)));
 }
 
 /** The @-names drawn in chat. Owners and Collaborators can address the room's agents,
@@ -142,9 +169,16 @@ export function chatView(p: Project): HTMLElement {
   const s = scroller(p.id);
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
+  // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
+  // is kept by the message at the top of the view rather than by a distance from the top. A
+  // reader at the very top stays there, to see the notice and project details above the turns.
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
   const known = knownMentions(p, "host");
-  const { groups, firstId } = groupTurns(threadTurns(p.id));
+  const turns = threadTurns(p.id);
+  const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
+  const answers = currentInbox().answer.filter((item) => item.project === p.id);
+  const answerIds = new Set(answers.map((item) => item.key));
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
   const mine = groups.filter(([first]) => isMine(first, viewer)).length;
@@ -156,6 +190,7 @@ export function chatView(p: Project): HTMLElement {
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
   const wanted = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => firstId.get(e.id) ?? e.id);
+  for (const key of answerIds) wanted.push(firstId.get(key) ?? key);
   const ids = groups.map(([first]) => first.id);
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
@@ -174,12 +209,18 @@ export function chatView(p: Project): HTMLElement {
   const guest = isGuestIn(p.id);
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
-  rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  const ticks = answers.flatMap((item): RailAnswer[] => {
+    const key = answerKey(item, turns.find((t) => t.id === item.key));
+    const el = msg(key);
+    return el ? [{ el, label: `Needs your answer: ${firstLine(item.text, 160)}`, open: () => showInChat(p.id, key) }] : [];
+  });
+  ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  rail.update(prompts, ticks);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
   const target = jump?.project === p.id
     ? msg(jump.key) ?? (jump.key.includes("#") ? null : msg(firstId.get(jump.key) ?? `${jump.key}#0`))
@@ -196,6 +237,7 @@ export function chatView(p: Project): HTMLElement {
   }
   if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
   queueMicrotask(() => {
+    s.anchor = null;
     if (target) {
       target.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
@@ -208,6 +250,9 @@ export function chatView(p: Project): HTMLElement {
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
+      if (anchor) holdAnchor(s.el, anchor);
+      s.top = s.el.scrollTop;
+      s.anchor = anchor;
       s.pinned = null;
     }
     s.fromBottom = null;
@@ -225,11 +270,11 @@ export function chatView(p: Project): HTMLElement {
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
  *  `later`, then any group still waiting on the person beyond the window. */
-function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[]): Node[] {
-  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts);
+function windowed(p: Project, groups: TurnGroup[], start: number, end: number, waiting: string[], later: HTMLElement, known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
+  if (end >= groups.length) return chatMessages(p, groups.slice(start), known, prompts, answerIds);
   const wait = new Set(waiting);
   const beyond = groups.slice(end).filter(([first]) => wait.has(first.id));
-  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts);
+  const nodes = chatMessages(p, [...groups.slice(start, end), ...beyond], known, prompts, answerIds);
   const from = new Set(beyond.flatMap((group) => group.map((t) => t.id)));
   const at = nodes.findIndex((n) => n instanceof Element && from.has((n.getAttribute("data-msg") ?? n.querySelector("[data-msg]")?.getAttribute("data-msg") ?? "").split("#")[0]));
   nodes.splice(at < 0 ? nodes.length : at, 0, later);
@@ -237,7 +282,7 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
 }
 
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
-function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], prompts: RailPrompt[], answerIds: ReadonlySet<string>): Node[] {
   const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);
   // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
@@ -266,7 +311,8 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const asks = agentChatLog(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)));
+  const shown = new Set(projectChatEvents(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const asks = agentChatLog(stored).filter((e) => shown.has(e.id) || answerIds.has(e.id));
   kept.set(p.id, { world, turns: now });
   for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
@@ -366,7 +412,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = agentChatMacs(e, state.projects);
-  const tools = () => [copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text))];
+  const copyText = () => withImages(p.id, text);
+  const tools = () => [copyButton(copyText, "Copy message"), msgMenu(copyText, undefined, keepMessageAction(p.id, e.id, () => text, "Message"))];
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()),
@@ -423,6 +470,48 @@ function keepFromBottom(el: HTMLElement, fromBottom: number) {
   }
 }
 
+/** The first message whose bottom is below the view's top, while the thread is laid out. */
+function topVisible(el: HTMLElement): Anchor | null {
+  if (!el.isConnected || !el.clientHeight) return null;
+  const top = el.getBoundingClientRect().top;
+  for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
+    const r = m.getBoundingClientRect();
+    if (r.bottom > top) return { id: anchorId(m), key: m.dataset.msg!, offset: r.top - top };
+  }
+  return null;
+}
+
+/** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
+ *  is whole pixels, so an anchor read afresh each time would carry that rounding along. */
+function steadyAnchor(s: Scroller): Anchor | null {
+  const now = topVisible(s.el);
+  const was = s.anchor;
+  return now && was && now.id === was.id && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
+}
+
+const anchorId = (m: HTMLElement) => m.dataset.anchor ?? m.dataset.msg!;
+
+/** The anchor's message after a redraw, else whatever now has its `data-msg`. */
+function anchorIn(el: HTMLElement, anchor: Anchor): HTMLElement | null {
+  const id = CSS.escape(anchor.id);
+  return el.querySelector<HTMLElement>(`[data-anchor="${id}"], [data-msg="${id}"]:not([data-anchor])`) ?? el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(anchor.key)}"]`);
+}
+
+/** Scroll so the anchor's message sits where it was; nothing is written when it already does. */
+function holdAnchor(el: HTMLElement, anchor: Anchor) {
+  const m = anchorIn(el, anchor);
+  if (!m) return;
+  const shift = m.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(shift) >= 0.5) el.scrollTop = Math.round(el.scrollTop + shift);
+}
+
+/** Keep the anchor in place through growth after a redraw, unless the reader has scrolled since. */
+function rehold(s: Scroller) {
+  if (!s.anchor || !s.el.isConnected || Math.abs(s.el.scrollTop - s.top) >= 1) return;
+  holdAnchor(s.el, s.anchor);
+  s.top = s.el.scrollTop;
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
@@ -448,17 +537,26 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null };
-    el.addEventListener("scroll", () => rememberScroll(made));
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false, pinned: null, anchor: null };
+    el.addEventListener("scroll", () => {
+      // The reader moved, so the place kept for them is gone; a redraw reads a new one.
+      if (Math.abs(el.scrollTop - made.top) >= 1) made.anchor = null;
+      rememberScroll(made);
+    });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
       if (!(e.target as Element | null)?.closest?.("summary")) return;
       made.pinned = null;
+      made.anchor = null;
       made.win.atBottom = false;
       made.top = el.scrollTop;
     });
+    // WebKit can give a picture above the reader its height after the redraw put them back: put
+    // them back again as it loads, before the next frame, and on any other growth.
+    el.addEventListener("load", () => rehold(made), true);
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
-      if (!el.isConnected || made.pinned === null || !el.clientHeight) return;
+      if (!el.isConnected || !el.clientHeight) return;
+      if (made.pinned === null) return rehold(made);
       rememberScroll(made, true);
       if (made.pinned !== null) pin(made);
     });
@@ -538,12 +636,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     // In a guest's window, the host's messages carry the host's photo.
     const host = isGuestIn(p.id) && t.author.role === "host" ? state.joined?.host : null;
     const copySent = () => withImages(p.id, t.text);
-    const shareSent = messageSecretLink(p, t.id, authorName(t.author), () => {
+    const sentText = () => {
       if (!files) return body;
       const names = files.files.map(({ name }) => name ? `[Attachment: ${name}]` : "[Attachment]");
       return [body, ...names].filter(Boolean).join("\n\n");
-    });
-    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, shareSent)];
+    };
+    const sentTools = [copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
+      share: messageSecretLink(p, t.id, authorName(t.author), sentText),
+      addToLibrary: keepMessageAction(p.id, t.id, sentText, "Message"),
+    })];
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
@@ -588,15 +689,17 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey },
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
         copyButton(copyReply, "Copy message"),
-        ...replyActions(replyKey, copyReply, replies, messageSecretLink(p, replyKey, who, () => display)),
-        keepReplyButton(p.id, replyKey, () => copyableReply(r.text))),
+        ...replyActions(replyKey, copyReply, replies, {
+          share: messageSecretLink(p, replyKey, who, () => display),
+          addToLibrary: keepMessageAction(p.id, replyKey, () => copyableReply(r.text)),
+        })),
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey))),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );

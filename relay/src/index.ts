@@ -6,6 +6,7 @@ import { browserAccess } from "./browser";
 import { deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
+import { inviteRoom } from "../../src/invitePath";
 import { sharedItemPage, sharedItemSignIn } from "./sharedItemPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
@@ -178,7 +179,7 @@ const handler = {
 
     if (pathname === "/api/speech" || pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
-    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
+    if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
@@ -188,7 +189,7 @@ const handler = {
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") {
+    if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {
       const stagingInvites = origin === "https://yoke.is" && env.WEB_STAGING_INVITES === "true";
       return joinResponse(env.WEB_JOIN_RELAY || (stagingInvites ? "https://relay-staging.yoke.is" : undefined));
     }

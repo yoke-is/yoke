@@ -10,6 +10,7 @@ const key = new Uint8Array(32), room = 'a'.repeat(32), relay = 'https://yoke.is'
 it('validates relay before sending credentials and strips fragments synchronously', () => {
   const link = `${relay}/join/${room}#k=${encode(key)}&i=secret`;
   expect(parseLink(link, relay, [relay]).room).toBe(room);
+  expect(parseLink(link.replace('#', '///#'), relay, [relay]).room).toBe(room);
   expect(() => parseLink(link.replace('yoke.is', 'evil.example'), relay, [relay])).toThrow('untrusted');
   let clean = ''; expect(takeFragment({ href: link, hash: '#secret' }, { replaceState: (_s, _t, url) => { clean = String(url); } })).toBe(link); expect(clean).not.toContain('#');
 });
@@ -120,6 +121,22 @@ it('keeps the project name and trusted relay with a single-use invite', () => {
     room, relay: transport, key: '', secret: 'abc', key_token: token, projectName: 'Browser project',
   });
   expect(() => parseLink(invite, relay, [relay], true)).toThrow('untrusted');
+});
+it('reads a pasted readable invite using the fragment project name', () => {
+  const frag = `k=${encode(key)}&i=secret&n=Actual%20project`;
+  const invite = `${relay}/join/caf%C3%A9-tools/viewer/${room}#${frag}`;
+  expect(parseLink(invite, relay, [relay])).toEqual({
+    room, relay, key: encode(key), secret: 'secret', projectName: 'Actual project',
+  });
+  expect(() => parseLink(invite.replace('caf%C3%A9-tools', 'encoded%2Fpath'), relay, [relay])).toThrow('Yoke invite link');
+});
+it('reads the project and transport from a compact pasted invite', () => {
+  const staging = 'https://relay-staging.yoke.is';
+  const invite = `${relay}/join/caf%C3%A9-tools/editor/${room}#k=${encode(key)}&i=secret`;
+  expect(parseLink(invite, relay, [relay])).toEqual({
+    room, relay, key: encode(key), secret: 'secret', projectName: 'café tools',
+  });
+  expect(parseLink(`${invite}&relay=${staging}`, relay, [relay, staging]).relay).toBe(staging);
 });
 it('asks the host for the room key, waits for it, then opens what came meanwhile', async () => {
   const store = await BrowserStore.open(new IDBFactory()); await store.signIn({ sub: 'A', name: 'A', signedIn: true });

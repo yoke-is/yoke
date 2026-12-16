@@ -74,7 +74,7 @@ pub struct Invite {
     pub key: Option<String>,
     pub token: Option<String>,
     pub secret: String,
-    /// The project's display name as the host's app put it in the link (`n=`); empty when none.
+    /// The project's display name from the path or an older `n=` hint.
     pub name: String,
 }
 
@@ -107,8 +107,8 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
         .map(str::to_string)
 }
 
-/// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
-/// form the join page opens, which uses `default_relay`. Either form may name the
+/// Read invite URLs with or without the project and role before the room id.
+/// The `yoke://join/…` form the join page opens uses `default_relay`. Either form may name the
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
 /// `default_relay`, since the person's sign-in goes to it.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
@@ -150,6 +150,24 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
         .trim_end_matches('/')
         .strip_prefix("join/")
         .ok_or_else(bad)?;
+    let (room, path_name) = match room.split_once('/') {
+        Some((slug, rest)) => {
+            let (role, room) = rest.split_once('/').ok_or_else(bad)?;
+            if slug.len() > 480
+                || !slug.is_ascii()
+                || !matches!(role, "owner" | "editor" | "collaborator" | "viewer")
+            {
+                return Err(bad());
+            }
+            let project = percent_decode(slug)
+                .filter(|name| {
+                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '-')
+                })
+                .ok_or_else(bad)?;
+            (room, Some(project.replace('-', " ")))
+        }
+        None => (room, None),
+    };
     if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
@@ -182,9 +200,10 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
                 .into(),
         );
     }
-    // A name that doesn't read is left out: the invite still works.
+    // Older links may carry a display name in the fragment.
     let name = field("n=")
         .and_then(|n| percent_decode(&n))
+        .or(path_name)
         .map(|n| crate::chat::display_name(&n))
         .unwrap_or_default();
     Ok(Invite {

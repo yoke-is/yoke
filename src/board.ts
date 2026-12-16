@@ -5,6 +5,7 @@
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
+import { browserGuest } from "./platform";
 import { restorePeopleSuggestions, taskPeoplePicker } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
@@ -815,7 +816,7 @@ class Board {
           onDiscard: () => void this.closeCanvas(true),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
-          askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
+          askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
           // Invite people, from this canvas: its link opens on this canvas of this card.
           onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,

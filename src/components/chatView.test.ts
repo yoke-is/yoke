@@ -295,6 +295,28 @@ describe("the user's own message bubble", () => {
   });
 });
 
+it("draws a clickable agent mention next to a role badge in a reply", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  app.state.status.set(p.id, { agents: [{ name: "aspen", role: "cook", state: "idle", active: null, backend: "claude" }] });
+  const text = "[R] @aspen had built it. Ask @aspen. Email team@aspen.dev. Keep `@aspen` literal.";
+  chat.threads.set(p.id, [
+    { type: "sent", id: "arci", at: 1, text: "Who built it?", to: p.id, label: "Concierge" },
+    { type: "reply", id: "arci", at: 2, text, file: "arci.md", seq: null, is_final: true },
+  ]);
+  try {
+    const reply = chatView(p as never).querySelector('[data-msg^="arci#"]')!;
+    expect(reply.querySelector(".arci-r")?.getAttribute("title")).toBe("Responsible");
+    expect(reply.querySelector(".arci-r + button.agent-pill[data-agent=aspen]")?.textContent).toBe("@aspen");
+    expect([...reply.querySelectorAll(".agent-pill")].map((pill) => pill.textContent)).toEqual(["@aspen", "@aspen"]);
+    expect(reply.querySelector("code")?.textContent).toBe("@aspen");
+    expect(reply.textContent).toContain("team@aspen.dev");
+  } finally {
+    app.state.status.delete(p.id);
+  }
+});
+
 describe("a bot's answer", () => {
   it("says via Plow only while its alias still reaches a Plow chat", async () => {
     const { chat } = await import("../chat");
@@ -352,12 +374,12 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
+      expect([...menus[0].querySelectorAll("button[data-app]")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
+      menus[0].querySelector<HTMLButtonElement>('button[data-app="grok"]')!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
+      menus[1].querySelector<HTMLButtonElement>('button[data-app="codex"]')!.click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([

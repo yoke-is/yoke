@@ -1,6 +1,129 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
-// can be exercised. `?unreachable=1` makes remote hosts unreachable.
+// can be exercised.
+//
+// URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
+// adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
+// mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
+//   access=ROLE         a guest's role (mode=guest; default collaborator)
+//   accounts            Settings lists saved Claude and Codex accounts, with limit meters
+//   agentactivity       routine agent activity in chat, collapsible, plus a permission question
+//   agentchats          an agent-to-agent exchange among the human-facing messages
+//   agentcontrols       two @AP requests, one whose delivery is uncertain
+//   agentnames          hired agents with pool names across runtimes, in chat and terminals
+//   agents-pending      Memory: the local project hasn't allowed agents' conversations yet
+//   apps=missing        Add agent: neither the Codex nor the Grok desktop app is installed
+//   arci                a reply addressing people with all four ARCI letters
+//   asked               task-7k2.6 was filed from a chat message: Accountable defaults to the host
+//   asks                a Concierge question needing an answer (DROdio's project with shared)
+//   attach              the next message has a file and a screenshot attached
+//   attach=fail-once    the first drawing's attach fails, to show the retry
+//   autonomy-unreadable Settings can't read the saved autonomy instructions
+//   calm                HIDES every blocked agent from status, so a blocked agent looks gone
+//                       and can't be routed to or listed in @-menus
+//   capacity-unavailable  no Mac's agent capacity could be read
+//   chats=empty|noplow|signedout|error  Add agent's Plow chat list
+//   checks=failing|pending  the Deploy tab's checks for the checked-out commit
+//   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
+//   claude-md           every local project already points CLAUDE.md at AGENTS.md
+//   code                a Concierge post with inline code and a code block
+//   credits=N           the person's credit balance (default 100)
+//   credits-unavailable the relay can't say the credit balance
+//   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   deploy=1            mounts the deploy-tab mock instead of the app
+//   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
+//   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
+//   epics               more epics to rank, short and long titles
+//   filed               a task filed from a chat message names that message
+//   firstsignin         the person is DROdio in a 'Yoke project' organization
+//   folder              a Claude login in its own folder, not yet asked about your projects
+//   grok                a Plow alias for Grok is configured
+//   hands               the Hands list has items
+//   hire=signedout|missing|error  Add agent's Claude and Codex tiles; default: the agent is hired
+//   hooli               Hooli's tasks and moments replace the sample tasks
+//   instructions=old    app, mock and reviewer can't take changed instructions
+//   invite              the Join form starts with an invite link
+//   joined              this Mac has already joined Sam's room
+//   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
+//   knightwatch=unreadable  Knightwatch's settings can't be read
+//   kwmode=MODE         a project's Knightwatch mode (default automatic)
+//   kwsetup             Knightwatch isn't installed yet
+//   library=demo        the Library starts with demo items
+//   lifecycle           history from a short-lived agent that is gone
+//   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
+//   limitpause          every agent but the Concierge is paused on a spend limit
+//   links=two|fail      a room's reusable links: two used ones, or the read fails
+//   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   media               a reply carries pictures
+//   members=N           the first room is open with N admitted people and one waiting; the Share
+//                       dialog also needs relay=up, and update=none keeps the update toast away
+//   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
+//   merge=N             one more needs-you task asking to merge PR #N (default 49)
+//   mode=fresh          a first run: no projects until Host setup opens one
+//   mode=guest          this Mac is a guest in every project
+//   movefail            moving a limit-paused agent to another account fails
+//   needs=N             N more needs-you tasks, for a wide count in the app bar
+//   noauto              automatic updates are off
+//   nobatch             background reads redraw at the next frame (benchmarks)
+//   nocred              Plow has no agent credential on this Mac
+//   nokey               Memory has no saved global Sparkle key
+//   noname              the person never set a name
+//   noscreen            Screen Recording isn't granted until the person grants it
+//   nosignin            Yoke isn't signed in
+//   noteam              the person has no organization
+//   notpickedup         a message and an agent's request that nobody has picked up
+//   one-mac             agent capacity comes from this Mac alone
+//   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   orphans             Settings: a removed project left a preview up
+//   othermemory         Memory files from two other accounts are on this Mac
+//   ownphoto            the signed-in person has a photo
+//   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
+//   pdf=fail            a dropped PDF isn't on this Mac
+//   people              the People page as a host sees it, with two guests in the first room
+//   photos              every other room member has a photo
+//   posted              the local Concierge posts unasked, as from its outbox
+//   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
+//                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
+//   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
+//   project=NAME        the name of the room a guest sees
+//   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
+//   prompts=N           the local thread starts with N answered prompts
+//   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   quota=full          sharing a project fails: 50 are shared already
+//   realthread          the local thread is read from dev/thread.local.jsonl
+//   relay=up            the relay answers, so Share and Invite people show
+//   release=VERSION     What's new shows the bundled release notes for VERSION
+//   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
+//                       local-key, login, refused, dns or swarm-down; otherwise no route to host
+//   remote-recovery     a remote permission recovery, with no network calls
+//   remotecooks         the remote project shows AP and four agents
+//   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   shared              a second local project, DROdio's
+//   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
+//   shipping=error|unknown  how the project ships can't be read, or isn't known
+//   signedin            starts signed in
+//   signin=fail|noemail Add agent's account sign-in fails, or asks for a name
+//   silent              STOPS every canned chat reply and progress note: no agent ever answers
+//   site=live|paused|several|unlisted  the local project's preview site
+//   slow                kitchen_status takes 1.5 s and add_project 4 s
+//   solo                the first account is the only Claude account (with accounts)
+//   spend=N             this Mac's Claude login has used N% of its monthly spend cap
+//   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   unreachable         remote hosts are unreachable
+//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   updated             the page reloaded after an update (the mock sets it)
+//   visual-work         the production media renderer fixture
+//   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
+//                       the person's or not checked
+//   waiting=NAME:N,...  N people waiting to join each project, beside anyone members admitted;
+//                       with members, waiting=viewer makes the waiting person a Viewer
+//   worker-cleanup-pending  Worker setup: a cleanup needs attention
+//   worker-code-fail    Worker setup: the Claude code exchange fails once
+//   worker-history-unreadable  Worker setup: its cleanup history can't be read
+//   worker-low-disk     Worker setup: the worker is low on disk
+//   worker-no-macs      Worker setup finds no other Macs
+//   worker-one-mac      Worker setup finds one other Mac
+//   worker-slow         Worker setup: sign-in answers take 3 s
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
@@ -89,6 +212,12 @@ let shots = 0;
 let mockCiOpen = false;
 let mockKwInstalled = false;
 const mockReviews = new Map<number, number>();
+const mockOpenPulls = [
+  { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", author: "wren", hours: 2 },
+  { number: 131, title: "Log slow queries", head: "c92d8104e1", author: "ada", hours: 25 },
+  { number: 129, title: "Cache the index", head: "f03b2c19d4", author: "wren", hours: 72 },
+  { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", author: "sam", hours: 120 },
+].map(({ hours, ...pull }) => ({ ...pull, created_at: new Date(Date.now() - hours * 3_600_000).toISOString() }));
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -414,6 +543,8 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+/** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
+const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
 let ownerLinks: { id: string; role: string; url: string; created: number; joined: number | null }[] = [
   { id: "mock-collaborator", role: "collaborator", url: "https://yoke.is/join/mock#k=mock&i=collaborator&n=Yoke", created: 0, joined: 2 },
@@ -1297,6 +1428,7 @@ mockIPC(async (cmd, args) => {
       if (a.steer) {
         // An Owner guest's steer goes through the host's app, which refuses anyone else.
         if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id) && cutOff) throw CUT_OFF;
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1306,6 +1438,7 @@ mockIPC(async (cmd, args) => {
       }
       // In a joined project the host's app records it as Sam's.
       const guest = guestIn(a.id);
+      if (guest && cutOff) throw CUT_OFF;
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
@@ -1640,6 +1773,7 @@ mockIPC(async (cmd, args) => {
     }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
+      if (cutOff) throw CUT_OFF;
       await new Promise((r) => setTimeout(r, 300));
       return null;
     // As a guest (?mode=guest), the mock plays the host: every task has two canvases, each
@@ -2123,6 +2257,8 @@ mockIPC(async (cmd, args) => {
     }
     case "selection_capture":
       return mockThumb();
+    case "share_image":
+      return null;
     // ⌘⇧2 from another app: `window.__captureAnywhere()` stands in for the key. Stop refuses the
     // capture, as the app's command gate does.
     case "screenshot_take":
@@ -2176,7 +2312,8 @@ mockIPC(async (cmd, args) => {
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
       return null;
-    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard.
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard;
+    // `?site=unlisted`: the relay has a product up that this Mac never logged.
     case "site_deploy_state":
     {
       const id = String(a.id);
@@ -2192,7 +2329,9 @@ mockIPC(async (cmd, args) => {
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [] };
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [],
+        unlisted: siteMode === "unlisted" && id === project && previewOnline.get(`${project}.0123456789abcdef`) !== false
+          ? [{ id: `${project}.0123456789abcdef`, url: previewUrl(`${project}.0123456789abcdef`), state: "live", paid_until: Date.now() + 27 * 86_400_000, price_credits: 5 }] : [] };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {
@@ -2246,6 +2385,13 @@ mockIPC(async (cmd, args) => {
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
+    // `?orphans`: a removed project left a preview up.
+    case "orphan_previews":
+      return params.has("orphans") && !previewOnline.has("01removed")
+        ? [{ id: "01removed", url: "https://removed--ydp-4b1e0c9a7d2f3e8a1c6b.yoke-is.workers.dev", state: "live", paid_until: Date.now() + 12 * 86_400_000, price_credits: 5 }] : [];
+    case "orphan_take_down":
+      previewOnline.set(String(a.id), false);
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     case "site_take_down":
       previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
@@ -2263,12 +2409,9 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
     // `?kwsetup=1`: the CLI isn't installed yet; `?kwmode=off|on-request`. A review asked for runs for 20 s.
     case "knightwatch_pulls":
-      return { mode: params.get("kwmode") ?? "automatic", pulls: [
-        { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", review: null },
-        { number: 131, title: "Log slow queries", head: "c92d8104e1", review: null },
-        { number: 129, title: "Cache the index", head: "f03b2c19d4", review: null },
-        { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", review: null },
-      ].map((p) => ({ ...p, review: Date.now() - (mockReviews.get(p.number) ?? 0) < 20_000 ? "running" : null })) };
+      return { mode: params.get("kwmode") ?? "automatic", pulls: mockOpenPulls.map(({ number, title, head }) => ({
+        number, title, head, review: Date.now() - (mockReviews.get(number) ?? 0) < 20_000 ? "running" : null,
+      })) };
     case "knightwatch_review":
       mockReviews.set(Number(a.pr), Date.now());
       return null;
@@ -2281,10 +2424,13 @@ mockIPC(async (cmd, args) => {
     case "deploy_note_save":
       mockDeployNote = String(a.text).trim();
       return null;
+    case "deploy_merged_count":
+      return [2, 12, 39].find((_, i) => Date.now() - Date.parse(String(a.since)) < [10, 40, 100][i] * 86_400_000) ?? null;
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
         repository: params.get("shipping") === "unknown" ? null : "hooli/search",
+        open_pulls: params.get("shipping") === "unknown" ? null : mockOpenPulls,
         methods: params.get("shipping") === "unknown" ? [] : [
           { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
