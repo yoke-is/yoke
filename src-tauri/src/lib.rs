@@ -20,6 +20,7 @@ pub mod canvas_room;
 pub mod capacity;
 pub mod capture;
 pub mod chat;
+pub mod claude_pointer;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -187,6 +188,8 @@ const HOST_ONLY: &[&str] = &[
     "kitchens_overview",
     "team_offer",
     "give_own_team",
+    "claude_pointer_offer",
+    "point_claude_md",
     "last_project_action",
     "team_shared_choice",
     "undo_project_action",
@@ -1580,6 +1583,18 @@ async fn team_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
 #[tauri::command]
 async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
     blocking(&b, move |b| Ok(team::give_own_team(b, &id)?)).await
+}
+
+/// Whether project `id`'s folder has AGENTS.md and no CLAUDE.md, so Claude agents miss it.
+#[tauri::command]
+async fn claude_pointer_offer(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(claude_pointer::offer(b, &id)?)).await
+}
+
+/// Write a one-line CLAUDE.md pointing at project `id`'s AGENTS.md; the logged action, for Undo.
+#[tauri::command]
+async fn point_claude_md(b: State<'_, Bridge>, id: String) -> R<store::ProjectAction> {
+    blocking(&b, move |b| Ok(claude_pointer::point(b, &id)?)).await
 }
 
 /// The latest action on project `id` that can still be undone.
@@ -4879,6 +4894,8 @@ pub fn run() {
             worker_folders,
             team_offer,
             give_own_team,
+            claude_pointer_offer,
+            point_claude_md,
             last_project_action,
             team_shared_choice,
             undo_project_action,

@@ -3,15 +3,16 @@
 // rename or a comment is written to the bead and every move or comment is also
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
+import type { RiskSettings } from "./autonomyLogic";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
-import { riskOf } from "./riskLogic";
+import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member } from "./accountableLogic";
+import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -96,6 +97,8 @@ export interface ChatLinks {
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
   memory?: (key: string) => void;
+  /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
+  messageAuthor?: MessageAuthor;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -201,7 +204,9 @@ class Board {
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
   private expandedMentions = new Set<string>();
-  private expandedDetails = new Set<string>();
+  /** What each risk level means, as the host wrote it in Settings; read once, when a chip first shows. */
+  private riskMeanings: Partial<Record<RiskLevel["code"], string>> | null = null;
+  private riskMeaningsAsked = false;
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
   private drawnMedia: TaskMedia[] = [];
@@ -348,7 +353,6 @@ class Board {
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
       this.expandedMentions.clear();
-      this.expandedDetails.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -491,7 +495,7 @@ class Board {
     const people = accountablePeople(host, p.members);
     const chosen = this.accountable;
     const label = h("span", { class: "muted" }, "Accountable");
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
+    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, this.links.messageAuthor);
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
@@ -1320,7 +1324,41 @@ class Board {
 
   private riskPill(b: Bead): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
-    return risk ? h("span", { class: "risk-pill", title: `Risk: ${risk.name}${isEpic(b) ? " · highest among rated open tasks" : ""}` }, risk.name) : null;
+    if (!risk) return null;
+    this.askRiskMeanings();
+    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-risk-epic": "" } : {}) }, `${risk.name} risk`);
+    pill.title = this.riskTitle(pill);
+    return pill;
+  }
+
+  private riskTitle(pill: HTMLElement): string {
+    const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
+    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+  }
+
+  /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
+  private askRiskMeanings() {
+    if (this.room || this.riskMeaningsAsked) return;
+    this.riskMeaningsAsked = true;
+    void this.call<{ risk_levels?: RiskSettings; risk_levels_error?: string | null }>("get_settings").then((d) => {
+      const levels = d?.risk_levels;
+      // Factory defaults stand in for saved definitions that couldn't be read: not the host's.
+      if (!levels || d.risk_levels_error) {
+        this.riskMeaningsAsked = false;
+        return;
+      }
+      const meanings: Partial<Record<RiskLevel["code"], string>> = {};
+      for (const { code } of RISK_LEVELS) {
+        const text = levels[code.replace("-", "_") as keyof RiskSettings];
+        if (typeof text === "string" && text.trim()) meanings[code] = text.trim();
+      }
+      this.riskMeanings = meanings;
+      // Only tooltips change: set them in place rather than redraw under someone's typing.
+      for (const pill of this.el.querySelectorAll<HTMLElement>(".risk-pill[data-risk]")) pill.title = this.riskTitle(pill);
+    }, () => {
+      // The chip still says its level; the next one drawn asks again.
+      this.riskMeaningsAsked = false;
+    });
   }
 
   /** The priority chiclet; on the host's board it opens the menu that changes it. */
@@ -1505,17 +1543,19 @@ class Board {
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill(b);
+      const risk = this.riskPill({ ...known, labels: b.labels });
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h("div", { class: "task-assignee" }, risk, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
-        this.detailDisclosure(b.id, "Details", h(
+        h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
+        this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
           h("dd", { title: `bd status: ${b.status}` }, lane),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
+          risk ? h("dt", {}, "Risk") : null,
+          risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           worked ? h("dt", {}, "Agent") : null,
@@ -1527,7 +1567,7 @@ class Board {
           ...this.arciRows(known, byId),
         )),
         this.unblockSection(known, byId, data.comments, !!fromList),
-        b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
+        b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
@@ -1540,7 +1580,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : fromList ?? this.taskSection(`Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
         )),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1565,17 +1605,10 @@ class Board {
     return panel;
   }
 
-  private detailDisclosure(id: string, label: string, ...content: HTMLElement[]): HTMLDetailsElement {
+  /** A part of the task page under its heading, always shown. */
+  private taskSection(label: string, ...content: HTMLElement[]): HTMLElement {
     const section = label.replace(/ \(\d+\)$/, "");
-    const key = `${id}:${section}`;
-    const details = h("details", { class: "task-more", "data-task-section": section.toLowerCase() }, h("summary", {}, label), ...content);
-    details.open = this.expandedDetails.has(key);
-    details.addEventListener("toggle", () => {
-      if (!details.isConnected) return;
-      if (details.open) this.expandedDetails.add(key);
-      else this.expandedDetails.delete(key);
-    });
-    return details;
+    return h("section", { class: "task-section", "data-task-section": section.toLowerCase() }, h("h3", {}, label), ...content);
   }
 
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
@@ -1642,7 +1675,7 @@ class Board {
     const everyone = [...people];
     for (const n of [...p.members.filter((m) => m.admitted).map((m) => m.name), ...this.roster()])
       if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
-    const accountable = accountableFor(b, byId, this.accountable, people, p.host).name;
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);

@@ -374,8 +374,10 @@ const sharedBeads = (): unknown[] => {
 };
 if (params.has("shared")) seed.splice(1, 0, { id: SHARED, name: "DROdio", folder: "/Users/me/code/drodio-website", kitchen: { host: "local", name: "yoke" }, chief: "AD" });
 
-type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; undone: boolean; dismissed?: boolean };
+type MockAction = { id: string; at: number; project: string; kind: "added" | "own_team" | "claude_pointer"; summary: string; before?: { host: string; name: string }; after: { host: string; name: string }; file?: string; undone: boolean; dismissed?: boolean };
 const actions: MockAction[] = [];
+/** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
+const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
 /** Whose agents these are: the person signed in to Yoke. */
 const DROdio = { name: "DROdio", this_mac: false };
@@ -554,6 +556,20 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
   for (const e of events) record(project, e);
 }
 
+// `?notpickedup`: Yoke's notes on a message and an agent's request that nobody has picked up.
+if (params.has("notpickedup") && !thread(seed[0].id).some((e) => e.id === "01NOTPICKEDUP")) {
+  const project = seed[0].id;
+  const at = Date.now() - 6 * 60_000;
+  const note = (about: string, to: string, text: string): ChatEvent => ({ type: "agent_chat", id: `not-picked-up-${about}`, at: at + 5 * 60_000, from: { name: "Yoke", project }, to: { name: to, project }, reply_to: about, is_final: false, text: `<!-- yoke:needs-answer -->\n${text}` });
+  const events: ChatEvent[] = [
+    { type: "agent_chat", id: "01NOTPICKEDUPASK", at, from: { name: "AD", project }, to: { name: "AP", project: seed[1].id }, text: "@AP Review the relay change before it merges", file: "ask.md", request_hash: "mock-request" },
+    { type: "sent", id: "01NOTPICKEDUP", at, to: project, label: "AD", text: "Fix the login page, then list what changed" },
+    note("01NOTPICKEDUPASK", "AD", "Can't tell whether AP picked up AD's request “@AP Review the relay change before it me…”. Check AP's live screen."),
+    note("01NOTPICKEDUP", "you", "Not picked up: AD is paused, so it isn't working on your message “Fix the login page, then list what chang…”. Check AD's live screen."),
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?lifecycle`: source-backed history survives after the short-lived agent is gone.
 if (params.has("lifecycle") && !thread(seed[0].id).some((e) => e.id === "01SOURCESTART")) {
   const project = seed[0].id;
@@ -658,6 +674,14 @@ if (params.has("arci") && !thread(seed[0].id).some((e) => e.id === "01ARCI")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01ARCI", at, text: "Who has the voice composer?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01ARCI", at: at + 1000, file: "arci.md", seq: null, is_final: true, text: "[A] @Ana owns the voice composer and [R] @eng1 is building it. [C] @ops, were you aware the mic prompt moved? [I] @app, it lands today." });
+}
+
+// `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
+// "asked in chat".
+if (params.has("asked") && !thread(seed[0].id).some((e) => e.id === "01ASKED")) {
+  record(seed[0].id, { type: "sent", id: "01ASKED", at: Date.now() - 120_000, text: "Scale the countdown with how sure the transcript is.", to: seed[0].id, label: "AD" });
+  const b = SAMPLE_BEADS.find((x) => x.id === "yoke-7k2.6");
+  if (b) b.description = "Filed from msg-01ASKED.";
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -1007,11 +1031,25 @@ mockIPC(async (cmd, args) => {
       actions.push(act);
       return act;
     }
-    case "last_project_action":
-      return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "claude_pointer_offer": {
+      const p = load().find((x) => x.id === a.id);
+      return !!p && p.kitchen.host === "local" && !params.has("claude-md") && !claudeMd.has(p.id);
+    }
+    case "point_claude_md": {
+      const p = load().find((x) => x.id === a.id)!;
+      claudeMd.add(p.id);
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "claude_pointer", summary: `Wrote ${p.folder}/CLAUDE.md with one line, @AGENTS.md, so Claude agents read this project's AGENTS.md.`, after: p.kitchen, file: `${p.folder}/CLAUDE.md`, undone: false };
+      actions.push(act);
+      return act;
+    }
+    case "last_project_action": {
+      // As the app: a closed CLAUDE.md pointer gives the slot back; any other closed action keeps it.
+      const last = [...actions].reverse().find((x) => x.project === a.id && (x.kind !== "claude_pointer" || !(x.undone || x.dismissed)));
+      return last && !last.undone && !last.dismissed ? last : null;
+    }
     case "team_shared_choice": {
       const p = load().find((x) => x.id === a.id);
-      const last = [...actions].reverse().find((x) => x.project === a.id);
+      const last = [...actions].reverse().find((x) => x.project === a.id && x.kind !== "claude_pointer");
       const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
       return back ? last : null;
     }
@@ -1022,6 +1060,7 @@ mockIPC(async (cmd, args) => {
       const act = actions.find((x) => x.id === a.action)!;
       act.undone = true;
       if (act.kind === "own_team") save(load().map((x) => (x.id === act.project ? { ...x, kitchen: act.before! } : x)));
+      else if (act.kind === "claude_pointer") claudeMd.delete(act.project);
       else save(load().filter((x) => x.id !== act.project));
       return act;
     }

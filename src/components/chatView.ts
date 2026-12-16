@@ -18,7 +18,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, pickupDoubted, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -584,13 +584,15 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = state.role === "guest" && mine && target ? queuedBehind(threadTurns(target.id), t, chat.viewer, Date.now()) : null;
+  // An agent stuck at a sign-in screen looks busy with the very message it isn't working on.
+  const doubted = sous?.state === "busy" && pickupDoubted(chat.threads.get(p.id) ?? [], t.id);
   const lead = ahead
     ? `Queued behind ${authorName(ahead.author)}'s message`
-    : sous?.state === "busy"
-      ? `${name} is working on it`
-      : sous
-        ? `Waiting for ${name} to pick it up`
-        : `Waiting for ${name}`;
+    : !sous || doubted
+      ? `Waiting for ${name}`
+      : sous.state === "busy"
+        ? `${name} is working on it`
+        : `Waiting for ${name} to pick it up`;
   const err = chat.pollError.get(t.id);
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
