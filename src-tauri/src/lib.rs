@@ -1869,10 +1869,12 @@ async fn site_take_down(
         }
         // Pressed on a preview listed as missing from this Mac: a deploy since then may have
         // logged it, and this would take down what was just deployed.
-        if unlisted == Some(true) && site_deploy::live(b.store(), &id).is_some() {
+        if let Some(message) =
+            site_deploy::refuse_unlisted_take_down(b.store(), &id, unlisted == Some(true))
+        {
             return Err(UiError {
                 kind: "invalid".into(),
-                message: "This preview is on this Mac's list now. Refresh to see it.".into(),
+                message,
             });
         }
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);

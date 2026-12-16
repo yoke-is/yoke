@@ -793,6 +793,13 @@ pub fn unlisted_while_quiet(
     read().map_or_else(Vec::new, |hosted| unlisted(store, project, hosted))
 }
 
+/// Why a takedown pressed on a preview listed as missing from this Mac is refused: a deploy since
+/// then has logged it, and this would take down what was just deployed.
+pub fn refuse_unlisted_take_down(store: &Store, id: &str, unlisted: bool) -> Option<String> {
+    (unlisted && live(store, id).is_some())
+        .then(|| "This preview is on this Mac's list now. Refresh to see it.".into())
+}
+
 /// Take project `id`'s preview down.
 pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
@@ -2064,6 +2071,10 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             ["p1.c"]
         );
+        // A Take down pressed on the stale row of p1.a would remove the deploy just logged.
+        assert!(refuse_unlisted_take_down(&store, "p1.a", true).is_some());
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.a", false), None);
+        assert_eq!(refuse_unlisted_take_down(&store, "p1.c", true), None);
 
         // While p1's deploy is in flight, its preview may be up before the line is written.
         let write = std::sync::Mutex::new(());

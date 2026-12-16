@@ -389,11 +389,12 @@ it("shows no checks line when they pass, before they load, or when there's no si
 it("shows a preview the relay has up but this Mac never logged, and takes it down", async () => {
   const p = { id: "interrupted", name: "Yoke" } as Project;
   const lost = { id: `${p.id}.0123456789abcdef`, url: "https://ydp-lost.example.test", state: "live" as const, paid_until: Date.UTC(2027, 0, 9), price_credits: 5 };
-  let hosted = [lost], refuse = true;
+  let hosted = [lost], refusals = 2;
   vi.mocked(call).mockImplementation(async (cmd: string, args?) => {
     if (cmd === "site_deploy_state") return { local: true, site: "dist", live: null, products: [], unlisted: hosted };
     if (cmd === "site_take_down") {
-      if (refuse) { refuse = false; throw { kind: "invalid", message: "This preview is on this Mac's list now. Refresh to see it." }; }
+      if (refusals === 2) { refusals--; return { at: 2, project: String(args?.id), action: "take_down", ok: false, reason: "The relay couldn't take it down." }; }
+      if (refusals === 1) { refusals--; throw { kind: "invalid", message: "This preview is on this Mac's list now. Refresh to see it." }; }
       hosted = [];
       return { at: 3, project: String(args?.id), action: "take_down", ok: true };
     }
@@ -406,8 +407,11 @@ it("shows a preview the relay has up but this Mac never logged, and takes it dow
   expect(section()!.querySelector(".deploy-pack")!.textContent).toMatch(/^Paid through .+, then 5 credits for each 30 days\.$/);
   section()!.querySelector<HTMLElement>(".deploy-live")!.click();
   expect(call).toHaveBeenCalledWith("open_url", { url: lost.url });
-  section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
-  await vi.waitFor(() => expect(section()?.querySelector('[role="alert"]')?.textContent).toBe("This preview is on this Mac's list now. Refresh to see it."));
+  for (const alert of ["The relay couldn't take it down.", "This preview is on this Mac's list now. Refresh to see it."]) {
+    await vi.waitFor(() => expect(section()?.querySelector<HTMLButtonElement>(".deploy-take-down")?.disabled).toBe(false));
+    section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+    await vi.waitFor(() => expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(alert));
+  }
   section()!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
   await vi.waitFor(() => expect(section()).toBeNull());
   expect(call).toHaveBeenCalledWith("site_take_down", { id: lost.id, unlisted: true });
