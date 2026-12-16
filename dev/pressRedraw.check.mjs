@@ -21,7 +21,6 @@ for (const engine of [chromium, webkit]) {
   await page.evaluate(() => { window.__draws = 0; window.__drew = () => window.__draws++; });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.waitForTimeout(50);
   await page.evaluate(async () => (await import('/src/app.ts')).render());
   const held = await page.evaluate(() => window.__draws);
   await page.mouse.up();
