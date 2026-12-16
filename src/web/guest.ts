@@ -1,5 +1,10 @@
 import { parseKey, validId, seal, open } from './seal';
 import { BrowserStore, type RoomRecord, type Pending } from './store';
+
+function encodeSend({ text, context, cook }: Pending) {
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook }));
+}
+
 export function parseLink(link: string, defaultRelay: string, trusted: string[]) {
   const bad = () => new Error("That isn't a Yoke invite link. Paste the whole link the host sent.");
   const [head, fragment] = link.trim().split('#');
@@ -122,13 +127,13 @@ export class GuestRoom {
     if (typeof f.seq === 'number') this.record.last_seq = f.seq;
     await this.save(); this.env.changed();
   }
-  async send(text: string, context?: unknown) {
+  async send(text: string, context?: unknown, cook?: string) {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.record.access === 'viewer') throw new Error('Viewers can read this project but cannot send messages.');
     if (this.removed) throw new Error('The host removed you from this project.');
     if (!this.record.admitted && (this.record.outbox?.length ?? 0) >= 20) throw new Error('Wait for the host to let you in before sending more.');
-    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}) };
-    const bytes = new TextEncoder().encode(JSON.stringify({ text, ...(context ? { context } : {}) })).length;
+    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
+    const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     (this.record.outbox ??= []).push(pending);
     try { await this.save(); } catch (e) { this.record.outbox = this.record.outbox.filter(p => p.id !== pending.id); throw e; }
@@ -138,7 +143,7 @@ export class GuestRoom {
     if (!this.connected || this.record.access === 'viewer' || !await this.store.valid(this.sub)) return;
     for (const p of this.record.outbox ?? []) {
       if (p.ack || this.sent.has(p.id)) continue;
-      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, new TextEncoder().encode(JSON.stringify({ text: p.text, ...(p.context ? { context: p.context } : {}) })));
+      const body = seal(parseKey(this.record.key)!, 'guest', 'send', this.record.room, p.id, encodeSend(p));
       this.socket?.send(JSON.stringify({ v: 1, type: 'send', body })); this.sent.add(p.id);
     }
   }

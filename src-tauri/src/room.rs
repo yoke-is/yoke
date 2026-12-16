@@ -1,12 +1,10 @@
-//! The host's side of a room (multiplayer). The host app is the room's only
-//! authority: guests reach the sous only through `send` frames, which this turns
-//! into tickets as that guest (with the guest preamble) on the room's own
-//! project, and it broadcasts the thread, beads and agents back.
+//! The host's side of a room (multiplayer). The host app turns `send` frames
+//! into tickets for the room project's Concierge or an agent in that project.
+//! It carries the member's identity on the ticket and broadcasts the thread, beads and agents back.
 //!
 //! Identity comes from the relay, never the frame: `from` is the member id the
 //! relay authenticated, and the name is the host's own record of that member.
-//! A guest can ask for nothing but a message: other frame types, and any field
-//! in a `send` beyond its text and context, are refused.
+//! The host checks membership and role before sending a message or carrying out a room action.
 
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
@@ -124,6 +122,9 @@ pub struct Held {
     /// A guest's Send to agents: the canvas the host's window snapshots, in place of a ticket of `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<CanvasRef>,
+    /// The project's agent the guest asked by name; none means the Concierge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cook: Option<String>,
 }
 
 /// One canvas of one bead, as a guest's Send to agents names it.
@@ -310,6 +311,17 @@ pub trait Sous {
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
+    /// `send` to `cook`, one of the project's agents other than its Concierge.
+    fn send_to(
+        &self,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        let _ = (text, context, author);
+        Err(format!("{cook} can't be asked by name here"))
+    }
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
@@ -335,8 +347,9 @@ pub trait Members {
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
-/// and ignored: a room is bound to its project's sous, and who sent it is the
-/// relay's to say (D14). Anything else refuses the message.
+/// and ignored: a room is bound to its project, and who sent it is the relay's
+/// to say (D14). `cook` names one of the project's agents, which the host checks;
+/// without it the message goes to the Concierge. Anything else refuses the message.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GuestSend {
@@ -345,6 +358,8 @@ struct GuestSend {
     context: Option<String>,
     #[serde(default)]
     canvas: Option<CanvasRef>,
+    #[serde(default)]
+    cook: Option<String>,
     #[serde(default, rename = "id")]
     _id: Option<IgnoredAny>,
     #[serde(default, rename = "to")]
@@ -856,6 +871,7 @@ impl HostRoom {
             text: msg.text,
             context: msg.context,
             canvas: msg.canvas,
+            cook: msg.cook,
         };
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
@@ -1483,6 +1499,7 @@ impl HostRoom {
                     text: canvas_ticket(bead, &dir, picture),
                     context: None,
                     canvas: None,
+                    cook: None,
                     ..h
                 };
                 match self.deliver(&m, &ticket, sous) {
@@ -1671,11 +1688,12 @@ impl HostRoom {
             }
             return Ok(None);
         }
-        match sous.send(
-            &h.text,
-            h.context.as_deref(),
-            &Author::guest(&m.id, &m.name),
-        )? {
+        let author = Author::guest(&m.id, &m.name);
+        let sent = match &h.cook {
+            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
+            None => sous.send(&h.text, h.context.as_deref(), &author),
+        };
+        match sent? {
             Event::Sent { id, .. } => {
                 Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
             }
@@ -2042,6 +2060,16 @@ pub fn fit_beads(list: &serde_json::Value) -> serde_json::Value {
 /// out, then an overlong text cut, each saying so. None if even that won't fit. A message's
 /// kitchen ticket id is the host's own bookkeeping and stays on the Mac.
 fn fit_event(mut e: Event) -> Option<Event> {
+    if let Event::Posted { file, text, .. } = &mut e {
+        // Saved delivery notes from earlier builds may still contain host diagnostics.
+        if let Some((label, _)) = text
+            .strip_prefix("Yoke couldn't confirm that ")
+            .and_then(|status| status.split_once(" got this message ("))
+            .filter(|_| file.starts_with("send-unconfirmed-"))
+        {
+            *text = crate::chat::unconfirmed_note(label);
+        }
+    }
     if let Event::Sent { ticket, .. } = &mut e {
         *ticket = None;
     }
@@ -2133,14 +2161,38 @@ impl AppSous<'_> {
             .get_project(&self.project)
             .map_err(|e| e.to_string())
     }
+
+    fn send_in_room(
+        &self,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        let report_failure = |detail: String| {
+            eprintln!("yoke: room message failed: {detail}");
+            "The host's Yoke couldn't send this message. Try again.".to_string()
+        };
+        let p = self.project().map_err(report_failure)?;
+        let sent = match cook {
+            Some(cook) => {
+                self.threads
+                    .send_to_cook_as(self.bridge, &p.id, &p, cook, text, context, author)
+            }
+            None => self
+                .threads
+                .send_with(self.bridge, &p.id, &p, text, context, author),
+        };
+        sent.map_err(|error| match error {
+            crate::bridge::BridgeError::Refused(detail) => detail,
+            other => report_failure(other.to_string()),
+        })
+    }
 }
 
 impl Sous for AppSous<'_> {
     fn send(&self, text: &str, context: Option<&str>, author: &Author) -> Result<Event, String> {
-        let p = self.project()?;
-        self.threads
-            .send_with(self.bridge, &p.id, &p, text, context, author)
-            .map_err(|e| e.to_string())
+        self.send_in_room(None, text, context, author)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -2151,6 +2203,15 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn send_to(
+        &self,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event, String> {
+        self.send_in_room(Some(cook), text, context, author)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
@@ -2401,6 +2462,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
+        /// What `send_to` got: the agent, the text and who sent it.
+        pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
         pub beads: RefCell<serde_json::Value>,
         /// Set: `send` fails with this.
@@ -2451,6 +2514,33 @@ pub(crate) mod tests {
         }
         fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
+        }
+        /// The project has one agent besides its Concierge: `app`.
+        fn send_to(
+            &self,
+            cook: &str,
+            text: &str,
+            _: Option<&str>,
+            author: &Author,
+        ) -> Result<Event, String> {
+            if cook != "app" {
+                return Err(format!("{cook} isn't an agent in P any more."));
+            }
+            let n = self.to_cook.borrow().len();
+            self.to_cook
+                .borrow_mut()
+                .push((cook.into(), text.into(), author.clone()));
+            Ok(Event::Sent {
+                id: format!("C{n}"),
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: cook.into(),
+                cook: Some(cook.into()),
+                context: None,
+                author: author.clone(),
+                ticket: None,
+            })
         }
     }
 
@@ -2598,6 +2688,75 @@ pub(crate) mod tests {
             &sam(),
         );
         assert_eq!(acks(&h, &out), [Ack::Waiting]);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn owners_and_collaborators_reach_the_named_agent_and_viewers_cannot_send() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
+        h.room.members[0].role = RoomRole::Collaborator;
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        // Held for the host's approval, it still goes to the agent asked.
+        h.room.members[0].role = RoomRole::Owner;
+        h.room.hold = true;
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@app again", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        let (out, _) = h.approve("m1", "c2", &sous);
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let to_cook: Vec<_> = sous
+            .to_cook
+            .borrow()
+            .iter()
+            .map(|(c, t, a)| (c.clone(), t.clone(), a.name.clone(), a.role))
+            .collect();
+        let from_sam = |text: &str| {
+            (
+                "app".to_string(),
+                text.to_string(),
+                "Sam".to_string(),
+                Role::Guest,
+            )
+        };
+        assert_eq!(to_cook, [from_sam("@app hi"), from_sam("@app again")]);
+        assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
+        // An agent the project doesn't have: the guest is told, and nobody gets it.
+        h.room.hold = false;
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c3", ask("@ghost hi", "ghost")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Failed {
+                error: "ghost isn't an agent in P any more.".into()
+            }]
+        );
+        h.room.members[0].role = RoomRole::Viewer;
+        let out = h.on_frame(
+            send(&h, 4, "m1", "c4", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Refused {
+                error: VIEWER_ONLY.into()
+            }]
+        );
+        assert_eq!(sous.to_cook.borrow().len(), 2);
         assert!(sous.sent.borrow().is_empty());
     }
 
@@ -3240,6 +3399,128 @@ pub(crate) mod tests {
         assert!(
             matches!(&thread[..], [Event::Sent { author, .. }] if author.id == "m1" && author.role == Role::Guest)
         );
+    }
+
+    #[test]
+    fn a_guest_naming_an_agent_tickets_that_agent_with_the_guest_preamble() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"app","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let mut h = HostRoom::new(
+            rig.bridge.store().dir(),
+            new_room(&p.id, "https://relay.test", "r1", "t", 0),
+        )
+        .unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let body = serde_json::json!({"text": "@app make it blue", "cook": "app"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
+        let calls = rig.calls();
+        let argv = calls.iter().find(|c| c[0] == "ticket").unwrap();
+        assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "app"]);
+        assert!(
+            argv[5].contains("from the guest \"Sam\"")
+                && argv[5].contains("They are a guest in this room"),
+            "{}",
+            argv[5]
+        );
+        let thread = threads.load(&p.id).unwrap();
+        assert!(matches!(
+            &thread[..],
+            [Event::Sent { author, cook: Some(c), .. }] if author.role == Role::Guest && c == "app"
+        ));
+    }
+
+    #[test]
+    fn a_legacy_delivery_note_shares_the_status_without_its_private_details() {
+        let event = Event::Posted {
+            id: "m1".into(),
+            at: 1,
+            file: "send-unconfirmed-m1.md".into(),
+            text: "Yoke couldn't confirm that Concierge got this message (local diagnostic). It may have arrived: check before sending it again.".into(),
+        };
+        assert!(matches!(
+            fit_event(event),
+            Some(Event::Posted { text, .. })
+                if text == "Yoke couldn't confirm that Concierge got this message. It may have arrived: check before sending it again."
+        ));
+    }
+
+    #[test]
+    fn a_room_send_names_an_agent_that_has_left() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(error, format!("app isn't an agent in {} any more.", p.name));
+        assert!(threads.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_room_send_explains_when_remote_delivery_is_stopped() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        std::fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send("Please check the chart.", None, &Author::guest("m1", "Sam"))
+            .unwrap_err();
+        assert_eq!(error, "Yoke is stopped. The message was not delivered.");
+        assert!(threads.load(&p.id).unwrap().is_empty());
+        assert!(rig.calls().iter().all(|call| call[0] != "ticket"));
+    }
+
+    #[test]
+    fn a_room_send_hides_host_transport_diagnostics_when_the_roster_is_unreachable() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+        };
+        let error = sous
+            .send_to(
+                "app",
+                "Please check the chart.",
+                None,
+                &Author::guest("m1", "Sam"),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "The host's Yoke couldn't send this message. Try again."
+        );
+        assert!(threads.load(&p.id).unwrap().is_empty());
     }
 
     #[test]
