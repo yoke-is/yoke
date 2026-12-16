@@ -61,12 +61,11 @@ input, select { font: inherit; color: inherit; }
 
 /* Projects and the right panel share the main view's row in narrow guest windows. */
 .window.compact-guest { width: 100%; height: 100dvh; grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); }
-.window.compact-guest:is(.side-open, .with-task-panel) { grid-template-columns: minmax(0, 1fr); }
+.window.compact-guest.side-open { grid-template-columns: minmax(0, 1fr); }
 .compact-guest > :is(main, .side, .panel, .side-panel, .task-panel) { grid-area: 2 / 1; min-width: 0; }
 .compact-guest > [inert] { visibility: hidden; }
 .compact-guest > :is(.side, .panel, .side-panel) { border-inline: 0; }
 .window.compact-guest > .side-panel { width: 100%; max-width: none; }
-.window.compact-guest > .task-panel { position: static; width: 100%; box-shadow: none; }
 .compact-guest .side-panel-resize { display: none; }
 .compact-guest > .app-bar { grid-column: 1; padding-inline: 8px; gap: 5px; }
 .compact-guest .app-bar h1 { flex-shrink: 1; max-width: 44%; }

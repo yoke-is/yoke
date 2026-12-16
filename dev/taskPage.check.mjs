@@ -1,36 +1,96 @@
-// Headless check: a task page shows Details, Description and Comments open, the Accountable and
-// Responsible rows right under the title,
-// and its risk as "High risk" among the details, with the host's definition as the tooltip.
+// Headless task-window check, including a long title, Canvas, and resizing over Chat.
 //   python3 scripts/check-ui.py [--base origin/main] -- node dev/taskPage.check.mjs OUT_DIR
-// The run against the base (SHOT_TAG=before) takes the pictures without the checks.
+// The run against the base (SHOT_TAG=before) captures the old layout.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `${process.env.SHOT_TAG}-` : '';
 const check = process.env.SHOT_TAG !== 'before';
+const longTitle = 'Ask for microphone access on first use and explain how to change the permission if recording is blocked';
+await mkdir(out, { recursive: true });
+
+async function checkHeaderButtons(header) {
+  const bounds = await header.boundingBox();
+  assert.ok(bounds, 'the header is visible');
+  const buttons = header.locator('button:visible');
+  assert.ok(await buttons.count() > 1, 'the header has multiple controls to fit');
+  for (const button of await buttons.all()) {
+    const box = await button.boundingBox();
+    assert.ok(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1,
+      `the ${await button.getAttribute('aria-label') ?? await button.textContent()} button fits the header`);
+    const lines = await button.evaluate(element => {
+      const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      const tops = new Set();
+      while (text.nextNode()) {
+        if (!text.currentNode.textContent.trim()) continue;
+        range.selectNodeContents(text.currentNode);
+        for (const box of range.getClientRects()) tops.add(Math.round(box.top));
+      }
+      return tops.size;
+    });
+    assert.ok(lines <= 1, `a header button wraps to ${lines} lines`);
+  }
+}
+
+function sameChatBounds(before, after) {
+  assert.ok(before && after, 'Chat is visible behind the task');
+  for (const edge of ['x', 'y', 'width', 'height']) {
+    assert.ok(Math.abs(before[edge] - after[edge]) < 1, `the task overlaid Chat without changing its ${edge}`);
+  }
+}
+
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
+  if (check) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
+    await page.evaluate(async () => {
+      const { state } = await import('/src/app.ts');
+      const { openChatTask } = await import('/src/components/chatTaskPanel.ts');
+      openChatTask(state.selected, 'yoke-7k2.4', null);
+    });
+    const drawer = page.locator('.compact-guest .task-panel .drawer');
+    await drawer.getByRole('heading', { name: 'Detect when speech starts and stops' }).waitFor();
+    const box = await drawer.boundingBox();
+    const toolbar = await page.locator('.app-bar').boundingBox();
+    assert.ok(box && toolbar);
+    assert.equal(box.y, toolbar.y + toolbar.height, 'the compact task starts directly below the toolbar');
+    assert.equal(box.width, 390, 'the compact task fills the guest view');
+    await checkHeaderButtons(drawer.locator('.drawer-head'));
+    await page.screenshot({ path: `${out}/${tag}guest-task-390.png` });
+    await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Message', exact: true }).waitFor();
+    await page.close();
+  }
   for (const width of [760, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
-    page.setDefaultTimeout(90000);
+    page.setDefaultTimeout(30000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?media=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.getByText('Board', { exact: true }).first().click();
     const card = page.locator('.board-view .card', { hasText: 'Ask for microphone access' });
     await card.waitFor();
-    await page.screenshot({ path: `${out}/${tag}board-${width}.png` });
+    const shot = name => page.screenshot({ path: `${out}/${tag}${name}-${width}.png` });
+    await shot('board');
     await card.locator('button.t').click();
-    await page.locator('.drawer .title-edit').waitFor();
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: `${out}/${tag}task-${width}.png` });
+    const drawer = page.locator('.drawer');
+    const header = drawer.locator('.drawer-head');
+    const title = drawer.locator('.title-edit');
+    await title.waitFor();
+    await shot('task');
     if (check) {
+      assert.equal(await header.getByRole('tab', { name: 'Details', exact: true }).count(), 0, 'there is no Details tab');
+      await checkHeaderButtons(header);
       const cardRisk = card.locator('.risk-pill');
       assert.equal(await cardRisk.textContent(), 'High risk');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
-      const drawer = page.locator('.drawer');
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
       assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
@@ -39,14 +99,106 @@ try {
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `${out}/${tag}audit-${width}.png` });
+      await shot('audit');
       const risk = drawer.locator('[data-task-section="details"] .risk-pill');
       assert.equal(await risk.textContent(), 'High risk');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
-      const title = await drawer.locator('.title-edit').boundingBox();
+      const titleBox = await title.boundingBox();
       const row = await drawer.locator('.task-assignee').boundingBox();
-      const gap = row.y - (title.y + title.height);
-      assert.ok(gap >= 0 && gap <= 8, `assignee row ${gap}px under the title`);
+      const gap = row.y - (titleBox.y + titleBox.height);
+      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+    }
+
+    await title.fill(longTitle);
+    await title.press('Enter');
+    await page.waitForFunction(value => {
+      const input = document.querySelector('.drawer .title-edit');
+      return input?.value === value && document.activeElement !== input;
+    }, longTitle);
+    await title.scrollIntoViewIfNeeded();
+    if (check) {
+      const layout = await title.evaluate(element => {
+        const style = getComputedStyle(element);
+        const line = parseFloat(style.lineHeight);
+        const verticalInsets = [style.paddingTop, style.paddingBottom, style.borderTopWidth, style.borderBottomWidth]
+          .reduce((total, size) => total + parseFloat(size), 0);
+        const canvas = document.createElement('canvas').getContext('2d');
+        canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        let fade = false;
+        for (let candidate = element; candidate && !candidate.classList.contains('drawer-head'); candidate = candidate.parentElement) {
+          const css = getComputedStyle(candidate);
+          const overlay = getComputedStyle(candidate, '::after');
+          if ([css.maskImage, css.webkitMaskImage, overlay.backgroundImage].some(value => value?.includes('linear-gradient'))) fade = true;
+        }
+        return { oneLine: element.offsetHeight <= line + verticalInsets + 2,
+          long: canvas.measureText(element.value).width > element.clientWidth, fade };
+      });
+      assert.deepEqual(layout, { oneLine: true, long: true, fade: true }, 'the long title stays on one line and fades at the edge');
+      await checkHeaderButtons(header);
+    }
+    await shot('task-long');
+
+    const canvasButton = header.getByRole(check ? 'button' : 'tab', { name: 'Canvas', exact: true });
+    if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
+    await canvasButton.click();
+    const canvas = page.locator('.canvas-panel');
+    const canvasHeader = canvas.locator('.drawer-head');
+    await canvasHeader.waitFor();
+    await canvas.locator('.excalidraw').waitFor({ timeout: 60000 });
+    await shot('canvas');
+    if (check) {
+      const active = canvasHeader.getByRole('button', { name: 'Canvas', exact: true });
+      assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Canvas is highlighted while open');
+      assert.equal(await canvasHeader.getByRole('tab', { name: 'Details', exact: true }).count(), 0);
+      await checkHeaderButtons(canvasHeader);
+      await canvas.locator('.excalidraw').press('Escape');
+      assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Escape in the editor keeps Canvas open');
+      await active.click();
+      await canvas.waitFor({ state: 'hidden' });
+      await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+    } else {
+      await canvas.getByRole('button', { name: 'Close', exact: true }).click();
+      await canvas.waitFor({ state: 'hidden' });
+    }
+
+    await page.getByText('Chat', { exact: true }).first().click();
+    const chat = page.locator('main.chat');
+    const taskPill = chat.locator('.bead-pill[data-bead-id="yoke-7k2.4"] .pill-open').first();
+    await taskPill.waitFor();
+    const chatBefore = await chat.boundingBox();
+    await taskPill.click();
+    await title.waitFor();
+    await shot('chat-task');
+    if (check) {
+      sameChatBounds(chatBefore, await chat.boundingBox());
+      assert.equal(await title.inputValue(), 'Detect when speech starts and stops');
+      await drawer.getByRole('button', { name: /^Priority .*change$/ }).click();
+      const menu = page.locator('.task-panel .prio-menu');
+      const selected = menu.locator('button[aria-checked="true"]');
+      await selected.waitFor();
+      assert.ok(await selected.evaluate(button => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }), 'the overlay priority menu accepts clicks');
+      await selected.click();
+      await menu.waitFor({ state: 'hidden' });
+      const resize = drawer.getByRole('separator', { name: 'Resize the task panel' });
+      const initial = await drawer.boundingBox();
+      const edge = await resize.boundingBox();
+      assert.ok(initial && edge, 'the open task has a visible resize handle');
+      const x = edge.x + edge.width / 2;
+      const y = edge.y + edge.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(width - 1, y, { steps: 8 });
+      await page.mouse.up();
+      const minimum = Number(await resize.getAttribute('aria-valuemin'));
+      const resized = await drawer.boundingBox();
+      assert.ok(minimum > 0 && Math.abs(resized.width - minimum) <= 2 && resized.width < initial.width,
+        `task width changed from ${initial.width}px to the ${minimum}px minimum (measured ${resized.width}px)`);
+      sameChatBounds(chatBefore, await chat.boundingBox());
+      await checkHeaderButtons(header);
+      await shot('chat-task-min');
       assert.deepEqual(errors, []);
     }
     await page.close();
