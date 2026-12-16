@@ -110,6 +110,40 @@
       ]
     },
     {
+      "id": "attachments",
+      "file": "attachments.png",
+      "alt": "Attachments in the message box, shown as thumbnails",
+      "steps": [
+        {
+          "text": "Attached files show as thumbnails.",
+          "x": 25.1,
+          "y": 63.2
+        },
+        {
+          "text": "Click a thumbnail to open it in a viewer.",
+          "x": 14.2,
+          "y": 63.2
+        }
+      ]
+    },
+    {
+      "id": "capture-anywhere",
+      "file": "capture-anywhere.png",
+      "alt": "A screenshot taken with Command-Shift-2, attached to the message box",
+      "steps": [
+        {
+          "text": "Press ⌘⇧2 in any app and drag out part of the screen.",
+          "x": 14.2,
+          "y": 63.2
+        },
+        {
+          "text": "The screenshot lands in this project’s message box.",
+          "x": 50,
+          "y": 78.3
+        }
+      ]
+    },
+    {
       "id": "agents-rows",
       "file": "agents-rows.png",
       "alt": "The Agents panel: one row per agent, with a caret to open it",
@@ -140,6 +174,23 @@
           "text": "Click a share to type it.",
           "x": 22.7,
           "y": 52.9
+        }
+      ]
+    },
+    {
+      "id": "agent-model",
+      "file": "agent-model.png",
+      "alt": "Add agent, with the new agent’s model and effort",
+      "steps": [
+        {
+          "text": "Choose the new agent’s model.",
+          "x": 40.7,
+          "y": 79.1
+        },
+        {
+          "text": "And how much effort it puts into each answer.",
+          "x": 59.3,
+          "y": 79.1
         }
       ]
     }
