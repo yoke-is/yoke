@@ -230,10 +230,19 @@ export function countdownRing(share: number): HTMLElement {
   const left = Math.min(1, Math.max(0, share));
   const f = left && Math.max(left, RING_FLOOR);
   const ring = h("span", { class: "ring", "aria-hidden": "true" });
-  // Only numbers computed here go into the markup.
-  ring.innerHTML = f
-    ? `<svg viewBox="0 0 22 22"><circle class="arc" cx="11" cy="11" r="${RING_R}" stroke-dasharray="${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}" transform="rotate(-90 11 11)"/></svg>`
-    : "";
+  if (f) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 22 22");
+    const arc = document.createElementNS(svg.namespaceURI, "circle");
+    arc.setAttribute("class", "arc");
+    arc.setAttribute("cx", "11");
+    arc.setAttribute("cy", "11");
+    arc.setAttribute("r", String(RING_R));
+    arc.setAttribute("stroke-dasharray", `${(f * RING_C).toFixed(2)} ${RING_C.toFixed(2)}`);
+    arc.setAttribute("transform", "rotate(-90 11 11)");
+    svg.append(arc);
+    ring.append(svg);
+  }
   return ring;
 }
 

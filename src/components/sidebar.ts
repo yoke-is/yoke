@@ -16,6 +16,8 @@ import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 import { isGuestIn } from "../role";
+import { openBrowserRoom } from "../guest";
+import { browserGuest } from "../platform";
 
 type Navigate = (go: () => void) => void;
 
@@ -38,7 +40,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const unread = unreadCount(p.id, "chat");
-      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => select(p.id)), "proj");
+      const row = button([mono, h("span", { class: "name" }, p.name, unreadBadge(unread, "new in its chat")), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
+        if (browserGuest) void openBrowserRoom(p.id);
+        else select(p.id);
+      }), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -74,9 +79,9 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     h("div", { class: "grow" }),
     inboxRow(navigate),
     peopleRow(navigate),
-    libraryRow(navigate),
+    browserGuest ? null : libraryRow(navigate),
     memoryRow(),
-    commandPaletteButton(beforeCommand),
+    browserGuest ? null : commandPaletteButton(beforeCommand),
     handsButton(),
     accountMenu(),
   );

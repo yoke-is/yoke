@@ -182,6 +182,8 @@ jobs:
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
         run: npm run build
+      - name: Browser guest build and security guards
+        run: npm run build:web
       - name: UI tests
         run: npm test
 

@@ -16,6 +16,7 @@ import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
 import { guestHere } from "../role";
+import { browserGuest } from "../platform";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
@@ -59,7 +60,7 @@ export function toolbar(): HTMLElement {
     guest ? null : memberAvatars(p),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    availabilityControl(),
+    browserGuest ? null : availabilityControl(),
     // Rooms and bots are the host's (D9).
     guest
       ? null
@@ -70,7 +71,7 @@ export function toolbar(): HTMLElement {
           state.relayUp ? withContext(withShortcut(focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "bar-invite"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
           withContext(withShortcut(focusKeyed(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "bar-add-agent"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
-    withStop(),
+    browserGuest ? null : withStop(),
   );
   for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
     const label = action.textContent?.trim() ?? "";

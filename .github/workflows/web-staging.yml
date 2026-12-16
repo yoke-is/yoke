@@ -1,0 +1,70 @@
+name: Web staging deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/web-staging.yml
+      - package*.json
+      - public/**
+      - relay/package-lock.json
+      - relay/package.json
+      - scripts/check-web-build.mjs
+      - scripts/web-bundle-origin.ts
+      - src/**
+      - tsconfig*.json
+      - vite*.ts
+      - web.html
+      - web/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: web-staging
+    steps:
+      - id: token
+        name: Check for the staging deploy token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::notice title=Web staging not deployed::Set the scoped CLOUDFLARE_API_TOKEN in the web-staging environment to enable CI deployment."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - if: steps.token.outputs.ready == 'true'
+        run: npm ci
+      - if: steps.token.outputs.ready == 'true'
+        run: npm run build:web
+      - if: steps.token.outputs.ready == 'true'
+        run: npm ci --prefix relay
+      - if: steps.token.outputs.ready == 'true'
+        name: Deploy staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./relay/node_modules/.bin/wrangler deploy --env="" --config web/wrangler.toml
+      - if: steps.token.outputs.ready == 'true'
+        name: Web shell and callback routes answer
+        run: |
+          curl -fsSI --retry 6 --retry-all-errors --retry-delay 5 https://app-staging.yoke.is/
+          curl -fsSI --retry 6 --retry-all-errors --retry-delay 5 https://app-staging.yoke.is/oauth/callback
