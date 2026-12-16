@@ -1655,13 +1655,13 @@ impl Threads {
             let mut ordinary = Vec::new();
             for post in posts {
                 if post.text.starts_with(reaction::MARKER) {
-                    // Checking its sender can read the roster on another Mac: it waits for Resume.
+                    // Checking its sender can read the roster on another Mac, so it waits for
+                    // Resume, unnoted: it only shows on its message once read.
                     if !deliver() {
                         continue;
                     }
-                    let known = |name: &str| match agent::sender(bridge, project, name) {
-                        Ok(_) => Ok(true),
-                        Err(BridgeError::Invalid(_)) => Ok(false),
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
                         Err(e) => Err(io::Error::other(e.to_string())),
                     };
                     match self.agent_reaction(thread, &post.text, &known) {
