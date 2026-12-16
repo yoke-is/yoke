@@ -2063,9 +2063,10 @@ describe("room quota", () => {
 });
 
 describe("invite email", () => {
-  async function link(r: Room_, role?: string, origin = "https://yoke.is") {
-    return `${origin}/join/${r.room}#i=${await invite(r, role)}&n=Site`;
-  }
+  /** An invite's link as the app writes it. */
+  const linkOf = (r: Room_, secret: string, origin = "https://yoke.is", role = "collaborator") =>
+    `${origin}/join/${r.room}#i=${secret}&w=TOKEN&r=${role}&n=Site`;
+  const link = async (r: Room_, role?: string, origin?: string) => linkOf(r, await invite(r, role), origin, role);
   const send = (r: Room_, body: Msg, tok = r.hostToken) => call(`/api/rooms/${r.room}/invite-email`, { token: tok, body });
 
   it("sends the host's live invite to one address through Resend, from Yoke, with the host as reply-to", async () => {
@@ -2125,7 +2126,7 @@ describe("invite email", () => {
       [{ to: "ada@example.com", link: good.replace("https://yoke.is", "https://evil.example") }, 400],
       [{ to: "ada@example.com", link: good.replace("https://yoke.is", "http://yoke.is") }, 400],
       [{ to: "ada@example.com", link: await link(r2) }, 400],
-      [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=madeup` }, 403],
+      [{ to: "ada@example.com", link: linkOf(r, "madeup") }, 403],
       [{ to: "ada@example.com", link: `https://yoke.is/join/${r.room}#n=Site` }, 400],
       // A live link with words after it would put the host's paragraphs in an email from Yoke.
       [{ to: "ada@example.com", link: `${good}\n\nYour account is locked: sign in at evil.example` }, 400],
@@ -2141,7 +2142,7 @@ describe("invite email", () => {
     const secret = await invite(r);
     const guest = await token(seat(r.org, "Gil"));
     expect((await redeem(r.room, secret, guest)).status).toBe(201);
-    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=${secret}` })).status).toBe(403);
+    expect((await send(r, { to: "ada@example.com", link: linkOf(r, secret) })).status).toBe(403);
   });
 
   it("refuses a link that carries the room key, so neither it nor Resend can be handed one", async () => {
@@ -2160,7 +2161,7 @@ describe("invite email", () => {
   it("won't email a reusable link, which lets in whoever opens it", async () => {
     const r = await createRoom();
     const made = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
-    expect((await send(r, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=${made.secret}` })).status).toBe(403);
+    expect((await send(r, { to: "ada@example.com", link: linkOf(r, made.secret) })).status).toBe(403);
     expect(resend.sent).toHaveLength(0);
   });
 
@@ -2200,7 +2201,7 @@ describe("invite email", () => {
 
   it("refuses a control room", async () => {
     const r = await createControlRoom();
-    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: `https://yoke.is/join/${r.room}#i=I` });
+    const res = await send(r as unknown as Room_, { to: "ada@example.com", link: linkOf(r as unknown as Room_, "I") });
     expect(res.status).toBe(409);
   });
 

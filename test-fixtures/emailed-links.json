@@ -1,0 +1,5 @@
+[
+  {"relay":"https://yoke.is", "bead":null, "role":"viewer", "project":"Site", "link":"https://yoke.is/join/{room}#i=abc_-1&w={token}&r=viewer&n=Site"},
+  {"relay":"https://relay-staging.yoke.is", "bead":"yoke-7k2.6", "role":"owner", "project":"Café ~ 100% & co", "link":"https://yoke.is/join/{room}#i=abc_-1&relay=https://relay-staging.yoke.is&w={token}&b=yoke-7k2.6&r=owner&n=Caf%C3%A9%20~%20100%25%20%26%20co"},
+  {"relay":"https://relay.test", "bead":null, "role":"collaborator", "project":"", "link":"https://relay.test/join/{room}#i=abc_-1&w={token}&r=collaborator"}
+]

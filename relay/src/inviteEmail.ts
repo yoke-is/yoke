@@ -1,7 +1,9 @@
 // Invite email: the host's Yoke asks the relay to email one invite link to one address, and the
-// relay sends it through Resend. The link never carries the room key, so neither of them can read
-// the room with it. The relay keeps neither the address nor the link; the only thing it stores is
-// when each send happened, for the rate limits. (Resend keeps the emails it sends for 30 days.)
+// relay sends it through Resend. The link never carries the room key: the host's app wraps that to
+// the guest's own key once the host admits them (src-tauri/src/keywrap.rs). So a copy of the link
+// lets nobody read the room unless the host admits whoever used it. The relay keeps neither the
+// address nor the link; the only thing it stores is when each send happened, for the rate limits.
+// (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
 
@@ -34,18 +36,18 @@ export function isEmail(s: string): boolean {
   return labels.length > 1 && labels.every((l) => l.length > 0);
 }
 
-/** What may follow the `#` of an emailed link: the invite secret, the relay the room is on, the task
- *  it opens on, the role and the project's name, each as the app writes it. Any other field is
- *  refused, above all the room key (`k=`), and so is room for the sender's own words. */
-const FRAGMENT = /^(?:i|relay|b|r|n)=[\w.~%:/-]*(?:&(?:i|relay|b|r|n)=[\w.~%:/-]*)*$/;
+/** What follows the `#` of an emailed link, exactly as the app writes it: the invite's secret, the
+ *  staging relay for a room there, the invite's token, the task it opens on, the role and the
+ *  project's name. Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
+const FRAGMENT =
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]+(?:&b=[\w.-]+)?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]+)?$/;
 
-/** The invite secret (`i=`) of a link to `room` on one of `origins` that carries nothing but what
- *  `FRAGMENT` allows; else null. The link goes into the email exactly as given. */
+/** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
+ *  says; else null. The link goes into the email exactly as given. */
 export function linkSecret(link: string, room: string, origins: string[]): string | null {
   const at = link.indexOf("#");
-  const fragment = link.slice(at + 1);
-  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`) || !FRAGMENT.test(fragment)) return null;
-  return /(?:^|&)i=([^&]+)/.exec(fragment)?.[1] ?? null;
+  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`)) return null;
+  return FRAGMENT.exec(link.slice(at + 1))?.[1] ?? null;
 }
 
 /** Each send in `sends` (ms timestamps) still inside the day, or null when `now` is over a limit. */

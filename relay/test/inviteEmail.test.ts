@@ -1,8 +1,10 @@
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import links from "../../test-fixtures/emailed-links.json";
 import { DAY_MS, HOUR_MS, inviteMail, isEmail, linkSecret, sendInviteEmail, underLimits } from "../src/inviteEmail";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
+const TOKEN = "A-_9".repeat(11).slice(1);
 afterEach(() => vi.restoreAllMocks());
 
 describe("invite email", () => {
@@ -33,38 +35,52 @@ describe("invite email", () => {
       expect(isEmail(bad), bad).toBe(false);
   });
 
-  it("takes only a join link to this room with an invite secret, and never one with the room key", () => {
+  it("takes each link the app writes", () => {
+    for (const { relay, link } of links)
+      expect(linkSecret(link.replace("{room}", ROOM).replace("{token}", TOKEN), ROOM, ["https://yoke.is", relay]), link).toBe("abc_-1");
+  });
+
+  it("takes only this room's single-use invite, and never a link with the room key", () => {
     const o = ["https://yoke.is"];
     const at = `https://yoke.is/join/${ROOM}`;
-    expect(linkSecret(`${at}#i=S`, ROOM, o)).toBe("S");
-    expect(linkSecret(`${at}#i=S-_9&relay=https://relay-staging.yoke.is&b=yoke-7k2.6&r=viewer&n=caf%C3%A9~1`, ROOM, o)).toBe("S-_9");
+    const good = `${at}#i=S&w=${TOKEN}&r=viewer`;
+    expect(linkSecret(good, ROOM, o)).toBe("S");
     for (const bad of [
       // The room key, wherever it stands and however it is spelled, or any field the relay doesn't know.
-      `${at}#k=K&i=S`,
-      `${at}#i=S&k=K`,
-      `${at}#i=S&n=x&k=`,
-      `${at}#i=S&%6b=K`,
-      `${at}#i=S&n=x#k=K`,
-      `${at}#i=S&key=K`,
-      `${at}#i=S&K`,
-      `${at}#i=S&`,
+      `${at}#k=K&i=S&w=${TOKEN}&r=viewer`,
+      `${at}#i=S&k=K&w=${TOKEN}&r=viewer`,
+      `${at}#i=S&w=${TOKEN}&k=K&r=viewer`,
+      `${good}&k=K`,
+      `${good}&n=x&k=`,
+      `${good}&%6b=K`,
+      `${good}&n=x#k=K`,
+      `${good}&key=K`,
+      `${good}&K`,
+      `${good}&`,
+      // A reusable link, with the key or with it left out.
+      `${at}#k=K&i=S&r=viewer`,
+      `${at}#i=S&r=viewer`,
       // Not this room's link, or with no invite in it.
-      `${at}#r=viewer`,
-      `${at}#i=&r=viewer`,
+      `${at}#w=${TOKEN}&r=viewer`,
+      `${at}#i=&w=${TOKEN}&r=viewer`,
       at,
-      `https://yoke.is/join/${"f".repeat(32)}#i=S`,
-      `https://yoke.is.evil.example/join/${ROOM}#i=S`,
-      `http://yoke.is/join/${ROOM}#i=S`,
+      good.replace(ROOM, "f".repeat(32)),
+      good.replace("yoke.is", "yoke.is.evil.example"),
+      good.replace("https:", "http:"),
       "not a url",
       "",
-      // Anywhere to put the sender's own words in an email from Yoke.
-      `https://your-account-is-locked@yoke.is/join/${ROOM}#i=S`,
-      `${at}?x=1#i=S`,
-      `${at}#i=S\nmore words`,
-      `${at}#i=S&n=a\tb`,
-      `${at}#i=S&n=a b`,
-      `${at}#i=S&n=caf\u00e9`,
-      `${at}#i=S&n=${"x".repeat(2048)}`,
+      // Anywhere to put the sender's own words, or another relay, in an email from Yoke.
+      good.replace("yoke.is", "your-account-is-locked@yoke.is"),
+      good.replace("#", "?x=1#"),
+      good.replace("viewer", "your-account-is-locked"),
+      good.replace("&w=", "&relay=https://evil.example&w="),
+      `${good}&r=owner`,
+      `${good}\nmore words`,
+      `${good}&n=a\tb`,
+      `${good}&n=a b`,
+      `${good}&n=sign-in-at:evil.example`,
+      `${good}&n=caf\u00e9`,
+      `${good}&n=${"x".repeat(2048)}`,
     ])
       expect(linkSecret(bad, ROOM, o), bad).toBeNull();
   });
