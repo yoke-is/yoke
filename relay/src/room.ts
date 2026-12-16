@@ -205,6 +205,10 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user);
   }
 
+  async deployOrganization(owner: string): Promise<string | null> {
+    return this.meta("owner") === owner && this.meta("kind") === "project" ? this.meta("org") ?? null : null;
+  }
+
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
   private async person(user: string): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
