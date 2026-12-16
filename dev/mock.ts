@@ -2091,8 +2091,8 @@ mockIPC(async (cmd, args) => {
     }
     case "capacity_estimate":
       if (params.has("capacity-unavailable")) return { agents: 0, capacity: 0, complete: false, hosts: [{ host: "local", agents: null, capacity: null }, { host: "offline.local", agents: null, capacity: null }] };
-      // `?one-mac`: only this Mac, an 18-core, 128 GiB one.
-      if (params.has("one-mac")) return { agents: 8, capacity: 36, complete: true, hosts: [{ host: "local", agents: 8, capacity: 36 }] };
+      // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
+      if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
     case "autoscale_kept":
       return null;

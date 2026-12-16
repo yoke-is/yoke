@@ -33,8 +33,8 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator('.alloc-badge').first().click();
     const dialog = page.locator('.dialog.alloc');
-    await dialog.locator('.alloc-capacity', { hasText: '~36' }).waitFor();
-    assert.equal(await dialog.locator('.alloc-capacity').textContent(), 'Your Mac can run ~36 agents at once');
+    await dialog.locator('.alloc-capacity', { hasText: '~18' }).waitFor();
+    assert.equal(await dialog.locator('.alloc-capacity').textContent(), 'Your Mac can run ~18 agents at once');
     await page.evaluate(() => document.fonts.ready);
     const layout = await page.evaluate(() => {
       const box = (e) => e.getBoundingClientRect();
@@ -62,7 +62,7 @@ try {
     assert.deepEqual(layout.outside, [], `${width}: a name leaves the bar's width`);
     assert.deepEqual(layout.tabHits, [], `${width}: a divider's tab covers a name`);
     assert.deepEqual(layout.weights, ['600'], `${width}: names and segments drawn at the weight their widths assume`);
-    assert.ok(layout.names.includes('Sparkle 2% (1 agent)'), `${width}: the 2% slice is labelled under the bar`);
+    assert.ok(layout.names.includes('Sparkle 2% (0 agents)'), `${width}: the 2% slice is labelled under the bar`);
     assert.ok(layout.pull.length === 3 && layout.pull.every((p) => p.above > 0 && p.below > 0), `${width}: pull-bars reach above and below`);
     // Clicking a percent types a share in its place.
     await dialog.getByRole('button', { name: 'Yoke: 79%. Type a share' }).click();
