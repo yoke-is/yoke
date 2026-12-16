@@ -30,7 +30,7 @@ if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
-/** Each project's secret links, as `room_links` lists them. */
+/** Each project's secret links, as `room_invites` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
 // (as a Viewer with `&waiting=viewer`).
@@ -1482,9 +1482,8 @@ mockIPC(async (cmd, args) => {
       }
       return link;
     }
-    case "room_links":
-      return mockLinks.get(a.id) ?? [];
-    // The invite history: the open secret links, and with ?members=N a past that shows each state.
+    // The secret links, and the invite history: those links, and with ?members=N a past that
+    // shows each state.
     case "room_invites": {
       const day = 86_400_000;
       const now = Date.now();
@@ -1496,7 +1495,7 @@ mockIPC(async (cmd, args) => {
             { id: "h3", role: "viewer", reusable: false, created: now - 12 * day, expires: now - 5 * day, status: "expired", revoked: null, by: "host", revoked_by: null, people: [] },
           ]
         : [];
-      return [...open, ...past].sort((x, y) => y.created - x.created);
+      return { links: mockLinks.get(a.id) ?? [], history: [...open, ...past].sort((x, y) => y.created - x.created) };
     }
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const facts = vi.hoisted(() => ({ text: "Guest one" }));
-vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => {
+vi.mock("../room", () => ({ prepareInvite: vi.fn(), shareClosed: vi.fn(), roomFacts: () => {
   const el = document.createElement("div");
   el.textContent = facts.text;
   return el;

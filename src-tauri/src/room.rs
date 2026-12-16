@@ -298,8 +298,10 @@ pub struct RevokedLink {
     /// Who made it; None when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Maker>,
-    pub revoked: u64,
-    /// Who revoked it; None when it went without this Mac (the relay stopped listing it).
+    /// When it was revoked; None when this Mac only found it gone (the relay stopped listing it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<u64>,
+    /// Who revoked it; None when it went without this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_by: Option<Maker>,
 }
@@ -378,15 +380,8 @@ pub struct InviteList {
 pub trait Links {
     /// A new reusable link for `role`: its id, secret and creation time.
     fn create_link(&self, role: RoomRole) -> Result<(String, String, u64), String>;
-    /// Every invite the relay still holds for the room.
-    fn invites(&self) -> Result<Vec<RelayInvite>, String>;
-    /// Every invite the relay still holds, with who joined through each.
-    fn history(&self) -> Result<InviteList, String> {
-        Ok(InviteList {
-            invites: self.invites()?,
-            people: Vec::new(),
-        })
-    }
+    /// Every invite the relay still holds for the room, with who joined through each.
+    fn invites(&self) -> Result<InviteList, String>;
 }
 
 /// Where an invite stands, for the invite history.
@@ -418,6 +413,14 @@ pub struct InviteView {
     /// The member ids of people in the room who last joined through it; the window names
     /// them from the room's member list as it draws.
     pub people: Vec<String>,
+}
+
+/// What the Share dialog shows, from one read of the relay's invites: the secret links for
+/// the role cards, and the invite history.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SharingView {
+    pub links: Vec<LinkView>,
+    pub history: Vec<InviteView>,
 }
 
 /// What a room needs from the app: the room project's sous and its state.
@@ -738,17 +741,6 @@ impl HostRoom {
         }
     }
 
-    pub fn add_invite(&mut self, id: &str) {
-        self.add_invite_by(id, Maker::Host);
-    }
-
-    /// `add_invite`, made by `by`.
-    fn add_invite_by(&mut self, id: &str, by: Maker) {
-        self.room.invites.push(id.into());
-        self.room.invited_by.insert(id.into(), by);
-        self.persist();
-    }
-
     fn persist(&self) {
         if let Err(e) = self.save() {
             eprintln!("yoke: saving room for {}: {e}", self.room.project);
@@ -845,9 +837,11 @@ impl HostRoom {
 
     /// `keyless_invite`, made by `by`.
     fn keyless_invite_by(&mut self, id: &str, secret: &str, by: Maker) -> String {
-        self.add_invite_by(id, by);
         let token = crate::keywrap::new_token();
+        self.room.invites.push(id.into());
+        self.room.invited_by.insert(id.into(), by);
         self.room.key_tokens.insert(id.into(), token.clone());
+        // One save: the invite, its maker and its token are on disk together or not at all.
         self.persist();
         invite_link(&self.room, secret, &token)
     }
@@ -1806,32 +1800,40 @@ impl HostRoom {
         Ok((self.link_view(&l, Some(0)), true))
     }
 
-    /// The host's reusable links, with how many joined through each. One the relay no longer
-    /// holds (revoked elsewhere, or the room is gone) is forgotten.
+    /// The host's reusable links, with how many joined through each.
     pub fn links(&mut self, links: &dyn Links) -> Result<Vec<LinkView>, String> {
-        let held = links.invites()?;
+        Ok(self.sharing(links, crate::chat::now_ms())?.links)
+    }
+
+    /// The secret links and the invite history from one read of the relay's invites, so the
+    /// two never disagree. A link the relay no longer holds (revoked elsewhere, or the room is
+    /// gone) moves to the history as revoked; a maker is kept only while the relay lists the
+    /// invite.
+    pub fn sharing(&mut self, links: &dyn Links, now: u64) -> Result<SharingView, String> {
+        let list = links.invites()?;
+        let held = |id: &str| list.invites.iter().any(|i| i.id == id);
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.room.links)
             .into_iter()
-            .partition(|l| held.iter().any(|i| i.id == l.id));
+            .partition(|l| held(&l.id));
         self.room.links = kept;
-        if !gone.is_empty() {
-            // Revoked elsewhere, or the relay lost it: it stays in the history, revoked by no
-            // one this Mac knows of.
-            let now = crate::chat::now_ms();
-            for l in gone {
-                self.keep_revoked(&l, now, None);
+        let makers = self.room.invited_by.len();
+        self.room.invited_by.retain(|id, _| held(id));
+        if !gone.is_empty() || self.room.invited_by.len() != makers {
+            for l in &gone {
+                self.keep_revoked(l, None, None);
             }
             self.persist();
         }
-        Ok(self
-            .room
-            .links
-            .iter()
-            .map(|l| {
-                let joined = held.iter().find(|i| i.id == l.id).map(|i| i.joined);
-                self.link_view(l, joined)
-            })
-            .collect())
+        let joined = |id: &str| list.invites.iter().find(|i| i.id == id).map(|i| i.joined);
+        Ok(SharingView {
+            links: self
+                .room
+                .links
+                .iter()
+                .map(|l| self.link_view(l, joined(&l.id)))
+                .collect(),
+            history: self.history_of(&list, now),
+        })
     }
 
     /// Revoke a reusable link: no one else joins through it. The people it let in stay until
@@ -1857,13 +1859,13 @@ impl HostRoom {
         members.drop_invite(id)?;
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
-        self.keep_revoked(&l, crate::chat::now_ms(), Some(by));
+        self.keep_revoked(&l, Some(crate::chat::now_ms()), Some(by));
         self.persist();
         Ok(Some(l))
     }
 
     /// Remember a revoked link for the invite history, keeping at most `REVOKED_KEPT`.
-    fn keep_revoked(&mut self, l: &SecretLink, at: u64, by: Option<Maker>) {
+    fn keep_revoked(&mut self, l: &SecretLink, at: Option<u64>, by: Option<Maker>) {
         self.room.revoked_links.push(RevokedLink {
             id: l.id.clone(),
             role: l.role,
@@ -1878,20 +1880,7 @@ impl HostRoom {
 
     /// Every invite this room has made, newest first: the relay's (single-use invites and
     /// secret links, with who joined through each) and the secret links revoked here.
-    pub fn invite_history(
-        &mut self,
-        links: &dyn Links,
-        now: u64,
-    ) -> Result<Vec<InviteView>, String> {
-        let list = links.history()?;
-        // A maker is kept only while the relay lists the invite: the history shows nothing else.
-        let before = self.room.invited_by.len();
-        self.room
-            .invited_by
-            .retain(|id, _| list.invites.iter().any(|i| &i.id == id));
-        if self.room.invited_by.len() != before {
-            self.persist();
-        }
+    fn history_of(&self, list: &InviteList, now: u64) -> Vec<InviteView> {
         let people = |invite: &str| -> Vec<String> {
             list.people
                 .iter()
@@ -1944,14 +1933,14 @@ impl HostRoom {
                     created: Some(r.created),
                     expires: None,
                     status: InviteStatus::Revoked,
-                    revoked: Some(r.revoked),
+                    revoked: r.revoked,
                     by: r.by.clone(),
                     revoked_by: r.revoked_by.clone(),
                     people: people(&r.id),
                 }),
         );
         all.sort_by_key(|v| std::cmp::Reverse(v.created.unwrap_or(0)));
-        Ok(all)
+        all
     }
 
     fn link_view(&self, l: &SecretLink, joined: Option<u32>) -> LinkView {
@@ -3482,7 +3471,7 @@ pub(crate) mod tests {
     fn closing_withdraws_invites_and_members_and_survives_a_partial_failure() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.add_invite("inv1");
+        h.keyless_invite("inv1", "s");
         let two = vec![
             Member {
                 id: "m1".into(),
@@ -3525,7 +3514,7 @@ pub(crate) mod tests {
     fn closing_with_try_all_tries_everyone_but_keeps_the_record_until_the_relay_confirms() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.add_invite("inv1");
+        h.keyless_invite("inv1", "s");
         let two = vec![
             Member {
                 id: "m1".into(),
@@ -5087,10 +5076,7 @@ pub(crate) mod tests {
             });
             Ok((format!("l{n}"), format!("secret{n}"), 100 + u64::from(n)))
         }
-        fn invites(&self) -> Result<Vec<RelayInvite>, String> {
-            Ok(self.held.borrow().clone())
-        }
-        fn history(&self) -> Result<InviteList, String> {
+        fn invites(&self) -> Result<InviteList, String> {
             Ok(InviteList {
                 invites: self.held.borrow().clone(),
                 people: self.people.borrow().clone(),
@@ -5120,7 +5106,7 @@ pub(crate) mod tests {
         h.link_by(RoomRole::Viewer, &relay, Maker::Owner("user_ana".into()))
             .unwrap();
         h.link(RoomRole::Collaborator, &relay).unwrap();
-        h.add_invite("once");
+        h.keyless_invite("once", "s");
         relay.held.borrow_mut().extend([
             single_use("once", 50, 1_000, true),
             single_use("stale", 40, 500, false),
@@ -5142,7 +5128,7 @@ pub(crate) mod tests {
         ];
         h.revoke_link_by("l0", &relay, Maker::Owner("user_ana".into()))
             .unwrap();
-        let got = h.invite_history(&relay, 600).unwrap();
+        let got = h.sharing(&relay, 600).unwrap().history;
         let row = |id: &str| got.iter().find(|v| v.id == id).unwrap().clone();
         assert_eq!(
             got.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
@@ -5217,13 +5203,13 @@ pub(crate) mod tests {
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
         h.joined("user_ana", "Ana", None, RoomRole::Owner);
-        h.add_invite_by("i1", Maker::Owner("user_ana".into()));
-        h.add_invite("i2");
+        h.keyless_invite_by("i1", "s", Maker::Owner("user_ana".into()));
+        h.keyless_invite("i2", "s");
         relay.held.borrow_mut().extend([
             single_use("i1", 1, 10, false),
             single_use("i2", 1, 10, false),
         ]);
-        let got = h.invite_history(&relay, 0).unwrap();
+        let got = h.sharing(&relay, 0).unwrap().history;
         let by = |id: &str| got.iter().find(|v| v.id == id).unwrap().by.clone();
         assert_eq!(
             (by("i1"), by("i2")),
@@ -5231,7 +5217,7 @@ pub(crate) mod tests {
         );
         // Once the relay no longer lists it, its maker is forgotten.
         relay.held.borrow_mut().retain(|i| i.id != "i1");
-        h.invite_history(&relay, 0).unwrap();
+        h.sharing(&relay, 0).unwrap();
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert_eq!(saved.room.invited_by.keys().collect::<Vec<_>>(), ["i2"]);
     }
@@ -5244,8 +5230,10 @@ pub(crate) mod tests {
         h.link_by(RoomRole::Viewer, &relay, Maker::Owner("user_left".into()))
             .unwrap();
         relay.held.borrow_mut().clear();
-        assert!(h.links(&relay).unwrap().is_empty());
-        let got = h.invite_history(&relay, 0).unwrap();
+        // One read: the card loses the link in the same answer that lists it as revoked.
+        let seen = h.sharing(&relay, 0).unwrap();
+        assert!(seen.links.is_empty());
+        let got = seen.history;
         assert_eq!(
             got.iter()
                 .map(|v| (v.id.as_str(), v.status, v.revoked_by.clone()))
@@ -5253,6 +5241,26 @@ pub(crate) mod tests {
             [("l0", InviteStatus::Revoked, None)]
         );
         assert_eq!(got[0].by, Some(Maker::Owner("user_left".into())));
+        // This Mac only found it gone: it doesn't know when it went.
+        assert_eq!(got[0].revoked, None);
+        let again = h.sharing(&relay, 0).unwrap().history;
+        assert_eq!(again[0].revoked, None, "still unknown on a later read");
+    }
+
+    #[test]
+    fn the_cards_and_the_history_come_from_the_same_read() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        h.link(RoomRole::Viewer, &relay).unwrap();
+        relay.held.borrow_mut()[0].joined = 1;
+        *relay.people.borrow_mut() = vec![Joiner {
+            id: "user_bo".into(),
+            invite: "l0".into(),
+        }];
+        let seen = h.sharing(&relay, 0).unwrap();
+        assert_eq!(seen.links[0].joined, Some(1));
+        assert_eq!(seen.history[0].people, ["user_bo"]);
     }
 
     #[test]

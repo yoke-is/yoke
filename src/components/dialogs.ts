@@ -8,7 +8,7 @@ import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
-import { prepareInvite, roomFacts } from "../room";
+import { prepareInvite, roomFacts, shareClosed } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
@@ -51,6 +51,7 @@ export function openInstructions(project: string, cook: string, shown: string, r
 
 export function closeDialog() {
   if (!open) return;
+  if (open.kind === "invite") shareClosed();
   open = botsEl = instructionsEl = null;
   invite = null;
   render();

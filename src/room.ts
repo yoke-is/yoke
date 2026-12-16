@@ -54,15 +54,10 @@ const rooms = new Map<string, RoomView | null>();
  *  read of the old one goes too, and reads still out for it are discarded: a room made later
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
-  const was = rooms.get(id);
   rooms.set(id, view);
-  // Someone joined, or rejoined with another role: they came through an invite, so its row
-  // changes. An Admit or a removal changes nothing there that the members don't already show.
-  const joined = (v: RoomView) => v.members.some((m) => !was?.members.some((x) => x.id === m.id && x.role === m.role));
-  if (view && was && (history.has(id) || historyErrors.has(id)) && joined(view)) void loadHistory(id);
   if (view) return;
   edited(id);
-  for (const m of [links, linkErrors, history, historyErrors]) m.delete(id);
+  for (const m of [links, history, inviteErrors]) m.delete(id);
   openCards.delete(id);
 }
 const notes = new Map<string, string>();
@@ -138,6 +133,9 @@ export function watchRooms() {
     const id = e.payload;
     replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
     await load(id);
+    // Someone joined, an Owner made or revoked a link: while Share is open, its cards and
+    // history read the invites again (one read, coalesced with any already out).
+    if (sharingOpen?.id === id && rooms.get(id)) void loadInvites(sharingOpen);
   });
 }
 
@@ -158,62 +156,52 @@ const askedAbout = new Set<string>();
 
 /** Each project's secret links, once read. */
 const links = new Map<string, LinkView[]>();
-const loadingLinks = new Set<string>();
-/** Why the last read of a project's links failed; the links shown are the last ones read. */
-const linkErrors = new Map<string, string>();
+/** Each project's invite history, from the same read: every invite made, newest first. */
+const history = new Map<string, InviteView[]>();
+const loadingInvites = new Set<string>();
+/** Projects whose invites changed while a read was out: read again when it answers. */
+const staleInvites = new Set<string>();
+/** Why the last read of a project's invites failed. The cards keep the links last read; the
+ *  history, which may be out of date, shows nothing until a read succeeds. */
+const inviteErrors = new Map<string, string>();
+/** Projects whose Invite history is unfolded. */
+const historyOpen = new Set<string>();
 /** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
 const linkEdits = new Map<string, number>();
 const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
+/** The project whose Share dialog is open: a change to its room reads its invites again. */
+let sharingOpen: Project | null = null;
 
-async function loadLinks(p: Project) {
-  if (loadingLinks.has(p.id)) return;
-  loadingLinks.add(p.id);
+/** The secret links and the invite history, from one read so the cards and history agree. */
+async function loadInvites(p: Project) {
+  if (loadingInvites.has(p.id)) return void staleInvites.add(p.id);
+  loadingInvites.add(p.id);
   const at = linkEdits.get(p.id) ?? 0;
   try {
-    const got = await call<LinkView[] | null>("room_links", { id: p.id, name: p.name });
-    const read = Array.isArray(got) ? got : [];
-    if ((linkEdits.get(p.id) ?? 0) === at) links.set(p.id, read);
-    linkErrors.delete(p.id);
+    const got = await call<{ links: LinkView[]; history: InviteView[] } | null>("room_invites", { id: p.id, name: p.name });
+    if ((linkEdits.get(p.id) ?? 0) === at) {
+      links.set(p.id, got?.links ?? []);
+      history.set(p.id, got?.history ?? []);
+      inviteErrors.delete(p.id);
+    }
   } catch (e) {
-    if ((linkEdits.get(p.id) ?? 0) === at) linkErrors.set(p.id, (e as UiError).message);
+    if ((linkEdits.get(p.id) ?? 0) === at) (history.delete(p.id), inviteErrors.set(p.id, (e as UiError).message));
   } finally {
-    loadingLinks.delete(p.id);
+    loadingInvites.delete(p.id);
   }
+  if (staleInvites.delete(p.id)) return loadInvites(p);
   render();
 }
 
-/** Each project's invite history, once read: every invite made, newest first. */
-const history = new Map<string, InviteView[]>();
-const loadingHistory = new Set<string>();
-/** Projects whose history changed while a read was in flight: read again when it answers. */
-const staleHistory = new Set<string>();
-/** Why the last read of a project's invite history failed. */
-const historyErrors = new Map<string, string>();
-/** Projects whose Invite history is unfolded. */
-const historyOpen = new Set<string>();
-
-async function loadHistory(id: string) {
-  if (loadingHistory.has(id)) return void staleHistory.add(id);
-  loadingHistory.add(id);
-  const at = linkEdits.get(id) ?? 0;
-  try {
-    const got = await call<InviteView[] | null>("room_invites", { id });
-    if ((linkEdits.get(id) ?? 0) === at) history.set(id, Array.isArray(got) ? got : []);
-    historyErrors.delete(id);
-  } catch (e) {
-    // Rows read before may be out of date now: none show until a read succeeds.
-    if ((linkEdits.get(id) ?? 0) === at) (history.delete(id), historyErrors.set(id, (e as UiError).message));
-  } finally {
-    loadingHistory.delete(id);
-  }
-  if (staleHistory.delete(id)) return loadHistory(id);
-  render();
+/** The Share dialog closed: room changes stop reading its invites. */
+export function shareClosed() {
+  sharingOpen = null;
 }
 
-/** Try again on a failed history read; "Trying…" until it answers. */
-function retryHistory(id: string): HTMLElement {
-  const b = button(loadingHistory.has(id) ? "Trying…" : "Try again", () => (void loadHistory(id), render()), "link");
-  b.disabled = loadingHistory.has(id);
+/** Try again after a failed read of the invites; "Trying…" until it answers. */
+function tryAgain(p: Project): HTMLElement {
+  const b = button(loadingInvites.has(p.id) ? "Trying…" : "Try again", () => (void loadInvites(p), render()), "link");
+  b.disabled = loadingInvites.has(p.id);
   return b;
 }
 
@@ -221,8 +209,7 @@ function retryHistory(id: string): HTMLElement {
  *  or revoked, and who joined through it. Folded until the host opens it. */
 function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | null {
   const all = history.get(p.id);
-  const error = historyErrors.get(p.id);
-  if (!all?.length && !error) return null;
+  if (!all?.length) return null;
   const nameOf = (id: string) => members.find((m) => m.id === id)?.name;
   const row = (v: InviteView) => {
     // Named, and admitted or not, as the room is now: someone since removed isn't listed.
@@ -241,9 +228,8 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
   const fold = h(
     "details",
     { class: "share-card share-history" },
-    h("summary", {}, icon(History), error ? "Invite history: couldn't load" : `Invite history (${all?.length ?? 0})`),
-    error ? h("div", { class: "room-note", role: "alert" }, error, " ", retryHistory(p.id)) : null,
-    all?.length ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
+    h("summary", {}, icon(History), `Invite history (${all.length})`),
+    h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
   fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
@@ -344,7 +330,7 @@ function createLink(p: Project, role: RoomRole, bead?: string, canvas?: string) 
       }
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
-      void loadHistory(p.id);
+      void loadInvites(p);
       openCards.set(p.id, role);
       render();
       if (await slot.give(linkOn(l.url, bead, canvas))) showCopied(p, role);
@@ -367,7 +353,7 @@ function revokeLink(p: Project, l: LinkView) {
       await call("room_link_revoke", { id: p.id, link: l.id });
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
-      void loadHistory(p.id);
+      void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
     }),
   );
@@ -446,7 +432,7 @@ function emailInvite(p: Project, bead?: string, canvas?: string): HTMLElement {
         try {
           await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}), ...(bead && canvas ? { canvas } : {}) });
         } finally {
-          void loadHistory(p.id);
+          void loadInvites(p);
         }
         emailDrafts.delete(key);
         const same = email.toLowerCase();
@@ -512,10 +498,8 @@ export async function prepareInvite(p: Project) {
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined and the links as they are now; the cards keep
     // showing the links last read until the new read answers.
-    linkErrors.delete(p.id);
-    historyErrors.delete(p.id);
-    void loadLinks(p);
-    void loadHistory(p.id);
+    sharingOpen = p;
+    void loadInvites(p);
     void act(p, "refresh");
     return;
   }
@@ -562,8 +546,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
     return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
-  if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
-  if (!history.has(p.id) && !loadingHistory.has(p.id) && !historyErrors.has(p.id) && !r.cut_off) void loadHistory(p.id);
+  if (!links.has(p.id) && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && !r.cut_off) void loadInvites(p);
   // A held message from someone not listed yet: read who has joined, once per person.
   // Once listed, forget the ask: someone removed who writes again is read again.
   for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
@@ -574,7 +557,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       void act(p, "refresh");
     }
   }
-  const linkError = linkErrors.get(p.id);
+  const linkError = inviteErrors.get(p.id);
   const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "Someone who joined";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
@@ -590,7 +573,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       Link,
       "Share a secret link",
       h("div", { class: `share-roles${openCards.has(p.id) ? " has-open" : ""}` }, ...ROLE_CARDS.map((c, i) => roleCard(p, c, i, bead, canvas))),
-      linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
+      linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
     r.members.length || emailed.get(p.id)?.length
