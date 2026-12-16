@@ -4404,12 +4404,19 @@ pub fn run() {
                 _ => return,
             };
             let json = presence::for_agents(&snap);
-            let hosts = projects.iter().map(|p| p.kitchen.host.as_str());
-            let now = std::time::Instant::now();
+            let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
             let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
-            let outcomes = copies.publish(&json, hosts, now, go, |h, j| b.publish_presence(h, j));
-            // Logged once until that Mac's error changes or it is written again, not every retry.
+            let outcomes = copies.publish(
+                &json,
+                hosts.iter().copied(),
+                std::time::Instant::now,
+                go,
+                |h, j| b.publish_presence(h, j),
+            );
+            // Logged once until that Mac's error changes, it is written again or it leaves the
+            // projects, not on every retry.
             let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+            logged.retain(|h, _| hosts.contains(&h.as_str()));
             for (host, outcome) in outcomes {
                 match outcome {
                     Ok(()) => {
