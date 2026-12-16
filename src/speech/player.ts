@@ -16,6 +16,7 @@ export type PlayerState = {
   paragraphs: SpokenParagraph[];
   paragraph: number;
   word: { start: number; len: number } | null;
+  level?: { sequence: number; value: number };
   /** What to tell the person when a reading couldn't start or broke off. */
   notice: string | null;
   /** Set when Stop or Escape ended a reading, rather than its last paragraph. */
@@ -56,6 +57,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
   let state: PlayerState = IDLE;
   // Each play or stop starts a new generation; events and answers from an older one are dropped.
   let generation = 0;
+  let levelSequence = 0;
   const listeners = new Set<(s: PlayerState) => void>();
   let liveVoice = DEFAULT_VOICE;
   let resumeOffset = 0;
@@ -91,6 +93,11 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     const on: SpeakHandlers = {
       started: () => {
         if (gen === generation && state.paragraph === index) set({ ...state, status: "playing" });
+      },
+      level: (value) => {
+        if (gen === generation && state.paragraph === index && Number.isFinite(value)) {
+          set({ ...state, level: { sequence: ++levelSequence, value: Math.max(0, Math.min(1, value)) } });
+        }
       },
       word: (start, len) => {
         if (gen === generation && state.paragraph === index) set({ ...state, word: { start: offset + start, len } });
