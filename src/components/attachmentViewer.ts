@@ -1,8 +1,8 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
+import { Copy, Download, MessageSquare, SquarePen } from "lucide";
 import { h } from "../dom";
-import { icon, iconButton, type Icon } from "./icons";
+import { icon, iconButton, ShareBoxIcon, type Icon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 export interface Viewed {
@@ -153,7 +153,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(Pencil, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(SquarePen, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const unavailable = (node: Icon, name: string) => h("button", {
     type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
   }, icon(node));
@@ -174,7 +174,7 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const buttons = [copy, download, annotate, unavailable(Share2, "Share"), chat];
+  const buttons = [copy, download, annotate, unavailable(ShareBoxIcon, "Share"), chat];
   return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 

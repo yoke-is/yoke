@@ -2,8 +2,10 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
+import { Link } from "lucide";
 import { call, render, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
+import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
@@ -107,7 +109,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
   const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
   pick.value = st.role;
   pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
-  const copy = button("Copy invite link", () => void invite(at), "link");
+  const copy = button([icon(Link, 14), "Copy invite link"], () => void invite(at), "link link-action");
   const show = button(people ? "Check again" : "See who's here", () => void members(at, "list"), "link");
   copy.disabled = show.disabled = busy;
   return h(
@@ -181,8 +183,8 @@ export function ownerLinks(at: At): HTMLElement {
   const row = (card: (typeof ROLE_CARDS)[number]) => {
     const l = linkFor(links ?? undefined, card.role);
     const acts = l
-      ? [button(`Copy ${card.label} link`, () => void copyLink(at, l), "link"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
-      : [button(`Create ${card.label} link`, () => void createLink(at, card.role), "link")];
+      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
+      : [button([icon(Link, 14), `Create ${card.label} link`], () => void createLink(at, card.role), "link link-action")];
     for (const b of acts) if (b instanceof HTMLButtonElement) b.disabled = busy;
     return h("div", {}, `${card.label} · `, ...acts);
   };

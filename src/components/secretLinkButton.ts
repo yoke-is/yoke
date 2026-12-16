@@ -1,10 +1,10 @@
-import { Link2 } from "lucide";
+import { Link } from "lucide";
 import { render } from "../app";
 import { button } from "../dom";
 import { roleIn } from "../role";
 import { maskUrl } from "./icons";
 
-document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link2));
+document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link));
 
 // The shared text keeps image captions without including local references or image bytes.
 const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+(?:\.\d+)+)\)/gi;

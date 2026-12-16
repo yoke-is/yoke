@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
+import { SquarePen } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
+import { icon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -57,6 +60,8 @@ describe("the attachment viewer", () => {
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
+      .toEqual([icon(SquarePen).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-disabled")).toBe("true");

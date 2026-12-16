@@ -1,4 +1,4 @@
-import { AlignLeft, Link2, List, Mail, Shield } from "lucide";
+import { AlignLeft, Link, List, Mail, Shield } from "lucide";
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { writeClipboard } from "./copyButton";
@@ -57,7 +57,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
-  const linkButton = button("Create link", () => {
+  const linkLabel = document.createTextNode("Create link");
+  const linkButton = button([icon(Link, 14), linkLabel], () => {
     if (link) {
       const url = link.url;
       void run("copying the link", "Link copied.", "Couldn't copy the link.", () => writeClipboard(url));
@@ -67,7 +68,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         visibility = link.visibility;
       }, true);
     }
-  }, "btn primary");
+  }, "btn primary link-action");
   const copy = (text: string, label: string, done: string) => {
     const control = button("Copy", () => void run("copying text", done, "Couldn't copy the text.", () => writeClipboard(text)), "btn");
     control.setAttribute("aria-label", label);
@@ -117,7 +118,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
           h("span", { class: "secret-share-label" }, icon(Shield), "Visibility"), select),
         description),
       h("section", { class: "secret-share-section" },
-        h("h3", { class: "secret-share-label" }, icon(Link2), "Share secret link"),
+        h("h3", { class: "secret-share-label" }, icon(Link), "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
         h("p", { class: "secret-share-muted" }, "Opens at this section")),
       h("section", { class: "secret-share-copies" },
@@ -159,7 +160,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     address.value = pending ? "" : link?.url ?? "";
     address.hidden = !link || !!pending;
     noLink.hidden = !!link;
-    linkButton.textContent = link ? "Copy link" : "Create link";
+    linkLabel.data = link ? "Copy link" : "Create link";
     select.disabled = busy || pending === "revoke";
     linkButton.disabled = busy || !!pending;
     copyText.disabled = busy || !item.textBlock;
