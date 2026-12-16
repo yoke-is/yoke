@@ -1,7 +1,7 @@
 import { call, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
-import type { Member } from "./accountableLogic";
+import type { Member, MessageAuthor } from "./accountableLogic";
 import { changesBetween, hostHears, noticeFor, type ArciLists } from "./arciNotice";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
@@ -9,7 +9,7 @@ const told = new Map<string, Map<string, Set<string>>>();
 
 /** Tell the host of tasks in `projectId` that became blocked or finished between two reads, when
  *  they're Accountable for one or on its Informed list. Guests' Macs tell no one. */
-export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[]) {
+export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[], messageAuthor?: MessageAuthor) {
   if (state.role === "guest") return;
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
   // Only tasks still listed can change again; the rest are forgotten so the map stays small.
@@ -30,7 +30,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
   const members = Array.isArray(room?.members) ? room.members : [];
   const heard = changes.flatMap((change) => {
     const b = byId.get(change.id);
-    const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members) : null;
+    const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor) : null;
     return why ? [{ change, why }] : [];
   });
   // One notice for the read, so a second change can't replace the first on screen.
