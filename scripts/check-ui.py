@@ -75,7 +75,8 @@ def browser_hint(path, env):
 def slot(label):
     """Hold one of this Mac's heavy-work slots (scripts/slot.sh), waiting for one to come free."""
     command = ["bash", str(Path(__file__).with_name("slot.sh")), "--hold", "--label", label]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+    # In a session of its own, so a Ctrl-C doesn't give the slot back before the cleanup is done.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as holder:
         try:
             # It prints "held" once it has a slot or has given up waiting; either way the run goes on.
             holder.stdout.readline()

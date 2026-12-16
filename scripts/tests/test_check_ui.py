@@ -195,6 +195,7 @@ server.serve_forever()
             # The check itself asks for a slot too, as one that runs `slot.sh -- node ...` does.
             wrapper = self.start_wrapper('import os, subprocess; from pathlib import Path; '
                                          'Path("owner").write_text(Path(os.environ["YOKE_SLOT_DIR"], "0/owner").read_text()); '
+                                         'Path("group").write_text(str(os.getpgid(int(os.environ["YOKE_SLOT_HELD"])))); '
                                          f'subprocess.run(["bash", {hold[1]!r}, "--", "touch", "nested"], check=True)')
             try:
                 self.assertIn(b"waiting", wrapper.stderr.readline())
@@ -204,6 +205,8 @@ server.serve_forever()
                 self.assertEqual(wrapper.returncode, 0, error)
                 self.assertIn(f"check-ui {self.repo.resolve()}", (self.repo / "owner").read_text())
                 self.assertTrue((self.repo / "nested").exists())
+                # Ctrl-C reaches a terminal's whole process group, and the cleanup it starts needs the slot.
+                self.assertNotEqual(int((self.repo / "group").read_text()), os.getpgid(0))
                 self.assertEqual(list((self.repo / "slots").iterdir()), [])
             finally:
                 if wrapper.poll() is None:
