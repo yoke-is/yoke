@@ -1927,7 +1927,7 @@ mod tests {
         let again = acks(&h, &relay.1);
         assert_eq!(&again[..2], &acks(&h, &relay.0)[..]);
         assert!(matches!(&again[2], Ack::Sent { message } if message == "T2"));
-        // Each connection announces the host, sealed.
+        // Each connection announces the host and its Library capability, sealed.
         for got in [&relay.0, &relay.1] {
             let p = got
                 .iter()
@@ -1944,7 +1944,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&plain).unwrap(),
-                serde_json::json!({"host": "online"})
+                serde_json::json!({"host": "online", "libraryRecipient": true})
             );
         }
     }
