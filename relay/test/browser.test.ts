@@ -1,0 +1,68 @@
+import { SELF } from "cloudflare:test";
+import { expect, it } from "vitest";
+import { browserAccess } from "../src/browser";
+const room = "0123456789abcdef0123456789abcdef";
+const origins = ["https://app.yoke.is", "https://app-staging.yoke.is"];
+const routes = [["/api/health", "GET"], [`/api/rooms/${room}/redeem`, "POST"], ["/api/account", "DELETE"]];
+for (const origin of origins) it(`limits browser preflight to the three guest routes for ${origin}`, async () => {
+  for (const [path, method] of routes) {
+    const r = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: {
+      origin, "access-control-request-method": method, "access-control-request-headers": "authorization, content-type",
+    } });
+    expect(r.status).toBe(204);
+    expect(r.headers.get("access-control-allow-origin")).toBe(origin);
+    expect(r.headers.get("access-control-allow-methods")).toBe(method);
+    expect(r.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
+    expect(r.headers.get("access-control-allow-credentials")).toBeNull();
+    expect(r.headers.get("vary")).toContain("Origin");
+  }
+});
+it("adds CORS to actual responses, including authentication failures", async () => {
+  for (const [path, method] of routes) {
+    const r = await SELF.fetch(`https://relay.test${path}`, { method, headers: { origin: origins[0] } });
+    expect(r.headers.get("access-control-allow-origin")).toBe(origins[0]);
+    expect(r.status).toBe(path === "/api/health" ? 200 : path === "/api/account" ? 401 : 404);
+  }
+});
+it("never grants CORS to lookalikes, http, null or absent origins", async () => {
+  for (const origin of ["https://evil.example", "https://app.yoke.is.evil.example", "http://app.yoke.is", "null", ""]) {
+    const r = await SELF.fetch("https://relay.test/api/health", { headers: origin ? { origin } : {} });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("access-control-allow-origin")).toBeNull();
+    expect(r.headers.get("vary")).toContain("Origin");
+  }
+});
+it("leaves other routes and token exchange outside CORS", async () => {
+  for (const path of ["/api/credits", "/api/oauth/token", `/api/rooms/${room}/members`, `/join/${room}`, "/api/health/extra"]) {
+    const plain = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS" });
+    const web = await SELF.fetch(`https://relay.test${path}`, { method: "OPTIONS", headers: { origin: origins[0] } });
+    expect(web.status).toBe(plain.status);
+    expect(await web.text()).toBe(await plain.text());
+    expect(web.headers.get("access-control-allow-origin")).toBeNull();
+  }
+});
+it("refuses foreign socket origins but preserves native and allowed browser upgrades", async () => {
+  for (const origin of ["https://evil.example", "https://app.yoke.is.evil.example", "null", ...origins, undefined]) {
+    const headers: Record<string, string> = { upgrade: "websocket" };
+    if (origin !== undefined) headers.origin = origin;
+    const r = await SELF.fetch(`https://relay.test/api/rooms/${room}/ws`, { headers });
+    if (r.webSocket) {
+      const socket = r.webSocket!;
+      const closed = new Promise(resolve => socket.addEventListener("close", resolve, { once: true }));
+      socket.accept();
+      await closed; // This fixture has no room; its normal deleted-room close still arrives.
+    }
+    expect(r.status, `Origin ${JSON.stringify(origin)}`).toBe(origin === undefined || origins.includes(origin) ? 101 : 403);
+  }
+});
+it("rejects an explicit empty Origin before transport normalization", async () => {
+  const request = new Request(`https://relay.test/api/rooms/${room}/ws`, { headers: { origin: "" } });
+  expect((await browserAccess(request, async () => new Response("unexpected"))).status).toBe(403);
+});
+it("does not reflect extra requested methods or headers into preflight permissions", async () => {
+  const r = await SELF.fetch("https://relay.test/api/health", { method: "OPTIONS", headers: {
+    origin: origins[0], "access-control-request-method": "DELETE", "access-control-request-headers": "x-extra",
+  } });
+  expect(r.headers.get("access-control-allow-methods")).toBe("GET");
+  expect(r.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
+});

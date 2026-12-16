@@ -35,6 +35,15 @@ describe('hosted email sign-in', () => {
     await verifyEmail({ kind: 'sign_up', attempt: { attemptEmailAddressVerification: signup } }, '654321');
     expect(signup).toHaveBeenCalledWith({ code: '654321' });
   });
+  it('resumes only the two exact web callbacks alongside the native clients', () => {
+    const issuer = 'https://clerk.example.test';
+    for (const target of ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback']) {
+      const link = (callback: string) => `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(callback)}`;
+      expect(resumeUrl(link(target), issuer, 'desktop')).toBe(link(target));
+      for (const bad of [target.replace('yoke.is', 'yoke.is.evil.example'), target.replace('https:', 'http:'), target + '/', target + '?next=evil', target.replace('/oauth/callback', '/other')])
+        expect(() => resumeUrl(link(bad), issuer, 'desktop')).toThrow('invalid_resume');
+    }
+  });
   it('resumes only the pinned native client on the configured Clerk issuer', () => {
     const good = 'https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
     expect(resumeUrl(good, 'https://clerk.example.test', 'desktop')).toBe(good);
