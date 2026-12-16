@@ -2194,7 +2194,9 @@ impl Sous for AppSous<'_> {
         });
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
-        Ok(shared_agents(st, &p.chief, &tasks))
+        let signed_in = crate::auth::person().ok().flatten();
+        let host = shared_host(signed_in, &self.bridge.host_author().name);
+        Ok(shared_agents(st, &p.chief, &tasks, &host))
     }
     fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
         let p = self.project()?;
@@ -2281,10 +2283,12 @@ fn task_beads(
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 /// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
+/// `host`: whose messages the host's are, to guests.
 fn shared_agents(
     mut st: crate::bridge::KitchenStatus,
     chief: &str,
     tasks: &BTreeMap<String, String>,
+    host: &SharedHost,
 ) -> serde_json::Value {
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
@@ -2304,8 +2308,28 @@ fn shared_agents(
     }
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
+        o.insert("host".into(), serde_json::json!(host));
     }
     v
+}
+
+/// The host as guests see them, sent with the agents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedHost {
+    pub name: String,
+    /// Where their photo is, when they have one.
+    #[serde(default)]
+    pub photo: Option<String>,
+}
+
+/// The name and photo in the host's profile while they are signed in, else the name of the Mac's
+/// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
+fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
+    let (name, photo) = signed_in
+        .map(|p| (crate::chat::display_name(&p.name), p.photo))
+        .unwrap_or_default();
+    let name = if name.is_empty() { mac.into() } else { name };
+    SharedHost { name, photo }
 }
 
 /// A new room's key and record. `shown`: the thread's length now; what was
@@ -2784,8 +2808,46 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        assert_eq!(shared_agents(st(), " AD ", &BTreeMap::new())["chief"], "AD");
-        assert_eq!(shared_agents(st(), "", &BTreeMap::new())["chief"], "");
+        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio());
+        assert_eq!(sent(" AD ")["chief"], "AD");
+        assert_eq!(sent("")["chief"], "");
+    }
+
+    fn drodio() -> SharedHost {
+        SharedHost {
+            name: "DROdio".into(),
+            photo: Some("https://img.clerk.com/dan".into()),
+        }
+    }
+
+    #[test]
+    fn guests_know_the_host_by_their_profile_or_else_by_their_macs_account() {
+        let host = drodio();
+        let signed_in = |name: &str| crate::auth::Person {
+            user_id: "user_1".into(),
+            name: name.into(),
+            email: "dan@example.com".into(),
+            photo: host.photo.clone(),
+            org: None,
+            org_name: None,
+        };
+        assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
+        // Someone who never set a name goes by the Mac's, never by their email.
+        let by_mac = |photo| SharedHost {
+            name: "Dan Rodio".into(),
+            photo,
+        };
+        let unnamed = shared_host(Some(signed_in(" ")), "Dan Rodio");
+        assert_eq!(unnamed, by_mac(host.photo.clone()));
+        assert_eq!(shared_host(None, "Dan Rodio"), by_mac(None));
+
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![],
+        };
+        let sent = shared_agents(st, "", &BTreeMap::new(), &host);
+        let shown = serde_json::json!({"name": "DROdio", "photo": host.photo});
+        assert_eq!(sent["host"], shown);
     }
 
     #[test]
@@ -2802,7 +2864,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "", &BTreeMap::new());
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio());
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
@@ -2857,7 +2919,7 @@ pub(crate) mod tests {
             vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
             "only a bead id the board knows"
         );
-        let v = shared_agents(st, "", &tasks);
+        let v = shared_agents(st, "", &tasks, &drodio());
         assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
         for i in 1..4 {
             assert!(v["agents"][i].get("task").is_none());
@@ -2967,11 +3029,17 @@ pub(crate) mod tests {
             }
         };
         assert!(h
-            .snapshot("agents", &shared_agents(busy(10), "", &BTreeMap::new()))
+            .snapshot(
+                "agents",
+                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio())
+            )
             .is_some());
         assert!(
-            h.snapshot("agents", &shared_agents(busy(70), "", &BTreeMap::new()))
-                .is_none(),
+            h.snapshot(
+                "agents",
+                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio())
+            )
+            .is_none(),
             "only the clock moved"
         );
     }

@@ -10,7 +10,9 @@
 
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
-use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE, VIEWER_ONLY};
+use crate::room::{
+    Ack, Answer, Frame, GuestAsk, OwnerAsk, SharedHost, HOST, NOT_A_MESSAGE, VIEWER_ONLY,
+};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
@@ -308,6 +310,8 @@ pub struct GuestView {
     /// Beads the host's snapshot left out to fit a frame.
     pub omitted_beads: u64,
     pub outbox: Vec<Pending>,
+    /// The host's own name and photo; `None` until they send them, as an older Yoke never does.
+    pub host: Option<SharedHost>,
 }
 
 pub struct GuestRoom {
@@ -1168,11 +1172,21 @@ impl GuestRoom {
                 .and_then(|b| b["omitted"].as_u64())
                 .unwrap_or(0),
             outbox: self.j.outbox.clone(),
+            host: self.shared_host(),
         }
     }
 
-    /// The thread as the window draws it: every message went to this room's sous.
+    fn shared_host(&self) -> Option<SharedHost> {
+        let sent = self.j.agents.as_ref()?.get("host")?;
+        let mut host = SharedHost::deserialize(sent).ok()?;
+        host.name = crate::chat::display_name(&host.name);
+        (!host.name.is_empty()).then_some(host)
+    }
+
+    /// The thread as the window draws it: every message went to this room's sous, and the host's own
+    /// go by the name they share now, not the one each was sent under.
     pub fn thread(&self) -> Vec<Event> {
+        let host = self.shared_host();
         self.j
             .events
             .values()
@@ -1180,6 +1194,15 @@ impl GuestRoom {
             .map(|mut e| {
                 if let Event::Sent { to, .. } = &mut e {
                     *to = self.j.room.clone();
+                }
+                if let Event::Sent { author, .. }
+                | Event::Bot { author, .. }
+                | Event::Steered { author, .. }
+                | Event::Interrupted { author, .. } = &mut e
+                {
+                    if let (crate::chat::Role::Host, Some(host)) = (author.role, &host) {
+                        author.name.clone_from(&host.name);
+                    }
                 }
                 e
             })
@@ -2861,6 +2884,75 @@ mod tests {
                 g.on_frame(f, now);
             }
             assert_eq!(g.project().chief, chief);
+        }
+    }
+
+    #[test]
+    fn the_hosts_messages_go_by_the_name_they_share_now() {
+        use crate::chat::Author;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sent = |author: Author| Event::Sent {
+            ticket: None,
+            id: "T0".into(),
+            at: 0,
+            text: "hi".into(),
+            to: "P".into(),
+            label: "Yoke".into(),
+            context: None,
+            author,
+            cook: None,
+        };
+        // As the host's app recorded it: under the name of the Mac's account.
+        let mac = Author {
+            name: "Dan Rodio".into(),
+            ..Author::default()
+        };
+        let steered = Event::Steered {
+            id: "T2".into(),
+            at: 2,
+            text: "use v2".into(),
+            to: "P".into(),
+            label: "eng1".into(),
+            cook: "eng1".into(),
+            entered: true,
+            author: mac.clone(),
+        };
+        let said = [sent(mac), sent(Author::guest("m2", "Kim")), steered];
+        g.j.events = (0..).zip(said).collect();
+        let names = |g: &GuestRoom| -> Vec<String> {
+            let name = |e: Event| match e {
+                Event::Sent { author, .. } | Event::Steered { author, .. } => author.name,
+                other => panic!("{other:?}"),
+            };
+            g.thread().into_iter().map(name).collect()
+        };
+        let older = ["Dan Rodio", "Kim", "Dan Rodio"];
+        assert_eq!(names(&g), older, "a host whose Yoke shares no name");
+        assert_eq!(g.view(Instant::now()).host, None);
+        let mut seq = 0;
+        let at = "https://img.clerk.com/dan";
+        for (shared, shown) in [
+            (serde_json::json!({"name": "DROdio", "photo": at}), "DROdio"),
+            (serde_json::json!({"name": "Dan", "photo": null}), "Dan"),
+            (serde_json::json!({"name": "[Dan]\u{202e}\n"}), "Dan"),
+            (serde_json::json!({"name": " ", "photo": at}), ""),
+            (serde_json::json!({"name": 7}), ""),
+        ] {
+            let snap = serde_json::json!({"kitchen_id": "k", "agents": [], "host": shared});
+            let f = h.snapshot("agents", &snap).unwrap();
+            for f in relayed(vec![f], HOST, &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let host = g.view(Instant::now()).host;
+            if shown.is_empty() {
+                assert_eq!((names(&g), host), (older.map(String::from).to_vec(), None));
+                continue;
+            }
+            assert_eq!(names(&g), [shown, "Kim", shown]);
+            let host = host.unwrap();
+            assert_eq!(host.name, shown);
+            assert_eq!(host.photo.as_deref(), shared["photo"].as_str());
         }
     }
 

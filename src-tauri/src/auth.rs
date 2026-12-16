@@ -182,6 +182,8 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Where their photo is: `None` without one, or until `read_profile` has asked.
+    pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
     pub org: Option<String>,
     /// That org's name, for display. Clerk puts names in the token only when two or more
@@ -325,6 +327,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                photo: None,
                 org,
                 org_name,
             });
@@ -414,16 +417,27 @@ impl Auth {
         self.access_token()
     }
 
-    /// `expected` changed their own name or photo and Clerk now holds `kept`, whose name this Mac
-    /// shows from here on. Refused, like any account action, once someone else is signed in.
+    /// `expected` changed their own name or photo and Clerk now holds `kept`, which is who they are
+    /// here from now on. Refused, like any account action, once someone else is signed in.
     pub fn edited(&mut self, expected: &str, kept: Profile) -> Result<Person, AuthError> {
         let mut person = self.confirm(expected)?;
         // Empty is someone who never set a name: they keep showing as they did.
         if !kept.name.is_empty() {
             person.name = kept.name;
         }
+        person.photo = kept.photo;
         self.person = Some(person.clone());
         Ok(person)
+    }
+
+    /// Clerk, asked about the person this Mac knew as `before`, holds `kept`. Taken in like an edit,
+    /// except when they have saved one since they were asked about: that is newer, so it stays.
+    pub fn found(&mut self, before: &Person, kept: Profile) -> Result<Person, AuthError> {
+        let now = self.confirm(&before.user_id)?;
+        if now != *before {
+            return Ok(now);
+        }
+        self.edited(&before.user_id, kept)
     }
 
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
@@ -935,6 +949,17 @@ pub fn edit_profile(
     with(|a| a.edited(expected, kept))
 }
 
+/// Find out `expected`'s own name and photo: `ask` gets them from the relay with a current token.
+/// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
+pub fn read_profile(
+    expected: &str,
+    ask: impl FnOnce(&str) -> Result<Profile, String>,
+) -> Result<Person, AuthError> {
+    let (token, before) = with(|a| Ok((a.token_of(expected)?, a.confirm(expected)?)))?;
+    let kept = ask(&token).map_err(AuthError::Account)?;
+    with(|a| a.found(&before, kept))
+}
+
 pub fn delete_account(
     expected: &str,
     delete: impl FnOnce(&str) -> Result<(), String>,
@@ -1198,6 +1223,7 @@ mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
             }
@@ -1588,6 +1614,40 @@ mod tests {
         assert_eq!(auth.person().unwrap(), Some(after.clone()));
         // Someone with no name in Clerk keeps showing as they did.
         assert_eq!(auth.edited("user_1", kept("")), Ok(after));
+    }
+
+    #[test]
+    fn a_profile_read_never_undoes_an_edit_saved_while_it_was_being_read() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let held = |name: &str, photo: Option<&str>| Profile {
+            name: name.into(),
+            photo: photo.map(String::from),
+        };
+        let asked = auth.person().unwrap().unwrap();
+        assert_eq!(asked.photo, None, "not asked yet");
+        let found = auth.found(&asked, held("Jane Doe", Some("old"))).unwrap();
+        assert_eq!(found.photo.as_deref(), Some("old"));
+        assert_eq!(auth.person().unwrap(), Some(found.clone()));
+        // Asked again, and the photo is removed before the answer comes.
+        let edited = auth.edited("user_1", held("JANE", None)).unwrap();
+        assert_eq!(
+            auth.found(&found, held("Jane Doe", Some("old"))),
+            Ok(edited.clone())
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited.clone()));
+        // Someone else signed in meanwhile: nothing of the first person's lands on them.
+        let first = Person {
+            user_id: "user_other".into(),
+            ..edited.clone()
+        };
+        assert_eq!(
+            auth.found(&first, held("OTHER", Some("theirs"))),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(auth.person().unwrap(), Some(edited));
     }
 
     #[test]
