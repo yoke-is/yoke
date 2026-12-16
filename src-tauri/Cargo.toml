@@ -92,6 +92,7 @@ getrandom = "0.2"
 sha2 = "0.10"
 minisign-verify = "0.3"
 portable-pty = "0.9"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Sign-in: the refresh token in the Keychain, under an access list that trusts Yoke.
@@ -159,7 +160,6 @@ update-e2e = []
 voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2"]
 
 [dev-dependencies]
-tempfile = "3"
 # The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
 muda = "0.22"
 

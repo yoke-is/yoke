@@ -4751,17 +4751,28 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
         path.push(format!(".{ext}"));
     }
     let path = std::path::PathBuf::from(path);
-    // The save panel asked before replacing the name it showed, not this one: never replace it.
-    let written = if has {
-        std::fs::write(&path, bytes)
-    } else {
+    let written = (|| -> std::io::Result<()> {
         use std::io::Write;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(bytes))
-    };
+        // Finish writing beside the destination before replacing anything.
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(&path))?;
+        file.write_all(bytes)?;
+        let original = if has {
+            std::fs::metadata(&path).ok()
+        } else {
+            None
+        };
+        if let Some(original) = original {
+            file.as_file().set_permissions(original.permissions())?;
+        }
+        file.as_file().sync_all()?;
+        if has {
+            file.persist(&path)?;
+        } else {
+            // The save panel only confirmed replacement of the name it showed.
+            file.persist_noclobber(&path)?;
+        }
+        Ok(())
+    })();
     written.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             return BridgeError::Invalid(format!(
@@ -6200,6 +6211,24 @@ mod tests {
             e.contains("couldn't save it in") && !e.contains("os error"),
             "{e}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_png_publishes_a_complete_file_without_modifying_the_open_original() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection.png");
+        std::fs::write(&path, b"original").unwrap();
+        let mut original = std::fs::File::open(&path).unwrap();
+
+        super::export_to(&path, "png", b"replacement").unwrap();
+
+        let mut contents = String::new();
+        original.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "original");
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
