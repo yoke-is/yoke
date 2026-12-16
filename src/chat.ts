@@ -1,6 +1,7 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
+import { tellArci } from "./arciTell";
 import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -153,7 +154,9 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
+  const before = noted.get(projectId);
   noted.set(projectId, beads);
+  if (before) void tellArci(projectId, before, beads);
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
