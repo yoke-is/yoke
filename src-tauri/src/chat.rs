@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
@@ -18,6 +18,7 @@ pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
 mod agent_control;
 pub use agent_control::{AgentAction, AgentRequestState};
+mod pickup;
 
 /// An agent as named in the project's roster. Project ids disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -580,6 +581,8 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// Each thread's looks at whether agents took its messages up.
+    looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -599,6 +602,7 @@ impl Threads {
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),
@@ -609,6 +613,11 @@ impl Threads {
     /// lines appended since the last call are read; a file that no longer continues where it
     /// left off is read again whole.
     pub(crate) fn open_messages(&self, thread: &str) -> io::Result<Vec<(String, String)>> {
+        self.open_index(thread, |index| index.open(now_ms()))
+    }
+
+    /// What `get` finds in the thread's index, brought up to date first.
+    fn open_index<T>(&self, thread: &str, get: impl FnOnce(&mut OpenIndex) -> T) -> io::Result<T> {
         let mut indexes = self.open.lock().unwrap_or_else(|e| e.into_inner());
         let index = indexes.entry(thread.to_string()).or_default();
         let (lines, read, full) = self.read_lines(thread, Some(index.read))?;
@@ -617,7 +626,7 @@ impl Threads {
         }
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
-        Ok(index.open(now_ms()))
+        Ok(get(index))
     }
 
     #[cfg(test)]
@@ -1249,6 +1258,7 @@ impl Threads {
             .ok()
             .flatten()
             .map(|ps| ps.into_iter().map(|p| p.id).collect());
+        let mut unanswered = HashSet::new();
         for (id, to) in self.open_messages(thread)? {
             // Its project was removed from Yoke: nowhere to look, and no point retrying.
             if known.as_ref().is_some_and(|k| !k.contains(&to)) {
@@ -1256,7 +1266,13 @@ impl Threads {
             }
             if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
                 errors.push((id, e.to_string()));
+                if matches!(e, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
+                    unanswered.insert(to);
+                }
             }
+        }
+        if let Err(e) = self.check_picked_up(bridge, thread, &unanswered, now_ms()) {
+            eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.snapshot(thread, since, errors)
     }
@@ -1639,9 +1655,22 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
 #[derive(Default)]
 struct OpenIndex {
     read: u64,
-    /// Messages that wait for an answer (id, sent at, where the answer comes from), oldest first.
-    asked: Vec<(String, u64, String)>,
+    /// Messages that wait for an answer, oldest first.
+    asked: Vec<Asked>,
     answered: HashSet<String>,
+    /// Messages Yoke has said their agent hasn't picked up, until it does.
+    noted: HashSet<String>,
+    /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
+    settled: HashSet<String>,
+}
+
+struct Asked {
+    id: String,
+    at: u64,
+    /// The project the answer comes from.
+    to: String,
+    /// The recipient's ticket for a person's message; an agent request's is in its receipt.
+    ticket: Option<String>,
 }
 
 impl OpenIndex {
@@ -1658,7 +1687,14 @@ impl OpenIndex {
             } => {
                 self.answered.insert(id.clone());
             }
-            Event::Sent { id, at, to, .. } => self.asked.push((id.clone(), *at, to.clone())),
+            Event::Sent {
+                id, at, to, ticket, ..
+            } => self.asked.push(Asked {
+                id: id.clone(),
+                at: *at,
+                to: to.clone(),
+                ticket: ticket.clone(),
+            }),
             Event::AgentChat {
                 id,
                 at,
@@ -1666,7 +1702,27 @@ impl OpenIndex {
                 reply_to: None,
                 activity: None,
                 ..
-            } => self.asked.push((id.clone(), *at, to.project.clone())),
+            } => self.asked.push(Asked {
+                id: id.clone(),
+                at: *at,
+                to: to.project.clone(),
+                ticket: None,
+            }),
+            // Only an agent's replies come from a file; a line without one is Yoke's own.
+            Event::AgentChat {
+                id: line,
+                reply_to: Some(id),
+                file: None,
+                ..
+            } if pickup::can_be_taken_back(line) => {
+                self.noted.insert(id.clone());
+            }
+            Event::Reply { id, .. }
+            | Event::AgentChat {
+                reply_to: Some(id), ..
+            } => {
+                self.settled.insert(id.clone());
+            }
             _ => {}
         }
     }
@@ -1674,11 +1730,11 @@ impl OpenIndex {
     fn open(&mut self, now: u64) -> Vec<(String, String)> {
         // An answer is for good, so answered messages needn't be kept.
         let answered = &self.answered;
-        self.asked.retain(|(id, ..)| !answered.contains(id));
+        self.asked.retain(|m| !answered.contains(&m.id));
         self.asked
             .iter()
-            .filter(|(_, at, _)| now.saturating_sub(*at) < POLL_FOR_MS)
-            .map(|(id, _, to)| (id.clone(), to.clone()))
+            .filter(|m| now.saturating_sub(m.at) < POLL_FOR_MS)
+            .map(|m| (m.id.clone(), m.to.clone()))
             .collect()
     }
 }
