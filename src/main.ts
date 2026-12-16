@@ -5,7 +5,7 @@ import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits }
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
-import { addOrJoin, becomeGuest, browserMacBanner, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, openBrowserRoom, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { guestHere } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -45,11 +45,12 @@ import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel } from "./components/panes";
 import { profileOverlay } from "./profile";
-import { loadPerson, signInOverlay } from "./signin";
+import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
 import { installShortcuts, shortcutSheet } from "./shortcuts";
-import { watchSharedItemLinks } from "./sharedItemNavigation";
+import { openSharedItem, watchSharedItemLinks } from "./sharedItemNavigation";
+import type { BrowserSharedItem } from "./web/sharedItemLink";
 
 const root = document.getElementById("app")!;
 // The Mac window's minimum is 760px. The shared guest UI can go narrower in a browser.
@@ -255,13 +256,25 @@ if (!browserGuest) installShortcuts();
 onBoardTask(notePlace);
 loadPanes();
 
+let browserSharedItem: BrowserSharedItem | null = null;
+
+function openReadySharedItem(room: GuestView) {
+  if (!browserSharedItem) return;
+  if (room.room !== browserSharedItem.project || room.removed || room.deleted || room.left_org) {
+    browserSharedItem = null;
+    return;
+  }
+  if (!room.connected || !room.admitted) return;
+  if (openSharedItem(browserSharedItem)) browserSharedItem = null;
+}
+
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
 function start() {
   const loaded = loadProjects();
   startLights();
   startPolling();
   startHandsPolling();
-  if (state.joined) watchGuest();
+  if (state.joined) watchGuest(browserGuest ? openReadySharedItem : undefined);
   if (state.role !== "guest") {
     startAvailability();
     watchLimits();
@@ -287,7 +300,20 @@ async function boot() {
       render();
     } else start();
     await Promise.all([watchJoinLinks(), loadPerson()]);
-    if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
+    const target = await call<BrowserSharedItem | null>("web_shared_item", { signedIn: !!signedInPerson() });
+    if (target) {
+      signedIn("open the shared item", () => {
+        const needsStart = state.role === "fresh";
+        void openBrowserRoom(target.project, () => {
+          browserSharedItem = target;
+          const loaded = needsStart ? start() : loadProjects();
+          if (state.joined) openReadySharedItem(state.joined);
+          void loaded.then(() => {
+            if (state.joined) openReadySharedItem(state.joined);
+          });
+        });
+      });
+    } else if (await call<boolean>("web_resume_join")) root.querySelector<HTMLFormElement>(".web-welcome form")?.requestSubmit();
     watchRelay();
     setInterval(tickClocks, 1000);
     return;
