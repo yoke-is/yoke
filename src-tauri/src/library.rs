@@ -446,6 +446,84 @@ impl Library {
         out
     }
 
+    /// `text` with, after it on the same line, each item it names (`lib-<id>`) in brief, in
+    /// order of first mention: its title and kind, then a link's address or the path of its
+    /// file on this Mac. For a steer, typed as one line into an agent's session, so a text
+    /// item goes as its path rather than its text. `text` comes back alone when it names no
+    /// item or the Library can't be read.
+    pub fn with_refs_line(&self, text: &str) -> String {
+        let ids = refs_in(text);
+        if ids.is_empty() {
+            return text.to_string();
+        }
+        let Ok(items) = self.list() else {
+            return text.to_string();
+        };
+        let briefs: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let Some(item) = items.iter().find(|i| i.id == *id) else {
+                    return format!("lib-{id} is not in this project's Library");
+                };
+                let at = match item.file.as_deref().and_then(|f| self.file_path(f)) {
+                    Some(path) => format!("at {}", path.display()),
+                    None => "whose file is missing".to_string(),
+                };
+                let what = match item.kind {
+                    Kind::Url => format!("link {}", item.url.as_deref().unwrap_or(&item.excerpt)),
+                    Kind::Text => format!("pasted text {at}"),
+                    Kind::File => format!("file ({}) {at}", item.mime),
+                    Kind::Audio => format!("voice recording ({}) {at}", item.mime),
+                };
+                format!("lib-{id} is {}, {what}", quoted(&item.title))
+            })
+            .collect();
+        let brief = format!(" (Library items on this Mac: {})", briefs.join("; "));
+        // Typed into a live session: no newline, escape or other control key may ride along.
+        format!("{text}{}", one_line(&brief))
+    }
+
+    /// Keep a copy of the file at `path` that message `msg` attached ([`attached_in`]), as a
+    /// file item titled with its name.
+    pub fn add_attachment(
+        &self,
+        events: &[crate::chat::Event],
+        msg: &str,
+        path: &str,
+        by: &str,
+        now: u64,
+    ) -> io::Result<Item> {
+        if !attached_in(events, msg, path) {
+            return Err(invalid("That file isn't attached to this message."));
+        }
+        let meta =
+            fs::metadata(path).map_err(|_| invalid("That file isn't on this Mac any more."))?;
+        if !meta.is_file() {
+            return Err(invalid("That file isn't on this Mac any more."));
+        }
+        if meta.len() > MAX_BYTES as u64 {
+            return Err(invalid(
+                "That file is too big for the Library (25 MB at most).",
+            ));
+        }
+        let bytes = fs::read(path)?;
+        let title = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.add(
+            NewItem {
+                kind: Some(Kind::File),
+                mime: mime_of(&title).into(),
+                title,
+                data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                ..Default::default()
+            },
+            by,
+            now,
+        )
+    }
+
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
     pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -702,6 +780,41 @@ fn invisible(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
+/// Whether `path` is one of the files message `msg` lists under "Attached:" (the list the
+/// composer writes), in a message the host sent. Anyone else's message can name any path on the
+/// host's Mac, and what's kept may be opened by the room's guests.
+pub fn attached_in(events: &[crate::chat::Event], msg: &str, path: &str) -> bool {
+    events.iter().any(|e| match e {
+        crate::chat::Event::Sent {
+            id, text, author, ..
+        } if id == msg && author.role == crate::chat::Role::Host => {
+            let mut list = text
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .skip(1)
+                .take_while(|l| l.starts_with("- "));
+            list.any(|l| l.strip_prefix("- ") == Some(path))
+        }
+        _ => false,
+    })
+}
+
+/// A kept attachment's media type, by its name's extension, so the Library previews it.
+fn mime_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("heic") => "image/heic",
+        Some("pdf") => "application/pdf",
+        Some("txt") => "text/plain",
+        Some("md") => "text/markdown",
+        _ => "application/octet-stream",
+    }
+}
+
 /// The content file's extension: the uploaded name's own, else one for its media type.
 fn extension(kind: Kind, title: &str, mime: &str) -> String {
     if kind == Kind::Text {
@@ -743,6 +856,75 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn sent(id: &str, text: &str, role: crate::chat::Role) -> crate::chat::Event {
+        crate::chat::Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            to: "p".into(),
+            label: "P".into(),
+            cook: None,
+            context: None,
+            author: crate::chat::Author {
+                id: String::new(),
+                name: "AD".into(),
+                role,
+            },
+            ticket: None,
+        }
+    }
+
+    #[test]
+    fn keeps_only_a_file_the_hosts_message_attached() {
+        use crate::chat::Role;
+        let (dir, l) = lib();
+        let pic = dir.path().join("shot.png");
+        fs::write(&pic, b"png bytes").unwrap();
+        let other = dir.path().join("secret.txt");
+        fs::write(&other, b"secret").unwrap();
+        let (pic, other) = (pic.to_str().unwrap(), other.to_str().unwrap());
+        let body = format!("look\n\nAttached:\n- {pic}");
+        let events = [
+            sent("m1", &body, Role::Host),
+            sent("m2", &body, Role::Guest),
+            sent("m3", &format!("- {other}"), Role::Host),
+            sent("m4", &body, Role::Agent),
+            // A list after the attachments' is the message's own words.
+            sent("m5", &format!("{body}\n\nAlso:\n- {other}"), Role::Host),
+        ];
+
+        let item = l.add_attachment(&events, "m1", pic, "AD", 5).unwrap();
+        assert_eq!(
+            (item.kind, item.title.as_str(), item.mime.as_str()),
+            (Kind::File, "shot.png", "image/png")
+        );
+        assert_eq!(l.bytes(&item.id).unwrap().1, b"png bytes");
+        assert!(attached_in(&events[..1], "m1", pic));
+
+        // A guest's message, a path the message doesn't attach, or a path outside its list.
+        for (msg, path) in [
+            ("m2", pic),
+            ("m4", pic),
+            ("m1", other),
+            ("m3", other),
+            ("m5", other),
+            ("nope", pic),
+        ] {
+            let e = l.add_attachment(&events, msg, path, "AD", 6).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "That file isn't attached to this message.",
+                "{msg} {path}"
+            );
+        }
+        assert_eq!(l.list().unwrap().len(), 1);
+
+        // A file attached but since moved away.
+        fs::remove_file(pic).unwrap();
+        let e = l.add_attachment(&events, "m1", pic, "AD", 7).unwrap_err();
+        assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
     }
 
     fn add_text(l: &Library, title: &str, text: &str) -> Item {
@@ -950,6 +1132,58 @@ mod tests {
         assert!(
             at(&note.id) < at(&pdf.id) && at(&pdf.id) < at(&link.id) && at(&link.id) < at(gone)
         );
+    }
+
+    #[test]
+    fn a_steer_names_each_item_on_the_same_line_by_title_kind_and_where_to_read_it() {
+        let (_dir, l) = lib();
+        let note = add_text(&l, "Brief\nv2", "the secret plan");
+        let odd = add_text(&l, "Esc\u{1b}[2J\tTab\u{3}", "x");
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com/a".into()),
+                    ..Default::default()
+                },
+                "AD",
+                3,
+            )
+            .unwrap();
+        let gone = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let msg = format!(
+            "use lib-{} and lib-{} not lib-{gone}, lib-{}",
+            note.id, link.id, odd.id
+        );
+        let out = l.with_refs_line(&msg);
+        assert!(out.starts_with(&msg), "{out}");
+        assert!(
+            !out.chars().any(char::is_control),
+            "one line, no control keys: {out:?}"
+        );
+        assert!(out.contains("\"Esc [2J Tab \""), "{out:?}");
+        let path = l.files().join(note.file.as_ref().unwrap());
+        assert!(
+            out.contains(&format!(
+                "lib-{} is \"Brief v2\", pasted text at {}",
+                note.id,
+                path.display()
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("the secret plan"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "lib-{} is \"example.com\", link https://example.com/a",
+                link.id
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("lib-{gone} is not in this project's Library")),
+            "{out}"
+        );
+        assert_eq!(l.with_refs_line("no refs here"), "no refs here");
     }
 
     #[test]

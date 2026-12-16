@@ -17,7 +17,7 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 - **Green:** measured, active progress. A blocked agent never shows green.
 - **Gray:** idle or inactive. When status is unknown, say so instead of suggesting progress or completion.
 
-Colour carries status, not decoration; use words or icons too. The one exception is the Memory map, whose groups may use distinct accessible colours to tell categories apart. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
+Colour carries status, not decoration; use words or icons too. The exceptions are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
 
 ## References are controls
 

@@ -296,6 +296,26 @@ it("opens the agent-to-agent chat log from a summary row, and leaves it open whe
   log.toggleAgentChatLog("p");
 });
 
+it("keeps keyboard focus on Open log when the redraw replaces its row", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { keepingFocus } = await import("../dom");
+  chat.threads.set("p", [
+    { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
+    { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
+  ]);
+  const root = document.createElement("div");
+  document.body.append(root);
+  root.replaceChildren(chatView(p as never));
+  const open = () => [...root.querySelectorAll<HTMLButtonElement>(".agent-chat-summary button")].find((b) => b.textContent === "Open log")!;
+  const before = open();
+  before.focus();
+  keepingFocus(() => root.replaceChildren(chatView(p as never)));
+  expect(open()).not.toBe(before);
+  expect(document.activeElement).toBe(open());
+  root.remove();
+});
+
 it("sums only the agent lines beside the turns drawn, not those under Show earlier", async () => {
   const { chat } = await import("../chat");
   const { chatView, CHAT_PAGE } = await import("./chatView");

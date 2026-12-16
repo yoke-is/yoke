@@ -475,8 +475,13 @@ pub fn open_access_at(
         .and_then(|v| v.as_str())
         .ok_or_else(fail)?;
     let host = url.host_str().ok_or_else(fail)?;
-    if !host.ends_with(".workers.dev")
-        || host.split('.').next() != Some(name)
+    let same_preview = value
+        .get("url")
+        .and_then(|v| v.as_str())
+        .and_then(|s| tauri::Url::parse(s).ok())
+        .map(|canonical| canonical.scheme() == "https" && canonical.origin() == url.origin())
+        .unwrap_or_else(|| host.ends_with(".workers.dev") && host.split('.').next() == Some(name));
+    if !same_preview
         || grant.len() != 129
         || !grant.chars().all(|c| c.is_ascii_hexdigit() || c == '.')
     {
@@ -775,6 +780,34 @@ mod tests {
             open_access_at(&base, &token(), "p", "https://ydp-test.example.workers.dev").is_err()
         );
         assert!(open_access_at(&base, &token(), "p", "http://example.test").is_err());
+    }
+
+    #[test]
+    fn sends_a_grant_only_to_the_canonical_user_content_origin() {
+        let grant = "a".repeat(64) + "." + &"b".repeat(64);
+        let receipt: &'static str = Box::leak(serde_json::json!({"token":grant,"name":"ydp-aaaaaaaaaaaaaaaaaaaa","url":"https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test"}).to_string().into_boxed_str());
+        let answers = || {
+            vec![
+                ("200 OK", r#"{"access":"permissioned"}"#),
+                ("200 OK", receipt),
+            ]
+        };
+        let (base, _) = relay(answers());
+        let opened = open_access_at(
+            &base,
+            &token(),
+            "p",
+            "https://project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test",
+        )
+        .unwrap();
+        let parsed = tauri::Url::parse(&opened).unwrap();
+        assert_eq!(
+            parsed.host_str(),
+            Some("project--ydp-aaaaaaaaaaaaaaaaaaaa.users.example.test")
+        );
+        assert_eq!(parsed.path(), "/__yoke/access");
+        let (base, _) = relay(answers());
+        assert!(open_access_at(&base, &token(), "p", "https://attacker.example").is_err());
     }
 
     /// A fake relay answering each request in turn, recording its request line and body.
