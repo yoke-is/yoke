@@ -10,7 +10,7 @@ export interface ClerkEnv {
   /**
    * A second Clerk instance this relay also accepts, with its own app id and secret key: while
    * apps move from one instance to another, a relay takes both sign-ins. Its users and orgs are
-   * its own, so each lookup goes to the instance that knows the person.
+   * its own, so each lookup goes to the instance the person's token came from.
    */
   CLERK_ALT_ISSUER?: string;
   CLERK_ALT_AUDIENCE?: string;
@@ -29,58 +29,16 @@ function instances(env: ClerkEnv): Instance[] {
 
 const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
 
-/** Which instance each user signed in with, as their verified token said; lookups go there. */
-const homes = new Map<string, string>();
-/** Ids neither instance had, with when to ask again, so a stale id isn't looked up twice per request. */
-const strangers = new Map<string, number>();
-const STRANGER_MS = 60_000;
-
-/**
- * The instance that knows `user`: the one their token came from, or else the first whose Backend
- * API has them. With one instance there is nothing to choose. One instance being down doesn't stop
- * the other's people; only when neither can say does the lookup fail.
- */
-async function home(env: ClerkEnv, user: string): Promise<Instance> {
+/** The instance a verified token named (its issuer), else the first. User and org ids are each
+ *  instance's own, so a lookup goes to the instance the person signed in with. */
+function instanceFor(env: ClerkEnv, issuer?: string): Instance {
   const all = instances(env);
-  if (all.length === 1) return all[0];
-  const known = homes.get(user);
-  const remembered = known === undefined ? undefined : all.find((i) => trimmed(i.CLERK_ISSUER) === known);
-  if (remembered) return remembered;
-  if (!/^user_\w+$/.test(user) || (strangers.get(user) ?? 0) > Date.now()) return all[0];
-  let down: string | null = null;
-  for (const i of all) {
-    if (!i.CLERK_SECRET_KEY) continue;
-    let res: Response;
-    try {
-      res = await fetch(new URL(`/v1/users/${encodeURIComponent(user)}`, i.CLERK_API_URL ?? "https://api.clerk.com"), {
-        headers: { authorization: `Bearer ${i.CLERK_SECRET_KEY}` }, redirect: "error", signal: AbortSignal.timeout(5_000),
-      });
-    } catch {
-      down = "unreachable";
-      continue;
-    }
-    if (res.ok) {
-      remember(user, i);
-      return i;
-    }
-    if (res.status !== 404) down = `status ${res.status}`;
-  }
-  if (down) throw new ClerkUnavailable(down);
-  if (strangers.size >= 10_000) strangers.clear();
-  strangers.set(user, Date.now() + STRANGER_MS);
-  // Nobody has them: the first instance answers "not found" as it always did.
-  return all[0];
+  return all.find((i) => trimmed(i.CLERK_ISSUER) === trimmed(issuer)) ?? all[0];
 }
 
-function remember(user: string, i: Instance) {
-  if (homes.size >= 10_000) homes.clear();
-  homes.set(user, trimmed(i.CLERK_ISSUER)!);
-  strangers.delete(user);
-}
-
-/** The secret key of the instance that knows `user`, for a caller that talks to Clerk itself. */
-export async function secretFor(env: ClerkEnv, user: string): Promise<string | undefined> {
-  return (await home(env, user)).CLERK_SECRET_KEY;
+/** The secret key of the instance `issuer` names, for a caller that talks to Clerk itself. */
+export function secretFor(env: ClerkEnv, issuer?: string): string | undefined {
+  return instanceFor(env, issuer).CLERK_SECRET_KEY;
 }
 
 export interface Person {
@@ -109,8 +67,11 @@ function key(env: Instance): Promise<CryptoKey | JWTVerifyGetKey> {
   return keys.get(id)!;
 }
 
-/** The user id and expiry (ms) of a valid Clerk OAuth access token, or null. */
-export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<{ user: string; exp: number } | null> {
+/** A valid token's user id, expiry (ms) and the issuer of the instance it came from. */
+export interface Verified { user: string; exp: number; issuer: string }
+
+/** The user id, expiry and issuer of a valid Clerk OAuth access token, or null. */
+export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<Verified | null> {
   if (typeof token !== "string" || !token || !settings.CLERK_ISSUER || !settings.CLERK_AUDIENCE) return null;
   // The token names its instance; it is then checked against that one's key and app id only. An
   // issuer neither instance has goes to the first, which refuses it as before.
@@ -149,8 +110,7 @@ export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<{
       console.info(`relay: sign-in token accepted; aud matched ${matched}`);
     }
     if (!/^user_\w+$/.test(payload.sub!)) return refused(token, "sub isn't a user");
-    if (all.length > 1) remember(payload.sub!, picked);
-    return { user: payload.sub!, exp: payload.exp! * 1000 };
+    return { user: payload.sub!, exp: payload.exp! * 1000, issuer: trimmed(picked.CLERK_ISSUER)! };
   } catch (e) {
     return refused(token, reason(e));
   }
@@ -185,9 +145,10 @@ function refused(token: string, why: string): null {
   return null;
 }
 
-/** The user's role, name and email in the org, from Clerk's Backend API; null if not a member. */
-export async function membership(settings: ClerkEnv, org: string, user: string): Promise<Person | null> {
-  const env = await home(settings, user);
+/** The user's role, name and email in the org, from Clerk's Backend API; null if not a member.
+ *  `issuer` is their token's: the instance that holds both the user and the org. */
+export async function membership(settings: ClerkEnv, org: string, user: string, issuer?: string): Promise<Person | null> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const url = new URL(`/v1/organizations/${org}/memberships`, env.CLERK_API_URL ?? "https://api.clerk.com");
   url.searchParams.set("user_id", user);
@@ -215,8 +176,8 @@ export async function membership(settings: ClerkEnv, org: string, user: string):
 }
 
 /** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
-export async function profile(settings: ClerkEnv, user: string): Promise<Person | null> {
-  const env = await home(settings, user);
+export async function profile(settings: ClerkEnv, user: string, issuer?: string): Promise<Person | null> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   let res: Response;
   try {
@@ -251,8 +212,8 @@ type Org = { id: string; name: string | null; created: number };
  * signed-in person can always share a project without being added to anyone's team first. Only an
  * org made for them counts: one they administer for others (a company's) is never picked.
  */
-export async function ownOrg(settings: ClerkEnv, user: string): Promise<{ id: string; name: string | null }> {
-  const env = await home(settings, user);
+export async function ownOrg(settings: ClerkEnv, user: string, issuer?: string): Promise<{ id: string; name: string | null }> {
+  const env = instanceFor(settings, issuer);
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
   const api = env.CLERK_API_URL ?? "https://api.clerk.com";
   const headers = { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, "content-type": "application/json" };

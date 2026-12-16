@@ -61,22 +61,24 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(await verifyToken(await mainToken("user_main3"), env as Env)).toMatchObject({ user: "user_main3" });
   });
 
-  it("looks a signed-in person up in the instance their token came from", async () => {
-    expect(await verifyToken(await altToken("user_next4"), settings)).toMatchObject({ user: "user_next4" });
+  it("looks a person up only in the instance their token came from", async () => {
+    const verified = await verifyToken(await altToken("user_next4"), settings);
+    expect(verified).toMatchObject({ user: "user_next4", issuer: ALT.CLERK_ALT_ISSUER });
     const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next4"] });
-    expect(await profile(settings, "user_next4")).toMatchObject({ name: "Sam", email: "sam@example.com" });
-    expect(asked).toEqual([`GET /v1/users/user_next4 ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    expect(await profile(settings, "user_next4", verified!.issuer)).toMatchObject({ name: "Sam", email: "sam@example.com" });
+    expect(await membership(settings, "org_next", "user_next4", verified!.issuer)).toBeNull();
+    expect(asked).toEqual([`GET /v1/users/user_next4 ${ALT.CLERK_ALT_SECRET_KEY}`, `GET /v1/organizations/org_next/memberships ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    // A socket from before issuers were kept names none: the first instance, as always.
+    asked.length = 0;
+    expect(await profile(settings, "user_next4")).toBeNull();
+    expect(asked).toEqual([`GET /v1/users/user_next4 ${MAIN_SECRET}`]);
   });
 
-  it("finds a person it hasn't seen sign in by asking each instance, and an org of the other instance holds no one", async () => {
-    const asked = clerk({ [MAIN_SECRET]: ["user_main5"], [ALT.CLERK_ALT_SECRET_KEY]: ["user_next5"] });
-    expect(await profile(settings, "user_next5")).toMatchObject({ name: "Sam" });
-    expect(asked.map((a) => a.split(" ").pop())).toEqual([MAIN_SECRET, ALT.CLERK_ALT_SECRET_KEY, ALT.CLERK_ALT_SECRET_KEY]);
-    // A first-instance org asked about a second-instance person goes to the second, which hasn't it.
-    asked.length = 0;
-    expect(await membership(settings, "org_main", "user_next5")).toBeNull();
-    expect(asked).toEqual([`GET /v1/organizations/org_main/memberships ${ALT.CLERK_ALT_SECRET_KEY}`]);
-    expect(await profile(settings, "user_nobody")).toBeNull();
+  it("isn't stopped by the other instance being down", async () => {
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next7"] }, { [MAIN_SECRET]: 503 });
+    expect(await profile(settings, "user_next7", ALT.CLERK_ALT_ISSUER)).toMatchObject({ name: "Sam" });
+    expect(asked).toEqual([`GET /v1/users/user_next7 ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    await expect(profile(settings, "user_main7", env.CLERK_ISSUER)).rejects.toThrow(ClerkUnavailable);
   });
 
   it("deletes an account in the instance the person signed in with", async () => {
@@ -93,46 +95,16 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(asked.filter((a) => a.startsWith("DELETE /v1/users"))).toEqual([`DELETE /v1/users/user_next6 ${ALT.CLERK_ALT_SECRET_KEY}`]);
   });
 
-  it("finds a second-instance person while the first instance is down, and fails only when neither can say", async () => {
-    let asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next7"] }, { [MAIN_SECRET]: 503 });
-    expect(await profile(settings, "user_next7")).toMatchObject({ name: "Sam" });
-    expect(asked.map((a) => a.split(" ").pop())).toEqual([MAIN_SECRET, ALT.CLERK_ALT_SECRET_KEY, ALT.CLERK_ALT_SECRET_KEY]);
-    vi.restoreAllMocks();
-    asked = clerk({}, { [MAIN_SECRET]: 503 });
-    await expect(profile(settings, "user_next8")).rejects.toThrow(ClerkUnavailable);
-    expect(asked).toHaveLength(2);
-  });
-
-  it("asks once about someone it has placed, and not again soon about an id neither instance has", async () => {
-    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next9"] });
-    await profile(settings, "user_next9");
-    await profile(settings, "user_next9");
-    // Two probes the first time; after that only each profile read, in the instance that has them.
-    expect(asked).toEqual([
-      `GET /v1/users/user_next9 ${MAIN_SECRET}`, `GET /v1/users/user_next9 ${ALT.CLERK_ALT_SECRET_KEY}`,
-      `GET /v1/users/user_next9 ${ALT.CLERK_ALT_SECRET_KEY}`, `GET /v1/users/user_next9 ${ALT.CLERK_ALT_SECRET_KEY}`,
-    ]);
-    asked.length = 0;
-    expect(await profile(settings, "user_gone1")).toBeNull();
-    expect(await profile(settings, "user_gone1")).toBeNull();
-    // Two probes (one per instance), then each profile read goes straight to the first.
-    expect(asked).toEqual([
-      `GET /v1/users/user_gone1 ${MAIN_SECRET}`, `GET /v1/users/user_gone1 ${ALT.CLERK_ALT_SECRET_KEY}`,
-      `GET /v1/users/user_gone1 ${MAIN_SECRET}`, `GET /v1/users/user_gone1 ${MAIN_SECRET}`,
-    ]);
-  });
-
-  it("won't delete an account in an instance whose secret key it doesn't have", async () => {
+  it("refuses to delete an account in an instance whose secret key it doesn't have, before touching anything", async () => {
     const bearer = await altToken("user_next10");
-    const asked = clerk({});
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const answer = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) => (new URL(String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init)));
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => { asked.push(String(input)); return new Response(null, { status: 204 }); });
     const res = await worker.fetch(
       new Request("https://relay.test/api/account", { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } }),
       { ...settings, CLERK_ALT_SECRET_KEY: undefined, ROOMS_RL: { limit: async () => ({ success: true }) } } as Env,
     );
-    expect(res.status).toBe(502);
-    expect(asked.filter((a) => a.startsWith("DELETE /v1/users"))).toEqual([]);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "account_deletion_unavailable" });
+    expect(asked).toEqual([]);
   });
 });
