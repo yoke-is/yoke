@@ -64,9 +64,13 @@ run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works 
 
 # Without cargo the check can't run, and complaining would only send the agent back to
 # write about the hook (a roborev review stores that message in place of its review).
-# This machine's PATH minus every directory that holds a cargo, and a HOME with none.
-nocargo=""; IFS=: read -ra dirs <<< "$PATH"
-for d in "${dirs[@]}"; do [ -x "$d/cargo" ] || nocargo="$nocargo${nocargo:+:}$d"; done
+# Every command on this machine's PATH but cargo, linked into one directory, and a HOME
+# with none.
+nocargo="$tmp/nocargo"; mkdir -p "$nocargo"; IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do for f in "$d"/*; do n="${f##*/}"
+  [ "$n" != cargo ] && [ -x "$f" ] && [ ! -e "$nocargo/$n" ] && ln -s "$f" "$nocargo/$n"
+done; done
+expect "the cargo-free PATH has git but no cargo" "git" "$(PATH="$nocargo" command -v git >/dev/null && echo git)$(PATH="$nocargo" command -v cargo)"
 reset; echo '// edit' >> "$r/src-tauri/src/main.rs"
 rm -f "$tmp/calls"
 printf '{}' | HOME="$tmp/home" PATH="$nocargo" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
