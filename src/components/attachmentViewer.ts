@@ -1,8 +1,10 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
 import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
-import { h } from "../dom";
-import { icon, iconButton, type Icon } from "./icons";
+import { button, h } from "../dom";
+import { browserGuest } from "../platform";
+import { icon, iconButton } from "./icons";
+import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 
 export interface Viewed {
   name: string;
@@ -31,12 +33,12 @@ interface Pages {
 }
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-/** The backend and who this window is in the project on screen, loaded only when a PDF needs more pages. */
+/** The backend and who this window is in the project on screen. */
 let backend = async (): Promise<{ call: Call; host: boolean }> => {
   const [app, { roleIn }] = await Promise.all([import("../app"), import("../role")]);
   return { call: app.call as Call, host: roleIn(app.state.selected) === "host" };
 };
-/** Test hook: where a PDF's pages come from. */
+/** Test hook: where PDF pages and native viewer actions go. */
 export function useViewerBackend(b: typeof backend) {
   backend = b;
 }
@@ -54,9 +56,11 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
-  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut()) : null;
-  note.hidden = !tools;
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, tools?.bar, note);
+  const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
+  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut(), share?.trigger) : share ? [share.trigger] : [];
+  const bar = tools.length ? h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...tools) : null;
+  note.hidden = !bar;
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
   const shut = () => {
@@ -71,20 +75,30 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
-      shut();
+      if (share && !share.panel.hidden) share.dismiss();
+      else shut();
     }
   };
   close.addEventListener("click", shut);
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // Focus stays in the viewer, including the action buttons or scrollable PDF pages.
-  const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...(tools?.buttons ?? [])];
+  // Focus stays in the viewer, including the open share options or scrollable PDF pages.
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
     e.preventDefault();
+    const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...tools.flatMap((tool) =>
+      share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.choices] : [tool],
+    )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
-    stops[(at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
+    const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+    stops[next].focus();
+  });
+  if (share) dialog.addEventListener("click", (e) => {
+    if (share.panel.hidden || !(e.target instanceof Node)) return;
+    if (!share.trigger.contains(e.target) && !share.panel.contains(e.target)) {
+      share.dismiss(share.panel.contains(document.activeElement));
+    }
   });
   document.addEventListener("keydown", key, true);
   document.body.append(scrim);
@@ -93,7 +107,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-function imageActions(actions: ViewerActions, note: HTMLElement, close: () => void) {
+function imageActions(actions: ViewerActions, note: HTMLElement, close: () => void, share?: HTMLButtonElement) {
   let busy = false;
   const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
     if (busy) return;
@@ -115,15 +129,80 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const unavailable = (node: Icon, name: string) => h("button", {
-    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
-  }, icon(node));
+  const annotate = h("button", {
+    type: "button", class: "viewer-action", "aria-label": "Annotate", "aria-disabled": "true", title: "Annotate (coming soon)",
+  }, icon(Pencil));
   const chat = iconButton(MessageSquare, "Chat", () => {
     close();
     actions.chat();
   }, "viewer-action");
-  const buttons = [copy, download, unavailable(Pencil, "Annotate"), unavailable(Share2, "Share"), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons };
+  return [copy, download, annotate, ...(share ? [share] : []), chat];
+}
+
+function shareActions(image: HTMLImageElement, note: HTMLElement) {
+  const panel = h("div", { class: "viewer-share-options", id: "viewer-share-options", role: "group", "aria-label": "Share image", hidden: "" });
+  let busy = false;
+  const trigger = iconButton(Share2, "Share", () => {
+    if (busy) return;
+    if (!panel.hidden) {
+      dismiss();
+      return;
+    }
+    panel.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    choices[0].focus();
+  }, "viewer-action");
+  trigger.setAttribute("aria-controls", panel.id);
+  trigger.setAttribute("aria-expanded", "false");
+
+  function dismiss(focus = true) {
+    panel.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (focus) trigger.focus();
+  }
+
+  const run = async (action: (picture: string) => Promise<string>, failure: string) => {
+    if (busy) return;
+    busy = true;
+    dismiss();
+    trigger.setAttribute("aria-disabled", "true");
+    note.textContent = "";
+    try {
+      const picture = image.src;
+      if (!isShareableImage(picture)) throw new Error("The image changed.");
+      note.textContent = await action(picture);
+    } catch (error) {
+      note.textContent = (error as { kind?: string } | null)?.kind === "stopped"
+        ? "Resume Yoke to share this image." : failure;
+    } finally {
+      busy = false;
+      trigger.removeAttribute("aria-disabled");
+    }
+  };
+
+  const open = (label: string, destination: string, url: string) => button(label, () => void run(async () => {
+    const { call } = await backend();
+    await call("open_url", { url });
+    return `Add the image to your post in ${destination}.`;
+  }, `Couldn't open ${destination}. Try again.`));
+
+  const choices = [
+    button("Share via macOS", () => void run(async (picture) => {
+      const { left, top, right, bottom } = trigger.getBoundingClientRect();
+      const { call } = await backend();
+      await call("share_image", { picture, rect: { left, top, right, bottom } });
+      return "";
+    }, "Couldn't open the macOS share sheet. Try again.")),
+    open("Open X composer", "X", "https://x.com/intent/tweet"),
+    open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true"),
+    open("Open Facebook", "Facebook", "https://www.facebook.com/"),
+    button("Copy image for Instagram", () => void run(async (picture) => {
+      await copyDisplayedImage(image, picture);
+      return "Image copied for Instagram.";
+    }, "Couldn't copy the image. Try again.")),
+  ];
+  panel.append(...choices);
+  return { trigger, panel, choices, dismiss };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page

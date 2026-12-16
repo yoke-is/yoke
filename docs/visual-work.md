@@ -32,6 +32,10 @@ Attached pictures and editable scenes remain together under the app’s `sketche
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
 
+## Share a screenshot
+
+Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. **Open X composer** and **Open LinkedIn composer** open their post forms. **Open Facebook** opens the feed, where you can choose Photo/video. Use **Copy image for Instagram** to put the picture on your clipboard.
+
 ## Repeat the browser check
 
 For publishing a built preview, record the actual native thread post and isolated wrapper, then replay them under the production CSP with host, Viewer and Collaborator windows. The HTTPS demo is intercepted locally; the check does not make a paid deployment:
