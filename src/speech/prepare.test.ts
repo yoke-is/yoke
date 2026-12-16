@@ -175,6 +175,8 @@ describe("prepareSpeech", () => {
     expect(p.text).toBe("Try 'link to a.com','link to b.com', ‘link to c.com’,‘link to d.com’ and link to myapp.vercel.app.");
     const [q] = prepareSpeech(reply("<p>Reset at example.com/Zoë's/reset?token=abc and example.com/Zoë’s/reset?token=abc now.</p>"));
     expect(q.text).toBe("Reset at link to example.com and link to example.com now.");
+    const [r] = prepareSpeech(reply("<p>Reset at example.com/Zoe\u0308's/reset?token=abc now.</p>"));
+    expect(r.text).toBe("Reset at link to example.com now.");
   });
 
   it("reads an uppercase HTTPS address in plain text as its host", () => {

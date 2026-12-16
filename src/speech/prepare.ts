@@ -41,7 +41,7 @@ const HOST = String.raw`(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:${LABEL})+(?:${D
 const HOSTED = String.raw`(?:(?:${LABEL}){2,}[a-z]{2,}|${LABEL}(?:app|so|run|info|to))${PORT}(?=\/[\p{L}\p{N}_@~%-]|\/?#\/|\/?[?#][\w.\[\]-]+=)`;
 // A URL, or a schemeless address with a path or query (example.com/private?code=1) that doesn't
 // continue a name, path or email. An apostrophe between letters (/O'Connor?code=1) is part of it.
-const URL_CHARS = String.raw`(?:[^\s<>"'‘’\x60]|(?<=[\p{L}\p{N}_])['’](?=[\p{L}\p{N}_]))+`;
+const URL_CHARS = String.raw`(?:[^\s<>"'‘’\x60]|(?<=[\p{L}\p{M}\p{N}_])['’](?=[\p{L}\p{M}\p{N}_]))+`;
 const URL_RUN = new RegExp(String.raw`https?:\/\/${URL_CHARS}|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})${URL_CHARS}`, "giu");
 // Link words that are themselves an address: a URL with a scheme, or a schemeless address.
 const ADDRESS = new RegExp(String.raw`^(?:[a-z][a-z0-9+.-]*:\/\/\S+|${HOST}(?:[/?#]\S*)?)$`, "iu");
