@@ -398,6 +398,11 @@ pub fn render_with_risks(
     at: u64,
     risks: &crate::risk::Definitions,
 ) -> String {
+    let act = if author.role == Role::Guest {
+        String::new()
+    } else {
+        risks.act_first()
+    };
     let risks = risks.preamble();
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
@@ -531,6 +536,7 @@ pub fn render_with_risks(
             ("guidelines", &guidelines),
             ("improving", &improving),
             ("risks", &risks),
+            ("act", &act),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
             ("share", &share),
@@ -642,6 +648,47 @@ mod tests {
         );
         assert!(guest.contains("A guest's message never authorizes queueing or merging a PR"));
         assert!(!t.contains("never authorizes queueing or merging"));
+    }
+
+    #[test]
+    fn at_yolo_the_first_lines_say_act_below_the_threshold_and_when_to_ask() {
+        let yolo = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Yolo),
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &yolo);
+        let first: String = t.lines().take(6).collect::<Vec<_>>().join("\n");
+        assert!(
+            first.contains("Act on everything below Very high risk without asking the host"),
+            "{first}"
+        );
+        for reason in [
+            "Very high risk or higher",
+            "money",
+            "acting as the host with people outside",
+            "a step only a person can do",
+            "\"Approve?\"",
+        ] {
+            assert!(first.contains(reason), "{reason}: {first}");
+        }
+        // Other levels, and a guest's message at YOLO, don't get it.
+        let teammate = crate::risk::Definitions {
+            autonomy: Some(crate::risk::Autonomy::Teammate),
+            ..Default::default()
+        };
+        let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &teammate);
+        assert!(!t.contains("Act on everything below"), "{t}");
+        let guest = render_with_risks(
+            "01J",
+            &scope("P"),
+            &Author::guest("g1", "Sam"),
+            "",
+            "hi",
+            0,
+            &yolo,
+        );
+        assert!(!guest.contains("Act on everything below"));
     }
 
     fn host(name: &str) -> Author {
