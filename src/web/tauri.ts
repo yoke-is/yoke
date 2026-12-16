@@ -35,7 +35,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!member || admitted || sub() !== leaving.sub) return;
     const token = await env.token();
     if (!await store.valid(leaving.sub) || sub() !== leaving.sub) return;
-    await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+    await env.fetch(`${relay}/api/rooms/${room}/leave`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, keepalive: true });
   }
   async function check() { if (!await store.valid(sub())) { drop(); env.stale(); } }
   const lifecycle = () => void check();

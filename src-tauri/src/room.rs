@@ -3627,6 +3627,8 @@ pub(crate) mod tests {
             &none,
         );
         assert!(h.room.members.is_empty() && h.room.held.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.members.is_empty() && saved.room.held.is_empty());
         assert!(sous.sent.borrow().is_empty());
         // Not removed by the host: a new invite brings them back to wait again.
         h.on_frame(
