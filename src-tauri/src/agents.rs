@@ -199,9 +199,10 @@ pub fn type_line(
     let k = b.kitchen_of(project)?;
     // No retry: a failed call may still have typed, and a second try would
     // type the line twice.
-    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?);
+    let screen = b
+        .kitchen_call(&k.host, &k.name, &["peek", "--", cook])
+        .and_then(|out| parse_screen(&out));
     if typing == Typing::Unseen {
-        let label = cook_label(b, project, cook)?;
         match &screen {
             Err(e) => {
                 eprintln!(
@@ -209,12 +210,14 @@ pub fn type_line(
                     project.id
                 );
                 return Err(BridgeError::Refused(format!(
-                    "Couldn't read {label}'s screen, so nothing was typed. Try again."
+                    "Couldn't read {}'s screen, so nothing was typed. Try again.",
+                    cook_label(b, project, cook)?
                 )));
             }
             Ok(s) if s.state == "blocked" || at_question(&s.lines) => {
                 return Err(BridgeError::Refused(format!(
-                    "{label} is waiting on a question or is blocked, so a typed line could answer it. Answer it first."
+                    "{} is waiting on a question or is blocked, so a typed line could answer it. Answer it first.",
+                    cook_label(b, project, cook)?
                 )));
             }
             Ok(_) => {}
@@ -1556,6 +1559,13 @@ mod tests {
             );
         }
         assert!(refused("not json").starts_with("Couldn't read eng1's screen"));
+        // A peek that fails outright (kitchen, ssh) is the same refusal, never its raw error.
+        std::fs::remove_file(rig.dir.path().join("peek.json")).unwrap();
+        let e = type_line(&rig.bridge, &p, "failpeek", "y", Typing::Unseen).unwrap_err();
+        assert!(
+            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")),
+            "{e:?}"
+        );
         assert!(
             rig.calls().iter().all(|c| c[0] == "peek"),
             "no key was sent: {:?}",
