@@ -569,9 +569,10 @@ export interface AuditEntry {
 }
 
 /** An agent's comment that asks a person something: an unblock request, or any question mark
- *  outside a link (whose query isn't a question). */
+ *  but the one starting a link's query (`…/pull/9?diff=split`). */
 function asks(text: string): boolean {
-  return /^\s*unblock:/i.test(text) || text.replace(/\bhttps?:\/\/\S+/gi, "").includes("?");
+  const unlinked = text.replace(/\bhttps?:\/\/\S+/gi, (link) => link.replace(/\?(?=\w)/g, ""));
+  return /^\s*unblock:/i.test(text) || unlinked.includes("?");
 }
 
 /** A task's comments for its page: people's comments, and what an agent asks of them, stay in
