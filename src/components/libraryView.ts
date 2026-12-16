@@ -374,10 +374,8 @@ async function addUrl(p: Project) {
 async function startRecording(p: Project) {
   const s = shelf(p.id);
   if (asking || recording) return render();
-  if (!connectionsRunning()) {
-    s.error = connectionPauseReason("recording");
-    return render();
-  }
+  // The Record panel says why while stopped (see adderPanel).
+  if (!connectionsRunning()) return render();
   discardTake();
   const turn = micTurn;
   asking = p.id;
@@ -517,7 +515,9 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
       );
     }
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
-    return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close);
+    // Read at each draw, so the note goes with Resume.
+    const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", role: "status" }, connectionPauseReason("recording"));
+    return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close, paused);
   }
   return null;
 }

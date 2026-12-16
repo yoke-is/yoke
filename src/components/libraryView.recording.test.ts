@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = {
@@ -84,7 +86,10 @@ describe("Library recording and Stop", () => {
     await flush();
     expect(recorders[0].state).toBe("inactive");
     expect(tracks.every((t) => t.stopped)).toBe(true);
-    expect(show().textContent).not.toContain("Stop recording");
+    const view = show().textContent;
+    expect(view).not.toContain("Stop recording");
+    // What was recorded before Stop is kept for Save or Discard.
+    expect(view).toContain("Save to Library");
   });
 
   it("doesn't start one when the microphone is granted after Stop", async () => {
@@ -95,6 +100,7 @@ describe("Library recording and Stop", () => {
     await flush();
     expect(recorders).toHaveLength(0);
     expect(tracks.every((t) => t.stopped)).toBe(true);
+    expect(show().textContent).toContain("Stopped. Resume before recording.");
   });
 
   it("doesn't ask for the microphone while stopped, and says why", async () => {
@@ -103,12 +109,15 @@ describe("Library recording and Stop", () => {
     await flush();
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(show().textContent).toContain("Stopped. Resume before recording.");
+    // The note is about now: Resume takes it away.
+    observeStop(false);
+    expect(show().textContent).not.toContain("Stopped.");
   });
 });
 
 describe("the microphone prompt", () => {
   it("doesn't promise audio stays on this Mac, since a shared Library keeps recordings on the host's", () => {
-    const plist = readFileSync("src-tauri/Info.plist", "utf8");
+    const plist = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/Info.plist"), "utf8");
     const prompt = plist.match(/<key>NSMicrophoneUsageDescription<\/key>\s*<string>([^<]*)<\/string>/)?.[1] ?? "";
     expect(prompt).not.toMatch(/never leaves/i);
     expect(prompt).toMatch(/Library/);
