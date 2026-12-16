@@ -37,7 +37,7 @@ function thumbnail(pr: Product, big = false): HTMLElement {
   if (!thumbs.has(key)) {
     thumbs.set(key, null);
     asking.add(key);
-    void call<string | null>("product_thumbnail", { project: pr.project })
+    void call<string | null>("product_thumbnail", { id: pr.id })
       .then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {})
       .finally(() => asking.delete(key));
   }
@@ -52,14 +52,14 @@ async function setVisibility(pr: Product, s: Shelf, access: "public" | "permissi
   s.loading = true;
   render();
   let failed: string | undefined;
-  try { await setAccess(pr.project, access); noteAccess(pr.project, access); }
+  try { await setAccess(pr.id, access); noteAccess(pr.id, access); }
   catch (e) {
     const err = e as { kind?: string; message?: string } | null;
     // Stopped: nothing was sent, so nothing changed.
     if (err?.kind === "stopped" && err.message) failed = err.message;
     else {
       failed = `Couldn't finish changing who can open ${pr.name}. Check the setting before retrying.`;
-      noteAccess(pr.project, null);
+      noteAccess(pr.id, null);
     }
   }
   await load(s);
@@ -95,7 +95,7 @@ function goTo(pr: Product, s: Shelf) {
   if (pr.visibility !== "private" || pr.state !== "live") return void call("open_url", { url: pr.url }).catch(() => {});
   const failed = `Couldn't open ${pr.name}. Sign in and try again.`;
   const say = (error?: string) => { s.error = error; render(); };
-  void call("site_preview_open", { id: pr.project }).then(() => { if (s.error === failed) say(); }, () => say(failed));
+  void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
 
 function builder(name: string | null): HTMLElement | null {

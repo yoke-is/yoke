@@ -10,7 +10,7 @@ const { sitePreview } = await import("./sitePreview");
 
 const now = Date.now() / 1000;
 const product = (o: Partial<Product> = {}): Product => ({
-  project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "public", can_switch: true,
+  id: o.project ?? "p1", project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "public", can_switch: true,
   state: "live", description: "Signups at a glance.", built_by: "Wren Ito", deployed_at: now - 7200, ...o,
 });
 let n = 0;
@@ -254,6 +254,36 @@ it("opens a side panel whose Go to opens the address, and closes it", async () =
   expect(app.call).toHaveBeenCalledWith("open_url", { url: "https://ydp-p1.yoke-is.workers.dev" });
   panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
   expect(document.querySelector(".side-panel")).toBeNull();
+});
+
+it("switches, opens and reads the picture of a named product by its preview id", async () => {
+  const p = project() as { id: string };
+  const id = `${p.id}.abcdef0123456789`;
+  const base = product({ id: p.id, project: p.id, name: "Yoke" });
+  const named = product({ id, project: p.id, name: "Dashboard", url: "https://dashboard.example.test", visibility: "private" });
+  const screenshot = (preview: string) => `data:image/png;base64,${preview === id ? "BBBB" : "AAAA"}`;
+  app.call.mockImplementation(async (cmd: string, args) => {
+    if (cmd === "products") return [base, named];
+    if (cmd === "product_thumbnail") return screenshot(args.id);
+    if (cmd === "site_access_set" && args.id === id) named.visibility = "public";
+    return null;
+  });
+  const draw = () => drawn(() => shippedView(p as never));
+  app.render.mockImplementation(draw);
+  draw(); await flush(); await flush();
+  const tiles = [...document.querySelectorAll<HTMLButtonElement>(".shipped-open")];
+  expect(tiles.map(tile => tile.querySelector("img")?.src)).toEqual([screenshot(p.id), screenshot(id)]);
+  expect(app.call).toHaveBeenCalledWith("product_thumbnail", { id });
+  tiles[1].click();
+  expect(document.querySelector<HTMLImageElement>(".side-panel img")?.src).toBe(screenshot(id));
+  press(".side-panel", "Go to");
+  expect(app.call).toHaveBeenCalledWith("site_preview_open", { id });
+  press(".side-panel", "Public");
+  press(".side-panel", "Make public");
+  expect(accessSet()).toEqual([{ id, access: "public" }]);
+  await flush(); await flush();
+  press(".side-panel", "Go to");
+  expect(app.call).toHaveBeenLastCalledWith("open_url", { url: named.url });
 });
 
 it("points to Deploy when nothing is shipped, and says so when the list can't be read", async () => {

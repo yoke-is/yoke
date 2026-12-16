@@ -136,7 +136,7 @@ export function chatView(p: Project): HTMLElement {
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, turns, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, reviewNotice ? null : noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...windowed(p, turns, start, end, wanted, s.later, known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), ...waitingCards(p), activityProblem(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -733,6 +733,11 @@ function startHere(p: Project): HTMLElement | null {
       state.relayUp ? withContext(button("Invite people", () => openDialog("invite", p.id), "btn"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
     ),
   );
+}
+
+function activityProblem(p: Project): HTMLElement | null {
+  const e = chat.activityError.get(p.id);
+  return e ? h("p", { class: "muted activity-problem" }, e) : null;
 }
 
 function sendProblem(p: Project): HTMLElement | null {
