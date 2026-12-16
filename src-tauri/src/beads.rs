@@ -326,11 +326,22 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
+    show_checked(b, project, id, || Ok(()))
+}
+
+/// Read a bead with a caller check between the detail and comments commands.
+pub(crate) fn show_checked(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    before_comments: impl FnOnce() -> Result<()>,
+) -> Result<BeadDetail> {
     check_bead_id(id)?;
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+    before_comments()?;
     let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
 }
