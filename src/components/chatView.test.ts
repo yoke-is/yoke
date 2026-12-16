@@ -110,6 +110,19 @@ describe("a message sent to several agents", () => {
     expect([...view.querySelectorAll(".msg.me .bubble .mention")].map((n) => n.textContent)).toEqual(["@yoke"]);
   });
 
+  it("keeps literal mentions in links and image captions intact", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "[Ask @yoke now](https://example.com)\n\n![Diagram by @yoke](data:image/png;base64,YQ==)";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const bubble = chatView(p as never).querySelector(".msg.me .bubble");
+    expect(bubble?.querySelector("[role=link]")?.textContent).toBe("Ask @yoke now");
+    expect(bubble?.querySelector("img")?.alt).toBe("Diagram by @yoke");
+    expect(bubble?.querySelector(".media-caption")?.textContent).toBe("Diagram by @yoke");
+  });
+
   it("distinguishes cancellation controls for recipients that share a display name", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
