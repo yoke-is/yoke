@@ -112,7 +112,7 @@ it("keeps the latest mute while the next Natural paragraph is authorizing", asyn
   await vi.waitFor(() => expect(x.clips).toHaveLength(1));
   (x.clips[0] as { onended: (() => void) | null }).onended?.();
   await vi.waitFor(() => expect(release).toBeTypeOf("function"));
-  expect(x.player.state.status).toBe("charging");
+  expect(x.player.state.status).toBe("playing");
   x.player.setMuted(true);
   release({ status: "audio", clips: [{ mp3_b64: "AA==", words: [] }] });
   await vi.waitFor(() => expect(x.clips).toHaveLength(2));
