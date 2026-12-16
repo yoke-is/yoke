@@ -3053,6 +3053,19 @@ mod tests {
             .unwrap_err(),
             "Wait for the host to let you in first."
         );
+        assert_eq!(
+            g.queue_library(&crate::library_room::Ask::List {}, &[])
+                .unwrap_err(),
+            "Wait for the host to let you in first."
+        );
+        let pointer = crate::canvas_room::Cursor {
+            doc: None,
+            x: 0.0,
+            y: 0.0,
+            sel: Vec::new(),
+        };
+        g.queue_cursor(&pointer).unwrap();
+        assert!(g.take_canvas_out().is_empty(), "nothing to seal it with");
         let (frames, r) = h.admit("m1", &sous, &sam());
         r.unwrap();
         let frames = relayed(frames, HOST, &mut seq);
@@ -3400,8 +3413,12 @@ mod tests {
         let guest = Arc::new(Mutex::new(g));
         let gstop = Arc::new(AtomicBool::new(false));
         let url = format!("{}/api/rooms/{room_id}/ws", base.replace("http", "ws"));
-        let (gr, gs) = (Arc::clone(&guest), Arc::clone(&gstop));
-        let gt = std::thread::spawn(move || run(&gr, &guest_token, &url, &gs, &|| {}));
+        let start_guest = |guest: &Arc<Mutex<GuestRoom>>, stop: &Arc<AtomicBool>| {
+            let (g, s) = (Arc::clone(guest), Arc::clone(stop));
+            let (url, token) = (url.clone(), guest_token.clone());
+            std::thread::spawn(move || run(&g, &token, &url, &s, &|| {}))
+        };
+        let gt = start_guest(&guest, &gstop);
         let hstop = Arc::new(AtomicBool::new(false));
         let (ht, tx) = start_host(Arc::clone(&hstop));
         let ack = |n: usize| {
@@ -3447,7 +3464,7 @@ mod tests {
             .unwrap();
         std::thread::sleep(Duration::from_secs(2));
         let hstop = Arc::new(AtomicBool::new(false));
-        let (ht, _tx) = start_host(Arc::clone(&hstop));
+        let (ht, tx) = start_host(Arc::clone(&hstop));
         wait_for("delivery after the host is back", 40, || {
             guest.lock().unwrap().thread().iter().any(|e| matches!(e, Event::Reply { text, .. } if text.contains("while the host was away")))
         });
@@ -3480,6 +3497,38 @@ mod tests {
                 .iter()
                 .any(|m| m.id == member && m.role == crate::room::RoomRole::Viewer)
         });
+        // They leave, and join again by a Viewer's key-less link. The relay takes a Viewer's ask for
+        // the key, and the host, who had let them in, hands it over only at the next Admit.
+        gstop.store(true, Ordering::Relaxed);
+        gt.join().unwrap();
+        let (id, secret) = api.invite(crate::room::RoomRole::Viewer).unwrap();
+        let link = host.lock().unwrap().keyless_invite(&id, &secret);
+        let guest = Arc::new(Mutex::new(
+            GuestRoom::join(
+                &d.path().join("again"),
+                &link,
+                "Sam",
+                &base,
+                &RelayRedeem,
+                &guest_token,
+            )
+            .unwrap(),
+        ));
+        let gstop = Arc::new(AtomicBool::new(false));
+        let gt = start_guest(&guest, &gstop);
+        wait_for("the Viewer's ask for the key", 30, || {
+            let h = host.lock().unwrap();
+            h.room.members.iter().any(|m| m.id == member && !m.admitted)
+        });
+        assert!(guest.lock().unwrap().j.key.is_empty());
+        let (frames, r) = host.lock().unwrap().admit(&member, sous.as_ref(), &api);
+        r.unwrap();
+        frames.into_iter().for_each(|f| tx.send(f).unwrap());
+        wait_for("the project, opened with the key", 30, || {
+            guest.lock().unwrap().has_beads()
+        });
+        let key = host.lock().unwrap().room.key.clone();
+        assert_eq!(guest.lock().unwrap().j.key, key);
         hstop.store(true, Ordering::Relaxed);
         gstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
