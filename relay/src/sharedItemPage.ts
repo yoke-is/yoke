@@ -9,6 +9,8 @@ body{margin:0;padding:clamp(1rem,5vw,3rem)}
 main{max-width:46rem;margin:clamp(1rem,7vh,5rem) auto;padding:clamp(1.25rem,5vw,3rem);border:1px solid #e1ded6;border-radius:1rem;background:#fff}
 h1{margin:0 0 .85rem;font-size:clamp(1.5rem,5vw,2.35rem);line-height:1.18;overflow-wrap:anywhere}
 article{white-space:pre-wrap;overflow-wrap:anywhere}
+nav{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
+nav:empty{display:none}
 p{margin:.75rem 0}
 p:empty{display:none}
 a{display:inline-block;margin:.4rem 0;padding:.48rem .85rem;border:1px solid currentColor;border-radius:6px;color:#6b4700;text-underline-offset:.16em}
@@ -39,11 +41,11 @@ function html(title: string, body: string, scripts: string, token: string): stri
 </head><body>${body}${scripts}</body></html>`;
 }
 
-export function sharedItemPage(room: string, id: string): Response {
+export function sharedItemPage(room: string, id: string, webApp: string): Response {
   if (!ID.test(room) || !ID.test(id)) return new Response(null, { status: 404 });
   const token = nonce();
-  const body = `<main data-item="/api/rooms/${room}/shares/${id}"><h1>Shared item</h1>
-<p role="status">Opening shared item…</p><article hidden></article>
+  const body = `<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><h1>Shared item</h1>
+<p role="status">Opening shared item…</p><article hidden></article><nav aria-label="Open in Yoke"></nav>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>`;
   return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token), {
     headers: {

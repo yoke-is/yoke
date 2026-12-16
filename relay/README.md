@@ -103,8 +103,11 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 A shared item opens at `/s/<room>/<id>#k=<key>`. The host makes the link with a
 fresh random 16-byte id in lowercase hex and a separate random 256-bit AES-GCM key
 in base64url. The key stays in the fragment. The reader decrypts on the device and
-renders only the snapshot's `{kind, title, text}` as text. The `kind` is `message`,
-`task`, or `epic`. The snapshot sent to the relay is `sealed`: unpadded base64url of
+renders the snapshot's title and text as text. The shape is `{kind, id?, title, text}`,
+where `kind` is `message`, `task`, or `epic`. The optional canonical item id enables
+opening the item in an existing project for signed-in members. The handoff carries
+the room, kind and item id, with browser availability following `WEB_JOIN_RELAY`.
+The snapshot sent to the relay is `sealed`: unpadded base64url of
 a fresh 12-byte nonce followed by ciphertext and its AES-GCM tag.
 
 All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
@@ -114,7 +117,7 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 | POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. |
 | PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
 | PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
-| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
+| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
 | DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
 
 For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
