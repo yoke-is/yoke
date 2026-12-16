@@ -3041,15 +3041,21 @@ mod tests {
         let again = h.on_frame(ask(first, &token, &mut seq), &sous, &sam());
         let again = again[0].body.as_deref().unwrap();
         assert!(crate::keywrap::unwrap(first, &token, again, ROOM, "m1").is_some());
-        // Admitted before the ask came: the ask, once it proves a token, gets the key at once;
-        // one that proves none gets nothing.
+        // Admitted before the ask came: one that proves a token puts them back to waiting, and
+        // the key goes at the next Admit; one that proves none changes nothing.
         let (mut h2, _) = pair(&d.path().join("p2"));
         let t2 = crate::room::tests::link_token(&mut h2);
         h2.admit("m1", &sous, &sam()).1.unwrap();
         assert!(h2
             .on_frame(ask(&other, &forged, &mut seq), &sous, &sam())
             .is_empty());
-        let late = h2.on_frame(ask(&other, &t2, &mut seq), &sous, &sam());
+        assert!(h2.room.members[0].admitted);
+        assert!(h2
+            .on_frame(ask(&other, &t2, &mut seq), &sous, &sam())
+            .is_empty());
+        assert!(!h2.room.members[0].admitted);
+        let (late, r) = h2.admit("m1", &sous, &sam());
+        r.unwrap();
         let late = late[0].body.as_deref().unwrap();
         assert!(crate::keywrap::unwrap(&other, &t2, late, ROOM, "m1").is_some());
         // Closing the room forgets the tokens of the invites it withdrew.
@@ -3070,13 +3076,17 @@ mod tests {
         g.hello(true, Some(HOST), None);
         let mut seq = 0;
         let out = g.outgoing(&HashSet::new());
-        // Admitted first, asked after: the key comes back with the answer to the ask.
+        // Admitted first, asked after: the host is asked again, and the key goes at that Admit.
         h.admit("m1", &sous, &sam()).1.unwrap();
-        let back = h.on_frame(
-            relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0),
-            &sous,
-            &sam(),
-        );
+        assert!(h
+            .on_frame(
+                relayed(vec![out[0].1.clone()], "m1", &mut seq).remove(0),
+                &sous,
+                &sam(),
+            )
+            .is_empty());
+        let (back, r) = h.admit("m1", &sous, &sam());
+        r.unwrap();
         for f in relayed(back, HOST, &mut seq) {
             g.on_frame(f, now);
         }
