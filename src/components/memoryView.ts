@@ -553,7 +553,7 @@ function editor(p: Project, it: Item): HTMLElement {
 }
 
 function head(kinds: { key: string; label: string }[]): HTMLElement {
-  const group = h("div", { class: "mem-filter", role: "group", "aria-label": "History author" });
+  const group = h("div", { class: "sub-seg mem-filter", role: "group", "aria-label": "History author" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
       filter = f.key;
@@ -567,7 +567,7 @@ function head(kinds: { key: string; label: string }[]): HTMLElement {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kindPicker(kinds), by);
+  return h("div", { class: "sub-bar mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kindPicker(kinds), by);
 }
 
 /** Narrow History to one moment kind; shown once there is more than one kind to choose from. */
