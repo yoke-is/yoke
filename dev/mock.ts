@@ -30,6 +30,16 @@ if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 const previewAccess = new Map<string, string>();
+const previewOnline = new Map<string, boolean>();
+const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
+const siteMode = params.get("site");
+const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
+const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
+function namedProducts(project: string) {
+  const demo = { id: demoPreview(project), name: "Metrics dashboard", folder: "dashboard" };
+  const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
+  return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
+}
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
@@ -1972,9 +1982,12 @@ mockIPC(async (cmd, args) => {
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
-    case "plugin:dialog|open":
-      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
+    case "plugin:dialog|open": {
+      const options = a.options as { directory?: boolean; title?: string; defaultPath?: string } | undefined;
+      if (options?.title === "Choose a product folder") return `${options.defaultPath}/dashboard`;
+      if (options?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    }
     // ?noscreen: Yoke hasn't been given Screen Recording yet.
     case "screenshot_access":
       return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
@@ -2038,35 +2051,67 @@ mockIPC(async (cmd, args) => {
     case "site_preview_open":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(`as the host: ${a.id}`);
       return null;
-    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: waiting for credits; `?site=several`: the project and its dashboard.
     case "site_deploy_state":
     {
-      const live = params.get("site") === "live" || params.get("site") === "paused";
-      const pack = { state: params.get("site") === "paused" ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
-      const url = "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev";
+      const id = String(a.id);
+      const project = id.split(".", 1)[0];
+      const named = id === project ? null : namedProducts(project).find(product => product.id === id);
+      const live = previewOnline.get(id) ?? (id === project ? ["live", "paused", "several"].includes(siteMode ?? "") : !!named);
+      const paused = live && (siteMode === "paused" || siteMode === "several" && id === demoPreview(project)) && !previewOnline.has(id);
+      const pack = { state: paused ? "paused" : live ? "live" : "none", paid_until: live ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
+      const url = previewUrl(id);
       const now = Date.now() / 1000;
       const history = live ? [
         { at: now - 4 * 60, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "3f2a9c4" },
         { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
         { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
       ] : [];
-      return { local: true, access: previewAccess.get(String(a.id)) ?? "permissioned", site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
+      return { local: find(project)?.kitchen.host === "local", access: previewAccess.get(id) ?? "permissioned", site: named?.folder ?? (siteMode === "none" ? null : "dist"), live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack, products: id === project ? namedProducts(project) : [] };
     }
     // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
     case "products": {
       if (params.get("shipped") === "none") return [];
       if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
-      return SHIPPED.map(([project, name, description, state, access, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: (previewAccess.get(project) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      const project = String(a.project);
+      if (siteMode === "several" || namedPreviews.size) {
+        const own = previewOnline.get(project) ?? (siteMode === "live" || siteMode === "several");
+        const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
+        return products.map(({ id, name }) => {
+          const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+        });
+      }
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_thumbnail": {
-      const kind = SHIPPED.findIndex(([project]) => project === a.project);
+      const sample = SHIPPED.findIndex(([id]) => id === a.id);
+      const kind = sample === -1 && (siteMode === "several" || namedPreviews.size) ? String(a.id).includes(".") ? 0 : 1 : sample;
       return kind < 0 ? null : `data:image/svg+xml;utf8,${encodeURIComponent(shippedThumb(kind))}`;
     }
-    case "site_deploy":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
+    case "site_deploy": {
+      let id = String(a.id);
+      const product = a.product as unknown as { name: string; folder: string } | undefined;
+      if (product) {
+        const prefix = `${find(id)?.folder}/`;
+        const { folder } = product, name = product.name.trim();
+        const normalized = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+        if (!folder.startsWith(prefix)) throw { kind: "invalid", message: "Pick a folder inside this project." };
+        if ([find(id)?.name ?? "", ...namedProducts(id).map(product => product.name)].some(used => normalized(used) === normalized(name))) {
+          throw { kind: "invalid", message: "Pick a different product name." };
+        }
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${normalized(name)}`));
+        const key = [...new Uint8Array(hash, 0, 8)].map(n => n.toString(16).padStart(2, "0")).join("");
+        id = `${id}.${key}`;
+        namedPreviews.set(id, { id, name, folder: folder.slice(prefix.length) });
+      }
+      previewOnline.set(id, true);
+      return { at: Date.now() / 1000, project: id, action: "deploy", ok: true, url: previewUrl(id), undo: "take the preview down", skipped: ["/credentials.js"] };
+    }
     case "site_roll_back":
-      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
+      previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
     case "starter_ci_state": {
@@ -2126,7 +2171,7 @@ mockIPC(async (cmd, args) => {
 /** When the page opened: a sample keeps its deploy time, part of what it is, however often it's read. */
 const opened = Date.now() / 1000;
 
-/** Sample products: project, name, description, the relay's state and access, who deployed it, seconds ago. */
+/** Sample products: preview id, name, description, relay state and access, who deployed it, seconds ago. */
 const SHIPPED: [string, string, string, string, string, string, number][] = [
   ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "permissioned", "Wren Ito", 2 * 3600],
   ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "public", "Ada Park", 26 * 3600],
