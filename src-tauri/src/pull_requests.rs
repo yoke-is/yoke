@@ -81,6 +81,7 @@ pub fn read(
     id: Option<&str>,
     repo: Option<&str>,
     number: u64,
+    destination_only: bool,
 ) -> Result<PullRequest, BridgeError> {
     if number == 0 {
         return Err(BridgeError::Invalid("Invalid pull request number".into()));
@@ -108,6 +109,9 @@ pub fn read(
         None
     };
     let repo = resolve_repo(repo, origin.as_deref())?;
+    if destination_only {
+        return Ok(with_state(repo, number, None));
+    }
     let args = vec![
         "pr".into(),
         "view".into(),
