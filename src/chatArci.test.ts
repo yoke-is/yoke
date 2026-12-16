@@ -16,7 +16,7 @@ it("each new task list is compared with the last one, so the Accountable person 
   expect(tellArci).not.toHaveBeenCalled();
   const second = [{ ...task, status: "closed" }];
   noteBeads("p", second);
-  expect(tellArci).toHaveBeenCalledWith("p", first, second);
+  expect(tellArci).toHaveBeenCalledWith("p", first, second, expect.any(Function));
   noteBeads("p", second);
   expect(tellArci).toHaveBeenCalledTimes(1);
 });

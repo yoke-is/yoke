@@ -175,7 +175,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
-  if (before) void tellArci(projectId, before, beads);
+  if (before) void tellArci(projectId, before, beads, (id) => messageAuthor(projectId, id));
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
