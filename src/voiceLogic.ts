@@ -51,8 +51,11 @@ function source(c: VoiceChoices) {
   return c.voices[SOURCE] ?? { agents: {} };
 }
 
+/** Whether an earlier version saved a voice or speed for one agent, which no longer applies. */
+export const hasAgentChoices = (c: VoiceChoices) => [source(c).agents, c.speed.agents].some((m) => Object.keys(m ?? {}).length > 0);
+
 /** The default voice, unless it is no longer on this Mac; null is the system voice. Per-agent
- *  choices an earlier version saved in voices.json are ignored: nothing can show or clear them. */
+ *  choices an earlier version saved in voices.json are ignored, which Settings says. */
 export function resolveVoice(c: VoiceChoices, list: MacVoice[]): MacVoice | null {
   const id = source(c).default;
   return (id && list.find((v) => v.id === id)) || null;

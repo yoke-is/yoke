@@ -4,7 +4,7 @@ import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { NATURAL_PREFERENCE_EVENT } from "./speech/naturalSpeaker";
-import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
+import { groupVoices, hasAgentChoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
 import { VOICE_PREVIEW_CHANGED, voicePreview, voices } from "./voices";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -116,6 +116,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
+      ...(hasAgentChoices(choices) ? [h("p", { class: "help" }, "A voice or speed you picked for one agent is no longer used. Every agent uses these.")] : []),
       settingsHelp(natural
         ? "Mac voices read replies on this device. You can download Enhanced or Premium Mac voices in System Settings > Accessibility > Spoken Content > System Voice."
         : "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
