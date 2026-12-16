@@ -407,7 +407,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
   // What the message carries shows as thumbnails under its words, not as its list of paths.
   const files = sentAttachments(t.text);
   // The host's own window, for a file the host attached: a guest can name any path.
-  const hostFiles = state.role === "host" && t.author.role !== "guest";
+  const hostFiles = state.role === "host" && t.author.role === "host";
   // Keep reads the file on this Mac, so only in a project here (`attached_in` in library.rs).
   const keepable = hostFiles && p.kitchen.host === "local";
   const sent = h(
