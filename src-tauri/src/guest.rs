@@ -72,6 +72,24 @@ pub struct Invite {
     pub key: Option<String>,
     pub token: Option<String>,
     pub secret: String,
+    /// The project's display name as the host's app put it in the link (`n=`); empty when none.
+    pub name: String,
+}
+
+/// `s` with its `%XX` escapes decoded; None when one doesn't read or the result isn't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s.as_bytes()[i] == b'%' {
+            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(s.as_bytes()[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The invite among the URLs macOS opened Yoke with: the first `yoke://join/…` link
@@ -158,12 +176,18 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
                 .into(),
         );
     }
+    // A name that doesn't read is left out: the invite still works.
+    let name = field("n=")
+        .and_then(|n| percent_decode(&n))
+        .map(|n| crate::chat::display_name(&n))
+        .unwrap_or_default();
     Ok(Invite {
         relay,
         room: room.to_ascii_lowercase(),
         token: if key.is_some() { None } else { token },
         key,
         secret,
+        name,
     })
 }
 
@@ -274,6 +298,9 @@ pub struct Joined {
     key_token: Option<String>,
     pub member: String,
     pub name: String,
+    /// The project's name from the invite link; empty when the link named none.
+    #[serde(default)]
+    project: String,
     #[serde(default)]
     last_seq: u64,
     #[serde(default)]
@@ -489,6 +516,7 @@ impl GuestRoom {
             key_token: i.token,
             member,
             name,
+            project: i.name,
             last_seq: 0,
             admitted: false,
             removed: false,
@@ -1352,7 +1380,11 @@ impl GuestRoom {
         });
         Project {
             id: self.j.room.clone(),
-            name: "Shared project".into(),
+            name: if self.j.project.is_empty() {
+                "Shared project".into()
+            } else {
+                self.j.project.clone()
+            },
             folder: String::new(),
             kitchen: KitchenRef {
                 host: "the host's Mac".into(),
@@ -2110,7 +2142,8 @@ mod tests {
                 room: ROOM.into(),
                 key: Some(key.clone()),
                 token: None,
-                secret: "abc_-1".into()
+                secret: "abc_-1".into(),
+                name: String::new(),
             }
         );
         let i = parse_link(
@@ -2248,6 +2281,7 @@ mod tests {
             key: Some(key.clone()),
             token: None,
             secret: "abc".into(),
+            name: String::new(),
         };
         // Pasted, or opened from the join page by a Yoke whose default is production.
         assert_eq!(parse_link(&link, "https://yoke.is").unwrap(), staging);
@@ -3975,6 +4009,46 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_sees_the_project_named_in_the_invite_link() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(&d.path().join("host"));
+        h.room.room = ROOM.into();
+        h.room.relay = "https://relay.test".into();
+        let join = |dir: &str, link: &str| {
+            GuestRoom::join(
+                &d.path().join(dir),
+                link,
+                "Sam",
+                "https://relay.test",
+                &FakeRelay,
+                &tokens(),
+            )
+            .unwrap()
+            .project()
+            .name
+        };
+        // A single-use link carries a token, a reusable one the key: both name the project.
+        let single = invite_link(&h.room, "inv-secret", &crate::keywrap::new_token());
+        for (kind, link) in [
+            ("single", single),
+            ("reusable", secret_link(&h.room, "inv-secret")),
+        ] {
+            let dir = |n: &str| format!("{kind}-{n}");
+            let named = crate::room::invite_link_named(link.clone(), "Sparkle");
+            assert_eq!(join(&dir("a"), &named), "Sparkle");
+            // After a restart too: the name is kept with the room.
+            let saved = GuestRoom::load(&d.path().join(dir("a"))).unwrap().unwrap();
+            assert_eq!(saved.project().name, "Sparkle");
+            let named = crate::room::invite_link_named(link.clone(), "Site & co #1");
+            assert_eq!(join(&dir("b"), &named), "Site & co #1");
+            // No name, or one that doesn't read: the room still joins, under the generic name.
+            assert_eq!(join(&dir("c"), &link), "Shared project");
+            assert_eq!(join(&dir("d"), &format!("{link}&n=%ZZ")), "Shared project");
+            assert_eq!(join(&dir("e"), &format!("{link}&n=%FF")), "Shared project");
+        }
+    }
+
+    #[test]
     fn a_saved_room_on_a_relay_yoke_doesnt_know_is_not_connected() {
         let d = tempfile::tempdir().unwrap();
         // `pair` saves a room on https://relay.test, which isn't one of Yoke's relays.
@@ -4201,6 +4275,7 @@ mod tests {
             key: None,
             token: None,
             secret: "inv".into(),
+            name: String::new(),
         };
         let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
         t.join().unwrap();
@@ -4215,6 +4290,7 @@ mod tests {
             key: None,
             token: None,
             secret: "inv".into(),
+            name: String::new(),
         };
         let (base, t) = http_once(
             201,
@@ -4247,6 +4323,7 @@ mod tests {
             key: None,
             token: None,
             secret: "inv".into(),
+            name: String::new(),
         };
         let said = |status, body| {
             let (base, t) = http_once(status, body);
