@@ -580,7 +580,9 @@ class Board {
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
-  private async makeAccountable(b: Bead, to: string) {
+  /** `expect` is Undo's: change it only if it's still that, so an Undo never takes away a
+   *  change someone made since. */
+  private async makeAccountable(b: Bead, to: string, expect?: string) {
     const before = this.accountable[b.id] ?? "";
     if (to === before || this.accounting.has(b.id)) return;
     const set = (who: string) => {
@@ -596,7 +598,7 @@ class Board {
     let ok = true;
     let done: { changed?: unknown; before?: unknown } | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to });
+      done = await this.call<{ changed?: unknown; before?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, ...(expect === undefined ? {} : { expect }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -607,12 +609,16 @@ class Board {
     // The change history stays on the host's Mac: a guest's board doesn't read it.
     else if (!this.room) await this.readAccountableChanges(b.id);
     this.render();
-    if (!ok) return;
+    if (!ok) {
+      // Someone may have changed it since: show who it is now rather than this window's guess.
+      if (expect !== undefined) void (this.room ? this.loadRoomAccountable().then((c) => c && this.render()) : this.reloadAccountable());
+      return;
+    }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
     if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
     // Undo puts back what the host had, which may not be what this window last showed.
     const was = typeof done?.before === "string" ? done.before : before;
-    this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, was));
+    this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, was, to));
   }
 
   /** The host's own picks, read again; a pick being saved here keeps what this window shows. */

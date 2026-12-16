@@ -73,7 +73,9 @@ struct Logged {
 
 /// Make `name` Accountable for `bead`, as `by`; an empty name goes back to the
 /// default. Both must be among `people`: an agent can neither be chosen nor choose. The task's
-/// choice before and after, read under the same lock: the same when nothing changed.
+/// choice before and after, read under the same lock: the same when nothing changed. With
+/// `expect` (Undo's case: "" for the default), nothing changes unless the task's choice is still
+/// that one, so an Undo never takes away a change someone made since.
 pub fn set(
     dir: &Path,
     project: &str,
@@ -81,6 +83,7 @@ pub fn set(
     name: &str,
     by: &str,
     people: &[String],
+    expect: Option<&str>,
 ) -> Result<(Option<String>, Option<String>)> {
     crate::beads::check_bead_id(bead)?;
     let person = |n: &str| {
@@ -106,6 +109,15 @@ pub fn set(
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
     let beads = saved.entry(project.to_string()).or_default();
+    if let Some(expect) = expect {
+        let now = beads.get(bead).map(String::as_str).unwrap_or("");
+        if !now.eq_ignore_ascii_case(expect.trim()) {
+            let now = if now.is_empty() { "the default" } else { now };
+            return Err(BridgeError::Invalid(format!(
+                "Someone changed who is Accountable since: it's {now} now"
+            )));
+        }
+    }
     let before = match &after {
         Some(a) => beads.insert(bead.to_string(), a.clone()),
         None => beads.remove(bead),
@@ -186,7 +198,7 @@ mod tests {
     fn a_person_sets_it_and_each_change_is_logged_with_the_one_before() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "ana", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "ana", "DROdio", &ppl, None).unwrap();
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -194,7 +206,7 @@ mod tests {
                 .map(String::as_str),
             Some("Ana")
         );
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "", "Ben", &ppl, None).unwrap();
         assert!(list(dir.path(), "p").unwrap().is_empty());
         let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         let lines: Vec<serde_json::Value> = log
@@ -213,9 +225,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(history(dir.path(), "p", "demo-1").unwrap().is_empty());
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
-        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl).unwrap();
-        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl, None).unwrap();
+        set(dir.path(), "p", "demo-2", "Ben", "DROdio", &ppl, None).unwrap();
+        set(dir.path(), "q", "demo-1", "Ben", "DROdio", &ppl, None).unwrap();
         std::fs::OpenOptions::new()
             .append(true)
             .open(dir.path().join(LOG))
@@ -226,7 +238,7 @@ mod tests {
             .open(dir.path().join(LOG))
             .and_then(|mut f| writeln!(f))
             .unwrap();
-        set(dir.path(), "p", "demo-1", "", "Ben", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "", "Ben", &ppl, None).unwrap();
         let got: Vec<_> = history(dir.path(), "p", "demo-1")
             .unwrap()
             .into_iter()
@@ -245,12 +257,12 @@ mod tests {
     fn an_agent_can_neither_be_made_accountable_nor_change_who_is() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl, None).unwrap();
         // An agent named as Accountable, by a person.
-        assert!(set(dir.path(), "p", "demo-1", "cl-106", "DROdio", &ppl).is_err());
+        assert!(set(dir.path(), "p", "demo-1", "cl-106", "DROdio", &ppl, None).is_err());
         // An agent, or a Viewer, changing it.
-        assert!(set(dir.path(), "p", "demo-1", "Ben", "cl-106", &ppl).is_err());
-        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl).is_err());
+        assert!(set(dir.path(), "p", "demo-1", "Ben", "cl-106", &ppl, None).is_err());
+        assert!(set(dir.path(), "p", "demo-1", "", "Cy", &ppl, None).is_err());
         assert_eq!(
             list(dir.path(), "p")
                 .unwrap()
@@ -271,8 +283,8 @@ mod tests {
     fn projects_keep_their_own_and_a_bad_bead_id_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let ppl = people_here();
-        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl).unwrap();
+        set(dir.path(), "p", "demo-1", "Ana", "DROdio", &ppl, None).unwrap();
         assert!(list(dir.path(), "q").unwrap().is_empty());
-        assert!(set(dir.path(), "p", "--all", "Ana", "DROdio", &ppl).is_err());
+        assert!(set(dir.path(), "p", "--all", "Ana", "DROdio", &ppl, None).is_err());
     }
 }
