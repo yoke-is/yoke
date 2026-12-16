@@ -161,6 +161,13 @@ describe("unreadIn", () => {
     expect(unreadIn([...thread, ...quiet, urgent, asks, plain], from, HOST, "chat")).toBe(3);
   });
 
+  it("a person's message that starts with the quiet marker still counts: only agents' lines can be quiet", () => {
+    const fromAna: ChatEvent = { type: "sent", id: "q5", at: 26, text: `${QUIET_MARKER}\n@DROdio please look`, to: "p", label: "AD", author: ana };
+    expect(unreadIn([...thread, fromAna], seenAll(thread), HOST, "chat")).toBe(1);
+    const inbox = inboxOf([project("p")], new Map([["p", [...thread, fromAna]]]), HOST, ["DROdio"], { p: seenAll(thread) });
+    expect(inbox.mentions.map((i) => i.key)).toEqual(["q5"]);
+  });
+
   it("a quiet reply the viewer read later stays read, and only what came after counts", () => {
     const quiet: ChatEvent[] = [...thread, { type: "posted", id: "q1", at: 20, file: "q", text: `${QUIET_MARKER}\nIt's in Hands.` }];
     const later: ChatEvent[] = [...quiet, { type: "reply", id: "s1", at: 21, file: "v", seq: null, is_final: true, text: "One more thing." }];
