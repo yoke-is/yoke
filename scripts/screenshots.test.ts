@@ -81,21 +81,29 @@ it("keeps --all, the check of every scene, away from the bundled release picture
   }
 }, 30_000);
 
-it("points every scene step at a class the app still draws", async () => {
+it("points every scene at classes the app still draws", async () => {
   // A class renamed or removed in src/ strands its scene until the next release needs it; the
   // full capture only runs in a non-required job, so check the names here, in the required one.
   const { SCENES } = await import("./screenshots/release-scenes.mjs");
   const src = fileURLToPath(new URL("../src/", import.meta.url));
-  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.(ts|css)$/.test(f) && !/\.test\.ts$/.test(f));
+  // Only TypeScript draws elements; a CSS rule can outlive the element it styled.
+  const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
   const app = files.map((f) => readFileSync(join(src, f), "utf8")).join("\n");
+  // The class as a whole word inside a string or template literal.
+  const drawn = (cls: string) => new RegExp(`["'\`][^"'\`\n]*(?<![\\w-])${cls}(?![\\w-])[^"'\`\n]*["'\`]`).test(app);
+  // A class built from a template, such as `lane-${col}`, counts by its fixed prefix in a class string.
+  const templated = (cls: string) =>
+    cls.includes("-") && new RegExp(`class(Name)?\\W[^\\n]*\`[^\`\\n]*(?<![\\w-])${cls.slice(0, cls.lastIndexOf("-") + 1)}\\$\\{`).test(app);
+  // Selectors in steps, and in each scene's run(): string literals that aren't module paths.
+  const selectors = (scene: { steps?: { at: string }[]; run?: () => unknown }) => [
+    ...(scene.steps ?? []).map((s) => s.at),
+    ...[...String(scene.run ?? "").matchAll(/(["'])((?:(?!\1).)*)\1/g)].map((m) => m[2]).filter((t) => !t.startsWith("/")),
+  ];
   const missing: string[] = [];
-  for (const [id, scene] of Object.entries(SCENES) as [string, { steps?: { at: string }[] }][]) {
-    for (const { at } of scene.steps ?? []) {
-      for (const [, cls] of at.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)) {
-        const named = new RegExp(`(^|[^\\w-])${cls}(?![\\w-])`).test(app);
-        // A class built from a template, such as `lane-${col}`, counts by its fixed prefix.
-        const templated = cls.includes("-") && app.includes(`${cls.slice(0, cls.lastIndexOf("-") + 1)}\${`);
-        if (!named && !templated) missing.push(`${id}: .${cls} (${at})`);
+  for (const [id, scene] of Object.entries(SCENES) as [string, Parameters<typeof selectors>[0]][]) {
+    for (const at of selectors(scene)) {
+      for (const [, cls] of at.matchAll(/(?<![\w)])\.(-?[A-Za-z_][\w-]*)/g)) {
+        if (!drawn(cls) && !templated(cls)) missing.push(`${id}: .${cls} (${at})`);
       }
     }
   }
