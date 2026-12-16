@@ -18,6 +18,8 @@ vi.mock("../signin", () => ({
   signOut: signin.signOut,
   openAccount: signin.openAccount,
 }));
+const profile = vi.hoisted(() => ({ openProfile: vi.fn(), photo: null as string | null }));
+vi.mock("../profile", () => ({ openProfile: profile.openProfile, ownPhoto: () => profile.photo }));
 const help = vi.hoisted(() => ({ openHelp: vi.fn() }));
 vi.mock("./helpCard", () => help);
 const updates = vi.hoisted(() => ({ ready: false }));
@@ -44,6 +46,7 @@ describe("account menu", () => {
     vi.clearAllMocks();
     app.state.role = "host";
     signin.person = null;
+    profile.photo = null;
     updates.ready = false;
   });
 
@@ -67,9 +70,9 @@ describe("account menu", () => {
     expect(row.getAttribute("aria-expanded")).toBe("false");
     row.click();
     const open = draw();
-    expect(labels(open)).toEqual(["DDROdioYoke", "Settings", "Help", "Sign out"]);
+    expect(labels(open)).toEqual(["DDROdioYoke", "Edit profile", "Settings", "Help", "Sign out"]);
     open.querySelector<HTMLButtonElement>(".menu-head")!.click();
-    expect(labels(draw())).toEqual(["DDROdioYoke", "Remove this Mac", "Delete account", "Settings", "Help", "Sign out"]);
+    expect(labels(draw())).toEqual(["DDROdioYoke", "Remove this Mac", "Delete account", "Edit profile", "Settings", "Help", "Sign out"]);
     press(document.body, "Remove this Mac");
     expect(signin.openAccount).toHaveBeenCalledWith("remove", "u1");
     expect(draw().querySelector(".account-menu")).toBeNull();
@@ -84,6 +87,22 @@ describe("account menu", () => {
     press(draw(), "Help");
     expect(help.openHelp).toHaveBeenCalled();
     expect(draw().querySelector(".account-menu")).toBeNull();
+  });
+
+  it("Edit profile closes the menu and opens the dialog, for a guest too; the photo takes the letter's place in the row and the menu", () => {
+    signin.person = { user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null };
+    for (const role of ["host", "guest"]) {
+      app.state.role = role;
+      draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+      press(draw(), "Edit profile");
+      expect(draw().querySelector(".account-menu")).toBeNull();
+    }
+    expect(profile.openProfile).toHaveBeenCalledTimes(2);
+    profile.photo = "data:me";
+    draw().querySelector<HTMLButtonElement>(".account-row")!.click();
+    const open = draw();
+    expect([...open.querySelectorAll(".avatar")].map((a) => [a.textContent, a.querySelector("img")!.getAttribute("src")])).toEqual([["", "data:me"], ["", "data:me"]]);
+    expect(open.querySelector(".account-row")!.textContent).toBe("DROdio");
   });
 
   it("a guest gets no Settings", () => {
@@ -116,7 +135,7 @@ describe("account menu", () => {
       expect(focused()).toBe("DDROdiod@example.com");
       const key = (k: string) => document.querySelector(".account-menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
       key("ArrowDown");
-      expect(focused()).toBe("Settings");
+      expect(focused()).toBe("Edit profile");
       key("ArrowUp");
       key("ArrowUp");
       expect(focused()).toBe("Sign out");
