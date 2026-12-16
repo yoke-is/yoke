@@ -27,10 +27,17 @@ jobs:
   # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
   # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
   # when the queue drops the PR, so run clippy and test before queueing.
-  # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
+  # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
+  # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
+  # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
+  # had waited for a free Mac for half an hour. cache-warm.yml keeps main's caches warm after each
+  # merge.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
@@ -47,6 +54,7 @@ jobs:
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
           BASE: ${{ github.event.merge_group.base_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "macOS jobs wait for the merge queue"
@@ -55,6 +63,32 @@ jobs:
             echo "Screenshot captures run in the App screenshots workflow"
             echo "capture=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # macOS jobs that merge-group CI has waiting for or holding a Mac; empty if unreadable.
+            busy=
+            api="repos/$GITHUB_REPOSITORY/actions"
+            if ids=$(gh api "$api/workflows/ci.yml/runs?event=merge_group&per_page=50" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .id'); then
+              busy=0
+              for id in $ids; do
+                if ! n=$(gh api "$api/runs/$id/jobs?per_page=100" \
+                    --jq '[.jobs[] | select(.status != "completed" and any(.labels[]; startswith("macos")))] | length') ||
+                    ! [[ "$n" =~ ^[0-9]+$ ]]; then
+                  busy=
+                  break
+                fi
+                busy=$((busy + n))
+              done
+            fi
+            if [ -z "$busy" ]; then
+              echo "Couldn't read the merge queue's runs; running the macOS jobs"
+            elif [ "$busy" -gt 0 ]; then
+              echo "$busy merge-queue macOS job(s) waiting or running: the macOS jobs leave the Macs to the queue"
+              echo "macos=false" | tee -a "$GITHUB_OUTPUT"
+              echo "app_bar_fit=false" | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           case "$GITHUB_EVENT_NAME" in
             merge_group)
