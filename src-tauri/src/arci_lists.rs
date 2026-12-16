@@ -27,9 +27,24 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lists {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub consulted: Vec<String>,
+    pub consulted: Vec<Entry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub informed: Vec<String>,
+    pub informed: Vec<Entry>,
+}
+
+/// Person selections have a stable ID and a display name to show when the person is away.
+/// Agent selections and older files use the original name-only representation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Entry {
+    Person { id: String, name: String },
+    Name(String),
+}
+
+impl From<&str> for Entry {
+    fn from(name: &str) -> Self {
+        Self::Name(name.into())
+    }
 }
 
 /// Project id → bead id → its lists.
@@ -48,20 +63,43 @@ struct Line<'a> {
     bead: &'a str,
     by: &'a str,
     list: &'a str,
-    before: &'a [String],
-    after: &'a [String],
+    before: &'a [Entry],
+    after: &'a [Entry],
 }
 
-/// Names as a list keeps them: trimmed, one line each, once each (case aside), in order.
-fn clean(names: &[String]) -> Result<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    for n in names {
-        let n = n.trim();
-        if n.contains(['\n', '\r']) {
+/// Trim display names and retain each ID (or, for legacy entries, each name) once.
+fn clean(entries: &[Entry]) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let (id, name) = match entry {
+            Entry::Person { id, name } => (Some(id.as_str()), name),
+            Entry::Name(name) => (None, name),
+        };
+        let name = name.trim();
+        if name.contains(['\n', '\r']) {
             return Err(BridgeError::Invalid("a name is one line".into()));
         }
-        if !n.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
-            out.push(n.to_string());
+        if let Some(id) = id {
+            if id.trim().is_empty() || id.contains(char::is_whitespace) || name.is_empty() {
+                return Err(BridgeError::Invalid(
+                    "a person needs an ID and a name".into(),
+                ));
+            }
+            if !out
+                .iter()
+                .any(|previous| matches!(previous, Entry::Person { id: seen, .. } if seen == id))
+            {
+                out.push(Entry::Person {
+                    id: id.into(),
+                    name: name.into(),
+                });
+            }
+        } else if !name.is_empty()
+            && !out.iter().any(
+                |previous| matches!(previous, Entry::Name(seen) if seen.eq_ignore_ascii_case(name)),
+            )
+        {
+            out.push(Entry::Name(name.into()));
         }
     }
     if out.len() > MOST {
@@ -79,7 +117,7 @@ pub fn set(
     project: &str,
     bead: &str,
     which: &str,
-    names: &[String],
+    names: &[Entry],
     by: &str,
     people: &[String],
 ) -> Result<()> {
@@ -144,6 +182,10 @@ mod tests {
         names(&["DROdio", "Ana"])
     }
 
+    fn entries(v: &[&str]) -> Vec<Entry> {
+        v.iter().map(|s| Entry::from(*s)).collect()
+    }
+
     #[test]
     fn a_person_sets_each_list_with_people_and_agents_and_each_change_is_logged() {
         let dir = tempfile::tempdir().unwrap();
@@ -153,7 +195,7 @@ mod tests {
             "p",
             "demo-1",
             "consulted",
-            &names(&[" Ana ", "fern", "ana", ""]),
+            &entries(&[" Ana ", "fern", "ana", ""]),
             "DROdio",
             &p,
         )
@@ -163,14 +205,14 @@ mod tests {
             "p",
             "demo-1",
             "informed",
-            &names(&["cl-106"]),
+            &entries(&["cl-106"]),
             "ana",
             &p,
         )
         .unwrap();
         let got = list(dir.path(), "p").unwrap();
-        assert_eq!(got["demo-1"].consulted, ["Ana", "fern"]);
-        assert_eq!(got["demo-1"].informed, ["cl-106"]);
+        assert_eq!(got["demo-1"].consulted, entries(&["Ana", "fern"]));
+        assert_eq!(got["demo-1"].informed, entries(&["cl-106"]));
         set(dir.path(), "p", "demo-1", "consulted", &[], "DROdio", &p).unwrap();
         set(dir.path(), "p", "demo-1", "informed", &[], "DROdio", &p).unwrap();
         assert!(list(dir.path(), "p").unwrap().is_empty());
@@ -195,7 +237,7 @@ mod tests {
             "p",
             "demo-1",
             "informed",
-            &names(&["Ana"]),
+            &entries(&["Ana"]),
             "cl-106",
             &p
         )
@@ -205,7 +247,7 @@ mod tests {
             "p",
             "demo-1",
             "watchers",
-            &names(&["Ana"]),
+            &entries(&["Ana"]),
             "DROdio",
             &p
         )
@@ -215,7 +257,7 @@ mod tests {
             "p",
             "demo-1",
             "informed",
-            &names(&["a\nb"]),
+            &entries(&["a\nb"]),
             "DROdio",
             &p
         )
@@ -225,14 +267,42 @@ mod tests {
             "p",
             "--all",
             "informed",
-            &names(&["Ana"]),
+            &entries(&["Ana"]),
             "DROdio",
             &p
         )
         .is_err());
-        let many: Vec<String> = (0..=MOST).map(|i| format!("a{i}")).collect();
+        let many: Vec<_> = (0..=MOST).map(|i| Entry::Name(format!("a{i}"))).collect();
         assert!(set(dir.path(), "p", "demo-1", "informed", &many, "DROdio", &p).is_err());
         assert!(list(dir.path(), "p").unwrap().is_empty());
         assert!(!dir.path().join(LOG).exists());
+    }
+
+    #[test]
+    fn existing_names_and_people_with_the_same_name_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"p":{"demo-1":{"consulted":["fern"]}}}"#,
+        )
+        .unwrap();
+        let person = |id: &str| Entry::Person {
+            id: id.into(),
+            name: "Ana".into(),
+        };
+        let picks = [person("a"), person("b"), person("a")];
+        set(
+            dir.path(),
+            "p",
+            "demo-1",
+            "informed",
+            &picks,
+            "DROdio",
+            &people(),
+        )
+        .unwrap();
+        let saved = list(dir.path(), "p").unwrap();
+        assert_eq!(saved["demo-1"].consulted, entries(&["fern"]));
+        assert_eq!(saved["demo-1"].informed, picks[..2]);
     }
 }
