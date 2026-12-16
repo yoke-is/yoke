@@ -750,13 +750,46 @@ fn host_response(e: &Event) -> Option<u64> {
         _ => None,
     }
 }
+/// A reply holding this says the message it answers was room conversation, not for the agent.
+const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
+
+/// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
+/// decides: a review notice may come before it, and a marker quoted in code is only an example.
+fn has_marker(text: &str, marker: &str) -> bool {
+    let mut prose = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| rest.starts_with(f)) {
+            // A fenced block runs to the next fence, or to the end when it never closes.
+            i += rest[3..].find(fence).map_or(rest.len(), |end| end + 6);
+            prose.push_str("code");
+            continue;
+        }
+        if let Some(span) = rest.strip_prefix('`') {
+            if let Some(end) = span
+                .find(['`', '\n'])
+                .filter(|&e| span[e..].starts_with('`'))
+            {
+                i += end + 2;
+                prose.push_str("code");
+                continue;
+            }
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        prose.push(c);
+        i += c.len_utf8().max(1);
+    }
+    prose.lines().any(|line| line.trim() == marker)
+}
+
 fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
         Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
-        Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && !has_marker(text, ROOM_MARKER) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
         _ => None,
     }
@@ -948,6 +981,42 @@ impl crate::stop::Halt for PresenceLoop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_room_conversation_reply_is_never_copied_even_after_a_review_notice() {
+        let ev = |v: serde_json::Value| serde_json::from_value::<Event>(v).unwrap();
+        let sent = ev(
+            serde_json::json!({"type":"sent","id":"m1","at":1,"text":"hi","to":"p","label":"P"}),
+        );
+        let reply = |text: &str| {
+            ev(
+                serde_json::json!({"type":"reply","id":"m1","at":2,"file":"m1.md","seq":null,"is_final":true,"text":text}),
+            )
+        };
+        let copied = |text: &str| {
+            let r = reply(text);
+            feedback(&[sent.clone(), r.clone()], &r).is_some()
+        };
+        let marker = "<!-- yoke:room-conversation -->";
+        assert!(!copied(&format!("{marker}\nnot for me")));
+        assert!(!copied(&format!(
+            "_Unreviewed: reply review is paused._\n\n{marker}\nnot for me"
+        )));
+        assert!(!copied(&format!(
+            "_Unreviewed: its reviewer is unavailable._\n\n  {marker}  \nnot for me"
+        )));
+        // A marker an agent quotes in code is an example, not the marker.
+        assert!(copied(&format!("Start with:\n\n```\n{marker}\n```")));
+        assert!(copied(&format!(
+            "Start with `{marker}` when it isn't for you."
+        )));
+        assert!(copied(&format!("~~~\n{marker}\n~~~")));
+        // A fence that never closes runs to the end, as in src/thread.ts.
+        assert!(copied(&format!("```\n{marker}")));
+        // Inline code can't span a line break, so the marker on the next line still counts.
+        assert!(!copied(&format!("a ` that never closes\n{marker}")));
+        assert!(copied("Done."));
+    }
+
     fn failures(outcomes: Vec<(String, Result<()>)>) -> Vec<String> {
         outcomes
             .into_iter()
