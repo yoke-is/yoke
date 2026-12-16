@@ -225,7 +225,7 @@ impl Library {
         let agents: Vec<AgentItem> = index
             .items
             .iter()
-            .filter(|i| i.host_added)
+            .filter(|i| i.host_added && !i.url.as_deref().is_some_and(may_carry_a_secret))
             .map(|i| AgentItem {
                 id: i.id.clone(),
                 kind: i.kind,
@@ -289,47 +289,7 @@ impl Library {
         self.add_item(new, by, now, true)
     }
 
-    /// Keep link `url`, titled `title`, unless the Library already has it or has had it
-    /// removed within the day: an address an app action produces again and again (a project's
-    /// preview, deployed each time it changes) stays one item, and one a person took out stays out.
-    pub fn keep_link(
-        &self,
-        url: &str,
-        title: &str,
-        by: &str,
-        now: u64,
-    ) -> io::Result<Option<Item>> {
-        let new = NewItem {
-            kind: Some(Kind::Url),
-            title: title.into(),
-            url: Some(url.into()),
-            ..Default::default()
-        };
-        let url = url.trim();
-        self.add_unless(new, by, now, false, |index| {
-            let same = |i: &Item| i.url.as_deref() == Some(url);
-            index.items.iter().any(same)
-                || index
-                    .removed
-                    .iter()
-                    .any(|r| same(&r.item) && now.saturating_sub(r.at) < KEEP_REMOVED_MS)
-        })
-    }
-
     fn add_item(&self, new: NewItem, by: &str, now: u64, from_room: bool) -> io::Result<Item> {
-        self.add_unless(new, by, now, from_room, |_| false)?
-            .ok_or_else(|| invalid("That item is already in the Library."))
-    }
-
-    /// Adds the item unless `skip` says the index, read under the lock, already covers it.
-    fn add_unless(
-        &self,
-        new: NewItem,
-        by: &str,
-        now: u64,
-        from_room: bool,
-        skip: impl Fn(&Index) -> bool,
-    ) -> io::Result<Option<Item>> {
         let id = crate::store::new_id();
         let kind = new
             .kind
@@ -427,16 +387,12 @@ impl Library {
                 return Err(e);
             }
         };
-        if skip(&index) {
-            self.drop_file(&item);
-            return Ok(None);
-        }
         index.items.push(item.clone());
         if let Err(e) = self.write(index, now) {
             self.drop_file(&item);
             return Err(e);
         }
-        Ok(Some(item))
+        Ok(item)
     }
 
     fn drop_file(&self, item: &Item) {
@@ -1040,6 +996,33 @@ fn is_web_address(url: &str) -> bool {
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Whether link `url` may carry a credential an agent would pass on to its model provider: a
+/// sign-in before the host, a fragment (a room invite keeps its key and secret there), or a query
+/// parameter named like a key or token. Such a link reaches an agent only when a message names it.
+fn may_carry_a_secret(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('@') || url.contains('#') {
+        return true;
+    }
+    const NAMES: [&str; 9] = [
+        "key",
+        "token",
+        "secret",
+        "sig",
+        "auth",
+        "pass",
+        "code",
+        "session",
+        "credential",
+    ];
+    let query = rest.split_once('?').map_or("", |(_, q)| q);
+    query.split('&').any(|pair| {
+        let name = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+        NAMES.iter().any(|n| name.contains(n))
+    })
+}
+
 fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
@@ -1214,6 +1197,28 @@ mod tests {
         (dir, l)
     }
 
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn sent(id: &str, text: &str, role: crate::chat::Role) -> crate::chat::Event {
+        crate::chat::Event::Sent {
+            id: id.into(),
+            at: 1,
+            text: text.into(),
+            to: "p".into(),
+            label: "P".into(),
+            cook: None,
+            context: None,
+            author: crate::chat::Author {
+                id: String::new(),
+                name: "AD".into(),
+                role,
+            },
+            ticket: None,
+        }
+    }
+
     #[test]
     fn only_items_added_here_and_never_changed_over_a_room_count_as_the_hosts() {
         let (_d, l) = lib();
@@ -1279,6 +1284,37 @@ mod tests {
     }
 
     #[test]
+    fn agents_get_no_link_that_may_carry_a_secret() {
+        let (_d, l) = lib();
+        let add = |url: &str| {
+            l.add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some(url.into()),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap()
+        };
+        add("https://yoke.is/join/R1#k=ROOMKEY&i=INVITESECRET");
+        add("https://pat:hunter2@example.com/");
+        add("https://files.example.com/a.pdf?X-Amz-Signature=abc");
+        add("https://example.com/cb?access_token=abc");
+        add("https://example.com/docs#setup");
+        let plain = add("https://example.com/docs?page=2&q=deploy");
+        let agents = fs::read_to_string(l.agents_index().unwrap()).unwrap();
+        for secret in ["ROOMKEY", "INVITESECRET", "hunter2", "abc", "#setup"] {
+            assert!(!agents.contains(secret), "{secret}: {agents}");
+        }
+        let listed: Vec<AgentItem> = read_json(&l.agents_path()).unwrap().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, plain.id);
+        assert_eq!(l.list().unwrap().len(), 6, "the Library keeps them all");
+    }
+
+    #[test]
     fn a_failed_rewrite_of_the_agents_list_leaves_no_stale_list() {
         let (_d, l) = lib();
         add_text(&l, "Brief", "the plan");
@@ -1290,56 +1326,6 @@ mod tests {
         assert_eq!(l.agents_index(), None);
         // A second failure with nothing left to delete is fine.
         clear_on_failure(&path, Err(io::Error::other("disk full")));
-    }
-
-    #[test]
-    fn a_link_kept_again_stays_one_item_and_one_taken_out_stays_out() {
-        let (_d, l) = lib();
-        let url = "https://p1.preview.yoke.is/";
-        let kept = l.keep_link(url, "Preview", "Yoke", 1).unwrap().unwrap();
-        assert_eq!((kept.kind, kept.title.as_str()), (Kind::Url, "Preview"));
-        assert_eq!(kept.url.as_deref(), Some(url));
-        assert_eq!(l.keep_link(url, "Preview", "Yoke", 2).unwrap(), None);
-        assert_eq!(l.list().unwrap().len(), 1);
-        l.remove(&kept.id, "AD", 3).unwrap();
-        assert_eq!(l.keep_link(url, "Preview", "Yoke", 4).unwrap(), None);
-        assert!(l.list().unwrap().is_empty());
-        // A day on, the removal is spent even though nothing else changed the Library.
-        let back = l
-            .keep_link(url, "Preview", "Yoke", 3 + KEEP_REMOVED_MS)
-            .unwrap();
-        assert_eq!(back.unwrap().url.as_deref(), Some(url));
-        l.remove(&l.list().unwrap()[0].id, "AD", 3 + KEEP_REMOVED_MS)
-            .unwrap();
-        let other = l
-            .keep_link("https://p2.preview.yoke.is/", "", "Yoke", 5)
-            .unwrap();
-        assert_eq!(other.unwrap().title, "p2.preview.yoke.is");
-        assert!(l
-            .keep_link("file:///etc/passwd", "x", "Yoke", 5 + KEEP_REMOVED_MS)
-            .is_err());
-    }
-
-    fn b64(bytes: &[u8]) -> String {
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    }
-
-    fn sent(id: &str, text: &str, role: crate::chat::Role) -> crate::chat::Event {
-        crate::chat::Event::Sent {
-            id: id.into(),
-            at: 1,
-            text: text.into(),
-            to: "p".into(),
-            label: "P".into(),
-            cook: None,
-            context: None,
-            author: crate::chat::Author {
-                id: String::new(),
-                name: "AD".into(),
-                role,
-            },
-            ticket: None,
-        }
     }
 
     #[test]

@@ -1184,38 +1184,10 @@ async fn site_deploy(
             limit_move::now_secs(),
             &who,
         );
-        keep_preview(b.store(), &p, &entry);
         screenshot(b.store(), &entry, &stop);
         Ok(entry)
     })
     .await
-}
-
-/// Keep the preview a deploy put live in the project's Library, once, so its agents and people
-/// find it with the project's other material.
-fn keep_preview(store: &Store, project: &Project, entry: &site_deploy::Entry) {
-    let Some(url) = preview_to_keep(entry) else {
-        return;
-    };
-    let by = entry.by.as_deref().unwrap_or("Yoke");
-    let kept = library::Library::of(store.dir(), &project.id).and_then(|l| {
-        l.keep_link(
-            url,
-            &format!("{} preview", project.name),
-            by,
-            chat::now_ms(),
-        )
-    });
-    if let Err(e) = kept {
-        eprintln!("yoke: couldn't keep the preview in the Library: {e}");
-    }
-}
-
-/// The address a logged action put live as a new deploy; none for a refusal, rollback or takedown.
-fn preview_to_keep(entry: &site_deploy::Entry) -> Option<&str> {
-    (entry.ok && entry.action == "deploy")
-        .then_some(entry.url.as_deref())
-        .flatten()
 }
 
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
@@ -5239,31 +5211,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
-
-    #[test]
-    fn only_a_deploy_that_went_through_keeps_its_preview() {
-        let entry = |action: &str, ok: bool, url: Option<&str>| crate::site_deploy::Entry {
-            at: 1,
-            project: "P1".into(),
-            action: action.into(),
-            url: url.map(String::from),
-            ok,
-            reason: None,
-            undo: None,
-            skipped: Vec::new(),
-            by: None,
-            commit: None,
-        };
-        let url = Some("https://p1.preview.yoke.is/");
-        assert_eq!(super::preview_to_keep(&entry("deploy", true, url)), url);
-        assert_eq!(super::preview_to_keep(&entry("deploy", false, url)), None);
-        assert_eq!(super::preview_to_keep(&entry("deploy", true, None)), None);
-        assert_eq!(super::preview_to_keep(&entry("roll_back", true, url)), None);
-        assert_eq!(
-            super::preview_to_keep(&entry("take_down", true, None)),
-            None
-        );
-    }
 
     #[test]
     fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
