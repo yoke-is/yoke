@@ -111,6 +111,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
       placeholder: `Ask ${label} about this`,
       send: async (text) => {
         await openingQuestion();
+        // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
         if (!closed) return ask(text);
       },
     });
