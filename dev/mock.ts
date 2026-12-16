@@ -74,6 +74,7 @@
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   one-mac             agent capacity comes from this Mac alone
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
@@ -103,7 +104,7 @@
 //   signedin            starts signed in
 //   signin=fail|noemail Add agent's account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
-//   site=live|paused|several  the local project's preview site
+//   site=live|paused|several|unlisted  the local project's preview site
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
@@ -2384,6 +2385,13 @@ mockIPC(async (cmd, args) => {
     }
     case "site_roll_back":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: previewUrl(String(a.id)), undo: "roll back again", by: "Wren Ito" };
+    // `?orphans`: a removed project left a preview up.
+    case "orphan_previews":
+      return params.has("orphans") && !previewOnline.has("01removed")
+        ? [{ id: "01removed", url: "https://removed--ydp-4b1e0c9a7d2f3e8a1c6b.yoke-is.workers.dev", state: "live", paid_until: Date.now() + 12 * 86_400_000, price_credits: 5 }] : [];
+    case "orphan_take_down":
+      previewOnline.set(String(a.id), false);
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     case "site_take_down":
       previewOnline.set(String(a.id), false);
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
