@@ -244,14 +244,14 @@ it("focuses a guest's read-only task title from the header pill", async () => {
   document.body.replaceChildren();
 });
 
-it("focuses the current loading or error status without re-fetching from the header", async () => {
+it("focuses the current loading or error status of a task the list doesn't hold, without re-fetching from the header", async () => {
   let fail!: (error: unknown) => void;
   const detail = new Promise((_, reject) => { fail = reject; });
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : detail);
   const el = boardView({ ...room, folder: "/work" }, call as never, false);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
-  const opening = openBead("demo-1");
+  const opening = openBead("demo-404");
   await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
   el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
   expect(document.activeElement).toBe(el.querySelector(".drawer .muted"));
@@ -260,6 +260,24 @@ it("focuses the current loading or error status without re-fetching from the hea
   el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
   expect(document.activeElement).toBe(el.querySelector(".drawer .error"));
   expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(1);
+  document.body.replaceChildren();
+});
+
+it("draws a task the list holds while bd is slow to show it, and keeps it when the show fails", async () => {
+  let fail!: (error: unknown) => void;
+  const detail = new Promise((_, reject) => { fail = reject; });
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : detail);
+  const el = boardView({ ...room, folder: "/work" }, call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  const title = beads.find((b: { id: string }) => b.id === "demo-1")!.title;
+  const opening = openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-missing")?.textContent).toBe("Loading comments…"));
+  expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value ?? el.querySelector(".drawer h2")?.textContent).toBe(title);
+  fail({ kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 180s" }); await opening;
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-missing")?.textContent).toBe("Couldn't load this task's comments just now. Trying again."));
+  expect(el.querySelector(".drawer .error")).toBeNull();
+  expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value ?? el.querySelector(".drawer h2")?.textContent).toBe(title);
   document.body.replaceChildren();
 });
 

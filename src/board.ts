@@ -153,6 +153,8 @@ class Board {
   /** A card the invite link opened on (`b=`): opened with its first canvas once the host's list shows it. */
   private landingCanvas: string | null = null;
   private error: UiError | null = null;
+  /** Why the last poll failed while the board still shows the list read before it. */
+  private refreshProblem: UiError | null = null;
   private filter: string | null = null;
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
@@ -278,12 +280,13 @@ class Board {
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || this.refreshProblem !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
       for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
+      this.refreshProblem = null;
       if (changed) this.render();
       this.land(beads);
       this.onBeads(beads);
@@ -292,6 +295,15 @@ class Board {
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
+      // With tasks on screen, a failed poll (bd slow or busy) keeps them and says so in a line;
+      // the next poll tries again.
+      if (this.beads) {
+        this.listed = null;
+        const was = this.refreshProblem;
+        this.refreshProblem = err;
+        if (was?.message !== err.message) this.render();
+        return;
+      }
       // A list bd can't confirm isn't offered to the next board either.
       forgetList(this.project);
       this.listed = null;
@@ -812,7 +824,8 @@ class Board {
     const open = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
-    if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
+    if (this.refreshProblem && !this.presentation) nodes.push(h("p", { class: "board-updating board-problem", role: "status" }, "Couldn't refresh the tasks just now. These are the last ones read; trying again."));
+    else if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(known.map((b) => [b.id, b]));
     if (!this.presentation) nodes.push(
@@ -1301,6 +1314,16 @@ class Board {
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => this.close());
     let body: Node[];
+    // While bd is slow to show the task, or failed to, the page is drawn from the list's copy
+    // of it and says what's still missing, rather than a blank or an error alone.
+    const listed = this.room ? undefined : this.beads?.find((x) => x.id === id);
+    let missing: HTMLElement | null = null;
+    if (listed && (data === null || "kind" in data)) {
+      missing = data === null
+        ? h("p", { class: "muted task-missing", role: "status" }, "Loading comments…")
+        : h("p", { class: "muted task-missing", role: "status" }, "Couldn't load this task's comments just now. Trying again.");
+      data = { bead: listed, comments: [] };
+    }
     if (data === null) body = [h("p", { class: "muted" }, "Loading…")];
     else if ("kind" in data) body = [h("p", { class: "error" }, data.message)];
     else {
@@ -1348,9 +1371,9 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
+        missing ?? (this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
-        )),
+        ))),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.

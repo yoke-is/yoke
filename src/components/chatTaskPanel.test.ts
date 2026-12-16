@@ -79,7 +79,9 @@ it("keeps a failed task read closable and clears the request when its project ch
   openChatTask(p.id, task.id, null);
   const panel = chatTaskPanel(p)!;
   document.body.append(panel);
-  await vi.waitFor(() => expect(panel.textContent).toContain("Task read unavailable"));
+  // The list holds the task, so the panel draws it from there and says what couldn't be read.
+  await vi.waitFor(() => expect(panel.textContent).toContain("Couldn't load this task's comments just now."));
+  expect(panel.textContent).not.toContain("Task read unavailable");
   expect(panel.querySelector(".drawer button.close")).not.toBeNull();
   app.state.selected = "other";
   expect(chatTaskPanel({...p,id:"other"})).toBeNull();

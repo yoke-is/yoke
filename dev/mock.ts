@@ -83,6 +83,8 @@ let botPolls = 0;
 // Add agent's chat list: `?chats=empty`, `?chats=noplow`, `?chats=signedout` or `?chats=error`;
 // otherwise a few made-up chats.
 const chatsMode = params.get("chats") ?? "ready";
+const bdTimingOut = () => params.get("bd") === "timeout" && !!(window as unknown as { __bdTimeout?: boolean }).__bdTimeout;
+const BD_TIMEOUT = { kind: "timeout", message: "timed out: /opt/homebrew/bin/bd: timed out after 30s" };
 const mockChats = [
   { uid: "cht_mockgrok", name: "Grok", members: ["You", "Grok"], kind: "agent", people: [] },
   { uid: "cht_mockcodex", name: "Codex", members: ["You", "Codex"], kind: "agent", people: [] },
@@ -1139,6 +1141,8 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "beads_list":
+      // `?bd=timeout`: once `window.__bdTimeout` is set, every read of bd times out, as on a Mac under load.
+      if (bdTimingOut()) throw BD_TIMEOUT;
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
@@ -1206,6 +1210,7 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
     case "bead_show": {
+      if (bdTimingOut()) throw BD_TIMEOUT;
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
