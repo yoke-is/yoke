@@ -131,15 +131,22 @@ fn observe(was: &Observed, beads: &[Bead], lists: &BTreeMap<String, Lists>) -> O
     }
 }
 
+enum Dispatch {
+    Done,
+    Stopped,
+    WaitingForAgent,
+}
+
 fn deliver(
     path: &Path,
     ledger: &mut Ledger,
     project: &str,
     running: &dyn Fn() -> bool,
-    mut send: impl FnMut(&Notice) -> Result<bool>,
+    mut send: impl FnMut(&Notice) -> Result<Dispatch>,
     mut failed: impl FnMut(&Notice, bool) -> Result<()>,
 ) -> Result<()> {
-    for _ in 0..ledger[project].pending.len() {
+    let pending = ledger.get(project).map_or(0, |p| p.pending.len());
+    for _ in 0..pending {
         if !running() {
             break;
         }
@@ -147,8 +154,12 @@ fn deliver(
         // If we crash during dispatch, the runtime may already have accepted the notice.
         write_json(path, ledger)?;
         match send(&notice) {
-            Ok(true) => {}
-            Ok(false) => {
+            Ok(Dispatch::Done) => {}
+            Ok(Dispatch::WaitingForAgent) => {
+                ledger.get_mut(project).unwrap().pending.push(notice);
+                write_json(path, ledger)?;
+            }
+            Ok(Dispatch::Stopped) => {
                 ledger.get_mut(project).unwrap().pending.insert(0, notice);
                 write_json(path, ledger)?;
                 break;
@@ -196,7 +207,7 @@ impl Delivery<'_> {
         if !pending || !(self.running)() {
             return Ok(());
         }
-        let status = self.bridge.status(project);
+        let status = self.bridge.status(project)?;
         let host = self.bridge.host_author().name;
         let members = self
             .rooms
@@ -215,24 +226,25 @@ impl Delivery<'_> {
                         .values()
                         .any(|a| a.eq_ignore_ascii_case(&notice.cook))
                 }) {
-                    return Ok(true);
+                    return Ok(Dispatch::Done);
                 }
-                let cook = available(
-                    &status.as_ref().map_err(Clone::clone)?.agents,
-                    &host,
-                    &members,
-                )
-                .find(|n| n.eq_ignore_ascii_case(&notice.cook))
-                .ok_or_else(|| {
-                    BridgeError::NotDelivered("Waiting for the agent to be available.".into())
-                })?;
-                self.threads.send_informed_notice(
+                let Some(cook) = available(&status.agents, &host, &members)
+                    .find(|n| n.eq_ignore_ascii_case(&notice.cook))
+                else {
+                    return Ok(Dispatch::WaitingForAgent);
+                };
+                let sent = self.threads.send_informed_notice(
                     self.bridge,
                     project,
                     cook,
                     &notice.text(),
                     self.running,
-                )
+                )?;
+                Ok(if sent {
+                    Dispatch::Done
+                } else {
+                    Dispatch::Stopped
+                })
             },
             |notice, uncertain| {
                 let said = if uncertain {
@@ -240,10 +252,16 @@ impl Delivery<'_> {
                 } else {
                     "Couldn't notify"
                 };
+                let name = lists
+                    .get(&notice.bead)
+                    .into_iter()
+                    .flat_map(|list| list.informed_agents.iter())
+                    .find(|(_, cook)| cook.eq_ignore_ascii_case(&notice.cook))
+                    .map_or(notice.cook.as_str(), |(name, _)| name.as_str());
                 self.threads.record_informed_notice(
                     project,
-                    &notice.cook,
-                    format!("{said} {}. {}", notice.cook, notice.text()),
+                    None,
+                    format!("{said} {name}. {}", notice.text()),
                 )?;
                 Ok(())
             },
@@ -390,7 +408,7 @@ mod tests {
             &mut ledger,
             "p",
             &|| true,
-            |_| Ok(false),
+            |_| Ok(Dispatch::Stopped),
             |_, _| panic!("reported failure"),
         )
         .unwrap();
@@ -403,7 +421,7 @@ mod tests {
             &|| true,
             |n| {
                 sent.push(n.text());
-                Ok(true)
+                Ok(Dispatch::Done)
             },
             |_, _| panic!("reported failure"),
         )
@@ -447,6 +465,15 @@ mod tests {
         )
         .unwrap();
         let mut ledger: Ledger = read_json(&path).unwrap().unwrap();
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| true,
+            |_| Ok(Dispatch::WaitingForAgent),
+            |_, _| panic!("waiting for the agent must not fail the notice"),
+        )
+        .unwrap();
         assert_eq!(ledger["p"].pending[0].attempts, 1);
         let mut failures = Vec::new();
         deliver(

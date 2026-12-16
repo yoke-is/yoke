@@ -877,7 +877,7 @@ impl Threads {
         if !bridge.send_informed_notice(project, cook, text, running)? {
             return Ok(false);
         }
-        self.record_informed_notice(project, cook, format!("@{cook} {text}"))
+        self.record_informed_notice(project, Some(cook), format!("@{cook} {text}"))
             .map_err(|e| {
                 BridgeError::Unconfirmed(format!("Notice sent, but chat could not save it: {e}"))
             })?;
@@ -887,7 +887,7 @@ impl Threads {
     pub(crate) fn record_informed_notice(
         &self,
         project: &Project,
-        cook: &str,
+        cook: Option<&str>,
         text: String,
     ) -> io::Result<()> {
         let event = Event::Sent {
@@ -895,8 +895,8 @@ impl Threads {
             at: now_ms(),
             text,
             to: project.id.clone(),
-            label: cook.into(),
-            cook: Some(cook.into()),
+            label: cook.unwrap_or_default().into(),
+            cook: cook.map(str::to_owned),
             context: None,
             author: Author {
                 role: Role::Notice,
@@ -2253,6 +2253,14 @@ mod tests {
                 "Yoke notice: task-12 is done. No action or reply needed."
             ]]
         );
+        t.record_informed_notice(&p, None, "Couldn't notify Fern. task-12 is done.".into())
+            .unwrap();
+        let kept = t.load(&p.id).unwrap();
+        assert!(matches!(
+            &kept[1],
+            Event::Sent { author, cook: None, label, text, .. }
+                if author.role == Role::Notice && label.is_empty() && text.starts_with("Couldn't notify Fern.")
+        ));
         assert!(open_messages(&kept, now_ms()).is_empty());
     }
 
