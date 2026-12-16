@@ -67,6 +67,7 @@ describe("agents panel", () => {
       // Closed: nothing below the name, and only the role beside it, without the model...
       expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
       expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      expect(row(el, "Concierge").querySelector(".role")).toBeNull();
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");

@@ -461,6 +461,7 @@ button.link { text-decoration: underline; font-weight: 500; }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 /* The panel's title sits in a band as tall as the Chat/Board bar beside it, so that bar's line runs
    on across the panel; it stays put while the list scrolls under it. */
+.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); }
 .panel > h2:first-child {
   position: sticky; top: -18px; z-index: 1; box-sizing: border-box; height: var(--sub-bar-h); display: flex; align-items: center;
   margin: -18px -16px 12px; padding: 0 16px; border-bottom: 1px solid var(--rule); background: var(--white);

@@ -25,6 +25,7 @@ try {
       return { bar: y(document.querySelector('.sub-bar')), panel: h2 && getComputedStyle(h2).borderBottomWidth !== '0px' ? y(h2) : null };
     });
     console.log(`${width}: line under Chat/Board at ${lines.bar}, panel's at ${lines.panel}`);
+    if (lines.panel !== null && lines.panel !== lines.bar) throw new Error(`the lines miss at ${width}: ${lines.bar} and ${lines.panel}`);
     const target = panel.locator('ul.agents > .agent.busy').first();
     await target.locator('.caret').click();
     await page.waitForTimeout(300);
