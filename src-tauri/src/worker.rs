@@ -2047,6 +2047,7 @@ IFS= read -r code
     /// The first `node` on `path` that worker/probe.sh would count as ready, skipping older ones.
     fn node_18_on(path: &str) -> Option<std::path::PathBuf> {
         std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("node"))
             .filter(|node| node.is_file())
             .find(|node| {
