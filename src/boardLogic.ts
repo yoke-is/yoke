@@ -103,6 +103,8 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  blocker?: string;
+  proposal?: string;
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
 }
@@ -110,6 +112,7 @@ export interface UnblockPlan {
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
 const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
+const NEEDS_YOU_FIELDS = /^The blocker:[ \t]*(\S[^\n]*)\nProposed fix:[ \t]*(\S[^\n]*)\nWhat you can do:[ \t]*(\S[\s\S]*)$/i;
 
 /** What the Approve button posts; a later comment that says exactly this has approved. */
 export const APPROVED = "Approved. Go ahead.";
@@ -124,13 +127,21 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
-    const how = UNBLOCK.exec(texts[at])![1].trim();
-    const prose = how.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+    const note = UNBLOCK.exec(texts[at])![1].trim();
+    const fields = NEEDS_YOU_FIELDS.exec(note);
+    const action = fields?.[3].trim() ?? note;
+    const structured = needsYou(b) ? fields : null;
+    const prose = note.replace(/```[\s\S]*?```|`[^`]*`/g, "");
     const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
-    // Only instructions that start with the word "approve" ask the person for a one-click
-    // approval, and only until the button's own approval follows them.
+    // A one-click request starts with "approve". A later matching comment hides the
+    // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
+    const asksApproval = /^approve(\s|$)/i.test(action);
+    return {
+      blocked, why, how: structured ? action : note, blockers, approve: asksApproval && !approved,
+      ...(structured ? { blocker: structured[1].trim(), proposal: structured[2].trim() } : {}),
+      ...(needsExplanation ? { needsExplanation: true } : {}),
+    };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`

@@ -160,6 +160,15 @@ export function turns(events: ChatEvent[]): Turn[] {
   }
   // Progress notes in order, the answer last.
   for (const t of out) t.replies.sort((a, b) => Number(a.isFinal) - Number(b.isFinal) || a.at - b.at);
+  // Two bot lines can share an event key (same exchange, same ms): number the later ones.
+  for (const t of out) {
+    const count = new Map<string, number>();
+    for (const r of t.replies) {
+      const n = count.get(r.key) ?? 0;
+      count.set(r.key, n + 1);
+      if (n) r.key = `${r.key}#${n}`;
+    }
+  }
   const publications = publishedPages(events);
   for (const turn of out) {
     turn.text = withPublishedPages(turn.text, publications);
@@ -423,9 +432,9 @@ function leadingMarkers(text: string): { markers: string[]; rest: string } {
   }
 }
 
-/** The two notices emitted by reply_review are metadata, including in saved quotes. */
 const MARKERS = /<!--\s*yoke:[\s\S]*?-->/g;
-const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.)_(?:\r?\n|$)\s*/;
+/** Reply review notices are metadata, including in saved quotes. */
+const REVIEW_NOTICE = /^_(Unreviewed: (?:its reviewer is unavailable|reply review is paused)\.|Shown before review\.)_(?:\r?\n|$)\s*/;
 export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.exec(text.replace(MARKERS, "").trimStart())?.[1];
 /** Internal markers can follow a review notice or sit between paragraphs. */
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()

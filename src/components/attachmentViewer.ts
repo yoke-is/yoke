@@ -1,6 +1,8 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
+import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
 import { h } from "../dom";
+import { icon, iconButton, type Icon } from "./icons";
 
 export interface Viewed {
   name: string;
@@ -8,6 +10,14 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+}
+
+export interface ViewerActions {
+  copy: () => Promise<void>;
+  /** True after saving the image, false when the person dismisses the picker. */
+  download: () => Promise<boolean>;
+  /** Opens Chat after the image viewer closes. */
+  chat: () => void;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -33,7 +43,7 @@ export function useViewerBackend(b: typeof backend) {
 
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
  *  (or to what it returns then, for an opener a redraw may have replaced). */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null)): HTMLElement | null {
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions): HTMLElement | null {
   if (document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
@@ -43,8 +53,10 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
-  const note = h("p", { class: "viewer-note", role: "status", hidden: "" });
-  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, note);
+  const note = h("p", { class: "viewer-note", role: "status" });
+  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut()) : null;
+  note.hidden = !tools;
+  const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, tools?.bar, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
   const shut = () => {
@@ -66,11 +78,11 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // Focus stays in the viewer: Close, and the pages when there are some to scroll.
+  // Focus stays in the viewer, including the action buttons or scrollable PDF pages.
+  const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...(tools?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
     e.preventDefault();
-    const stops: HTMLElement[] = v.pdf ? [close, body] : [close];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     stops[(at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length].focus();
   });
@@ -79,6 +91,39 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   close.focus();
   if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
   return scrim;
+}
+
+function imageActions(actions: ViewerActions, note: HTMLElement, close: () => void) {
+  let busy = false;
+  const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
+    if (busy) return;
+    busy = true;
+    const controls = [copy, download];
+    for (const button of controls) button.setAttribute("aria-disabled", "true");
+    note.textContent = "";
+    try {
+      if (await act()) note.textContent = success;
+    } catch {
+      note.textContent = failure;
+    } finally {
+      busy = false;
+      for (const button of controls) button.removeAttribute("aria-disabled");
+    }
+  };
+  const copy = iconButton(Copy, "Copy", () => void run(async () => {
+    await actions.copy();
+    return true;
+  }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
+  const download = iconButton(Download, "Download", () => void run(() => actions.download(), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
+  const unavailable = (node: Icon, name: string) => h("button", {
+    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title: `${name} (coming soon)`,
+  }, icon(node));
+  const chat = iconButton(MessageSquare, "Chat", () => {
+    close();
+    actions.chat();
+  }, "viewer-action");
+  const buttons = [copy, download, unavailable(Pencil, "Annotate"), unavailable(Share2, "Share"), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons };
 }
 
 /** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page

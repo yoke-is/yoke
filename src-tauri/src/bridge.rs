@@ -1368,6 +1368,18 @@ impl KitchenBridge {
         threads: &crate::chat::Threads,
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
+        self.send_review_to(project, agent, id, text, threads)
+    }
+
+    pub(crate) fn send_review_to(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
+        crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
             name: "Yoke automatic review".into(),
@@ -1606,6 +1618,12 @@ impl KitchenBridge {
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
+        }
+        // Only agents on this Mac can read the Library's files; another Mac's get items when named.
+        if project.kitchen.host == LOCAL {
+            scope.library = crate::library::Library::of(self.store.dir(), &scope.id)
+                .ok()
+                .and_then(|l| l.agents_brief());
         }
         scope
     }
@@ -2040,6 +2058,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         share: None,
+        library: None,
     }
 }
 
@@ -4186,6 +4205,66 @@ esac
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_agents_on_this_mac_are_pointed_at_a_library_the_host_kept_items_in() {
+        // The lead and an agent addressed directly are both the project's agents on this Mac.
+        for (host, agent) in [(LOCAL, "sous"), (LOCAL, "ash"), ("box", "sous")] {
+            for role in [Role::Host, Role::Guest, Role::Agent, Role::Automatic] {
+                let rig = Rig::new();
+                let p = rig.project(host, "chef", "/work/chef");
+                let author = Author {
+                    role,
+                    name: "Pat".into(),
+                    ..Author::default()
+                };
+                let send = || {
+                    rig.bridge
+                        .send_ticket_with_id(&p, agent, "hi", None, &author, &store::new_id())
+                        .unwrap();
+                    let calls = rig.calls();
+                    calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+                };
+                assert!(!send().contains("This project's Library"), "empty Library");
+                let library = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+                library
+                    .add_from_room(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://guest.example".into()),
+                            ..Default::default()
+                        },
+                        "Sam",
+                        1,
+                    )
+                    .unwrap();
+                assert!(
+                    !send().contains("This project's Library"),
+                    "only a guest's item"
+                );
+                library
+                    .add(
+                        crate::library::NewItem {
+                            kind: Some(crate::library::Kind::Url),
+                            url: Some("https://example.com".into()),
+                            ..Default::default()
+                        },
+                        "AD",
+                        1,
+                    )
+                    .unwrap();
+                let listed = library.agents_brief().unwrap();
+                let body = send();
+                let pointed = host == LOCAL && role != Role::Guest;
+                assert_eq!(
+                    body.contains(&listed),
+                    pointed,
+                    "{host} {agent} {role:?}: {body}"
+                );
+                assert!(!body.contains("guest.example"), "{host} {agent} {role:?}");
+            }
         }
     }
 
