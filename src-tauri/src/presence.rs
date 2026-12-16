@@ -1496,7 +1496,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         let pickup =
             "Not picked up: AP isn't working on your message “Ship it”. Check AP's live screen.";
         let delivery = "Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.";
-        let marked = |text| format!("<!-- yoke:needs-answer -->\n{text}");
+        let marked = |text: &str| format!("<!-- yoke:needs-answer -->\n{text}");
         let img = base64::engine::general_purpose::STANDARD.encode(PNG);
         save(note(
             "not-picked-up",
