@@ -1605,6 +1605,8 @@ mockIPC(async (cmd, args) => {
     }
     case "set_autonomy_instructions": {
       const own = JSON.parse(localStorage.getItem(AUTONOMY_TEXT_KEY) ?? "{}") as Record<string, string>;
+      // A way to see a refused save: the core refuses text over 8000 characters.
+      if (a.text.includes("MOCK-REFUSE")) throw { kind: "invalid", message: "Keep a level's instructions under 8000 characters." };
       if (a.text.trim()) own[a.level] = a.text.trim(); else delete own[a.level];
       localStorage.setItem(AUTONOMY_TEXT_KEY, JSON.stringify(own));
       return null;

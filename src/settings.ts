@@ -239,7 +239,7 @@ export function settingsView(call: Call): HTMLElement {
     levelInstructions.disabled = !saved;
     useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
     levelInstructionsNote.textContent = data?.autonomy_instructions_error
-      ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds. It opens every message to an agent while this level is saved; edit it to use your own.");
+      ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds; it follows a changed threshold once you save. It opens every message to an agent while this level is saved; edit it to use your own.");
   };
   levelInstructions.addEventListener("input", () => {
     instructionDrafts = { ...instructionDrafts, [shownLevel().code]: levelInstructions.value };
@@ -281,14 +281,22 @@ export function settingsView(call: Call): HTMLElement {
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
     const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
-    const level = AUTONOMY_LEVELS[Number(autonomySlider.value)].code;
-    const text = instructionsToSave(data.autonomy_instructions ?? [], instructionDrafts, level);
+    // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
+    const pending = AUTONOMY_LEVELS.flatMap(p => {
+      const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
+      return text === null ? [] : [{ level: p.code, text }];
+    });
     setRiskSaving(true);
     try {
       await save(async () => {
         await call("set_risk_levels", { definitions });
-        if (text !== null) await call("set_autonomy_instructions", { level, text });
-      }, "Saved autonomy.", () => { instructionDrafts = {}; drawInstructions(); });
+        for (const one of pending) {
+          await call("set_autonomy_instructions", one);
+          const { [one.level]: _, ...rest } = instructionDrafts;
+          instructionDrafts = rest;
+        }
+        instructionDrafts = {};
+      }, "Saved autonomy.", drawInstructions);
     }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
