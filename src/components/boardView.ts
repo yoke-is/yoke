@@ -1,7 +1,7 @@
 import { call, render, setView, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, noteBeads, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, tellConcierge, threadTurns } from "../chat";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, type DetailPresentation } from "../board";
@@ -47,6 +47,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
+    messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
