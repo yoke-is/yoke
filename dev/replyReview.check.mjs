@@ -1,4 +1,5 @@
 // Run: python3 scripts/check-ui.py -- node dev/replyReview.check.mjs
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,8 @@ try {
       : original(cmd, args, options);
   });
   await page.getByText('Reply review: waiting for its reviewer', { exact: true }).waitFor({ timeout: 30000 });
+  const box = await page.getByText('Reply review: waiting for its reviewer', { exact: true }).boundingBox();
+  assert(box && box.y >= 0 && box.y + box.height <= 800, 'Held status must be visible without scrolling the history');
   await page.screenshot({ path: join(out, 'reply-review-held.png') });
   console.log(`Visible held-review status: ${join(out, 'reply-review-held.png')}`);
 } finally { await browser.close(); }
