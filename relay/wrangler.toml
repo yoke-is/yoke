@@ -5,6 +5,7 @@
 # never touches yoke.is itself. Production is `--env production` (routes on yoke.is).
 name = "yoke-relay-staging"
 vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay-staging", DEPLOY_LOGIN_ORIGIN = "https://relay-staging.yoke.is" }
+# Set WEB_JOIN_RELAY to the matching relay origin only after its web app and Clerk callback work.
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
@@ -82,6 +83,7 @@ name = "yoke-relay"
 vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
 workers_dev = false
 routes = [
+  { pattern = "yoke.is/api/deploys/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/preview/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },

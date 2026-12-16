@@ -2,10 +2,14 @@ import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech } from "./speech";
+import { browserAccess } from "./browser";
+import type { GoogleTtsEnv } from "./googleTts";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
+import { previewAccess, previewLogin } from "./deployAccess";
+import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
@@ -17,10 +21,11 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, GoogleTtsEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
+  WEB_JOIN_RELAY?: string;
 }
 
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
@@ -115,16 +120,14 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
-import { previewAccess, previewLogin } from "./deployAccess";
-
-export default {
+const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
     if (login) return request.method === "GET" ? previewLogin(env, login[2], !!login[1]) : json({ error: "method_not_allowed" }, 405);
     const preview = pathname.match(/^\/api\/preview-(access|grants)\/(ydp-[0-9a-f]{20})$/);
     if (preview) {
-      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal") return json({ error: "not_found" }, 404);
+      if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
@@ -175,8 +178,14 @@ export default {
       return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
     }
 
-    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse();
+    if (/^\/join\/[0-9a-f]{32}\/?$/.test(pathname) && request.method === "GET") return joinResponse(env.WEB_JOIN_RELAY);
 
     return json({ error: "not_found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;
+
+export default {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return browserAccess(request, () => handler.fetch(request, env, ctx));
   },
 } satisfies ExportedHandler<Env>;

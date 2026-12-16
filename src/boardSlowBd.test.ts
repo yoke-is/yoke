@@ -166,7 +166,7 @@ it("a task bd no longer has isn't shown from its last copy", async () => {
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   void openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-from-list")?.textContent).toBe("Reading this task's comments…"));
 });
 
 it("a task opened while another's read is still running is read too", async () => {
@@ -178,7 +178,7 @@ it("a task opened while another's read is still running is read too", async () =
   await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-2"]')).not.toBeNull());
   b.next("bead_show", { after: SLOW_BD_MS });
   void openBead("demo-1");
-  await vi.waitFor(() => expect(el.querySelector(".drawer .muted")?.textContent).toBe("Loading…"));
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-from-list")?.textContent).toBe("Reading this task's comments…"));
   el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
@@ -214,4 +214,132 @@ it("a slow read that answers after a newer one doesn't put its older copy back",
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-updating")).toBeNull());
   expect(el.querySelector(".drawer")!.textContent).toContain("Comments (2)");
+});
+
+it("a task never opened before is drawn from the Board's list while its first 45 s read runs", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS - 1_000);
+  const drawer = () => el.querySelector<HTMLElement>(".drawer")!;
+  expect(drawer().querySelector<HTMLInputElement>(".title-edit")?.value).toBe("Make the button blue");
+  expect(drawer().textContent).toContain("Brand blue.");
+  expect(drawer().textContent).not.toContain("Loading…");
+  // Its comments aren't known yet: one line stands where they go, not "Comments (0)".
+  expect(drawer().querySelector(".task-from-list")?.textContent).toBe("Reading this task's comments…");
+  expect(drawer().textContent).not.toContain("Comments (");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await opening;
+  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (1)"));
+  expect(drawer().querySelector(".task-from-list")).toBeNull();
+});
+
+it("a first read that times out keeps the list's copy, and the next poll reads the task again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS, fail: timedOut });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+  await opening;
+  const drawer = () => el.querySelector<HTMLElement>(".drawer")!;
+  await vi.waitFor(() => expect(drawer().querySelector(".task-from-list")?.textContent).toContain("Couldn't read this task's comments"));
+  expect(drawer().querySelector(".error")).toBeNull();
+  expect(drawer().querySelector<HTMLInputElement>(".title-edit")?.value).toBe("Make the button blue");
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(drawer().textContent).toContain("Comments (1)"));
+  expect(drawer().querySelector(".task-from-list")).toBeNull();
+});
+
+it("a first read that bd refuses outright shows its error, not the list's copy", async () => {
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { fail: { kind: "failed", message: "no bead demo-1" } });
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .error")?.textContent).toBe("no bead demo-1"));
+  expect(el.querySelector(".drawer .task-from-list")).toBeNull();
+});
+
+it("a blocked task drawn from the list keeps its blockers, and holds back what comments decide", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const blocker = { ...first, id: "demo-0", title: "Pick the blue" };
+  const blocked = { ...first, labels: ["needs-you"], dependencies: [{ depends_on_id: "demo-0", type: "blocks" }] };
+  const b = backend([blocker, blocked]);
+  b.store.comments.push({ author: "ops", text: "Unblock: approve the new blue.", created_at: null });
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const section = () => el.querySelector<HTMLElement>(".drawer .unblock");
+  expect(section()?.textContent).toContain("Waiting on");
+  const buttons = [...section()!.querySelectorAll(".unblock-actions button")];
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].textContent).toMatch(/^Open /);
+  expect(section()!.querySelector(".approve")).toBeNull();
+  expect(section()!.querySelector(".how")?.textContent).toContain("Any other instructions are in comments Yoke hasn't read yet.");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
+  await opening;
+  await vi.waitFor(() => expect(section()?.querySelector(".approve")).not.toBeNull());
+});
+
+it("a needs-you task with no blockers says its instructions aren't read yet, not that there are none", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([{ ...first, labels: ["needs-you"] }]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const how = el.querySelector(".drawer .unblock .how")?.textContent;
+  expect(how).toContain("Any instructions are in comments Yoke hasn't read yet.");
+  expect(how).not.toContain("No unblock instructions yet");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
+  await opening;
+});
+
+it("after a timed-out first read, a poll that bd refuses shows bd's error", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { fail: timedOut });
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-from-list")).not.toBeNull());
+  b.next("bead_show", { fail: { kind: "failed", message: "no bead demo-1" } });
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .error")?.textContent).toBe("no bead demo-1"));
+  expect(el.querySelector(".drawer .task-from-list")).toBeNull();
+});
+
+it("a title renamed in a panel drawn from the list stays renamed", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  b.next("bead_show", { after: SLOW_BD_MS });
+  const opening = openBead("demo-1");
+  await vi.advanceTimersByTimeAsync(1_000);
+  // bd has the new title, but the list read after the write is slow to bring it.
+  b.store.list = [{ ...first, title: "Make the button teal" }];
+  b.next("beads_list", { after: 5_000 });
+  const title = el.querySelector<HTMLInputElement>(".drawer .title-edit")!;
+  title.value = "Make the button teal";
+  title.dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(el.querySelector<HTMLInputElement>(".drawer .title-edit")?.value).toBe("Make the button teal");
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
+  await opening;
 });
