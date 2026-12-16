@@ -15,6 +15,16 @@ const frame = async (locator) => {
   return '[data-release-frame]';
 };
 
+/** Rewinds every project's read marks, for its chat and its agents' talk, so the mock's lines count as new. */
+const unread = (page) => page.evaluate(async () => {
+  const [{ render, state }, { chat }, { agentsCursor }, { saveCursors }] = await Promise.all(
+    ['/src/app.ts', '/src/chat.ts', '/src/inboxLogic.ts', '/src/inboxRead.ts'].map((m) => import(m)),
+  );
+  const start = { k: '', n: 0 };
+  saveCursors(chat.viewer, Object.fromEntries(state.projects.flatMap((p) => [[p.id, start], [agentsCursor(p.id), start]])));
+  render();
+});
+
 /** Settings, from the account menu, scrolled to one section by its heading. */
 const settings = async (page, section) => {
   await page.locator('nav.side .account button.account-row, nav.side .account .account-more').first().click();
@@ -544,14 +554,28 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 960, height: 540 });
-      // Rewind the read marks, so the mock's reply counts as new.
-      await page.evaluate(async () => {
-        const [{ state }, { chat }, { saveCursors }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts'), import('/src/inboxRead.ts')]);
-        saveCursors(chat.viewer, Object.fromEntries(state.projects.map((p) => [p.id, { k: '', n: 0 }])));
-      });
+      // From the Board: the chat on screen would be read again as soon as it's drawn.
+      await view(page, 'board');
+      await unread(page);
       await page.getByRole('button', { name: /^Inbox/ }).click();
       for (const name of ['Needs your answer', 'New in your threads']) await page.getByRole('region', { name }).getByRole('button').first().waitFor();
       return { selector: '.window', pad: 0 };
+    },
+  },
+  'sidebar-unread': {
+    alt: 'The sidebar, counting what’s new in a project’s chat and between its agents',
+    query: 'agentactivity',
+    steps: [
+      { text: 'The count beside a project is what’s new in its chat.', at: 'nav.side .proj .unread-badge' },
+      { text: 'Agent conversations opens what a project’s agents said to each other.', at: 'nav.side .agent-talk .add' },
+    ],
+    run: async ({ page }) => {
+      // Not in Chat: a project's chat is read while it's on screen.
+      await view(page, 'board');
+      await unread(page);
+      await page.locator('nav.side .proj .unread-badge').first().waitFor();
+      await page.locator('nav.side .agent-talk .unread-badge').first().waitFor();
+      return { selector: 'nav.side .side-group', pad: 165 };
     },
   },
   'message-actions': {
@@ -755,6 +779,20 @@ export const SCENES = {
       await idle.hover();
       await idle.locator('.retire-line .link').waitFor();
       return { selector: 'aside.panel .agent:hover', pad: 60 };
+    },
+  },
+  'claude-pointer': {
+    alt: 'Add agent, offering to write a CLAUDE.md that points at AGENTS.md',
+    steps: [
+      { text: 'Yoke says when a project’s folder has only AGENTS.md, which Claude agents don’t read.', at: '.claude-pointer .help' },
+      { text: 'Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.', at: '.claude-pointer button' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act', { hasText: 'Add agent' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Add agent' });
+      await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
+      await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
+      return { selector: '[role="dialog"][aria-label="Add agent"] .claude-pointer', pad: 120 };
     },
   },
 };
