@@ -37,6 +37,7 @@ pub mod instruction_updates;
 pub mod instructions;
 mod item_share_snapshots;
 mod item_shares;
+pub mod jobs;
 pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
@@ -226,6 +227,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
+    "jobs_start_over",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -360,6 +362,8 @@ const GUEST_SAFE: &[&str] = &[
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "room_accountable",
     "accountable_set",
+    "jobs_list",
+    "jobs_set",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
@@ -2801,6 +2805,56 @@ fn accountable_answer(c: accountable::Changed) -> serde_json::Value {
         "before": c.before.unwrap_or_default(),
         "version": c.version,
     })
+}
+
+/// The project's jobs and each one's change count (`jobs::View`). A guest reads them from what
+/// the host sent with the agents: null until it has, or when the host has none.
+#[tauri::command]
+async fn jobs_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<serde_json::Value>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.jobs()));
+    }
+    blocking(&b, move |b| {
+        Ok(Some(serde_json::json!(jobs::view(b.store().dir(), &id)?)))
+    })
+    .await
+}
+
+/// Save `after` as the project's `job` (none: undo the job's last change) if the job has had
+/// `expect` changes. The host's own; an admitted Owner asks the host's app, which checks them and
+/// records the change under their name. The jobs after it.
+#[tauri::command]
+async fn jobs_set(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    job: String,
+    after: Option<jobs::Job>,
+    expect: usize,
+) -> R<jobs::View> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| from_room(g.set_job(&id, &job, after, expect))).await;
+    }
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let dir = b.store().dir();
+        Ok(match after {
+            Some(a) => jobs::set(dir, &id, &job, a, &host, expect)?,
+            None => jobs::undo(dir, &id, &job, &host, expect)?,
+        })
+    })
+    .await
+}
+
+/// Move an unreadable jobs file aside so jobs can be set again; the old file is kept.
+#[tauri::command]
+async fn jobs_start_over(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| Ok(jobs::start_over(b.store().dir())?)).await
 }
 
 /// Bead id → its Consulted and Informed lists; tasks with neither aren't listed.
@@ -6024,6 +6078,9 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            jobs_list,
+            jobs_set,
+            jobs_start_over,
             room_task_changes,
             room_accountable,
             arci_lists,
