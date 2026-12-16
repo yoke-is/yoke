@@ -1,5 +1,5 @@
 import "../agents.css";
-import { render, showNotice, state } from "../app";
+import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
@@ -74,10 +74,16 @@ export function agentsPanel(p: Project): HTMLElement {
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p, remoteAgentRow));
 }
 
-function row(p: Project, a: AgentState): HTMLElement {
+/** A row for an agent on another Mac, under Remote: a local row's anatomy, without the live screen
+ *  (read over SSH every few seconds) or the actions that run on that Mac. */
+export function remoteAgentRow(r: Project, a: AgentState): HTMLElement {
+  return withContext(row(r, a, true), agentContext(r, a));
+}
+
+function row(p: Project, a: AgentState, remote = false): HTMLElement {
   const r = agentRow(a);
   const kind = kindOf(a.backend);
   const model = modelText(a.model, a.effort);
@@ -90,10 +96,11 @@ function row(p: Project, a: AgentState): HTMLElement {
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined) : null;
+  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined, remote ? () => select(p.id) : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const preview = state.role === "guest" || !opened ? null : agentPreview(p.id, a.name);
+  const watchable = state.role !== "guest" && !remote;
+  const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
@@ -113,17 +120,18 @@ function row(p: Project, a: AgentState): HTMLElement {
     if (watching) b.setAttribute("aria-pressed", "true");
     return withContext(b, controlContext(`Show ${shown}'s live screen`, p));
   };
-  const peek = !opened ? (held ? (state.role === "guest" ? now : live(now)) : null) : !preview ? now : live(now, hint, preview);
+  const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
+  const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
   // agent's question says what it loses, on a line of its own.
-  const host = state.role !== "guest" && !sous;
+  const host = state.role !== "guest" && !sous && !remote;
   const retire = !host ? null : hasWork(a) ? workingRetire(p, a, shown) : retireNow(p, a.name, shown);
   const asking = !!retire?.classList.contains("ask-del");
   // Auto-retire: the time left, in the ⋯ menu and, on hover, in place of the mark as its number
@@ -131,9 +139,11 @@ function row(p: Project, a: AgentState): HTMLElement {
   const left = host && a.state === "idle" && !hasWork(a) && !a.blocked ? retiresIn(autoRetire, p.id, a.name, Date.now()) : null;
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
+  // Hovered or focused, the countdown in words, with Retire now beside it.
+  const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only; the Concierge's holds only its read-aloud voice.
-  const reading = readAloudItems(p.id, a.name, shown);
+  const reading = remote ? [] : readAloudItems(p.id, a.name, shown);
   const more = host || reading.length
     ? rowMenu(
         `${p.id}:${a.name}`,
@@ -166,14 +176,15 @@ function row(p: Project, a: AgentState): HTMLElement {
     : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
-    { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
-    h("span", { class: "who" }, head, opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
+    { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
+    h("span", { class: "who" }, head, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
     owner,
     voiced ? h("span", { class: "voice-line" }, voiced) : null,
     peek,
+    retireLine,
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
@@ -191,8 +202,8 @@ function caret(project: string, cook: string, shown: string, opened: boolean, ma
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  const pill = beadChip(bead, project);
+function taskPill(bead: string, project: string, ticket: string | undefined, beforeOpen?: () => void): HTMLElement {
+  const pill = beadChip(bead, project, beforeOpen ? { beforeOpen } : undefined);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
@@ -222,9 +233,10 @@ export function countdownRing(share: number): HTMLElement {
   return ring;
 }
 
-function retireNow(p: Project, cook: string, shown: string): HTMLElement {
-  const b = withContext(button("Retire", () => void clockOut(p, cook, shown, false), "retire"), controlContext(`Retire ${shown}`, p));
-  b.setAttribute("aria-label", `Retire ${shown}`);
+/** Retires an idle agent at once: the row's Retire, or the countdown line's Retire now (`link`). */
+function retireNow(p: Project, cook: string, shown: string, link = false): HTMLElement {
+  const b = withContext(button(link ? "Retire now" : "Retire", () => void clockOut(p, cook, shown, false), link ? "link" : "retire"), controlContext(`Retire ${shown}`, p));
+  b.setAttribute("aria-label", link ? `Retire ${shown} now` : `Retire ${shown}`);
   return b;
 }
 
@@ -241,7 +253,8 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
 
-/** The role and model beside an open agent's name; the whole text on hover when it's cut short. */
+/** The role beside an agent's name, and the model too when it's open; the whole text on hover
+ *  when it's cut short. */
 function roleText(text: string): HTMLElement {
   return h("span", { class: "role", title: text }, text);
 }

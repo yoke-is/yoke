@@ -287,6 +287,15 @@ fn mentions(text: &str, me: &str) -> bool {
     })
 }
 
+/// Where an undo puts a card back: its column, read as the Board does, so a task bd marks in
+/// progress with nobody Responsible goes back to Backlog (In progress would be refused).
+fn undo_column(card: &crate::beads::Bead) -> &str {
+    if card.status == "in_progress" && crate::beads::start_refusal(card).is_some() {
+        return "backlog";
+    }
+    column_of(&card.status)
+}
+
 /// The board column a card in `status` sits in, so a move can be undone.
 fn column_of(status: &str) -> &str {
     COLUMNS
@@ -682,10 +691,15 @@ impl Control {
                 else {
                     return refuse("No such card on that board.");
                 };
+                if to == "in_progress" {
+                    if let Some(why) = crate::beads::start_refusal(&card) {
+                        return refuse(&why);
+                    }
+                }
                 let r = host.move_card(&project, &bead, &to);
                 if r.is_ok() {
                     self.note = Some(serde_json::json!({
-                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": undo_column(&card)}
                     }));
                 }
                 done(r)
@@ -3188,6 +3202,27 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_cant_move_a_task_nobody_holds_to_in_progress() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-1", "title": "Ship", "status": "open", "issue_type": "task", "labels": []},
+            {"id": "yoke-2", "title": "Held", "status": "open", "issue_type": "task", "assignee": "eng1", "labels": []}
+        ]);
+        let start = |b: &str| serde_json::json!({"op": "move", "project": "P", "bead": b, "to": "in_progress"});
+        let out = c.on_frame(cmd(&c, 1, "s1", start("yoke-1")), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(
+            ack["error"].as_str().unwrap().contains("Responsible"),
+            "{ack}"
+        );
+        let out = c.on_frame(cmd(&c, 2, "s2", start("yoke-2")), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "done");
+        assert_eq!(h.calls(), ["move P yoke-2 in_progress"]);
+    }
+
+    #[test]
     fn every_command_is_logged_and_a_move_says_how_to_undo_it() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3203,9 +3238,11 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["command"]["to"], "done");
         assert_eq!(lines[0]["ack"]["status"], "done");
+        // yoke-1 is in progress with nobody on it, which the Board shows in Backlog: the undo
+        // puts it back there, since a move to In progress would be refused.
         assert_eq!(
             lines[0]["undo"],
-            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "in_progress"})
+            serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "backlog"})
         );
         assert_eq!(lines[1]["ack"]["status"], "refused");
         use std::os::unix::fs::PermissionsExt;

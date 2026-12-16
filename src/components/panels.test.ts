@@ -68,8 +68,10 @@ describe("agents panel", () => {
       expect(caret.classList).toContain("agent-pill");
       expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
       expect(app1.querySelector("button.name, .pencil")).toBeNull();
-      // Closed: nothing below the name, and no role beside it...
-      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .role, .owner, .voice-line")).toBeNull();
+      // Closed: nothing below the name, and only the role beside it, without the model...
+      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
+      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      expect(row(el, "Concierge").querySelector(".role")).toBeNull();
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
@@ -492,8 +494,15 @@ describe("agents panel", () => {
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // The time left heads the ⋯ menu, above Keep; the row keeps its name and height.
+    // Hovered or focused, the row says in words how long is left and offers Retire now; the
+    // line is there only then (agents.css), and the time left also heads the ⋯ menu, above Keep.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
+    const line = row(el, "rev").querySelector(".retire-line")!;
+    expect(line.querySelector("[data-retires-at]")!.textContent).toBe("5 min until retired");
+    const now = [...line.querySelectorAll("button")].find((b) => b.textContent === "Retire now")!;
+    expect(now.getAttribute("aria-label")).toBe("Retire rev now");
+    click(now);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", expect.objectContaining({ cook: "rev" })));
     await menuOf("rev");
     el = await panel();
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");

@@ -5,6 +5,9 @@
   "scripts": {
     "test": "vitest run",
     "test:preview-access": "node scripts/preview-access-local.mjs",
+    "test:hosting": "node scripts/hosting-local.mjs",
+    "test:hosting-setup": "node --test ../hosting/scripts/namespace.node-test.mjs",
+    "check:hosting": "tsc --project tsconfig.hosting.json && wrangler deploy --dry-run --env=\"\" --config ../hosting/wrangler.toml --outdir ../hosting/dist && wrangler deploy --dry-run --env=\"\" --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound && wrangler deploy --dry-run --env production --config ../hosting/wrangler.toml --outdir ../hosting/dist/production && wrangler deploy --dry-run --env production --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound/production",
     "typecheck": "tsc --noEmit",
     "check:bundle": "wrangler deploy --dry-run --env=\"\" --outdir dist && wrangler deploy --dry-run --env=production --outdir dist-prod && node scripts/check-bundle.mjs dist/index.js dist-prod/index.js",
     "deploy:staging": "wrangler deploy --env=\"\""
@@ -12,6 +15,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",
     "@cloudflare/workers-types": "^4",
+    "esbuild": "0.28.2",
     "typescript": "^5.6",
     "vitest": "^4.1.0",
     "wrangler": "^4"
