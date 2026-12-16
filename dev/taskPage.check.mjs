@@ -59,7 +59,9 @@ async function checkNarrowTaskHeader(browser) {
     const header = drawer.locator('.drawer-head');
     const id = header.getByText('task-343hi.123456.789012', { exact: true });
     await id.waitFor();
-    if (check) assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
+    const drawerWidth = (await drawer.boundingBox()).width;
+    if (check) assert.equal(drawerWidth, 280, 'the drawer is 280 pixels wide');
+    else if (drawerWidth !== 280) console.warn(`before picture: the drawer is ${drawerWidth}px wide, not 280`);
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
     // The run against the base stops here, so the comparison has a 280 px before picture.
     if (!check) return;
