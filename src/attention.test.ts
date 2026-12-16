@@ -32,7 +32,7 @@ describe("firstLine", () => {
   });
 });
 
-it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner and the notice line otherwise", () => {
+it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
   let front = true;
   const main = { inert: false };
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
@@ -54,10 +54,39 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   main.inert = false;
   state.mode.kind = "settings";
   expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
-  // In the background a banner, which may be off or missed, so the notice line also waits for
-  // the person's return: a guest has no Inbox to find it in later.
   front = false;
-  expect(tell()).toEqual({ line: [said], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
+  vi.unstubAllGlobals();
+});
+
+it("news told only by banner while Yoke was in the background is said in the window once it's back in front", async () => {
+  let front = false;
+  const listeners = new Map<string, () => void>();
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => ({ inert: false }), addEventListener: (t: string, f: () => void) => listeners.set(t, f) });
+  vi.stubGlobal("window", { addEventListener: (t: string, f: () => void) => listeners.set(`w:${t}`, f) });
+  const { watchBanners } = await import("./attention");
+  watchBanners(() => []);
+  state.mode.kind = "view";
+  state.view = "chat";
+  // What an earlier test left unsaid goes first.
+  front = true;
+  listeners.get("w:focus")!();
+  front = false;
+  for (const f of [call, showNotice, toast]) f.mockClear();
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  tellAboutTask("p", "Blocked: Test it · Proj", "You're on its Informed list.");
+  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
+  expect([showNotice.mock.calls, toast.mock.calls, call.mock.calls.length]).toEqual([[], [], 3]);
+  // Still away: nothing is said yet.
+  listeners.get("w:focus")!();
+  expect(showNotice).not.toHaveBeenCalled();
+  front = true;
+  listeners.get("w:focus")!();
+  const both = "Done: Ship it · Proj: You're Accountable for it.; Blocked: Test it · Proj: You're on its Informed list.";
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both]]]);
+  // Said once.
+  listeners.get("visibilitychange")!();
+  expect(showNotice).toHaveBeenCalledTimes(1);
   vi.unstubAllGlobals();
 });
 
