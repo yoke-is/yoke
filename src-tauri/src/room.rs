@@ -9,6 +9,7 @@
 use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey, Sender};
+use crate::task_changes::{Changes, Look, Picks};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -235,6 +236,9 @@ pub struct Room {
     shown: usize,
     #[serde(default)]
     snapshots: BTreeMap<String, u64>,
+    /// What became blocked or done, sent with the beads to tell the members it concerns.
+    #[serde(default)]
+    changes: Changes,
     /// Guests' Sends to agents released to the host's window, until it answers each.
     #[serde(default)]
     asking: Vec<Held>,
@@ -334,6 +338,10 @@ pub trait Sous {
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    /// Whom the beads concern; None when that can't be read.
+    fn picks(&self) -> Option<Picks> {
+        None
+    }
     /// The host's name and its Accountable picks (bead id → person), sent with the beads so
     /// guests see who is Accountable; None when they can't be read.
     fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
@@ -1200,7 +1208,7 @@ impl HostRoom {
                 &self.room.project,
                 action,
                 id,
-                role,
+                Some(role),
                 undo,
                 Some(member),
             );
@@ -1769,6 +1777,20 @@ impl HostRoom {
         Ok(Some(l))
     }
 
+    /// Withdraw a single-use invite, so its link lets nobody in. Whether someone had already used
+    /// it (their ask for the room key uses up its token), or None when this room has no invite by
+    /// that id, as after it was withdrawn.
+    pub fn withdraw(&mut self, id: &str, members: &dyn Members) -> Result<Option<bool>, String> {
+        if !self.room.invites.iter().any(|x| x == id) {
+            return Ok(None);
+        }
+        members.drop_invite(id)?;
+        self.room.invites.retain(|x| x != id);
+        let used = self.room.key_tokens.remove(id).is_none();
+        self.persist();
+        Ok(Some(used))
+    }
+
     fn link_view(&self, l: &SecretLink, joined: Option<u32>) -> LinkView {
         LinkView {
             id: l.id.clone(),
@@ -2127,8 +2149,10 @@ impl HostRoom {
     ) -> Option<Frame> {
         let fitted;
         let value = if kind == "beads" {
-            // Who is Accountable shares the frame with the beads: its room is kept first, and
-            // only the picks for beads that fit go.
+            // What changed and who is Accountable share the frame with the beads: their room is
+            // kept first, and only the picks for beads that fit go.
+            let latest = &self.room.changes.latest;
+            let changes = serde_json::json!(latest);
             let ids = bead_ids(value);
             let extra = accountable.map(|(host, chosen)| {
                 let people = crate::accountable::people(host, &self.room.members);
@@ -2137,9 +2161,12 @@ impl HostRoom {
                 serde_json::json!({ "host": host, "people": people, "chosen": chosen })
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
-            let mut v = fit_beads_within(value, reserve);
+            let mut v = fit_beads_within(value, reserve + changes.to_string().len() + 20);
             let kept = bead_ids(&v["beads"]);
             self.shared = Some(kept.clone());
+            if !latest.is_empty() {
+                v["changes"] = changes;
+            }
             if let Some(mut a) = extra {
                 if let Some(chosen) = a["chosen"].as_object_mut() {
                     chosen.retain(|b, _| kept.contains(b));
@@ -2171,10 +2198,23 @@ impl HostRoom {
         if self.closed {
             return Vec::new();
         }
-        let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
+        let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
         for (kind, v) in g.snapshots {
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
+                // While whom they concern can't be read, nothing is noted: the next look compares
+                // with the last one that could.
+                if let (Some(picks), Some(events), Ok(beads)) =
+                    (&g.picks, &g.events, Vec::deserialize(&v))
+                {
+                    let look = Look {
+                        beads: &beads,
+                        picks,
+                        events,
+                        members: &self.room.members,
+                    };
+                    self.room.changes.note(&look, crate::chat::now_ms());
+                }
             }
             out.extend(self.snapshot_with(kind, &v, g.accountable.as_ref()));
         }
@@ -2192,6 +2232,7 @@ impl HostRoom {
 pub struct Gathered {
     events: Option<Vec<Event>>,
     snapshots: Vec<(&'static str, serde_json::Value)>,
+    picks: Option<Picks>,
     accountable: Option<(String, BTreeMap<String, String>)>,
 }
 
@@ -2222,10 +2263,14 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
         .ok();
     let mut snaps = Vec::new();
+    let mut picks = None;
     let mut accountable = None;
     if snapshots {
-        accountable = sous.accountable();
         let beads = sous.beads();
+        // After the tasks, which can take seconds to read: someone picked before a task changed
+        // is then always among those told.
+        picks = sous.picks();
+        accountable = sous.accountable();
         let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
         let agents = sous.agents(&ids);
         for (kind, v) in [("beads", beads), ("agents", agents)] {
@@ -2238,6 +2283,7 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     Gathered {
         events,
         snapshots: snaps,
+        picks,
         accountable,
     }
 }
@@ -2416,6 +2462,12 @@ impl Sous for AppSous<'_> {
     fn beads(&self) -> Result<serde_json::Value, String> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    fn picks(&self) -> Option<Picks> {
+        let host = self.bridge.host_author().name;
+        Picks::read(self.bridge.store().dir(), &self.project, host)
+            .map_err(|e| eprintln!("yoke: whom the room's beads concern: {e}"))
+            .ok()
     }
     fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
         let chosen = crate::accountable::list(self.bridge.store().dir(), &self.project)
@@ -2637,6 +2689,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         done: Vec::new(),
         shown,
         snapshots: BTreeMap::new(),
+        changes: Changes::default(),
         asking: Vec::new(),
         key_tokens: BTreeMap::new(),
         key_asks: BTreeMap::new(),
@@ -2740,15 +2793,23 @@ pub(crate) mod tests {
         pub to_cook: RefCell<Vec<(String, String, Author)>>,
         pub events: RefCell<Vec<Event>>,
         pub beads: RefCell<serde_json::Value>,
+        /// Set: what the host does while `beads` is read.
+        pub meanwhile: RefCell<Option<Box<dyn Fn()>>>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Set: the folder Accountable picks and Informed lists are kept in, for the host named "Dan".
+        pub picks: RefCell<Option<std::path::PathBuf>>,
         /// Set: the folder Accountable picks are kept in, for the host named "Dan".
         pub accountable: RefCell<Option<std::path::PathBuf>>,
     }
 
     impl Sous for FakeSous {
+        fn picks(&self) -> Option<Picks> {
+            let dir = self.picks.borrow().clone()?;
+            Some(Picks::read(&dir, "P", "Dan".into()).unwrap())
+        }
         fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
             let dir = self.accountable.borrow().clone()?;
             Some((
@@ -2808,6 +2869,9 @@ pub(crate) mod tests {
             Ok(self.events.borrow().clone())
         }
         fn beads(&self) -> Result<serde_json::Value, String> {
+            if let Some(act) = &*self.meanwhile.borrow() {
+                act();
+            }
             Ok(self.beads.borrow().clone())
         }
         fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
@@ -4532,6 +4596,7 @@ pub(crate) mod tests {
         let mut g = Gathered {
             events: Some(events),
             snapshots: Vec::new(),
+            picks: None,
             accountable: None,
         };
         g.shrink(0, give_up);
@@ -5212,6 +5277,20 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(hands_key(&h, &frames, &two, &second));
         assert!(!hands_key(&h, &frames, &one, &first));
+    }
+
+    #[test]
+    fn withdrawing_an_invite_tells_whether_someone_had_used_it() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = linked_room(d.path());
+        link_token(&mut h);
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(Some(false)));
+        let token = link_token(&mut h);
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        h.on_frame(ask, &FakeSous::default(), &sam());
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(Some(true)));
+        assert_eq!(h.withdraw("inv-2", &relay), Ok(None), "already withdrawn");
     }
 
     #[test]

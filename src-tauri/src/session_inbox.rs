@@ -10,7 +10,7 @@ use crate::exec::Output;
 use crate::quote::sh_join;
 use crate::store::Project;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// `$1` is the project and `$2` the session. `put NAME JSON` leaves a whole file in the inbox or
 /// none: it is written aside, then renamed.
@@ -40,6 +40,29 @@ while [ $# -gt 1 ]; do
   shift 2
 done
 "#;
+
+/// Write the project's addressable handles beside its sessions' inbox folders.
+pub(crate) fn publish_agents(
+    b: &KitchenBridge,
+    project: &Project,
+    handles: &BTreeSet<String>,
+) -> Result<()> {
+    const PUBLISH: &str = r#"d="$HOME/.yoke/sessions/$1"
+mkdir -p "$d" && t=$(mktemp "$d/.agents.XXXXXXXX") || exit 1
+printf '%s\n' "$2" > "$t" && mv -f "$t" "$d/agents.json" && exit 0
+rm -f "$t"; exit 1
+"#;
+    check_id(&project.id)?;
+    let json = json!({"agents": handles}).to_string();
+    let out = run(b, project, PUBLISH, &[&project.id, &json])?;
+    if !out.success() {
+        return Err(BridgeError::Failed(format!(
+            "writing the sessions' agent directory: {}",
+            out.stderr.trim()
+        )));
+    }
+    Ok(())
+}
 
 /// Leave `message`, a request, for the session it is to.
 pub(crate) fn leave_request(b: &KitchenBridge, project: &Project, message: &Message) -> Result<()> {

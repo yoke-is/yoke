@@ -352,6 +352,13 @@ const hostCursors: { from: string; name: string; cursor: { doc: string | null; x
   hostCursors.push({ from: name === "Host" ? "host" : name, name, cursor: { doc, x, y, sel } });
   void emit("guest-canvas", "");
 };
+/** `window.__hostFrame(n)`: a frame from the host's app reached the guest's Yoke, with the first `n`
+ *  of two tasks that became done and blocked, and concern the guest. */
+let hostChanges = 0;
+(window as unknown as { __hostFrame: (n: number) => void }).__hostFrame = (n) => {
+  hostChanges = n;
+  void emit("guest-changed", null);
+};
 let host: Promise<{ room: CanvasRoom }> | null = null;
 function mockHost() {
   host ??= (async () => {
@@ -1398,6 +1405,11 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "room_task_changes":
+      return [
+        { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
+        { at: 2, title: "Hold Space to talk", to: "blocked", tell: { user_sam: "informed" } },
+      ].slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":
       return params.get("mode") === "guest" ? { host: "Ana Lee", people: ["Ana Lee", "Sam"], chosen: Object.fromEntries(accountable) } : null;
@@ -1500,7 +1512,7 @@ mockIPC(async (cmd, args) => {
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
     case "room_invite_email":
-      return null;
+      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // Secret links: one per role per project, the same link until it is revoked.
@@ -1518,7 +1530,7 @@ mockIPC(async (cmd, args) => {
       return mockLinks.get(a.id) ?? [];
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
-      return null;
+      return false;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

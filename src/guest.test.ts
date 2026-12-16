@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
@@ -233,6 +233,63 @@ describe("watching for invite links", () => {
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
     onLink({ payload: "" } as never);
     await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
+  });
+});
+
+describe("tasks that concern the guest", () => {
+  let frame!: () => void;
+  const asked = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_task_changes");
+  /** `n` frames, one a second. */
+  const frames = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      frame();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+  };
+  beforeAll(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchGuest } = await import("./guest");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") frame = handler as never;
+      return () => {};
+    });
+    watchGuest();
+  });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stored.clear();
+    Object.assign(app.state, { projects: [], mode: { kind: "view" } });
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true }) : []));
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("are told once all that was missed while away is in, not frame by frame", async () => {
+    await frames(5);
+    expect(asked()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked()).toEqual([["room_task_changes", { id: "r", first: true }]]);
+  });
+
+  it("are told within 10 s in a room that is never quiet", async () => {
+    await frames(9);
+    expect(asked()).toEqual([]);
+    await frames(1);
+    expect(asked()).toHaveLength(1);
+  });
+
+  it("aren't told to someone who turns out to be removed", async () => {
+    await frames(1);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? view({ admitted: true, removed: true }) : []));
+    await frames(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked()).toEqual([]);
+  });
+
+  it("are looked for again when the guest is back at the window", async () => {
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(asked()).toHaveLength(1);
   });
 });
 
