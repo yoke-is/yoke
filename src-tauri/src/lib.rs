@@ -1371,9 +1371,24 @@ async fn site_deploy_state(
                     .to_string()
             });
         let live = site_deploy::live_deploy(b.store(), &id);
-        let pack = (local && !stop.is_stopped())
-            .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
-            .flatten();
+        let write = b.preview_write(&p.id);
+        let store = b.store();
+        let (pack, unlisted) = std::thread::scope(|scope| {
+            let unlisted = (local && id == p.id && !stop.is_stopped()).then(|| {
+                scope.spawn(|| {
+                    site_deploy::unlisted_while_quiet(store, &id, &write, || {
+                        site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
+                    })
+                })
+            });
+            let pack = (local && !stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
+                .flatten();
+            (
+                pack,
+                unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
+            )
+        });
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
@@ -1392,11 +1407,7 @@ async fn site_deploy_state(
             } else {
                 Vec::new()
             },
-            unlisted: (local && id == p.id && !stop.is_stopped())
-                .then(|| site_deploy::hosted_at(&relay::base(), &relay::clerk_token()))
-                .flatten()
-                .map(|hosted| site_deploy::unlisted(b.store(), &id, hosted))
-                .unwrap_or_default(),
+            unlisted,
         })
     })
     .await
