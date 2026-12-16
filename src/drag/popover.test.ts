@@ -110,7 +110,8 @@ describe("selection popover", () => {
     sent.mockClear();
     vi.useFakeTimers();
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] v", () => {});
-    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(composerSend).not.toBeNull();
     await composerSend!("Is this broken?");
     expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this.", "Is this broken?"]);
     await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
@@ -124,7 +125,8 @@ describe("selection popover", () => {
     sent.mockClear();
     vi.useFakeTimers();
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] u", () => {});
-    await vi.waitFor(() => expect(composerSend).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(composerSend).not.toBeNull();
     await pop.close();
     await composerSend!("half-dictated words");
     expect(sent).not.toHaveBeenCalled();
