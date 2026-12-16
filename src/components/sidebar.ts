@@ -5,14 +5,12 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Library, Plus, Settings } from "lucide";
+import { Library, Plus } from "lucide";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
-import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
-import { versionLabel } from "./versionLabel";
-import { personChip } from "../signin";
+import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 
 export function sidebar(): HTMLElement {
@@ -65,24 +63,17 @@ export function sidebar(): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    personChip(),
     libraryRow(),
     memoryRow(),
     commandPaletteButton(),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), "swarms"), controlContext("Open Swarms: every project's Concierge and agents")),
-    state.role === "guest"
-      ? null
-      : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
-    versionLabel(),
+    accountMenu(),
   );
 }
 
-/** Opens the selected project's Library. It is kept on the host's Mac, so a guest has none yet. */
+/** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
 function libraryRow(): HTMLElement | null {
   const p = selectedProject();
-  if (!p || state.role === "guest") return null;
+  if (!p) return null;
   const row = button([icon(Library), "Library"], () => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");

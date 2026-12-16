@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { clock, kindWord, loadsContent, matching, previewOf, readDensity, sizeLabel, webAddress, focusAfterRemove, type LibraryItem } from "./libraryLogic";
+import { clock, focusAfterRemove, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
 describe("library logic", () => {
+  it("keeps every removal within the day for Undo, in order, and drops older ones", () => {
+    const a = { item: item({ id: "a" }), at: 1_000 };
+    const b = { item: item({ id: "b" }), at: 5_000 };
+    expect(undoable([a, b], 6_000)).toEqual([a, b]);
+    // The file of `a` is gone after a day: Undo skips to the ones still kept.
+    expect(undoable([a, b], a.at + KEEP_REMOVED_MS)).toEqual([b]);
+    expect(undoable([a, b], b.at + KEEP_REMOVED_MS)).toEqual([]);
+  });
+
+  it("puts a removal that failed to come back behind the others, so Undo reaches them", () => {
+    const a = { item: item({ id: "a" }), at: 1 };
+    const b = { item: item({ id: "b" }), at: 2 };
+    const c = { item: item({ id: "c" }), at: 3 };
+    expect(setAside([a, b, c], "c").map((r) => r.item.id)).toEqual(["c", "a", "b"]);
+    expect(setAside([a, b], "x")).toEqual([a, b]);
+  });
+
   it("keeps a saved view and falls back to Normal", () => {
     expect(readDensity("expanded")).toBe("expanded");
     expect(readDensity("huge")).toBe("normal");
@@ -64,6 +81,18 @@ describe("library logic", () => {
     expect(sizeLabel(2048)).toBe("2 KB");
     expect(sizeLabel(3 * 1024 * 1024)).toBe("3.0 MB");
     expect(clock(65_400)).toBe("1:05");
+  });
+});
+
+describe("libraryRights", () => {
+  it("lets the host do everything, Owners and Collaborators add, and Viewers only look", () => {
+    expect(libraryRights("host", null)).toEqual({ add: true, remove: true });
+    expect(libraryRights("guest", "owner")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "collaborator")).toEqual({ add: true, remove: false });
+    expect(libraryRights("guest", "viewer")).toEqual({ add: false, remove: false });
+    // A role this app doesn't know is the least: look only.
+    expect(libraryRights("guest", "admin")).toEqual({ add: false, remove: false });
+    expect(libraryRights("guest", undefined)).toEqual({ add: false, remove: false });
   });
 });
 

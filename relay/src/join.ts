@@ -23,6 +23,8 @@ export function joinPage(w: JoinWindow): void {
     d.getElementById("missing")!.hidden = false;
     return;
   }
+  // The app reaches the room on the relay the link names, else on the one serving this page.
+  if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
   d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
   // The project's name, as the host's app put it in the link. It is shown as
   // text only, so a hand-made link can't add markup. The invisible and bidi
@@ -55,6 +57,10 @@ export function joinPage(w: JoinWindow): void {
   mark.textContent = name ? parts[0].toUpperCase() : "";
   mark.hidden = !name;
   d.getElementById("name")!.textContent = name || "a Yoke project";
+  // This hint describes the invitation; the relay still enforces the stored role.
+  var role = (frag.match(/(?:^|&)r=([^&]*)/) || [])[1];
+  var action = role === "viewer" ? "view" : role === "owner" || role === "collaborator" ? "collaborate on" : "join";
+  d.getElementById("invitation")!.textContent = "You're invited to " + action;
   d.getElementById("invite")!.hidden = false;
 }
 
@@ -82,7 +88,7 @@ const html = `<!DOCTYPE html>
 <body>
 <main>
   <section id="invite" hidden>
-    <p class="lede">You're invited to:</p>
+    <p class="lede" id="invitation">You're invited to join</p>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
     <a class="button" id="open" href="#">Open in Yoke</a>
     <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
