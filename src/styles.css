@@ -324,7 +324,7 @@ input, select { font: inherit; color: inherit; }
 .msg { margin: 0 0 20px; }
 .msg .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
 .msg .who b { font-weight: 600; }
-.msg .who:has(> .review-badge) { flex-wrap: wrap; }
+.msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
 .review-badge { color: var(--faint); border: 1px solid var(--rule); border-radius: var(--radius-chip); padding: 1px 5px; font-size: 11.5px; white-space: nowrap; }
 .msg .who span { color: var(--faint); font-size: 11.5px; }
