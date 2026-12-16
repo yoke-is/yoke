@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, rollBack, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
+import { accessHash, GRANT_MS, type DeployAccess } from "./deployAccess";
+import type { Room } from "./room";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
@@ -15,6 +17,7 @@ export type Status = { state: MeterState; paid_until: number | null; price_credi
 
 export interface MeterEnv extends CreditEnv, DeployEnv {
   DEPLOY_METERS: DurableObjectNamespace<DeployMeter>;
+  ROOMS: DurableObjectNamespace<Room>;
 }
 
 /** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
@@ -22,6 +25,80 @@ export interface MeterEnv extends CreditEnv, DeployEnv {
  * charge never debits twice. The lock is held across the ledger call (another Durable Object)
  * and the paused-page upload, which `pause` caps at 10 s, so it stays far under the 30 s limit. */
 export class DeployMeter extends DurableObject<MeterEnv> {
+  async guarded(): Promise<boolean> { return await this.ctx.storage.get<boolean>("guarded") ?? false; }
+  async markGuarded(url: string): Promise<void> { await this.ctx.storage.put({ guarded: true, preview_url: url }); }
+  async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }
+  private async signingKey(): Promise<CryptoKey> {
+    let bytes = await this.ctx.storage.get<Uint8Array>("access_key");
+    if (!bytes) {
+      bytes = crypto.getRandomValues(new Uint8Array(32));
+      await this.ctx.storage.put("access_key", bytes);
+    }
+    return crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  }
+  private async member(user: string): Promise<boolean> {
+    const meter = await this.meter();
+    if (!meter || meter.state !== "live") return false;
+    if (await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
+    if (user === meter.user) return true;
+    const room = await this.ctx.storage.get<string>("access_room");
+    return !!room && await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(meter.user, user);
+  }
+
+  async setAccess(owner: string, access: DeployAccess, room?: string): Promise<boolean> {
+    return (await this.changeAccess(owner, access, room)).ok;
+  }
+
+  async changeAccess(owner: string, access: DeployAccess, room?: string): Promise<{ ok: true; before: DeployAccess } | { ok: false }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || meter.user !== owner || meter.state !== "live") return { ok: false as const };
+      if (room && !await this.env.ROOMS.get(this.env.ROOMS.idFromName(room)).canViewDeploy(owner, owner)) return { ok: false as const };
+      const before = await this.access();
+      await this.ctx.storage.put("access", access);
+      if (room) await this.ctx.storage.put("access_room", room);
+      else await this.ctx.storage.delete("access_room");
+      // A switch invalidates all outstanding grants, even when switched back later.
+      await this.ctx.storage.delete("access_grants");
+      return { ok: true as const, before };
+    });
+  }
+
+  async issueGrant(user: string): Promise<string | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!await this.guarded()) return null;
+      if (!await this.member(user)) return null;
+      const now = Date.now();
+      const grants = (await this.ctx.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants") ?? []).filter(g => g.expires > now);
+      if (grants.length >= 100) return null;
+      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
+      const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
+      const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
+      grants.push({ hash: await accessHash(token), user, expires: now + GRANT_MS });
+      await this.ctx.storage.put("access_grants", grants);
+      return token;
+    });
+  }
+
+  async checkAccess(token: string): Promise<boolean> {
+    const meter = await this.meter();
+    if (!meter || meter.state !== "live" || await this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user)).deployBlocked()) return false;
+    if (await this.ctx.storage.get<DeployAccess>("access") === "public") return true;
+    if (!/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return false;
+    const [nonce, signature] = token.split(".");
+    const bytes = await this.ctx.storage.get<Uint8Array>("access_key");
+    if (!bytes) return false;
+    const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    if (!await crypto.subtle.verify("HMAC", key, Uint8Array.from(signature.match(/../g)!, b => parseInt(b, 16)), new TextEncoder().encode(nonce))) return false;
+    const hash = await accessHash(token);
+    const grants = await this.ctx.storage.get<{ hash: string; user: string; expires: number }[]>("access_grants") ?? [];
+    const grant = grants.find(g => g.hash === hash && g.expires > Date.now());
+    return !!grant && await this.member(grant.user);
+  }
+
+  async access(): Promise<DeployAccess> {
+    return await this.ctx.storage.get<DeployAccess>("access") ?? "permissioned";
+  }
   private meter() {
     return this.ctx.storage.get<Meter>("meter");
   }

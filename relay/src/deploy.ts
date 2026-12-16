@@ -1,11 +1,15 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
 import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
+import { PREVIEW_ACCESS_WORKER } from "./deployAccess";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
  * their own, they share Yoke's Cloudflare account, so who may deploy is named one by one. */
 export interface DeployEnv {
+  /** Relay service that enforces preview membership; staging unless explicitly configured. */
+  DEPLOY_ACCESS_SERVICE?: string;
+  DEPLOY_LOGIN_ORIGIN?: string;
   DEPLOY_ENABLED?: string;
   /** Clerk user ids, separated by commas or spaces. */
   DEPLOY_ALLOWED_USERS?: string;
@@ -42,11 +46,14 @@ const FOOTER = `<p style="${css("all:initial;display:block;visibility:visible;op
 // Every hosted page is served through this Worker so it can carry what Yoke chooses: previews stay
 // out of search engines, and every response says where to report it. The footer goes at the end of
 // the document, so a page without a <body> tag gets it too; a partial (206) answer is left alone.
-const WORKER = `const FOOTER = ${JSON.stringify(FOOTER)};
+export const WORKER = `${PREVIEW_ACCESS_WORKER}\nconst FOOTER = ${JSON.stringify(FOOTER)};
 export default {
   async fetch(request, env) {
+    const denied = await guard(request, env);
+    if (denied) return denied;
     const res = await env.ASSETS.fetch(request);
     let out = new Response(res.body, res);
+    out.headers.set("cache-control", "private, no-store");
     out.headers.set("x-robots-tag", "noindex");
     out.headers.append("link", '<${REPORT_URL}>; rel="report"');
     if (res.status !== 206 && (res.headers.get("content-type") || "").startsWith("text/html")) {
@@ -232,7 +239,10 @@ export async function upload(env: DeployEnv, name: string, files: File[], made: 
   form.append("metadata", JSON.stringify({
     main_module: "index.js",
     compatibility_date: COMPATIBILITY_DATE,
-    bindings: [{ type: "assets", name: "ASSETS" }],
+    bindings: [{ type: "assets", name: "ASSETS" },
+      { type: "service", name: "YOKE_ACCESS", service: env.DEPLOY_ACCESS_SERVICE ?? "yoke-relay-staging" },
+      { type: "plain_text", name: "YOKE_PREVIEW", text: name },
+      { type: "plain_text", name: "YOKE_LOGIN_ORIGIN", text: env.DEPLOY_LOGIN_ORIGIN ?? "https://relay-staging.yoke.is" }],
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
   form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
@@ -292,6 +302,9 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
   const current = newest[0] && servedBy(newest[0]);
   const target = newest.slice(1).map(servedBy).find((v) => v && v !== current);
   if (!target) return null;
+  const version = await cf<{ resources?: { bindings?: { name: string; type: string; service?: string; text?: string }[] } }>(env, `${account}/workers/scripts/${name}/versions/${encodeURIComponent(target)}`, { method: "GET" });
+  const bindings = version?.resources?.bindings ?? [];
+  if (!bindings.some(b => b.name === "YOKE_ACCESS" && b.type === "service" && b.service === (env.DEPLOY_ACCESS_SERVICE ?? "yoke-relay-staging")) || !bindings.some(b => b.name === "YOKE_PREVIEW" && b.type === "plain_text" && b.text === name)) return null;
   await cf(env, path, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: target, percentage: 100 }], annotations: { "workers/message": "Rolled back from Yoke" } }),
@@ -306,17 +319,23 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const [, project, rollback] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/rollback)?$/) ?? [];
+  const [, project, action] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/(?:rollback|access|grant))?$/) ?? [];
+  const rollback = action === "/rollback";
   if (!project) return json({ error: "not_found" }, 404);
-  if (rollback ? request.method !== "POST" : request.method !== "POST" && request.method !== "DELETE" && request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  if (action === "/access" ? !["GET", "PUT"].includes(request.method) : action ? request.method !== "POST" : !["POST", "DELETE", "GET"].includes(request.method)) return json({ error: "method_not_allowed" }, 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
+  if (action === "/grant") {
+    const token = await (await meterFor()).issueGrant(person.user);
+    return token ? json({ token, name: await scriptName(person.user, project) }, 200) : json({ error: "nothing_live" }, 404);
+  }
   // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
   // always read why, and the price shows before a first deploy.
   if (request.method === "GET") {
     try {
+      if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
       return json(await (await meterFor()).status(), 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
@@ -335,6 +354,14 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   const name = await scriptName(person.user, project);
   try {
     const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    if (action === "/access") {
+      if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
+      if (!await (await meterFor()).guarded()) return json({ error: "redeploy_required" }, 409);
+      const body = await request.json<{ access?: unknown; room?: unknown }>().catch(() => null);
+      if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
+      const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
+      return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
+    }
     if (rollback) {
       // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
       // no new upload, so it isn't counted against the day's deploys.
@@ -357,7 +384,10 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
     const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
-    const parsed = await parseBundle(await request.json().catch(() => null));
+    const body = await request.json<{ room?: unknown }>().catch(() => null);
+    const room = body?.room;
+    if (room !== undefined && (typeof room !== "string" || !/^[0-9a-f]{32}$/.test(room) || !await env.ROOMS.get(env.ROOMS.idFromName(room)).canViewDeploy(person.user, person.user))) return json({ error: "not_project_owner" }, 403);
+    const parsed = await parseBundle(body);
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);
@@ -374,10 +404,12 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       if (!quota.was_live) await account.setDeployLive(project, false);
       return json({ error: "insufficient_credits", price_credits: DEPLOY_CREDITS_PER_MONTH }, 402);
     }
+    if (typeof room === "string" && !await meter.setAccess(person.user, await meter.access(), room)) return json({ error: "not_project_owner" }, 403);
     let url: string;
     const made = { worker: false };
     try {
       url = await upload(env, name, parsed.files, made);
+      await meter.markGuarded(url);
     } catch (e) {
       // A first upload can fail after Cloudflare made the Worker. Take that down before giving the
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
