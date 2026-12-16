@@ -29,6 +29,8 @@ export const chat = {
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
+  /** Why a project's agent activity couldn't be read, until a read works, by project id. */
+  activityError: new Map<string, string>(),
   sendError: new Map<string, string>(),
   bots: NO_BOTS as BotSettings,
   /** Bot exchanges still listening for replies, by message id. */
@@ -608,7 +610,14 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
   try {
     const sent = held.get(id);
     const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
-    const { errors, agent_requests } = polled;
+    // A project's activity failure travels apart from its messages' errors, under its own key.
+    const activityKey = `activity:${id}`;
+    const activity = polled.errors.find(([m]) => m === activityKey)?.[1];
+    const activityChanged = (chat.activityError.get(id) ?? "") !== (activity ?? "");
+    if (activity) chat.activityError.set(id, activity);
+    else chat.activityError.delete(id);
+    const errors = polled.errors.filter(([m]) => m !== activityKey);
+    const { agent_requests } = polled;
     const beforeNotice = state.notice;
     if (cmd === "chat_outbox") {
       const review = errors.find(([, why]) => why.startsWith("Reply review:"));
@@ -622,14 +631,14 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (took.held) held.set(id, took.held);
     else held.delete(id);
     const events = took.copy;
-    let errorsChanged = beforeNotice !== state.notice;
+    let errorsChanged = beforeNotice !== state.notice || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);
       const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
-      errorsChanged = before !== JSON.stringify(errors);
+      errorsChanged ||= before !== JSON.stringify(errors);
     }
     // Nothing recorded since the last poll: the thread as shown stands.
     if (!events) {

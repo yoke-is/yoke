@@ -2086,9 +2086,9 @@ async fn chat_poll(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    let stopped = s.is_stopped();
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(t.poll_with_activity(b, &id, since, stopped)?
+        Ok(t.poll_with_activity(b, &id, since, &|| stop.is_stopped())?
             .refer_images(&id))
     })
     .await
@@ -2116,25 +2116,26 @@ async fn chat_outbox(
     let reviews = app
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
-    let (reader, bridge, stopped, project) = (
+    let (reader, bridge, halt, project) = (
         Arc::clone(&t),
         Arc::clone(b.inner()),
-        stop.is_stopped(),
+        Arc::clone(&stop),
         id.clone(),
     );
     // Apart from the outbox, so a slow Mac never holds up a delivery; what this adds arrives
     // with the next poll.
     // one-shot: one paced read of a remote swarm's activity
     tauri::async_runtime::spawn_blocking(move || {
-        reader.poll_remote_activity(&bridge, &project, stopped)
+        reader.poll_remote_activity(&bridge, &project, &|| halt.is_stopped())
     });
     blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
-        Ok(
-            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
-                .refer_images(&id),
-        )
+        let mut polled = t
+            .outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+            .refer_images(&id);
+        polled.errors.extend(t.activity_error(&id));
+        Ok(polled)
     })
     .await
 }
