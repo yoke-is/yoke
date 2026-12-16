@@ -120,7 +120,7 @@ export const SCENES = {
     alt: 'Each project’s share of the agents, and the split between them',
     steps: [
       { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
-      { text: 'Click a share to type it. The other projects split the rest.', at: '.alloc-pct' },
+      { text: 'Set how many agents your Macs can run at once.', at: '.alloc-total' },
     ],
     run: async ({ page }) => {
       await page.locator('.alloc-badge').first().click();
