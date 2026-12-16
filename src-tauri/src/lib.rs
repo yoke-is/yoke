@@ -430,7 +430,9 @@ fn guest_may(cmd: &str) -> bool {
 }
 
 /// Why this window can't run `cmd`, if it can't: what GUEST_SAFE doesn't list runs only on a Mac
-/// that hosts, and there only for its own projects, never when `args` name the one it joined.
+/// that hosts, and there only for its own projects, never when `args` name the one it joined. So a
+/// host-only command takes its project's id as an argument; one that found its project some other
+/// way would have to ask `Guest::hosts` itself.
 fn host_only_refusal(
     g: &guest::Guest,
     cmd: &str,
@@ -438,8 +440,8 @@ fn host_only_refusal(
 ) -> Option<UiError> {
     let theirs = || match args {
         tauri::ipc::InvokeBody::Json(v) => g.names_joined(v),
-        // A command reads its arguments by name, and bytes have none.
-        tauri::ipc::InvokeBody::Raw(_) => false,
+        // No command here takes bytes, which wouldn't say whose project they are for.
+        tauri::ipc::InvokeBody::Raw(_) => true,
     };
     (!guest_may(cmd) && (g.mode() != guest::Mode::Host || theirs())).then(|| UiError {
         kind: "host_only".into(),
@@ -4902,7 +4904,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
-    page_preview::viewer_may_open(g.mode_in(&id) == guest::Mode::Guest, &url)?;
+    page_preview::viewer_may_open(!g.hosts(&id), &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),
@@ -6207,6 +6209,16 @@ mod tests {
         );
         let split = json!({ "allocation": { "shares": { "mine": 50, room: 50 } } });
         assert_eq!(refused(&g, "set_allocation", split), no);
+        // Words that only mention it, such as a pasted invite, are this Mac's to send.
+        let pasted = json!({ "id": "mine", "text": format!("yoke://join/{room}#k=key") });
+        assert_eq!(refused(&g, "sketch_draft", pasted), None);
+        // Bytes can't say which project they are for.
+        let bytes = tauri::ipc::InvokeBody::Raw(room.into());
+        let raw = |cmd| super::host_only_refusal(&g, cmd, &bytes).map(|e| e.kind);
+        assert_eq!(
+            (raw("deploy_inspect"), raw("chat_history")),
+            (no.clone(), None)
+        );
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);

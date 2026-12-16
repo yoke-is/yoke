@@ -27,12 +27,15 @@ const reply = (id: string, text: string): ChatEvent => ({ type: "reply", id, at:
 
 let joined = false;
 let opened: string | null = null;
+/** This Mac's projects listed before "Harbor". */
+const more: unknown[] = [];
 /** Every command the window asked for, with what it named. */
 const asked: { cmd: string; args: Record<string, unknown> }[] = [];
 /** What the backend lets a guest run; on a hosting Mac it refuses the rest when they name the joined project. */
 const guestSafe = new Set([...readFileSync("src-tauri/src/lib.rs", "utf8").match(/const GUEST_SAFE: &\[&str\] = &\[([\s\S]*?)\n\];/)![1].replace(/\/\/.*/g, "").matchAll(/"(\w+)"/g)].map((m) => m[1]));
 const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && JSON.stringify(args).includes(ROOM);
 const sent = () => asked.filter((a) => a.cmd === "chat_send").map((a) => a.args);
+const libraryReads = () => asked.filter((a) => a.cmd === "library_list" && a.args.id === ROOM).length;
 const threads: Record<string, ChatEvent[]> = {
   own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}`)],
   [ROOM]: [
@@ -56,9 +59,9 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
       opened = null;
       return link;
     }
-    case "list_projects": return joined ? [own, shared] : [own];
+    case "list_projects": return [...more, own, ...(joined ? [shared] : [])];
     // As the backend's report does, it lists only this Mac's own projects.
-    case "ensure_project_swarms": return { projects: [own], ready: [own], failed: [], blocked: [], message: null };
+    case "ensure_project_swarms": return { projects: [...more, own], ready: [...more, own], failed: [], blocked: [], message: null };
     case "kitchen_status": return agents(id === ROOM ? "comet" : "gull");
     case "has_beads": return true;
     case "chat_history": return [...threads[id]];
@@ -236,6 +239,9 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
   });
 
   it("keeps its own project when it leaves the shared one", async () => {
+    (await import("./app")).setView("library");
+    await vi.waitFor(() => expect(libraryReads()).toBe(1));
+    (await import("./app")).setView("chat");
     press("main", "Leave project…");
     press("main", "Leave project");
     await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
@@ -243,5 +249,28 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Harbor"]));
     expect(has("", "Invite people")).toBe(true);
     expect(await say("Still here")).toMatchObject({ id: "own", to: "own" });
+  });
+
+  it("reads the shared project afresh when it joins again", async () => {
+    threads[ROOM].push({ type: "sent", id: "r4", at: Date.now(), text: "We launched", to: ROOM, label: "Concierge", author: lena });
+    await openLink(LINK);
+    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    press("main", "Join");
+    await vi.waitFor(() => expect(texts(".thread .msg.them .bubble").join()).toContain("We launched"));
+    (await import("./app")).setView("library");
+    await vi.waitFor(() => expect(libraryReads()).toBe(2));
+    (await import("./app")).setView("chat");
+  });
+
+  it("stays in the project opened while it was still leaving the other", async () => {
+    const app = await import("./app");
+    more.push({ ...own, id: "buoy", name: "Buoy" });
+    await app.loadProjects();
+    await open("Rocket");
+    press("main", "Leave project…");
+    press("main", "Leave project");
+    row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
+    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
+    expect(texts(".app-bar h1")).toEqual(["Harbor"]);
   });
 });

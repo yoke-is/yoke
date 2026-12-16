@@ -879,6 +879,13 @@ export function keptInLibrary(project: string, item: LibraryItem) {
 }
 
 const requested = new Set<string>();
+
+/** Drop a project's Library once this Mac has left it: joined again, it is read afresh. */
+export function forgetLibrary(id: string) {
+  shelves.delete(id);
+  requested.delete(id);
+}
+
 function loadOnce(p: Project) {
   if (requested.has(p.id)) return;
   requested.add(p.id);

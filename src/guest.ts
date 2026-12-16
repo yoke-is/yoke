@@ -333,9 +333,11 @@ async function leaveRoom() {
   forgetThread(room);
   state.status.delete(room);
   state.projects = state.projects.filter((p) => p.id !== room);
-  state.selected = state.projects[0]?.id ?? null;
+  // Another project may have been opened while this one was being left.
+  if (state.selected === room) state.selected = state.projects[0]?.id ?? null;
   hostWasOnline = true;
   void import("./canvas/live").then((m) => m.guestLeft());
+  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   await loadProjects();
 }
 
