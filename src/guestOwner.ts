@@ -114,7 +114,7 @@ export function ownerPeople(at: At, me: string): HTMLElement {
     "div",
     { class: "room" },
     h("div", {}, pick, " ", copy, " · ", show, busy ? " · Asking the project owner's Yoke…" : null),
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Owner`) : null,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photoAt(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) =>
