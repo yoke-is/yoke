@@ -12,8 +12,12 @@ use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::Message;
 
+/// Yoke's production relay, which also serves every invite link's join page.
+pub const PRODUCTION_RELAY: &str = "https://yoke.is";
+/// Yoke's staging relay. Rooms made on it stay on it, whatever the default later becomes.
+pub const STAGING_RELAY: &str = "https://relay-staging.yoke.is";
 /// Staging until the relay is reviewed for yoke.is; `YOKE_RELAY` overrides.
-pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
+pub const DEFAULT_RELAY: &str = STAGING_RELAY;
 const TICK: Duration = Duration::from_secs(4);
 /// The most one round may spend making oversize images smaller for the room.
 const SHRINK_FOR: Duration = Duration::from_secs(2);
@@ -36,7 +40,7 @@ pub fn base() -> String {
 }
 
 /// Yoke's own relays: production and staging.
-const KNOWN_RELAYS: [&str; 2] = ["https://yoke.is", DEFAULT_RELAY];
+const KNOWN_RELAYS: [&str; 2] = [PRODUCTION_RELAY, STAGING_RELAY];
 
 /// Whether `relay` may be sent a Clerk access token: one of Yoke's own, or the
 /// one this app is configured with (`base`).
