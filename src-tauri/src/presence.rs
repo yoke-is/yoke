@@ -765,25 +765,39 @@ const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
 /// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
 /// src/thread.ts decides.
 const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
-/// What reply review puts above a reply it couldn't review, before the reply's own markers.
-const REVIEW_NOTICES: [&str; 2] = [
-    "_Unreviewed: reply review is paused._",
-    "_Unreviewed: its reviewer is unavailable._",
-];
-
-/// What an Away copy says: without the markers for Yoke at its start, including those after a
-/// review notice, which stays.
+/// What an Away copy says: without the markers for Yoke, which stand at its start, after a review
+/// notice or on lines of their own, as Chat leaves them out. A marker quoted in a code block stays.
 fn copy_text(text: &str) -> Cow<'_, str> {
     let rest = feedback_markers(text).2;
-    let Some(notice) = REVIEW_NOTICES.into_iter().find(|n| rest.starts_with(n)) else {
-        return rest.into();
-    };
-    let after = &rest[notice.len()..];
-    let body = feedback_markers(after).2;
-    if body.len() == after.trim_start().len() {
+    let mut fence: Option<&str> = None;
+    let mut dropped = false;
+    let kept: Vec<&str> = rest
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+                return true;
+            }
+            if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+                return true;
+            }
+            let marker = t.starts_with("<!-- yoke:") && t.ends_with("-->");
+            dropped |= marker;
+            !marker
+        })
+        .collect();
+    if !dropped {
         return rest.into();
     }
-    format!("{notice}\n\n{body}").into()
+    let mut out = kept.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.into()
 }
 
 /// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
@@ -1733,6 +1747,29 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             sent.iter().all(|(_, text)| !text.contains("<!-- yoke:")),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn an_away_copy_drops_marker_lines_but_keeps_notices_and_code() {
+        let ask = "<!-- yoke:needs-answer -->";
+        let room = "<!-- yoke:room-conversation -->";
+        for notice in [
+            "_Shown before review._",
+            "_Unreviewed: reply review is paused._",
+            "_Unreviewed: its reviewer is unavailable._",
+        ] {
+            assert_eq!(
+                copy_text(&format!("{notice}\n\n{room}\n{ask}\nShip it?")),
+                format!("{notice}\n\nShip it?")
+            );
+        }
+        assert_eq!(
+            copy_text(&format!("{room}\nDone.\n\n  {ask}  \n\nShip it?")),
+            "Done.\n\nShip it?"
+        );
+        let example = format!("Mark an ask with:\n\n```\n{ask}\n```");
+        assert_eq!(copy_text(&example), example);
+        assert_eq!(copy_text("Plain."), "Plain.");
     }
 
     #[test]
