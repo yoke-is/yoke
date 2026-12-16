@@ -1,7 +1,7 @@
 // What the Share this Project dialog shows for each role's secret link.
 import type { RoomRole } from "./room";
 
-/** A secret link as `room_link` and `room_links` return it. `url` carries the room key. */
+/** A secret link as `room_link` and `room_invites` return it. `url` carries the room key. */
 export interface LinkView {
   id: string;
   role: RoomRole;

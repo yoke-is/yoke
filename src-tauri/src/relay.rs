@@ -454,11 +454,7 @@ impl crate::room::Links for Api {
         })
     }
 
-    fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
-        self.history().map(|l| l.invites)
-    }
-
-    fn history(&self) -> Result<crate::room::InviteList, String> {
+    fn invites(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)

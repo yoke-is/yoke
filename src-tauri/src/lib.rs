@@ -256,7 +256,6 @@ const HOST_ONLY: &[&str] = &[
     "room_invite",
     "room_invite_email",
     "room_link",
-    "room_links",
     "room_invites",
     "room_link_revoke",
     "room_owned",
@@ -4136,23 +4135,14 @@ async fn room_link(
     on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
 }
 
-/// The project room's reusable secret links, with how many people joined through each, each
-/// naming the project `name` for the join page.
+/// The project room's secret links, for the role cards, and its invite history: every invite
+/// made, newest first, with who made it, its role, expiry, whether it was used or revoked, and
+/// who joined through it. One read of the relay's invites, so the two agree. Each link names
+/// the project `name` for the join page.
 #[tauri::command]
-async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
+async fn room_invites(r: RoomsState<'_>, id: String, name: Option<String>) -> R<room::SharingView> {
     let name = name.unwrap_or_default();
-    on_rooms(r, move |r| {
-        r.links(&id)
-            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
-    })
-    .await
-}
-
-/// Every invite the project room has made, newest first: who made it, its role, expiry, whether
-/// it was used or revoked, and who joined through it. Never the links themselves.
-#[tauri::command]
-async fn room_invites(r: RoomsState<'_>, id: String) -> R<Vec<room::InviteView>> {
-    on_rooms(r, move |r| r.invites(&id)).await
+    on_rooms(r, move |r| r.sharing(&id, &name)).await
 }
 
 /// Revoke one of the project room's secret links: nobody else joins through it.
@@ -5361,7 +5351,6 @@ pub fn run() {
             room_invite,
             room_invite_email,
             room_link,
-            room_links,
             room_invites,
             room_link_revoke,
             room_act,
@@ -5913,7 +5902,7 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+        for cmd in ["room_link_revoke", "room_delete", "room_invites"] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {

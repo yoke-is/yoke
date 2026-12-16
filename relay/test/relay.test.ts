@@ -670,7 +670,7 @@ describe("invites", () => {
     expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
   });
 
-  it("a member who redeems a second invite takes its role, and the host is told only when it changes", async () => {
+  it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
     const r = await createRoom();
     const host = await authed(r.room, r.hostToken);
     const ada = seat(r.org, "Ada");
@@ -681,8 +681,10 @@ describe("invites", () => {
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "viewer" });
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
+    // The same role through another invite: nothing about Ada's access moves, but the host's
+    // invite history names which invite she came through, so it is told.
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
-    await host.quiet();
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[ada, "owner"]]);
   });

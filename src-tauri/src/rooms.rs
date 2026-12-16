@@ -484,17 +484,13 @@ impl Rooms {
         Ok(view)
     }
 
-    /// The project room's reusable secret links, with how many joined through each.
-    pub fn links(&self, project: &str) -> Result<Vec<room::LinkView>, String> {
-        self.with(project, |h, _, api| (h.links(api), Vec::new()))
-    }
-
-    /// Every invite the project room has made, newest first, with who joined through each.
-    pub fn invites(&self, project: &str) -> Result<Vec<room::InviteView>, String> {
+    /// The project room's secret links and invite history, from one read of the relay's
+    /// invites; each link names the project `name` for the join page.
+    pub fn sharing(&self, project: &str, name: &str) -> Result<room::SharingView, String> {
         let now = crate::chat::now_ms();
-        self.with(project, |h, _, api| {
-            (h.invite_history(api, now), Vec::new())
-        })
+        let mut view = self.with(project, |h, _, api| (h.sharing(api, now), Vec::new()))?;
+        view.links = view.links.into_iter().map(|l| l.named(name)).collect();
+        Ok(view)
     }
 
     /// Revoke one of the project room's secret links, and log it.

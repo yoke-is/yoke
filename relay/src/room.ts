@@ -460,7 +460,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!reusable) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
     const changed = this.remember(member, caller.person);
     const role = invite.role;
-    const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
+    const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
     // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
@@ -491,7 +491,9 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
-    if (moved || changed) {
+    // A new invite at the same role moves nothing, but the host's invite history names who came
+    // through which invite, so it is told.
+    if (moved || changed || was?.invite !== invite.id) {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }) });
       await this.schedule();
     }

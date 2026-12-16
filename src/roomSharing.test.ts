@@ -12,7 +12,7 @@ vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
   signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
 }));
-const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
+const { roomFacts, prepareInvite, watchRooms, shareClosed, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
@@ -26,14 +26,43 @@ function mount(p: Project, bead?: string, canvas?: string) {
   draw();
 }
 
-beforeEach(() => { app.call.mockReset(); app.render.mockReset(); });
+/** What each test answers, by command. The app reads the secret links and the invite history
+ *  in one `room_invites` call; tests answer them as "room_links" and "room_history". Like the
+ *  relay, a link made or revoked here shows in the next read. */
+const answers = vi.fn();
+type Made = { id: string; role: string };
+let made: Made[] = [];
+let gone = new Set<string>();
+beforeEach(() => {
+  app.call.mockReset();
+  app.render.mockReset();
+  answers.mockReset();
+  made = [];
+  gone = new Set();
+  app.call.mockImplementation(async (cmd: string, a: { link?: string }) => {
+    if (cmd === "room_link") {
+      const l = (await answers(cmd, a)) as Made | null;
+      if (l) made = [...made.filter((x) => x.role !== l.role), l];
+      return l;
+    }
+    if (cmd === "room_link_revoke") {
+      const r = await answers(cmd, a);
+      if (a.link) gone.add(a.link);
+      return r;
+    }
+    if (cmd !== "room_invites") return answers(cmd, a);
+    const [listed, history] = await Promise.all([answers("room_links", a), answers("room_history", a)]);
+    const kept = ((listed ?? []) as Made[]).filter((l) => !made.some((m) => m.role === l.role));
+    return { links: [...kept, ...made].filter((l) => !gone.has(l.id)), history: history ?? [] };
+  });
+});
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 it("shows a plain sharing error and Retry, retries once, then clears the error on success", async () => {
   let room: typeof openRoom | null = null;
   let attempts = 0;
   let finish!: () => void;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return room;
     if (cmd === "room_create") {
       attempts++;
@@ -69,7 +98,7 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
   let attempts = 0;
-  app.call.mockImplementation(async (cmd: string, a: { role: string }) => {
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_links") return [];
     if (cmd === "room_link") {
@@ -97,7 +126,7 @@ it("retries a throttled secret link for its role and copies it opening on the ca
 it("shows each role's link with Copy, Revoke and who joined, and Revoke brings back Create", async () => {
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-  app.call.mockImplementation(async (cmd: string) =>
+  answers.mockImplementation(async (cmd: string) =>
     cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner", 2), link("viewer", null)] : null,
   );
   const p = project("sharing-links");
@@ -123,7 +152,7 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
 it("a links read that started before Create doesn't undo the new link", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
   let answer!: (v: unknown) => void;
-  app.call.mockImplementation(async (cmd: string, a: { role: string }) => {
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_links") return new Promise((r) => (answer = r));
     if (cmd === "room_link") return link(a.role);
@@ -147,7 +176,7 @@ it("a links read that started before Create doesn't undo the new link", async ()
 
 it("a failed links read keeps the links last read and offers Try again", async () => {
   let fail = false;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_links") {
       if (fail) throw { kind: "failed", message: "Sharing can't list links right now." };
@@ -171,7 +200,7 @@ it("a failed links read keeps the links last read and offers Try again", async (
 });
 
 it("a held message from someone not listed yet reads who has joined, once", async () => {
-  app.call.mockImplementation(async (cmd: string) =>
+  answers.mockImplementation(async (cmd: string) =>
     cmd === "room_view" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : cmd === "room_links" ? [] : cmd === "room_act" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : null,
   );
   const p = project("sharing-unlisted");
@@ -184,7 +213,7 @@ it("a held message from someone not listed yet reads who has joined, once", asyn
 
 it("names the stored recipient before sending a held message", async () => {
   const p = project("sharing-held-recipient");
-  app.call.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+  answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
     ...openRoom, hold: true,
     members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
     held: [{ member: "user_sam", id: "m1", text: "Please review the chart.", cook: "app" }],
@@ -199,7 +228,7 @@ it("names the stored recipient before sending a held message", async () => {
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
   let listed = false;
   const view = () => ({ ...openRoom, members: listed ? [{ id: "user_both", name: "Bo", role: "collaborator", admitted: false }] : [], held: [{ member: "user_both", id: "c1", text: "hi" }] });
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" || cmd === "room_act" ? view() : cmd === "room_links" ? [] : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" || cmd === "room_act" ? view() : cmd === "room_links" ? [] : null));
   const refreshes = (id: string) => app.call.mock.calls.filter(([cmd, a]) => cmd === "room_act" && a.id === id).length;
   const first = project("sharing-held-a");
   const second = project("sharing-held-b");
@@ -220,7 +249,7 @@ it("a person held in two projects, or held again after being listed, reads who h
 });
 
 it("has no Open, Check for guests, Close room or Hold checkbox; a room still holding can stop", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, hold: true } : cmd === "room_links" ? [] : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, hold: true } : cmd === "room_links" ? [] : null));
   const p = project("sharing-plain");
   mount(p);
   await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
@@ -232,7 +261,7 @@ it("has no Open, Check for guests, Close room or Hold checkbox; a room still hol
 });
 
 it("does not offer a sharing Retry for an identity refusal", async () => {
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return null;
     if (cmd === "room_create") throw { kind: "failed", message: "Sign out and sign in again." };
     return null;
@@ -245,7 +274,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 });
 
 it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
   await vi.waitFor(() => expect(document.body.textContent).toContain("The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem."));
   expect(document.body.textContent).not.toContain("Connecting");
@@ -261,7 +290,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
       { id: "user_c", name: "Cy", admitted: true },
     ],
   };
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_links" ? [] : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? room : cmd === "room_links" ? [] : null));
   const p = project("sharing-roles");
   mount(p);
   await vi.waitFor(() => expect(document.querySelector("select.room-role")).not.toBeNull());
@@ -285,7 +314,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
 });
 
 it("sends Email invite on the first click while a role card is open", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
   const p = project("sharing-email-open-card");
   mount(p);
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
@@ -299,7 +328,7 @@ it("sends Email invite on the first click while a role card is open", async () =
 });
 
 it("emails an invite with the picked role through the host's mail app, and asks for an address first", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
   const p = project("sharing-email");
   mount(p, "card-2");
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
@@ -340,7 +369,7 @@ it("emails an invite with the picked role through the host's mail app, and asks 
 it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-  app.call.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  answers.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
   const p = project("sharing-canvas");
   mount(p, "card-2", "c2");
   await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
@@ -353,7 +382,7 @@ it("opened from a canvas, copies and emails a link that opens on that canvas", a
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
   const p = project("sharing-email-draft");
   mount(p);
   await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
@@ -367,6 +396,25 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
   expect(document.activeElement).toBe(box());
   box().value = "ada@example.com";
   box().dispatchEvent(new Event("input"));
+  // The relay makes the invite, then the mail app doesn't open: the history shows the invite,
+  // the address stays typed, and nothing says Mail opened.
+  const invite = { id: "once", role: "collaborator", reusable: false, created: Date.now(), expires: Date.now() + 86_400_000, status: "active", revoked: null, by: "host", revoked_by: null, people: [] };
+  let made = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_history") return made ? [invite] : [];
+    if (cmd === "room_invite_email") {
+      made = true;
+      throw { kind: "failed", message: "Couldn't open your mail app. Use Copy invite link instead." };
+    }
+    return null;
+  });
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
+  expect(box().value).toBe("ada@example.com");
+  expect(document.querySelector(".share-sent")).toBeNull();
+  // Sent again, and this time the mail app opens.
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
   find("Email invite")!.click();
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
   expect(box().value).toBe("");
@@ -391,7 +439,7 @@ describe("copying a secret link", () => {
   it("Create starts the clipboard write in the click, before the relay answers, then shows Copied", async () => {
     const clip = clipboard();
     let answer!: (l: unknown) => void;
-    app.call.mockImplementation(async (cmd: string) =>
+    answers.mockImplementation(async (cmd: string) =>
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? new Promise((r) => (answer = r)) : null,
     );
     mount(project("copy-in-click"));
@@ -409,7 +457,7 @@ describe("copying a secret link", () => {
 
   it("the copy icon copies at once and shows a check that a redraw keeps, then goes back", async () => {
     const clip = clipboard();
-    app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
     mount(project("copy-icon"));
     await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
     openCard("Owner");
@@ -436,7 +484,7 @@ describe("copying a secret link", () => {
   it("a copy that works clears an earlier Couldn't copy", async () => {
     const clip = clipboard();
     clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
-    app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
     mount(project("copy-twice"));
     await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
     openCard("Owner");
@@ -460,7 +508,7 @@ describe("copying a secret link", () => {
     const clip = clipboard();
     clip.write.mockRejectedValueOnce(new Error("NotAllowedError"));
     clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError"));
-    app.call.mockImplementation(async (cmd: string, a: { role: string }) =>
+    answers.mockImplementation(async (cmd: string, a: { role: string }) =>
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
     );
     mount(project("create-copy-refused"));
@@ -476,7 +524,7 @@ describe("copying a secret link", () => {
   it("without ClipboardItem, Create copies with a plain write", async () => {
     const copy = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-    app.call.mockImplementation(async (cmd: string, a: { role: string }) =>
+    answers.mockImplementation(async (cmd: string, a: { role: string }) =>
       cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null,
     );
     mount(project("create-plain-write"));
@@ -488,7 +536,7 @@ describe("copying a secret link", () => {
 
   it("a link the relay doesn't make ends the started write with nothing copied", async () => {
     const clip = clipboard();
-    app.call.mockImplementation(async (cmd: string) => {
+    answers.mockImplementation(async (cmd: string) => {
       if (cmd === "room_link") throw { kind: "failed", message: "Sharing can't make links right now." };
       return cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : null;
     });
@@ -503,7 +551,7 @@ describe("copying a secret link", () => {
   it("says so when the clipboard refuses, and a click outside the cards closes the open one", async () => {
     const clip = clipboard();
     clip.writeText.mockRejectedValueOnce(new Error("NotAllowedError: The request is not allowed"));
-    app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
+    answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [link("owner")] : null));
     mount(project("copy-refused"));
     await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
     openCard("Owner");
@@ -523,10 +571,10 @@ it("lists every invite with who made it, where it stands and who joined, and rea
     { id: "l-owner", role: "owner", reusable: true, created: dec(14), expires: null, status: revoked ? "revoked" : "active", revoked: revoked ? dec(15) : null, by: { owner: "user_ana" }, revoked_by: revoked ? "host" : null, people: ["user_bo", "user_cy", "user_gone"] },
     { id: "once", role: "viewer", reusable: false, created: dec(10), expires: dec(17), status: "expired", revoked: null, by: null, revoked_by: null, people: [] },
   ];
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
     if (cmd === "room_links") return revoked ? [] : [link("owner", 2)];
-    if (cmd === "room_invites") return history();
+    if (cmd === "room_history") return history();
     if (cmd === "room_link_revoke") return void (revoked = true);
     return null;
   });
@@ -550,13 +598,13 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
 });
 
-it("reads the history again when it changed during a read, and says so when it can't load", async () => {
+it("reads the invites again when they changed during a read, and says so when they can't load", async () => {
   let answer!: (v: unknown) => void;
   let reads = 0;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return openRoom;
     if (cmd === "room_links") return [];
-    if (cmd === "room_invites") {
+    if (cmd === "room_history") {
       if (++reads === 1) return new Promise((r) => (answer = r));
       throw { message: "Sharing is busy right now." };
     }
@@ -569,18 +617,19 @@ it("reads the history again when it changed during a read, and says so when it c
   await prepareInvite(p);
   answer([]);
   await vi.waitFor(() => expect(reads).toBe(2));
-  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
-  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(false);
-  expect(document.querySelector(".share-history .room-note")?.textContent).toContain("Sharing is busy right now.");
+  // A failed read: the error and Try again show under the cards, and no history that may be
+  // out of date.
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
+  expect(document.querySelector(".share-history")).toBeNull();
 });
 
 it("shows each person as the room has them now, and forgets the history when the room goes", async () => {
   const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
   let room: typeof openRoom | null = { ...openRoom, members: [{ id: "user_cy", name: "Cy", admitted: false }] as never[] };
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
     if (cmd === "room_links") return [];
-    if (cmd === "room_invites") return [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_cy"] }];
+    if (cmd === "room_history") return [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: ["user_cy"] }];
     return null;
   });
   const p = project("sharing-history-live");
@@ -596,35 +645,36 @@ it("shows each person as the room has them now, and forgets the history when the
   // Sharing stopped, then shared again: the new room's history is still being read, and
   // nothing of the old room's shows meanwhile.
   const old = [{ id: "l", role: "viewer", reusable: true, created: dec(14), expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] }];
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_invites" ? old : cmd === "room_links" ? [] : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_history" ? old : cmd === "room_links" ? [] : null));
   await prepareInvite(p);
   await vi.waitFor(() => expect(find("Invite someone to this project")).toBeDefined());
-  app.call.mockImplementation(async (cmd: string) =>
-    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_invites" ? new Promise(() => {}) : null,
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_history" ? new Promise(() => {}) : null,
   );
   find("Invite someone to this project")!.click();
-  await vi.waitFor(() => expect(find("Create secret link")).toBeDefined());
+  // One read feeds the cards and the history: while it is out, the cards wait too.
+  await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
   expect(document.querySelector(".share-history")).toBeNull();
 });
 
 it("drops a links read error that arrives after the room went", async () => {
   let fail!: (e: unknown) => void;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_links") return new Promise((_, reject) => (fail = reject));
-    if (cmd === "room_invites") return [];
+    if (cmd === "room_history") return [];
     return null;
   });
   const p = project("sharing-links-late-error");
   mount(p);
   await vi.waitFor(() => expect(fail).toBeDefined());
   // The room goes while the read is out; its failure then belongs to no room.
-  app.call.mockImplementation(async (cmd: string) => (cmd === "room_act" ? null : cmd === "room_invites" ? [] : null));
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_act" ? null : cmd === "room_history" ? [] : null));
   await prepareInvite(p);
   fail({ message: "The old room's links failed." });
   await new Promise((r) => setTimeout(r));
-  app.call.mockImplementation(async (cmd: string) =>
-    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? new Promise(() => {}) : cmd === "room_invites" ? [] : null,
+  answers.mockImplementation(async (cmd: string) =>
+    cmd === "room_create" || cmd === "room_view" ? openRoom : cmd === "room_links" ? new Promise(() => {}) : cmd === "room_history" ? [] : null,
   );
   find("Invite someone to this project")!.click();
   await vi.waitFor(() => expect(document.querySelector(".share-roles")).not.toBeNull());
@@ -636,10 +686,10 @@ it("reads the history again when someone joins, and hides it while a read is fai
   let room = { ...openRoom, members: [] as never[] };
   let used = false;
   let failing = false;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
     if (cmd === "room_links") return [];
-    if (cmd === "room_invites") {
+    if (cmd === "room_history") {
       if (failing) throw { message: "Sharing is busy right now." };
       return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: used ? "used" : "active", revoked: null, by: "host", revoked_by: null, people: used ? ["user_dee"] : [] }];
     }
@@ -647,6 +697,8 @@ it("reads the history again when someone joins, and hides it while a read is fai
   });
   const p = project("sharing-history-joined");
   mount(p);
+  // Opened as the app opens Share, so room changes read its invites again.
+  await prepareInvite(p);
   await vi.waitFor(() => expect(document.querySelector(".share-invite-state")?.textContent).toBe("Open · expires Dec 21"));
   // Dee opens the invite: the room tells the window, which reads the room, and so the history.
   watchRooms();
@@ -655,16 +707,23 @@ it("reads the history again when someone joins, and hides it while a read is fai
   room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false }] as never[] };
   await changed({ payload: p.id });
   await vi.waitFor(() => expect(document.querySelector(".share-invite")?.textContent).toContain("UsedMade by you · Dec 14DeeWaiting for Admit"));
+  // Closed, Share stops reading on every room change; opened again, it reads at once.
+  shareClosed();
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  await changed({ payload: p.id });
+  expect(reads()).toBe(before);
+  await prepareInvite(p);
   failing = true;
   room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }] as never[] };
   await changed({ payload: p.id });
-  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history: couldn't load"));
+  await vi.waitFor(() => expect(document.querySelector(".share .room-note[role=alert]")?.textContent).toContain("Sharing is busy right now."));
   expect(document.querySelector(".share-invite")).toBeNull();
   // Try again: the old rows stay hidden while it runs, and the button says so.
   let answer!: () => void;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
-    if (cmd === "room_invites") return new Promise((_, reject) => (answer = () => reject({ message: "Still busy." })));
+    if (cmd === "room_history") return new Promise((_, reject) => (answer = () => reject({ message: "Still busy." })));
     return [];
   });
   find("Try again")!.click();
@@ -674,9 +733,9 @@ it("reads the history again when someone joins, and hides it while a read is fai
   await vi.waitFor(() => expect(find("Try again")).toBeDefined());
   // Someone joins while the read is failing: it is read again, without Try again.
   failing = false;
-  app.call.mockImplementation(async (cmd: string) => {
+  answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view" || cmd === "room_act") return room;
-    if (cmd === "room_invites") return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee", "user_eve"] }];
+    if (cmd === "room_history") return [{ id: "once", role: "viewer", reusable: false, created: dec(14), expires: dec(21), status: "used", revoked: null, by: "host", revoked_by: null, people: ["user_dee", "user_eve"] }];
     return [];
   });
   room = { ...openRoom, members: [{ id: "user_dee", name: "Dee", admitted: false, role: "owner" }, { id: "user_eve", name: "Eve", admitted: false }] as never[] };
