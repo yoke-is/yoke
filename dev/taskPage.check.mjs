@@ -1,4 +1,5 @@
-// Headless check: a task page shows every section open, the assignee row right under the title,
+// Headless check: a task page shows Details, Description and Comments open, the Accountable and
+// Responsible rows right under the title,
 // and its risk as "High risk" among the details, with the host's definition as the tooltip.
 //   python3 scripts/check-ui.py [--base origin/main] -- node dev/taskPage.check.mjs OUT_DIR
 // The run against the base (SHOT_TAG=before) takes the pictures without the checks.
