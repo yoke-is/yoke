@@ -1,6 +1,6 @@
 {
   "version": "0.1.22",
-  "source": "e8c3aefa0a96f1b4181eaa78a711838007e9025f",
+  "source": "1a661f658bc398853e59ca33bd2bbcbc3b060437",
   "images": [
     {
       "id": "inbox",
@@ -43,12 +43,12 @@
       "steps": [
         {
           "text": "Reply is its own button now, right after Copy.",
-          "x": 26.3,
+          "x": 26.8,
           "y": 46.4
         },
         {
           "text": "Open ⋯ to draft the message in Grok or Codex.",
-          "x": 34.7,
+          "x": 35.2,
           "y": 63.8
         }
       ]
@@ -105,6 +105,23 @@
       ]
     },
     {
+      "id": "waiting-to-join",
+      "file": "waiting-to-join.png",
+      "alt": "A card in the project’s chat for someone waiting to join, with Admit and Remove",
+      "steps": [
+        {
+          "text": "The project’s square turns red while someone waits for you to let them in.",
+          "x": 3.1,
+          "y": 25.9
+        },
+        {
+          "text": "A card in its chat says who, and as what. Press Admit to let them in, or Remove.",
+          "x": 35.3,
+          "y": 53.3
+        }
+      ]
+    },
+    {
       "id": "task-people",
       "file": "task-people.png",
       "alt": "A task’s page, with who is Accountable, Responsible, Consulted and Informed",
@@ -135,6 +152,23 @@
           "text": "Details and Comments are always open.",
           "x": 31.2,
           "y": 88.5
+        }
+      ]
+    },
+    {
+      "id": "audit-log",
+      "file": "audit-log.png",
+      "alt": "A task’s page with its audit log open under Comments",
+      "steps": [
+        {
+          "text": "Open Audit log, under Comments, to see what was done and when.",
+          "x": 33.9,
+          "y": 68.5
+        },
+        {
+          "text": "It keeps agents’ progress notes and each change of who’s Accountable.",
+          "x": 43.5,
+          "y": 80
         }
       ]
     },
