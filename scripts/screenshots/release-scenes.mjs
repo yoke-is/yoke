@@ -331,16 +331,17 @@ export const SCENES = {
     },
   },
   attachments: {
-    alt: 'Attachments in the message box as thumbnails, one open in the viewer',
+    alt: 'Attachments in the message box, shown as thumbnails',
     query: 'attach',
     steps: [
       { text: 'Attached files show as thumbnails.', at: '.composer-wrap .attach-tile' },
-      { text: 'Click one to open it in a viewer.', at: '.composer-wrap .attach-tile .attach-open' },
+      { text: 'Click a thumbnail to open it in a viewer.', at: '.composer-wrap .attach-tile.pdf' },
     ],
     run: async ({ page }) => {
       const tiles = page.locator('.composer-wrap .attach-tile');
       await tiles.nth(1).waitFor();
-      await page.locator('.composer-wrap .attach-thumb').first().evaluate((img) => img.decode?.().catch(() => {}));
+      await page.waitForFunction(() => !document.querySelector('.composer-wrap .attach-tile.loading'));
+      for (const img of await page.locator('.composer-wrap .attach-thumb').all()) await img.evaluate((el) => el.decode?.().catch(() => {}));
       return { selector: '.composer-wrap', pad: 24 };
     },
   },
@@ -360,8 +361,8 @@ export const SCENES = {
   'agent-model': {
     alt: 'Add agent, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"] select[aria-label="Model"], [role="dialog"] label:has-text("Model")' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"] select[aria-label="Effort"], [role="dialog"] label:has-text("Effort")' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agent' }).click();
