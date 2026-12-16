@@ -547,9 +547,9 @@ pub(crate) fn reviewed_text(
         return Ok(Some(format!("<!-- yoke:urgent -->\n{ask}{candidate}")));
     }
     if has_action {
-        return Ok(Some(
-            "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
-        ));
+        return Ok(Some(format!(
+            "<!-- yoke:quiet -->\n{candidate}\n\n_Added to your Hands list._"
+        )));
     }
     if candidate
         .trim_start()
@@ -613,6 +613,16 @@ mod hands_review_tests {
             } else {
                 "<!-- yoke:quiet -->"
             }));
+            assert!(
+                text.contains("Please finish sign-in."),
+                "the original reply survives"
+            );
+            if !urgent {
+                assert_eq!(
+                    text,
+                    "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._"
+                );
+            }
             assert_eq!(crate::hands::read(&rig.bridge).unwrap().items.len(), 1);
             reviewed_text(
                 &rig.bridge,
