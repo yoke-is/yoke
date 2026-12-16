@@ -13,7 +13,7 @@ import { trashButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
 
-export function sidebar(onNavigate?: () => void): HTMLElement {
+export function sidebar(): HTMLElement {
   ensureLights();
   syncAllocation();
   const list = h("ul", { class: "projects" });
@@ -31,10 +31,7 @@ export function sidebar(onNavigate?: () => void): HTMLElement {
         mono.setAttribute("title", light.why);
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
-      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => {
-        onNavigate?.();
-        select(p.id);
-      }, "proj");
+      const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -66,7 +63,7 @@ export function sidebar(onNavigate?: () => void): HTMLElement {
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
-    libraryRow(onNavigate),
+    libraryRow(),
     memoryRow(),
     commandPaletteButton(),
     accountMenu(),
@@ -74,11 +71,10 @@ export function sidebar(onNavigate?: () => void): HTMLElement {
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
-function libraryRow(onNavigate?: () => void): HTMLElement | null {
+function libraryRow(): HTMLElement | null {
   const p = selectedProject();
   if (!p) return null;
   const row = button([icon(Library), "Library"], () => {
-    onNavigate?.();
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");
   }, "add");

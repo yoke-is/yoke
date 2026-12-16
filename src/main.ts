@@ -3,7 +3,7 @@ import { notePlace } from "./nav";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
+import { call, loadProjects, onNavigate, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, focusKeyed, h, keepingFocus } from "./dom";
@@ -46,11 +46,16 @@ import { installShortcuts, shortcutSheet } from "./shortcuts";
 
 const root = document.getElementById("app")!;
 // The Mac window's minimum is 760px. The shared guest UI can go narrower in a browser.
-const compactWidth = window.matchMedia("(max-width: 720px)");
+const compactWidth = window.matchMedia?.("(max-width: 720px)");
 type GuestPane = "projects" | "agents";
 let guestPane: GuestPane | null = null;
+let returnToGuestPane: GuestPane | null = null;
 let inSettings = false;
 let settingsMain: HTMLElement | null = null;
+
+function focusGuestPane(pane: GuestPane) {
+  root.querySelector<HTMLElement>(`[aria-controls="guest-${pane}"]`)?.focus({ preventScroll: true });
+}
 
 function guestPaneButton(pane: GuestPane, target: HTMLElement) {
   target.id = `guest-${pane}`;
@@ -63,7 +68,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
   if (guestPane === pane) closesOnEscape(target, () => {
     guestPane = null;
     render();
-    root.querySelector<HTMLElement>(`[aria-controls="guest-${pane}"]`)?.focus();
+    focusGuestPane(pane);
   });
   return toggle;
 }
@@ -159,12 +164,8 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
-  const compact = state.role === "guest" && compactWidth.matches;
-  const nav = sidebar(compact ? () => {
-    guestPane = null;
-    // The project or Library action redraws the window before focus returns to the header.
-    queueMicrotask(() => root.querySelector<HTMLElement>('[aria-controls="guest-projects"]')?.focus());
-  } : undefined);
+  const compact = state.role === "guest" && compactWidth?.matches === true;
+  const nav = sidebar();
   const bar = toolbar();
   if (compact) {
     const agents = panel && !taskPanel && !side ? panel : null;
@@ -189,13 +190,19 @@ function draw(top: HTMLElement[]) {
       compact ? null : paneHandle("side"), !compact && panel && !side && !taskPanel ? paneHandle("panel") : null,
       liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
+  if (returnToGuestPane) focusGuestPane(returnToGuestPane);
+  returnToGuestPane = null;
   notePlace();
 }
 
 installCommandPalette();
 logUiErrors();
 onRender(render);
-compactWidth.addEventListener("change", () => {
+onNavigate(() => {
+  if (guestPane) returnToGuestPane = guestPane;
+  guestPane = null;
+});
+compactWidth?.addEventListener("change", () => {
   guestPane = null;
   if (state.role === "guest") render();
 });
