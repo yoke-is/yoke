@@ -1,6 +1,7 @@
 //! Agent sessions from outside the swarm that the host connected to a project, such as a Claude
 //! Code or Codex session running in someone's own terminal. A connected name may send requests
-//! through the project's outbox and be addressed as `@name`, as an agent in the swarm can.
+//! through the project's outbox and be addressed as `@name`, as an agent in the swarm can. What it
+//! is sent goes to its inbox (`session_inbox.rs`).
 //!
 //! A name here becomes a sender's identity, so only the host's window changes the list. The names
 //! live in `session-members.json`, and each change is a line in `session-members.jsonl`.

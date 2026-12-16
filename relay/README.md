@@ -4,7 +4,9 @@ A Cloudflare Worker with one Durable Object per room. It passes sealed frames
 between the host's Yoke app and its guests, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in the invite link's fragment.
+which travels only in a reusable link's fragment, or wrapped so that only the guest
+the host admitted can open it. The two frames that hand it over, a guest's ask and
+the host's answer, are the only bodies not sealed with it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
 The apps authenticate the sender role (`host`, `guest`, or phone `remote`) along
@@ -105,8 +107,10 @@ also gives the address of a picture it draws for someone without one, which the
 relay leaves out. Invite secrets are
 stored as SHA-256 hashes; access tokens are not stored.
 
-Invite link: `https://yoke.is/join/<room>#k=<roomKey>&i=<inviteSecret>`. The
-page hands it to the app as `yoke://join/<room>#k=…&i=…`.
+A single-use invite's link is `https://yoke.is/join/<room>#i=<inviteSecret>&w=<token>`,
+where the token proves the guest's ask for the room key (below). A reusable link is
+`#k=<roomKey>&i=<inviteSecret>`. The page hands either to the app as
+`yoke://join/<room>#…`, with the same fragment.
 
 ## Control rooms
 
@@ -170,7 +174,7 @@ refuses it. Alerts for one room replace each other on the phone
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
-| `send` | guest, not a Viewer | host only | yes |
+| `send` | guest; a Viewer only to ask for the room key | host only | yes |
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
@@ -213,8 +217,15 @@ holds them) and receives nothing else; on admit it gets a second `hello` with
 `{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"|"viewer"}`;
 a held member may have at most 20 `send` frames waiting.
 
-Roles: the relay can't read sealed frames, so it holds a Viewer to `presence` and
-`yjs` (a Viewer's app asks for canvases over `yjs`), and the host's app, which
+A single-use invite's link carries no room key, so its guest asks the host for it
+in a `send` frame whose body isn't sealed: `keyask.k1.<public key>.<MAC>`
+(`src-tauri/src/keywrap.rs`). A Viewer may send one too, and it must have exactly
+that shape. The relay takes at most 20 a day from one member, counted apart from
+their messages, and answers `held_full` past that. The host's app answers with an
+`ack` frame that only that guest can open. Both go in the backlog like any other frame.
+
+Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
+`yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
 Collaborator deletes. An Owner guest may do everything a guest can.
@@ -327,11 +338,11 @@ prepared text and returns metered audio and word timing. See the
 
 The optional namespace plane is described in [hosting/README.md](../hosting/README.md). It uses the same signed-in deploy API and access settings. `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` choose namespace uploads; without them, the existing `workers.dev` path remains. Namespace uploads receive verified organization/project tags and two-version pointer rollback. Cross-account access checks require the shared `DEPLOY_HOSTING_CHECK_KEY`; it is never sent to user scripts. Local adapter coverage is `npm run test:hosting`, with the native-namespace limitation recorded explicitly.
 
-Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
+Uploaded previews now run an access gate before every asset. The default is Permissioned; Public is explicit, and doesn't outlive a takedown: the next deploy starts Permissioned. `PUT /api/deploys/<project>/access` takes `{access:"public"|"permissioned",room?:"<room id>"}` from the deployer. The room must be a project room owned by that deployer. `GET` reads the setting; `null` means a legacy preview must be deployed again. The Mac sends its saved room with the bundle so admitted guests can open it. Membership is checked again on each request, including after a guest is removed.
 
 The preview's `YOKE_ACCESS` service binding calls `/api/preview-access/<script>` with a preview-scoped grant. `/api/preview-grants/<script>` issues a signed five-minute grant to a verified desktop OAuth caller or browser session from `DEPLOY_LOGIN_ORIGIN`, only for a current admitted member. Browser sessions are accepted on this grant endpoint alone. The `/preview/<script>` and `/preview-open/<script>` pages keep Clerk sign-in on the relay origin. The grant is stored only as a hash by the meter and in a Secure, HttpOnly cookie by the preview. Switching access invalidates existing grants. Responses are private/no-store and membership failures deny access.
 
-Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
+Grant issuance shares the configured rooms limiter's per-user 10-per-minute bucket. A preview retains at most five grants per viewer and 100 overall; opening more replaces the oldest grant, so older tabs may need to sign in again. The deployer's Mac asks for its screenshot's grant with `POST /api/deploys/<project>/grant?brief=1`: that session lasts five minutes rather than eight hours and is counted apart, so it never replaces a browser's. These bounds limit storage without letting one viewer fill the global cap. Every request rechecks membership rather than caching a positive result, so removing a guest takes effect on the next file request.
 
 `DEPLOY_ACCESS_SERVICE` and `DEPLOY_LOGIN_ORIGIN` are staging/production config, not credentials. No deployment or secret creation is needed to test locally: `node scripts/preview-access-local.mjs` runs the exact generated Worker in `wrangler dev` with local assets and a fake membership service, then cleans it up. Relay unit tests cover signed grants, expiry, project isolation, guest removal, block/takedown, and refusing legacy rollback versions.
 

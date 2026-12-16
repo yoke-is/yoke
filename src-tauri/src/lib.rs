@@ -34,6 +34,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -72,6 +73,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod session_inbox;
 pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
@@ -203,7 +205,6 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
-    "accountable_set",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -327,6 +328,9 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
+    "room_accountable",
+    "accountable_set",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
     "stop_all",
@@ -968,7 +972,7 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
-/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// An Owner guest's invite link for `role`, made by the host's app (it lets one person join:
 /// show it, never log it).
 #[tauri::command]
 async fn guest_invite(
@@ -1218,8 +1222,10 @@ async fn site_deploy_state(
         let pack = (local && !stop.is_stopped())
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
+        // Only a preview that is up has an access to show: the next deploy sets its own.
+        let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
-            access: (local && !stop.is_stopped())
+            access: (up && local && !stop.is_stopped())
                 .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten(),
             local,
@@ -1314,9 +1320,14 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
         let stopped = || stop.is_stopped();
-        products::refresh(&store, &entry, &stopped, &|url, out| {
-            products::shoot_with_browser(url, out, &stopped)
-        });
+        let open = |url: &str| {
+            let (base, token) = (relay::base(), relay::clerk_token());
+            site_deploy::open_access_at(&base, &token, &entry.project, url, true).ok()
+        };
+        let shoot =
+            |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
+        let shoot = products::shoot_as_host(&open, &shoot);
+        products::refresh(&store, &entry, &stopped, &shoot);
     });
 }
 
@@ -1331,18 +1342,24 @@ async fn products(
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let projects = b.store().load_projects()?.unwrap_or_default();
-        // The Deploy tab's own read of each preview's state; none while everything is stopped.
-        let relay = |id: &str| {
+        // The Deploy tab's own reads of each preview; none while everything is stopped.
+        let state = |id: &str| {
             (!stop.is_stopped())
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
                 .flatten()
                 .map(|p| p.state)
         };
+        let access = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+        };
         Ok(products::list(
             b.store(),
             &projects,
             project.as_deref(),
-            &relay,
+            &state,
+            &access,
         ))
     })
     .await
@@ -1538,8 +1555,9 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
             message: "Couldn't open the preview. Sign in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
-        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
-            .map_err(|_| fail())?;
+        let (base, token) = (relay::base(), relay::clerk_token());
+        let url =
+            site_deploy::open_access_at(&base, &token, &id, &preview, false).map_err(|_| fail())?;
         links::open(&url).map_err(|_| fail())
     })
     .await
@@ -1600,7 +1618,7 @@ async fn kitchen_status(
         }
         owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
         // Which account each cook runs on only feeds Add agent's choice: never fail the status.
-        if let Err(e) = hired_on::stamp(b.store(), &id, &mut st) {
+        if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
@@ -2248,6 +2266,16 @@ async fn accountable_list(
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
 }
 
+/// Who is Accountable in a guest's room, as the host sent it with the beads: `{host, people,
+/// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
+#[tauri::command]
+async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
+    if g.mode() == guest::Mode::Host {
+        return Ok(None);
+    }
+    from_room(g.with(&id, |r| r.accountable()))
+}
+
 /// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
 #[tauri::command]
 async fn accountable_history(
@@ -2263,14 +2291,24 @@ async fn accountable_history(
 
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
 /// refused unless it names the host or an admitted Owner or Collaborator.
+/// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
+/// the change under their name.
 #[tauri::command]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    g: GuestState<'_>,
     id: String,
     bead: String,
     name: String,
 ) -> R<String> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+        })
+        .await;
+    }
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
@@ -4069,7 +4107,7 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
-/// (it carries the room key: show it, never log it).
+/// (it lets one person join: show it, never log it).
 #[tauri::command]
 async fn room_invite(
     r: RoomsState<'_>,
@@ -5178,6 +5216,7 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            room_accountable,
             arci_lists,
             arci_list_set,
             accountable_history,
@@ -5895,6 +5934,10 @@ mod tests {
         assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
+        // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
+        assert!(guest_may("room_accountable"));
+        assert!(guest_may("accountable_set"));
+        assert!(!guest_may("accountable_list"));
     }
 
     #[test]

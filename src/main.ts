@@ -173,8 +173,8 @@ function draw(top: HTMLElement[]) {
   withBuildBar(main, p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
-  // The open agent-to-agent chat log takes the right-hand column in any project view; a task
-  // open beside Chat stays requested and comes back when the log closes.
+  // The open agent-to-agent chat log takes the right-hand column in any project view. Of the log
+  // and a task open beside Chat, the one opened last shows; the other comes back when it closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
   else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
@@ -202,7 +202,8 @@ function draw(top: HTMLElement[]) {
   const bar = toolbar();
   if (compact) {
     const agents = panel && !taskPanel && !side ? panel : null;
-    if (!agents && guestPane === "agents") guestPane = null;
+    // The log opens from the Agents pane, which comes back when it closes.
+    if (!agents && !side && guestPane === "agents") guestPane = null;
     const projectsOpen = guestPane === "projects";
     const panelOpen = !projectsOpen && !!(side || taskPanel || guestPane === "agents");
     // Keep the thread laid out so opening a pane preserves its scroll position and draft.
@@ -212,7 +213,7 @@ function draw(top: HTMLElement[]) {
     bar.append(guestPaneButton("projects", nav));
     if (agents) bar.append(guestPaneButton("agents", agents));
     bar.addEventListener("click", (event) => {
-      if (event.target instanceof Element && event.target.closest(".view-toggle button, .agent-log-toggle")) dismissGuestProjects();
+      if (event.target instanceof Element && event.target.closest(".view-toggle button")) dismissGuestProjects();
     }, { capture: true });
   } else {
     main.inert = false;
