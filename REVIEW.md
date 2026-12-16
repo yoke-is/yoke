@@ -63,8 +63,10 @@ CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`
 the Linux jobs and Rust formatting run: the macOS build, test and clippy jobs first run in
 the merge queue (see the comment at the top of `jobs:`). So a green PR says nothing about
 Rust. When the diff touches `src-tauri/`, and above all when it adds
-`#[cfg(target_os = "macos")]` tests, run `cargo test --lib` and `cargo clippy -D warnings`
-on the PR head locally and cite the result in the review.
+`#[cfg(target_os = "macos")]` tests, run CI's own commands on the PR head locally and
+cite the result: `cargo test --features dev-tools,update-e2e` and
+`cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`, and the same
+two with `--features voice,dev-tools` when the diff touches voice code.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
