@@ -10,7 +10,7 @@ interface JoinWindow {
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
-export function joinPage(w: JoinWindow, webRelay = ""): void {
+export function joinPage(w: JoinWindow, webRelay = "", webApp = ""): void {
   var frag = w.location.hash.replace(/^#/, "");
   var path = w.location.pathname;
   if (w.location.hash) w.history.replaceState(null, "", path);
@@ -28,10 +28,7 @@ export function joinPage(w: JoinWindow, webRelay = ""): void {
   // r= already carries the role hint; relay= keeps the original transport unambiguous.
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
   // The deployed web app must be ready on the relay named in the invitation.
-  var app = "";
-  if (relay === webRelay) {
-    app = relay === "https://relay-staging.yoke.is" ? "https://app-staging.yoke.is" : relay === "https://yoke.is" ? "https://app.yoke.is" : "";
-  }
+  var app = relay === webRelay ? webApp : "";
   var open = d.getElementById("open")!;
   open.hidden = !app;
   if (app) open.href = app + "/join/" + room + "#" + frag;
@@ -74,10 +71,10 @@ export function joinPage(w: JoinWindow, webRelay = ""): void {
   d.getElementById("invite")!.hidden = false;
 }
 
-const script = `(${joinPage.toString()})(window, document.documentElement.dataset.webJoinRelay);`;
+const script = `(${joinPage.toString()})(window, document.documentElement.dataset.webJoinRelay, document.documentElement.dataset.webJoinApp);`;
 
-const html = `<!DOCTYPE html>
-<html lang="en" data-web-join-relay="">
+const render = (relay = "", app = "") => `<!DOCTYPE html>
+<html lang="en" data-web-join-relay="${relay}" data-web-join-app="${app}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -115,6 +112,11 @@ const html = `<!DOCTYPE html>
 `;
 
 let csp: Promise<string> | undefined;
+const JOIN_HTML = render();
+const browserPages = new Map([
+  ["https://yoke.is", "https://app.yoke.is"],
+  ["https://relay-staging.yoke.is", "https://app-staging.yoke.is"],
+].map(([relay, app]) => [relay, render(relay, app)]));
 
 async function policy(): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
@@ -133,10 +135,7 @@ async function policy(): Promise<string> {
 
 export async function joinResponse(webRelay?: string): Promise<Response> {
   csp ??= policy();
-  const page = webRelay === "https://yoke.is" || webRelay === "https://relay-staging.yoke.is"
-    ? html.replace('data-web-join-relay=""', `data-web-join-relay="${webRelay}"`)
-    : html;
-  return new Response(page, {
+  return new Response(browserPages.get(webRelay ?? "") ?? JOIN_HTML, {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": await csp,
@@ -147,4 +146,4 @@ export async function joinResponse(webRelay?: string): Promise<Response> {
   });
 }
 
-export { html as JOIN_HTML };
+export { JOIN_HTML };
