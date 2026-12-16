@@ -38,7 +38,10 @@ fn main() {
     let (out, leaf) = (env::var("OUT_DIR").unwrap(), env::var("LEAF").unwrap_or_default());
     if let Some(folder) = leaf.strip_prefix("waits in ") {
         fs::write(format!("{folder}/building"), "").unwrap();
-        while Path::new(folder).exists() && !Path::new(folder).join("go").exists() { std::thread::sleep(std::time::Duration::from_millis(50)); }
+        for _ in 0..600 {
+            if Path::new(folder).join("go").exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
     let kept = match leaf.as_str() {
         "outside" => Path::new(&out).ancestors().nth(5).unwrap().join("kept").display().to_string(),
