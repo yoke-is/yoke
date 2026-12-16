@@ -135,6 +135,15 @@ describe("noteBeads", () => {
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
+
+  it("keeps an epic's own column, which an agent's mark reads; its tasks colour its pill", async () => {
+    const { chat, noteBeads } = await import("./chat");
+    const b = (id: string, over: object) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    // An agent working on the epic isn't shown as held because one of its tasks is.
+    noteBeads("ec", [b("e", { issue_type: "epic", status: "in_progress" }), b("e.1", { parent: "e", status: "blocked" })]);
+    expect(chat.beadColumns.get("ec")?.get("e")).toBe("in_progress");
+    expect(chat.beadMarks.get("ec")?.get("e")?.words).toBe("Epic, 1 blocked");
+  });
 });
 
 describe("sendMessage", () => {
