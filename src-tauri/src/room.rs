@@ -339,19 +339,21 @@ pub trait Sous {
     fn accountable(&self) -> Option<(String, BTreeMap<String, String>)> {
         None
     }
-    /// The host's name, as people see it in the room.
+    /// The host's name as Yoke stores it, which Accountable picks are matched by. On the host's
+    /// messages people see the one from `shared_host`.
     fn host_name(&self) -> String {
         String::new()
     }
     /// Make `name` Accountable for `bead` as `by` (empty: back to the default), both checked
-    /// against `people`. The picks after it.
+    /// against `people`, if the task is still as `expect` says.
     fn set_accountable(
         &self,
         _bead: &str,
         _name: &str,
         _by: &str,
         _people: &[String],
-    ) -> Result<BTreeMap<String, String>, String> {
+        _expect: crate::accountable::Expect,
+    ) -> Result<crate::accountable::Changed, String> {
         Err("The host's Yoke can't change who is Accountable".into())
     }
     /// `text` typed into `cook`'s live session for `author`, with the host's checks.
@@ -442,6 +444,14 @@ pub enum OwnerAsk {
     Accountable {
         bead: String,
         name: String,
+        /// Change it only if the task's choice is still this ("" for the default): what the
+        /// asker's window showed. A guest from before this field sends none, and is answered
+        /// as it expects (`Answer::Accountable`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+        /// An Undo's: how many changes the task had after the change it undoes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<usize>,
     },
 }
 
@@ -464,8 +474,18 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
-    /// The host's Accountable picks (bead id → person) after the change.
+    /// The host's Accountable picks after a change: what a host from before `AccountableChange`
+    /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
+    /// The task's Accountable choice before and after the change: the same when nothing changed.
+    AccountableChange {
+        bead: String,
+        before: Option<String>,
+        after: Option<String>,
+        /// How many changes the task has had: what an Undo of this change expects.
+        #[serde(default)]
+        version: usize,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -509,6 +529,9 @@ pub struct HostRoom {
     cut_off: bool,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
+    /// The bead ids the last beads snapshot carried, after fitting it to a frame: what guests
+    /// can see, and so the only tasks whose Accountable a guest may change.
+    shared: Option<BTreeSet<String>>,
     /// Canvas parts from guests, until the window takes them.
     canvas: Vec<Incoming>,
     /// Told when a canvas part or cursor arrives.
@@ -572,6 +595,7 @@ impl HostRoom {
             closed: false,
             cut_off: false,
             beads: None,
+            shared: None,
             canvas: Vec::new(),
             on_canvas: None,
             cursors: Vec::new(),
@@ -1075,23 +1099,55 @@ impl HostRoom {
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
-                OwnerAsk::Accountable { .. } if self.beads.is_none() => {
+                // Only a task guests were sent, after fitting: no other task's pick is read or set.
+                OwnerAsk::Accountable { .. } if self.shared.is_none() || self.beads.is_none() => {
                     (Vec::new(), Err(NO_TASKS_YET.into()))
                 }
                 OwnerAsk::Accountable { bead, .. }
-                    if !self.beads.as_ref().is_some_and(|b| b.contains(bead)) =>
+                    if !self.shared.as_ref().is_some_and(|b| b.contains(bead)) =>
                 {
                     (Vec::new(), Err(NOT_A_TASK.into()))
                 }
-                OwnerAsk::Accountable { bead, name } => {
+                OwnerAsk::Accountable {
+                    bead,
+                    name,
+                    expect,
+                    version,
+                } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
                     let host = sous.host_name();
                     let people = crate::accountable::people(&host, &self.room.members);
-                    (
-                        Vec::new(),
-                        sous.set_accountable(bead, name, by, &people)
-                            .map(Answer::Accountable),
-                    )
+                    let check = crate::accountable::Expect {
+                        shown: expect.as_deref(),
+                        version: *version,
+                    };
+                    let done = sous.set_accountable(bead, name, by, &people, check);
+                    // Sent again at the next round even if its hash matches the last one sent:
+                    // the asker's window shows its own change until then, and a change back
+                    // since must still reach it.
+                    if done.is_ok() {
+                        self.room.snapshots.remove("beads");
+                    }
+                    let done = done.map(|c| match expect {
+                        Some(_) => Answer::AccountableChange {
+                            bead: bead.clone(),
+                            before: c.before,
+                            after: c.after,
+                            version: c.version,
+                        },
+                        // An older guest reads only the picks, and only those for shared tasks go.
+                        None => {
+                            // Unreadable, only this task's: that guest takes the map as every pick.
+                            let mut chosen =
+                                sous.accountable().map(|(_, c)| c).unwrap_or_else(|| {
+                                    c.after.iter().map(|a| (bead.clone(), a.clone())).collect()
+                                });
+                            let shared = self.shared.as_ref();
+                            chosen.retain(|b, _| shared.is_some_and(|s| s.contains(b)));
+                            Answer::Accountable(chosen)
+                        }
+                    });
+                    (Vec::new(), done)
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -2096,8 +2152,9 @@ impl HostRoom {
             });
             let reserve = extra.as_ref().map_or(0, |a| a.to_string().len() + 20);
             let mut v = fit_beads_within(value, reserve);
+            let kept = bead_ids(&v["beads"]);
+            self.shared = Some(kept.clone());
             if let Some(mut a) = extra {
-                let kept = bead_ids(&v["beads"]);
                 if let Some(chosen) = a["chosen"].as_object_mut() {
                     chosen.retain(|b, _| kept.contains(b));
                 }
@@ -2389,11 +2446,18 @@ impl Sous for AppSous<'_> {
         name: &str,
         by: &str,
         people: &[String],
-    ) -> Result<BTreeMap<String, String>, String> {
-        let dir = self.bridge.store().dir();
-        crate::accountable::set(dir, &self.project, bead, name, by, people)
-            .and_then(|()| crate::accountable::list(dir, &self.project))
-            .map_err(|e| e.to_string())
+        expect: crate::accountable::Expect,
+    ) -> Result<crate::accountable::Changed, String> {
+        crate::accountable::set(
+            self.bridge.store().dir(),
+            &self.project,
+            bead,
+            name,
+            by,
+            people,
+            expect,
+        )
+        .map_err(|e| e.to_string())
     }
     fn send_to(
         &self,
@@ -2430,7 +2494,9 @@ impl Sous for AppSous<'_> {
         });
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
-        Ok(shared_agents(st, &p.chief, &tasks))
+        let signed_in = crate::auth::person().ok().flatten();
+        let host = shared_host(signed_in, &self.bridge.host_author().name);
+        Ok(shared_agents(st, &p.chief, &tasks, &host))
     }
     fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
         let p = self.project()?;
@@ -2517,10 +2583,12 @@ fn task_beads(
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 /// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
+/// `host`: whose messages the host's are, to guests.
 fn shared_agents(
     mut st: crate::bridge::KitchenStatus,
     chief: &str,
     tasks: &BTreeMap<String, String>,
+    host: &SharedHost,
 ) -> serde_json::Value {
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
@@ -2540,8 +2608,28 @@ fn shared_agents(
     }
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
+        o.insert("host".into(), serde_json::json!(host));
     }
     v
+}
+
+/// The host as guests see them, sent with the agents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedHost {
+    pub name: String,
+    /// Where their photo is, when they have one.
+    #[serde(default)]
+    pub photo: Option<String>,
+}
+
+/// The name and photo in the host's profile while they are signed in, else the name of the Mac's
+/// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
+fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
+    let (name, photo) = signed_in
+        .map(|p| (crate::chat::display_name(&p.name), p.photo))
+        .unwrap_or_default();
+    let name = if name.is_empty() { mac.into() } else { name };
+    SharedHost { name, photo }
 }
 
 /// A new room's key and record. `shown`: the thread's length now; what was
@@ -2691,11 +2779,11 @@ pub(crate) mod tests {
             name: &str,
             by: &str,
             people: &[String],
-        ) -> Result<BTreeMap<String, String>, String> {
+            expect: crate::accountable::Expect,
+        ) -> Result<crate::accountable::Changed, String> {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
-            crate::accountable::set(&dir, "P", bead, name, by, people)
-                .map_err(|e| e.to_string())?;
-            Ok(crate::accountable::list(&dir, "P").unwrap())
+            crate::accountable::set(&dir, "P", bead, name, by, people, expect)
+                .map_err(|e| e.to_string())
         }
         fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
             self.steered
@@ -3057,8 +3145,46 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        assert_eq!(shared_agents(st(), " AD ", &BTreeMap::new())["chief"], "AD");
-        assert_eq!(shared_agents(st(), "", &BTreeMap::new())["chief"], "");
+        let sent = |chief| shared_agents(st(), chief, &BTreeMap::new(), &drodio());
+        assert_eq!(sent(" AD ")["chief"], "AD");
+        assert_eq!(sent("")["chief"], "");
+    }
+
+    fn drodio() -> SharedHost {
+        SharedHost {
+            name: "DROdio".into(),
+            photo: Some("https://img.clerk.com/dan".into()),
+        }
+    }
+
+    #[test]
+    fn guests_know_the_host_by_their_profile_or_else_by_their_macs_account() {
+        let host = drodio();
+        let signed_in = |name: &str| crate::auth::Person {
+            user_id: "user_1".into(),
+            name: name.into(),
+            email: "dan@example.com".into(),
+            photo: host.photo.clone(),
+            org: None,
+            org_name: None,
+        };
+        assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
+        // Someone who never set a name goes by the Mac's, never by their email.
+        let by_mac = |photo| SharedHost {
+            name: "Dan Rodio".into(),
+            photo,
+        };
+        let unnamed = shared_host(Some(signed_in(" ")), "Dan Rodio");
+        assert_eq!(unnamed, by_mac(host.photo.clone()));
+        assert_eq!(shared_host(None, "Dan Rodio"), by_mac(None));
+
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![],
+        };
+        let sent = shared_agents(st, "", &BTreeMap::new(), &host);
+        let shown = serde_json::json!({"name": "DROdio", "photo": host.photo});
+        assert_eq!(sent["host"], shown);
     }
 
     #[test]
@@ -3075,7 +3201,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "", &BTreeMap::new());
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio());
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
@@ -3130,7 +3256,7 @@ pub(crate) mod tests {
             vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
             "only a bead id the board knows"
         );
-        let v = shared_agents(st, "", &tasks);
+        let v = shared_agents(st, "", &tasks, &drodio());
         assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
         for i in 1..4 {
             assert!(v["agents"][i].get("task").is_none());
@@ -3240,11 +3366,17 @@ pub(crate) mod tests {
             }
         };
         assert!(h
-            .snapshot("agents", &shared_agents(busy(10), "", &BTreeMap::new()))
+            .snapshot(
+                "agents",
+                &shared_agents(busy(10), "", &BTreeMap::new(), &drodio())
+            )
             .is_some());
         assert!(
-            h.snapshot("agents", &shared_agents(busy(70), "", &BTreeMap::new()))
-                .is_none(),
+            h.snapshot(
+                "agents",
+                &shared_agents(busy(70), "", &BTreeMap::new(), &drodio())
+            )
+            .is_none(),
             "only the clock moved"
         );
     }
@@ -4074,7 +4206,8 @@ pub(crate) mod tests {
         let h = admitted(dir, &FakeSous::default());
         let people = crate::accountable::people("Pat", &h.room.members);
         for (bead, name) in [("demo-1", "Sam"), ("demo-2", "Pat")] {
-            crate::accountable::set(dir, "P", bead, name, "Pat", &people).unwrap();
+            crate::accountable::set(dir, "P", bead, name, "Pat", &people, Default::default())
+                .unwrap();
         }
         h
     }

@@ -128,6 +128,16 @@ describe("agents panel", () => {
     }
   });
 
+  it("offers the agent-to-agent log only on the host's Mac, since the room never carries it", async () => {
+    expect((await panel()).querySelector(".panel-head .agent-log-button")).not.toBeNull();
+    app.state.role = "guest";
+    try {
+      expect((await panel()).querySelector(".panel-head .agent-log-button")).toBeNull();
+    } finally {
+      app.state.role = "host";
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;
