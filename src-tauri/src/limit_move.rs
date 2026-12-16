@@ -373,12 +373,13 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(serde_json::from_value(line).ok())
 }
 
-/// What the banner needs from the log: the move it offers to undo, and the agents the watcher
-/// leaves alone, so it doesn't say Yoke is moving agents it won't move on its own.
+/// What the banner needs to describe automatic moves and offer an undo.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MoveState {
     pub last: Option<LastMove>,
     pub held: Vec<Held>,
+    /// The effective threshold for moving running agents, or 0 when that is off.
+    pub switch_at: u8,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<HandoffFailure>,
 }
@@ -396,13 +397,14 @@ pub struct Held {
     pub cook: String,
 }
 
-pub fn move_state(store: &Store) -> Result<MoveState> {
+pub fn move_state(store: &Store, switch_at: u8) -> Result<MoveState> {
     Ok(MoveState {
         last: last_move(store)?,
         held: held_agents(store)?
             .into_iter()
             .map(|(project, cook)| Held { project, cook })
             .collect(),
+        switch_at,
         failures: handoff_failures(store)?,
     })
 }
@@ -2064,9 +2066,17 @@ mod tests {
             .unwrap()
             .contains(&("p".into(), "eng".into())));
         log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
-        assert_eq!(move_state(&store).unwrap().failures[0].detail, detail);
+        assert_eq!(
+            serde_json::to_value(move_state(&store, 0).unwrap()).unwrap(),
+            serde_json::json!({
+                "last": null,
+                "held": [{"project": "p", "cook": "eng"}],
+                "switch_at": 0,
+                "failures": [{"at": NOW, "detail": detail}]
+            })
+        );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
-        assert!(move_state(&store).unwrap().failures.is_empty());
+        assert!(move_state(&store, 0).unwrap().failures.is_empty());
     }
 
     #[test]
@@ -2150,8 +2160,8 @@ mod tests {
         assert_eq!(last_move(&store).unwrap(), None);
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
-            serde_json::to_value(move_state(&store).unwrap()).unwrap(),
-            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}]})
+            serde_json::to_value(move_state(&store, 85).unwrap()).unwrap(),
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
         );
         let f = Failing {
             logged: RefCell::default(),
