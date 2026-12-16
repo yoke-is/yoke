@@ -2979,10 +2979,10 @@ impl Sous for AppSous<'_> {
         Ok(v)
     }
     fn jobs(&self) -> Option<crate::jobs::View> {
-        crate::jobs::view(self.bridge.store().dir(), &self.project)
+        crate::jobs::shared(self.bridge.store().dir(), &self.project)
             .map_err(|e| eprintln!("yoke: room jobs: {e}"))
             .ok()
-            .filter(|v| !v.jobs.is_empty())
+            .flatten()
     }
     fn set_job(
         &self,

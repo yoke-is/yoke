@@ -135,6 +135,14 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
     Ok(View { jobs, changes })
 }
 
+/// What a room sends of `project`'s jobs with its agents: nothing for a project that never had a
+/// job, so it looks as before; else the jobs and their change counts, even with every job undone,
+/// or an Owner's next edit would expect the wrong count.
+pub fn shared(dir: &Path, project: &str) -> Result<Option<View>> {
+    let v = view(dir, project)?;
+    Ok((!v.jobs.is_empty() || !v.changes.is_empty()).then_some(v))
+}
+
 /// Save `after` as `project`'s `job`, as `by`, if the job has had `expect` changes: an edit from
 /// a stale view changes nothing. The project's jobs after it.
 pub fn set(
@@ -413,6 +421,20 @@ mod tests {
         assert_eq!(m.rules[0].text, copy_rule(true).text);
         assert_eq!((m.version, v.changes["marketing"]), (3, 4));
         assert!(history(d, "p", "marketing").unwrap()[3].undo);
+    }
+
+    #[test]
+    fn a_room_keeps_sending_the_change_count_once_every_job_is_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        assert_eq!(shared(d, "p").unwrap(), None);
+        set(d, "p", "marketing", marketing(), "DROdio", 0).unwrap();
+        undo(d, "p", "marketing", "DROdio", 1).unwrap();
+        let sent = shared(d, "p").unwrap().expect("sent though no job is left");
+        assert!(sent.jobs.is_empty());
+        // So an Owner's window expects the count the host has, and its save goes through.
+        let expect = sent.changes["marketing"];
+        assert!(set(d, "p", "marketing", marketing(), "Sam", expect).is_ok());
     }
 
     #[test]
