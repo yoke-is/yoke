@@ -4,8 +4,9 @@
 export const SECRET_MARKER = "[REDACTED SECRET]";
 const PREFIXES = ["sk-ant-", "sk-", "spk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "AKIA", "ASIA"];
 
-// Links anyone may open by design, so their long ids aren't keys. Only a known prefix inside one is hidden.
-const PUBLIC_LINK = /https:\/\/chief\.bot\/shared\/[A-Za-z0-9_\/\-]*/;
+// Links anyone may open by design, so their ids aren't keys; only a known prefix in the id is hidden.
+// Just the shape such a link has: anything longer is screened like any other word.
+const PUBLIC_LINK = /https:\/\/chief\.bot\/shared\/[a-z]+\/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_+\/=-])/;
 const PIECE = new RegExp(`${PUBLIC_LINK.source}|[A-Za-z0-9_+\\/=\\-]+`, "g");
 
 function prefixed(word: string): boolean {
@@ -18,9 +19,9 @@ function prefixed(word: string): boolean {
 }
 
 export function redactSecrets(text: string, replace: (word: string) => string = () => SECRET_MARKER): string {
-  return text.replace(PIECE, (word) => {
+  return text.replace(PIECE, (word, id?: string) => {
+    if (id !== undefined) return prefixed(id) ? replace(word) : word;
     if (prefixed(word)) return replace(word);
-    if (word.startsWith("https:")) return word;
     if (word.length < 32) return word;
     const counts = new Map<string, number>();
     for (const c of word) counts.set(c, (counts.get(c) ?? 0) + 1);
