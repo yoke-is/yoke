@@ -76,7 +76,7 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
 interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
- *  `text` is the start of its text: a late progress note sorts before a turn's final reply, so
+ *  `text` is its text: a late progress note sorts before a turn's final reply, so
  *  `turn#n` can name a different reply after a redraw. */
 interface Anchor { key: string; text: string; offset: number }
 const scrollers = new Map<string, Scroller>();
@@ -145,8 +145,9 @@ export function chatView(p: Project): HTMLElement {
   // A reply can redraw the thread before the browser dispatches the user's scroll event.
   rememberScroll(s, true);
   // Turns above the reader can grow in a redraw (a late note, a re-rendered pill), so the place
-  // is kept by the message at the top of the view rather than by a distance from the top.
-  const anchor = s.win.atBottom ? null : steadyAnchor(s);
+  // is kept by the message at the top of the view rather than by a distance from the top. A
+  // reader at the very top stays there, to see the notice and project details above the turns.
+  const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : steadyAnchor(s);
   const known = knownMentions(p, "host");
   const { groups, firstId } = groupTurns(threadTurns(p.id));
   const viewer = viewerIn(p.id);
@@ -449,7 +450,7 @@ function steadyAnchor(s: Scroller): Anchor | null {
   return now && was && now.text === was.text && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
 }
 
-const anchorText = (m: HTMLElement) => (m.textContent ?? "").slice(0, 160);
+const anchorText = (m: HTMLElement) => m.textContent ?? "";
 
 /** The anchor's message after a redraw: the same key and text, else the same text in the same
  *  turn (its replies renumbered), else the same key (its text edited). */
