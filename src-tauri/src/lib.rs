@@ -5457,7 +5457,7 @@ pub fn run() {
             Arc::clone(&item_shares),
             Arc::clone(&rooms),
             Arc::clone(&bridge),
-            Arc::new(move || !s.is_stopped() && g.mode() == guest::Mode::Host),
+            Arc::new(move || !host_work_paused(&s, &g)),
         )
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
@@ -6857,6 +6857,7 @@ mod tests {
         "lib.rs presence_retry reads",
         "lib.rs autoscale_undo host_work_paused",
         "lib.rs run == Host",
+        "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
