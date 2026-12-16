@@ -1,7 +1,7 @@
 import { availabilityControl } from "./availability";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
@@ -14,8 +14,9 @@ import { needsYouCount, needsYouStepper } from "./needsYouStepper";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
-import { readAloudSwitch } from "./readAloudSwitch";
 import { memberAvatars } from "../room";
+import { guestHere } from "../role";
+import { browserGuest } from "../platform";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
@@ -32,6 +33,7 @@ export function toolbar(): HTMLElement {
   if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
+  const guest = guestHere();
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
@@ -44,7 +46,7 @@ export function toolbar(): HTMLElement {
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
   // Deploy and the products it shipped are the host's (D9).
-  if (state.role !== "guest") {
+  if (!guest) {
     toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
     toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
@@ -55,22 +57,21 @@ export function toolbar(): HTMLElement {
     conciergeMark(p),
     h("h1", {}, p.name),
     toggle,
-    state.role === "guest" ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    guest ? null : memberAvatars(p),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    availabilityControl(),
-    readAloudSwitch(),
+    browserGuest ? null : availabilityControl(),
     // Rooms and bots are the host's (D9).
-    state.role === "guest"
+    guest
       ? null
       : h(
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "bar-invite"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(focusKeyed(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "bar-add-agent"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
-    withStop(),
+    browserGuest ? null : withStop(),
   );
   for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
     const label = action.textContent?.trim() ?? "";
@@ -83,7 +84,7 @@ export function toolbar(): HTMLElement {
 /** Chat or Board when Build is open, else null. A guest is always on Build: main.ts shows them Chat
  *  for any view of the host's. */
 function buildView(): "chat" | "board" | null {
-  const view = state.role === "guest" && state.view !== "board" ? "chat" : state.view;
+  const view = guestHere() && state.view !== "board" ? "chat" : state.view;
   return view === "chat" || view === "board" ? view : null;
 }
 

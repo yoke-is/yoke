@@ -1,6 +1,6 @@
 // Shipped in the dev mock: the loading tile, the grid of three sample products, one's side panel
-// with Go to, its Private | Public switch and the question before it goes public, and the empty
-// state, at 1440 and 1000 px.
+// with Go to, its Private | Public switch and the question before it goes public, adding and
+// removing someone outside the project, and the empty state, at 1440 and 1000 px.
 // Run: python3 scripts/check-ui.py -- node scripts/check-shipped.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ if (!process.env.YOKE_MOCK_URL || !process.argv[2]) throw Error('Set YOKE_MOCK_U
 const out = process.argv[2];
 const browser = await chromium.launch({headless: true, ...(process.env.CHROME ? {executablePath: process.env.CHROME} : {})});
 const open = async (query, width) => {
-  const page = await browser.newPage({viewport: {width, height: 860}});
+  const page = await browser.newPage({viewport: {width, height: 860}, permissions: ['clipboard-read', 'clipboard-write']});
   await page.goto(process.env.YOKE_MOCK_URL + '?silent=1&update=none' + query);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setView('shipped'));
@@ -55,7 +55,8 @@ try {
     await page.locator('.shipped-open').first().click();
     const panel = page.locator('.side-panel[data-panel="shipped"]');
     await panel.waitFor();
-    assert.equal(await panel.locator('.shipped-access').textContent(), 'Signed-in project members');
+    const access = (text) => page.waitForFunction((is) => document.querySelector('.side-panel .shipped-access').textContent === is, text);
+    await access('Signed-in project members');
     await panel.locator('.shipped-go').click();
     await page.screenshot({path: `${out}/3-panel-${width}.png`});
     await panel.getByRole('button', {name: 'Public'}).click();
@@ -64,22 +65,54 @@ try {
     await panel.getByRole('button', {name: 'Cancel'}).click();
     await panel.getByRole('button', {name: 'Public'}).dblclick();
     await panel.getByRole('button', {name: 'Make public'}).click();
-    await page.waitForFunction(() => document.querySelector('.side-panel .shipped-access').textContent === 'Anyone with the link');
+    await access('Anyone with the link');
+    assert.equal(await panel.locator('.shipped-people').count(), 0);
     assert.deepEqual(await pressed(), ['Public', 'Public', 'Private']);
     await panel.locator('.shipped-go').click();
     assert.deepEqual(await page.evaluate(() => window.__opened), ['as the host: metrics', 'https://ydp-metrics.yoke-is.workers.dev']);
     await page.screenshot({path: `${out}/5-public-${width}.png`});
     await panel.getByRole('button', {name: 'Private'}).click();
-    await page.waitForFunction(() => document.querySelector('.side-panel .shipped-access').textContent === 'Signed-in project members');
+    await access('Signed-in project members');
+
+    await panel.getByRole('button', {name: 'Add people'}).click();
+    assert.equal(await page.evaluate(() => document.activeElement.ariaLabel), 'Who is it for?');
+    await fits('the form that adds someone');
+    await page.screenshot({path: `${out}/8-add-${width}.png`});
+    await page.keyboard.type('Sam');
+    await page.keyboard.press('Enter');
+    await panel.getByText('Link for Sam copied.').waitFor();
+    const link = await page.evaluate(() => navigator.clipboard.readText());
+    assert.match(link, /^https:\/\/relay-staging\.yoke\.is\/preview\/ydp-metrics#link=[0-9a-f]{32}$/);
+    assert(!(await page.content()).includes(link.split('#link=')[1]), 'the link is in the page');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Add people');
+    await access('Signed-in project members, and anyone who used a link below');
+    assert.deepEqual(await panel.locator('.shipped-people li span').allTextContents(), ['For Sam · not used yet']);
+    await page.screenshot({path: `${out}/9-added-${width}.png`});
+    await panel.getByRole('button', {name: 'Remove the link for Sam'}).click();
+    await access('Signed-in project members');
+    assert.equal(await panel.locator('.shipped-people li').count(), 0);
+
     await page.locator('.shipped-open').last().click();
     await page.waitForFunction(() => document.querySelector('.side-panel .shipped-hint').textContent === 'Deploy again to change this');
+    assert.equal(await panel.locator('.shipped-people').count(), 0);
     await page.screenshot({path: `${out}/6-paused-${width}.png`});
     await page.close();
+
+    for (const [links, says] of [['two', 'and anyone who used a link below'], ['fail', 'and anyone you gave a link']]) {
+      const other = await open(`&links=${links}`, width);
+      await other.locator('.shipped-open').first().click();
+      const line = other.locator('.side-panel .shipped-access', {hasText: says});
+      await line.waitFor();
+      assert.equal(await line.textContent(), `Signed-in project members, ${says}`);
+      await other.locator('.side-panel img.shipped-thumb').waitFor();
+      await other.screenshot({path: `${out}/10-links-${links}-${width}.png`});
+      await other.close();
+    }
   }
 
   const empty = await open('&shipped=none', 1440);
   await empty.locator('.shipped-note').waitFor();
   assert.equal(await empty.locator('.shipped-note').textContent(), 'Nothing shipped yet. Deploy puts it out.');
   await empty.screenshot({path: `${out}/7-empty.png`});
-  console.log('shipped: loading, grid, panel, switch with its question, and empty state checked');
+  console.log('shipped: loading, grid, panel, switch with its question, links, and empty state checked');
 } finally { await browser.close(); }

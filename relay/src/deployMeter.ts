@@ -92,6 +92,18 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       return scripts.filter(candidate => candidate !== script && candidate !== previous?.script && !pending.some(p => p.script === candidate && p.expires > Date.now()));
     });
   }
+  /** Uploads that are neither served nor kept for rollback. `expired` have no live lease, so no
+   * request still writes them; `leased` may still be in flight. */
+  async namespaceLeftovers(): Promise<{ expired: string[]; leased: string[] }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const keep = [(await this.namespaceTarget())?.script, (await this.ctx.storage.get<{ script: string }>("namespace_previous"))?.script];
+      const pending = await this.ctx.storage.get<{ script: string; expires: number }[]>("namespace_pending") ?? [];
+      const now = Date.now();
+      const left = (await this.namespaceScripts()).filter(script => !keep.includes(script));
+      const leased = left.filter(script => pending.some(p => p.script === script && p.expires > now));
+      return { expired: left.filter(script => !leased.includes(script)), leased };
+    });
+  }
   async guarded(): Promise<boolean> { return await this.ctx.storage.get<boolean>("guarded") ?? false; }
   async markGuarded(url: string): Promise<void> { await this.ctx.storage.put({ guarded: true, preview_url: url }); }
   async previewUrl(): Promise<string | null> { return await this.ctx.storage.get<string>("preview_url") ?? null; }

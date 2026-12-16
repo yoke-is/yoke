@@ -1,11 +1,11 @@
 # Yoke room relay
 
 A Cloudflare Worker with one Durable Object per room. It passes sealed frames
-between the host's Yoke app and its guests, keeps a short backlog for catch-up,
+between the host's Yoke app and the people it invited, keeps a short backlog for catch-up,
 and serves the invite page at `/join/<room>`. It never sees plaintext and never
 talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
-which travels only in a reusable link's fragment, or wrapped so that only the guest
-the host admitted can open it. The two frames that hand it over, a guest's ask and
+which travels only in a reusable link's fragment, or wrapped so that only the invited person
+the host admitted can open it. The two frames that hand it over, an invited person's ask and
 the host's answer, are the only bodies not sealed with it.
 
 Bodies carry an explicit `<message id>.v2.<base64url ciphertext>` version marker.
@@ -29,7 +29,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-* and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -56,7 +56,7 @@ sign-in off.
 
 ## Identity (Clerk)
 
-Every route but the join page takes a Clerk OAuth access token, as
+Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
@@ -93,10 +93,39 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+### Shared items
+
+A shared item opens at `/s/<room>/<id>#k=<key>`. The host makes the link with a
+fresh random 16-byte id in lowercase hex and a separate random 256-bit AES-GCM key
+in base64url. The key stays in the fragment. The reader decrypts on the device and
+renders the snapshot's title and text as text. The shape is `{kind, id?, title, text}`,
+where `kind` is `message`, `task`, or `epic`. The optional canonical item id enables
+opening the item in an existing project for signed-in members. The handoff carries
+the room, kind and item id, with browser availability following `WEB_JOIN_RELAY`.
+The snapshot sent to the relay is `sealed`: unpadded base64url of
+a fresh 12-byte nonce followed by ciphertext and its AES-GCM tag.
+
+All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
+
+| Method | Who | Result |
+|---|---|---|
+| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. |
+| PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
+| PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
+| GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
+| DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
+
+For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
+and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
+route from the local Wrangler config so the loopback request keeps its own origin.
+From the repo root run
+`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
+room, checks both visibilities and revocation in Chromium, and deletes the room.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
@@ -180,8 +209,13 @@ refuses it. Alerts for one room replace each other on the phone
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
+
+The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
+before applying Library requests. A `library-reply` uses a sealed `lib-` body
+and is delivered as ordinary `presence` without the routing field.
 
 The relay writes one frame itself. It sends a `member` frame when someone
 redeems an invite, so the host can offer Admit without polling `/members`.
@@ -234,7 +268,7 @@ Roles: the relay can't read sealed frames, so it holds a Viewer to `presence`,
 `yjs` (a Viewer's app asks for canvases over `yjs`) and that key ask, and the host's app, which
 holds the room key, enforces the rest: it takes only a Viewer's canvas reads
 (`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
-Collaborator deletes. An Owner guest may do everything a guest can.
+Collaborator deletes. An invited Owner may do everything any invited person can.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
@@ -361,12 +395,15 @@ caller and valid hosting configuration. Roll out staging before production; rout
 does not enable deploys. See [hosting setup](../hosting/README.md) for the environment pairs.
 
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
-  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
+  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`) for
+  the project's own preview, or `<project>.<product>` (the same characters) for a named product.
+  Each preview has its own Worker, live slot, access setting, links and Deploy pack. The deploy,
+  takedown, status, rollback, access, grant and links routes accept either form.
   Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
   base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
   `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
   or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
-  `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
+  `ydp-` plus 20 hex characters of SHA-256 of the user id, a newline and the preview id. The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
   carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
@@ -375,7 +412,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
   serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
   again returns to the newer upload. A version carries its own static assets. Answers 200
-  `{ url }`; 404 `nothing_live` when the project isn't in the person's live list; 409
+  `{ url }`; 404 `nothing_live` when the preview isn't in the person's live list; 409
   `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
   counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
@@ -388,7 +425,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
-  Expired links that nobody used are left out.
+  Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
+  goes with the next change to the preview's links, or its takedown.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
@@ -398,8 +436,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
-  the previews they opened.
-- `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
+  the previews they opened. Who a link is for never reaches the relay: the Mac keeps it, in
+  `deploy-access.jsonl`.
+- `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
   or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
@@ -420,8 +459,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set;
   429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
   Cloudflare is called; 429 `daily_quota` past 20 deploys in a UTC day, and 429 `live_quota` for a
-  new project while 10 of the person's previews are live (both kept in the person's
-  `CreditAccount` object: the day's count and the ids of their live projects; a takedown frees a
+  new preview while 10 of the person's previews are live (both kept in the person's
+  `CreditAccount` object: the day's count and the ids of their live previews; a takedown frees a
   place; a deploy refused here isn't counted, one that fails at Cloudflare is, and a failed first
   deploy's half-made Worker is taken down before its place is given back); 402
   `insufficient_credits` with `price_credits` when the period can't be paid for (its place is

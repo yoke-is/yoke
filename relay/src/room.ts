@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { askedOf, ClerkUnavailable, membership, profile, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
@@ -18,7 +18,10 @@ import {
   type InviteEmailEnv,
 } from "./inviteEmail";
 
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
+const LIBRARY_REPLY = "library-reply";
+// The Library part ID prefix in src-tauri/src/library_room.rs.
+const LIBRARY_PREFIX = "lib-";
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
@@ -78,6 +81,8 @@ export interface Frame {
   from: string;
   type: FrameType | "member";
   body: string;
+  /** Relay-only destination of the host's ephemeral Library reply. */
+  to?: string;
   /** Which of the owner's devices sent it; stamped by the relay, absent on a guest's frame. */
   device?: "host" | "remote";
   // A `member` frame's plaintext: the relay has no room key, so it can't seal them.
@@ -87,6 +92,8 @@ export interface Frame {
   /** Where their photo is; absent when they have none. */
   photo?: string;
   role?: RoomRole;
+  /** On a `member` frame for someone who just redeemed one: the invite they came through. */
+  invite?: string;
   /** On a `member` frame: they are already admitted, so the host has no Admit to offer. */
   admitted?: true;
   /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
@@ -116,6 +123,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
   AUTH_TIMEOUT_MS?: string;
+  DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
 
@@ -136,6 +144,16 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+
+type ShareVisibility = "anyone" | "members";
+type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT)";
+const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
+
+/** The unpadded base64url envelope holds a 12-byte nonce, ciphertext and a 16-byte tag. */
+function sealedItem(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
+}
 
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
@@ -170,6 +188,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
+    this.sql.exec(ITEM_SHARES_TABLE);
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (table && !/\byjs\b/.test(table.sql)) {
       this.ctx.storage.transactionSync(() => {
@@ -228,6 +247,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
+      ${ITEM_SHARES_TABLE};
     `);
     this.initBacklog();
     this.setMeta("kind", kind);
@@ -307,8 +327,100 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
+  private shareMember({ user, issuer }: Verified): boolean {
+    const person = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", user).toArray()[0];
+    if (!person || (person.issuer || askedOf(this.env, undefined)) !== issuer) return false;
+    return this.meta("owner") === user ||
+      this.sql.exec("SELECT 1 FROM members WHERE id = ? AND admitted = 1", user).toArray().length > 0;
+  }
+
+  private async shareActor(request: Request, read: boolean): Promise<Verified | Response> {
+    const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+    const origin = this.env.DEPLOY_LOGIN_ORIGIN;
+    const session = read && origin && new URL(request.url).origin === origin
+      ? await verifyPreviewSession(bearer, this.env, origin)
+      : null;
+    const actor = session ?? await verifyToken(bearer, this.env);
+    if (!actor) return error("unauthorized", 401);
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (!read && actor.user !== this.meta("owner")) return error("host_only", 403);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    try {
+      if (!await this.person(actor.user, actor.issuer)) return error("not_member", 403);
+    } catch (e) {
+      if (this.meta("kind") !== "project") return error("not_found", 404);
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+    return actor;
+  }
+
+  private itemShare(id: string): ItemShare | undefined {
+    return this.sql.exec<ItemShare>(
+      "SELECT visibility, sealed FROM item_shares WHERE id = ?", id,
+    ).toArray()[0];
+  }
+
+  private async readItemShare(request: Request, id: string): Promise<Response> {
+    const share = this.itemShare(id);
+    if (!share?.sealed) return error("not_found", 404);
+    if (share.visibility === "anyone" && !request.headers.has("authorization")) return json({ sealed: share.sealed });
+    const actor = await this.shareActor(request, true);
+    // A host may revoke the item or remove this member while Clerk answers.
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const current = this.itemShare(id);
+    if (!current?.sealed) return error("not_found", 404);
+    if (!(actor instanceof Response) && this.shareMember(actor)) return json({ sealed: current.sealed, member: true });
+    if (current.visibility === "anyone") return json({ sealed: current.sealed });
+    return actor instanceof Response ? actor : error("not_member", 403);
+  }
+
+  private async sharedItem(request: Request, id: string): Promise<Response> {
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const method = request.method;
+    if (method === "GET") return this.readItemShare(request, id);
+    if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
+    if (read instanceof Response) return read;
+    // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    if (method === "DELETE") {
+      this.sql.exec(
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL", id,
+      );
+      return new Response(null, { status: 204 });
+    }
+    const body = read?.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_share", 400);
+    const fields = Object.keys(body).length;
+    const { visibility, sealed } = body;
+    if (method === "PATCH") {
+      if (fields !== 1 || !shareVisibility(visibility)) return error("bad_share", 400);
+      const changed = this.sql.exec("UPDATE item_shares SET visibility = ? WHERE id = ? AND sealed IS NOT NULL", visibility, id).rowsWritten;
+      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (!sealedItem(sealed)) return error("bad_share", 400);
+    if (method === "PUT") {
+      if (fields !== 1) return error("bad_share", 400);
+      const changed = this.sql.exec("UPDATE item_shares SET sealed = ? WHERE id = ? AND sealed IS NOT NULL", sealed, id).rowsWritten;
+      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+    }
+    if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
+    const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
+    return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === "/shares" || pathname.startsWith("/shares/")) {
+      const id = /^\/shares\/([0-9a-f]{32})$/.exec(pathname)?.[1];
+      const response = id ? await this.sharedItem(request, id) : error("not_found", 404);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (!this.meta("owner")) {
       // A client that was away when the room was deleted reconnects here: close its socket the
       // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
@@ -377,7 +489,13 @@ export class Room extends DurableObject<RoomEnv> {
           used: r.used === 1,
           joined: r.joined,
         }));
-      return json({ invites });
+      // Which invite each current member last joined through, for the host's invite history. Ids
+      // only: the host names them from its own member list. Someone who left or was removed is
+      // no longer a member, so no longer listed.
+      const people = this.sql
+        .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
+        .toArray();
+      return json({ invites, people });
     }
     if (pathname === "/invite-email" && method === "POST") {
       if (control) return error("control_room", 409);
@@ -530,7 +648,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const changed = this.remember(member, caller.person);
     const role = invite.role;
-    const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
+    const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
     // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
@@ -561,8 +679,12 @@ export class Room extends DurableObject<RoomEnv> {
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
-    if (moved || changed) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, ...(photo && { photo }), ...(admitted && { admitted: true }), ...(removed && { returning: true }) });
+    // A new invite at the same role moves nothing, but GET /invites now lists them under it, so
+    // the host gets a member frame naming that invite: a host that shows an invite history can
+    // read the invites again on it. Only a move or a changed profile repeats their admission, as
+    // before: the host acts on that.
+    if (moved || changed || was?.invite !== invite.id) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     return json({ member, name, email, role, admitted }, 201);
@@ -724,7 +846,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true }), host: this.meta("owner"), seq: this.seq }));
   }
 
   private replay(ws: WebSocket, att: Attachment) {
@@ -798,6 +920,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (att.access === "viewer" && type === "send" && !keyAsk) return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
+    const to = type === LIBRARY_REPLY ? msg.to : undefined;
+    if (type === LIBRARY_REPLY) {
+      if (att.role !== "host") return this.reject(ws, "host_only");
+      if (typeof to !== "string" || !to || !msg.body.startsWith(LIBRARY_PREFIX)) {
+        return this.reject(ws, "bad_library_reply");
+      }
+    }
     if (att.role === "guest" && !att.admitted && type !== "send") return this.reject(ws, "not_admitted");
     if (att.role === "guest" && (!att.admitted || keyAsk)) {
       // Key asks and messages each have their own count: someone who wrote a lot today can still join
@@ -817,7 +946,8 @@ export class Room extends DurableObject<RoomEnv> {
 
     // `from` comes from the authenticated socket, never from the frame (D14).
     const device = att.role === "guest" ? undefined : att.role;
-    const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type, body: msg.body };
+    // Forward as ordinary, unstored presence so older guests can still read their own replies.
+    const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type: type === LIBRARY_REPLY ? "presence" : type, body: msg.body, ...(typeof to === "string" && { to }) };
     this.forward(frame, ws);
     // A host's `notify` is the one thing that wakes the owner's phone (the relay only lets the host send
     // it); only a control room can hold devices.
@@ -840,7 +970,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** Stores the frame (unless it is presence) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
     if (frame.type !== "presence") frame.seq = this.store(frame);
-    const text = JSON.stringify(frame);
+    const { to: _to, ...wire } = frame;
+    const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {
       if (other !== sender && deliverable(frame, other.deserializeAttachment() as Attachment)) post(other, text);
     }
@@ -907,9 +1038,9 @@ function post(ws: WebSocket, text: string) {
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
-  // Only the host handles guest Library requests. lib- is the ID prefix in src-tauri/src/library_room.rs.
-  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith("lib-")) return false;
+  if (frame.device === undefined && frame.type === "presence" && frame.body.startsWith(LIBRARY_PREFIX)) return false;
   if (to.role === "remote") return frame.type !== "send" && frame.type !== "member" && frame.type !== "control";
   return !!to.admitted && !OWNER_TYPES.has(frame.type);
 }

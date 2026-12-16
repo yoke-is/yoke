@@ -79,6 +79,18 @@ describe("a long paste in the composer", () => {
     expect(send().disabled).toBe(true);
   });
 
+  it("sends a pasted @name as context without adding a recipient", async () => {
+    const { send, box } = await setup();
+    expect(paste(`@site said this first.\n${LONG}`)).toBe(true);
+    box().value = "@AD summarise this call";
+    box().dispatchEvent(new Event("input"));
+    send().click();
+    await flush();
+    const delivered = call.mock.calls.filter(([cmd]) => cmd === "chat_send");
+    expect(delivered).toEqual([["chat_send", expect.objectContaining({ to: "p", text: expect.stringContaining("@site said this first.") })]]);
+    expect(delivered[0][1]).not.toHaveProperty("groupId");
+  });
+
   it("leaves a short paste in the box as typed words", async () => {
     await setup();
     expect(paste("a short line")).toBe(false);

@@ -7,6 +7,7 @@ import type { UiError } from "../logic";
 import { iconButton } from "./icons";
 import { keptInLibrary } from "./libraryView";
 import { toast } from "./toast";
+import { roleIn } from "../role";
 
 /** What's being kept right now, so a second click doesn't keep a second copy. */
 const keeping = new Set<string>();
@@ -33,7 +34,7 @@ export function keepAttachmentButton(project: string, msg: string, path: string,
 
 /** For an agent's reply, beside Copy; none for someone who can't add to the Library. */
 export function keepReplyButton(project: string, reply: string, text: () => string): HTMLButtonElement | null {
-  if (!libraryRights(state.role, state.joined?.access).add) return null;
+  if (!libraryRights(roleIn(project), state.joined?.access).add) return null;
   return iconButton(Library, "Keep in the Library", () => {
     const words = text();
     const title = replyTitle(words);

@@ -4,6 +4,7 @@ import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
 import { publishedPage } from "../pagePublicationLogic";
+import { browserGuest } from "../platform";
 
 export interface PageAccess {
   guest: boolean;
@@ -170,7 +171,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   page=publishedPage(page,access.publications??[]);
   const key=JSON.stringify([access.scope??"window",access.guest,page.id,page.revision??"",page.src]);
   const hostOnly=access.guest&&hostOnlyPage(page.src);
-  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · ask the host to deploy a preview.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
+  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · ask the host to deploy a preview.":browserGuest?"Open externally to view the live page.":page.publishedFrom?"Load the published preview. Use Open externally if sign-in is needed.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
   const get=()=>live.get(key)??new Viewer(key,page,access);
   const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
   const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");
@@ -183,7 +184,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
     page.publishedFrom?h("small",{},"Published build · newer changes need another deploy."):null,
     page.source?.author?h("small",{},`From ${page.source.author}`):null,
     page.source?.message&&access.show?messagePill(page.source.message,(message)=>{live.get(key)?.collapse();access.show?.(message);}):null,
-    h("div",{class:"page-tools"},load,still,reload,expand,external,deploy),surface,status,
+    h("div",{class:"page-tools"},...(browserGuest ? [external] : [load,still,reload,expand,external,deploy])),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
   live.get(key)?.adopt(card);
   schedule();return card;

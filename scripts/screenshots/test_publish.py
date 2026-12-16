@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,13 +13,27 @@ publisher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publisher)
 
 
+class PublishEnvironmentTest(unittest.TestCase):
+    def test_publish_fixture_leaves_caller_index_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            caller_index = Path(folder) / "caller.index"
+            result = subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve()),
+                 "PublishTest.test_first_publish_is_isolated_and_repeat_is_noop"],
+                env={**os.environ, "GIT_INDEX_FILE": str(caller_index)},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertFalse(caller_index.exists(), result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PublishTest(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(os.environ)
         environment.start()
         self.addCleanup(environment.stop)
-        os.environ.pop("GIT_DIR", None)
-        os.environ.pop("GIT_WORK_TREE", None)
+        for name in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split():
+            os.environ.pop(name, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)

@@ -23,6 +23,8 @@ const failures = [];
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(60_000);
+  // Keep the mock microphone quiet while testing reply playback and reader scrolling.
+  await page.route("**/dev/voice-events.json*", route => route.fulfill({ contentType: "application/javascript", body: "export default [];" }));
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(([key, events]) => {
@@ -55,8 +57,8 @@ try {
     await settled(at);
   };
 
-  await page.locator('.read-aloud-toggle').click();
-  await page.locator('.read-aloud-toggle[aria-pressed="true"]').waitFor();
+  await page.locator('[data-mode="speak"]').click();
+  await page.locator('.vc-mute').waitFor();
   let n = 0;
   const cases = {
     polls: async () => afterPolls(2),

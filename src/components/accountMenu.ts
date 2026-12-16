@@ -1,7 +1,7 @@
 // The sidebar's bottom row: who is signed in (or Sign up / Sign in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
 import { ChevronDown, ChevronRight } from "lucide";
-import { render, setMode, state } from "../app";
+import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
@@ -10,6 +10,7 @@ import { openHelp } from "./helpCard";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
 import { menuFocusKey } from "./menuFocus";
+import { browserGuest } from "../platform";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */
@@ -89,7 +90,9 @@ function menu(p: Person | null): HTMLElement {
       ? h(
           "div",
           { class: "account-actions" },
-          item("Remove this Mac", then(() => openAccount("remove", p.user_id))),
+          browserGuest
+            ? item("Forget this browser's projects", then(() => void call("web_forget")))
+            : item("Remove this Mac", then(() => openAccount("remove", p.user_id))),
           item("Delete account", then(() => openAccount("delete", p.user_id))),
         )
       : null,
@@ -97,7 +100,7 @@ function menu(p: Person | null): HTMLElement {
     // Settings (bots, tool paths) are the host's (D9).
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
     item("Help", then(openHelp)),
-    p ? item("Sign out", then(() => void signOut())) : null,
+    p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );

@@ -1,7 +1,8 @@
 import { it, expect } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { BrowserStore } from './store';
-import { createWebClient } from './client';
+import { createWebClient, takeSignInInvite } from './client';
+import { encode } from './seal';
 import type { WebAuthEnv } from './auth';
 const cfg = { issuer: 'https://clerk.test', clientId: 'test', relay: 'https://yoke.is', redirect: 'https://app.test/oauth/callback' };
 async function setup(sub = 'B', confirm = async (_text: string) => true) {
@@ -40,6 +41,60 @@ it('forgets keys even after the tab has already signed out', async () => {
   await s.store.write('B', { room: 'r', relay: cfg.relay, key: 'key', member: 'm', name: 'Room' });
   await s.client.invoke('auth_sign_out'); expect(s.session.get('yoke.sub')).toBeUndefined();
   await s.client.invoke('web_forget'); expect((await s.store.snapshot()).rooms).toEqual([]); expect((await s.store.snapshot()).record).toBeUndefined(); s.client.dispose();
+});
+
+it.each(['auth_sign_out', 'web_forget'])('%s asks again if another tab queues a message during confirmation', async command => {
+  const prompts: string[] = [];
+  let enqueue!: () => Promise<void>;
+  const s = await setup('B', async text => {
+    prompts.push(text);
+    if (prompts.length !== 1) return false;
+    await enqueue();
+    return true;
+  });
+  try {
+    await s.signIn();
+    const room = { room: 'r', relay: cfg.relay, key: 'key', member: 'm', name: 'Room' };
+    await s.store.write('B', room);
+    enqueue = () => s.store.write('B', { ...room, outbox: [{ id: 'later', text: 'Queued meanwhile', at: 0 }] });
+    await s.client.invoke(command);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('0 unsent messages');
+    expect(prompts[1]).toContain('1 unsent message');
+    expect(s.session.get('yoke.sub')).toBe('B');
+    expect(await s.store.rooms('B')).toMatchObject([{ outbox: [{ id: 'later' }] }]);
+    expect(s.messages).not.toContainEqual({ type: 'signed-out', sub: 'B' });
+  } finally { s.client.dispose(); }
+});
+
+it('carries only the chosen trusted invitation to the OAuth callback and reads it once', async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test&r=viewer`;
+  await expect(s.client.invoke('web_prepare_invite', { link: `${invite}&relay=https://untrusted.example` })).rejects.toThrow('untrusted');
+  await expect(s.client.invoke('guest_join', { link: `${invite}&relay=https://untrusted.example` })).rejects.toThrow('untrusted');
+  await s.client.invoke('web_prepare_invite', { link: invite });
+  expect(takeSignInInvite(s.env.session)).toBeNull();
+  let navigate!: () => void;
+  const redirected = new Promise<void>(resolve => { navigate = resolve; });
+  s.env.navigate = navigate;
+  void s.client.invoke('auth_sign_in');
+  await redirected;
+  expect(takeSignInInvite(s.env.session)).toBe(invite);
+  expect(takeSignInInvite(s.env.session)).toBeNull();
+  s.client.dispose();
+});
+
+it('does not resume an invite after its sign-in prompt was canceled', async () => {
+  const s = await setup();
+  const invite = `${cfg.relay}/join/${'a'.repeat(32)}#k=${encode(new Uint8Array(32))}&i=test`;
+  await s.client.invoke('web_prepare_invite', { link: invite });
+  await s.client.invoke('auth_cancel_sign_in');
+  await new Promise<void>(resolve => {
+    s.env.navigate = () => resolve();
+    void s.client.invoke('auth_sign_in');
+  });
+  expect(takeSignInInvite(s.env.session)).toBeNull();
+  s.client.dispose();
 });
 
 for (const recovery of ['hello', 'not-member']) it(`recovers a pending join after reloading the whole client (${recovery})`, async () => {

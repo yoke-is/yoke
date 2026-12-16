@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
+import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -7,12 +7,19 @@ describe("Library memory sources", () => {
   it("uses the saved file type and requires a bounded, nonempty file", () => {
     expect(isMemorySource(item({ kind: "text", file: "1.txt" }))).toBe(true);
     expect(isMemorySource(item({ file: "1.md", title: "Renamed document" }))).toBe(true);
-    expect(isMemorySource(item({ file: "1.pdf", title: "Renamed document.md" }))).toBe(false);
+    expect(isMemorySource(item({ file: "1.png", title: "Renamed document.md" }))).toBe(false);
     expect(isMemorySource(item({ kind: "audio", file: "1.txt" }))).toBe(false);
     expect(isMemorySource(item({ kind: "url", title: "a.txt" }))).toBe(false);
     expect(isMemorySource(item({ kind: "text", file: "1.txt", size: 0 }))).toBe(false);
     expect(isMemoryTextFile("notes.TXT", MEMORY_MAX_CHARS * 4)).toBe(true);
     expect(isMemoryTextFile("notes.txt", MEMORY_MAX_CHARS * 4 + 1)).toBe(false);
+  });
+
+  it("recognizes a saved PDF by filename within the Library's file limit", () => {
+    expect(isMemorySource(item({ file: "1.PDF", title: "Renamed document", size: MAX_BYTES }))).toBe(true);
+    expect(isMemorySource(item({ file: "1.pdf", size: MAX_BYTES + 1 }))).toBe(false);
+    expect(isMemorySource(item({ file: "1.pdf", size: 0 }))).toBe(false);
+    expect(isMemorySource(item({ file: "1.png", title: "Renamed document.pdf", mime: "application/pdf" }))).toBe(false);
   });
 
   it("limits Unicode characters and allows only plain, nonblank text", () => {

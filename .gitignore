@@ -9,6 +9,7 @@
 # Dependencies and builds
 node_modules/
 dist/
+dist-web/
 build/
 target/
 *.log

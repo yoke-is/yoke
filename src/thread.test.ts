@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -80,12 +80,95 @@ describe("route", () => {
   });
 });
 
+describe("routes", () => {
+  const cooks = (project: Project) => project.id === "Y"
+    ? [{ name: "dragon", label: "Dragon" }]
+    : project.id === "I" ? [{ name: "hatch", label: "Hatch" }, { name: "dragon", label: "Remote Dragon" }] : [];
+
+  it("sends to a Concierge and cooks in different kitchens in mention order", () => {
+    const text = "@AP are you there? If not, @Dragon, can we ask @hatch?";
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([
+      { kind: "kitchen", project: "I", label: "AP" },
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
+      { kind: "cook", project: "I", cook: "hatch", label: "Hatch", body: text },
+    ]);
+  });
+
+  it("finds two cooks inside a message and skips unknown handles", () => {
+    const text = "Could @nobody ask @hatch and @dragon?";
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([
+      { kind: "cook", project: "I", cook: "hatch", label: "Hatch", body: text },
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
+    ]);
+  });
+
+  it("sends once across Concierge aliases and repeated cook handles", () => {
+    const text = "@pool-house-imac and @ap, could @Dragon check with @dragon?";
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([
+      { kind: "kitchen", project: "I", label: "AP" },
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
+    ]);
+  });
+
+  it("falls back to the project's Concierge when there is no known mention", () => {
+    expect(routes("@nobody mail me@AP.com", yoke, all, undefined, cooks)).toEqual([
+      { kind: "kitchen", project: "Y", label: "AD" },
+    ]);
+  });
+
+  it("only routes authored prose outside code and quoted lines", () => {
+    const text = [
+      "Will @AD check the transcript?",
+      "The command was `tell @dragon to stop`.",
+      "> The log says @AP started.",
+      "```log",
+      "notify @hatch",
+      "```",
+      "A long inline code span: ``notify @AP and ` @dragon``.",
+    ].join("\n");
+    expect(routes(text, yoke, all, undefined, cooks)).toEqual([{ kind: "kitchen", project: "Y", label: "AD" }]);
+    expect(routes("> @AP replied.\n~~~log\nnotify @hatch", yoke, all, undefined, cooks)).toEqual([
+      { kind: "kitchen", project: "Y", label: "AD" },
+    ]);
+  });
+
+  it("keeps raw handle spelling and word boundaries around code and quotes", () => {
+    const text = "touch`readme`@dragon and then @my_agent_x @ph-3";
+    const named = (p: Project) => p.id === "Y"
+      ? [...cooks(p), { name: "my_agent_x", label: "My agent" }, { name: "ph-3", label: "PH" }]
+      : cooks(p);
+    expect(routes(text, yoke, all, undefined, named).map((t) => "label" in t ? t.label : null)).toEqual(["My agent", "PH"]);
+    expect(routes(">5 tasks: @AP check the count.", yoke, all, undefined, cooks).map((t) => "label" in t ? t.label : null)).toEqual(["AP"]);
+  });
+
+  it("keeps a leading Plow alias exclusive and ignores nonleading Plow aliases", () => {
+    const bots = { aliases: { grok: "cht_x" }, plow_home: null };
+    expect(routes("@grok ask @dragon", yoke, all, bots, cooks)).toEqual([
+      { kind: "bot", alias: "grok", body: "ask @dragon" },
+    ]);
+    const colliding = (p: Project) => p.id === "I" ? [{ name: "grok", label: "Remote Grok" }, ...cooks(p)] : cooks(p);
+    expect(routes("@grok ask @dragon", yoke, all, bots, colliding)).toEqual([
+      { kind: "bot", alias: "grok", body: "ask @dragon" },
+    ]);
+    const text = "Ask @dragon about @grok.";
+    expect(routes(text, yoke, all, bots, cooks)).toEqual([
+      { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: text },
+    ]);
+  });
+});
+
 describe("mention autocomplete", () => {
   it("finds the @word at the caret", () => {
     expect(mentionAt("hi @A", 5)).toEqual({ start: 3, query: "A" });
     expect(mentionAt("@", 1)).toEqual({ start: 0, query: "" });
     expect(mentionAt("hi there", 8)).toBeNull();
     expect(mentionAt("a@b", 3)).toBeNull();
+  });
+  it("leaves code and quoted names unmarked and out of legacy routing", () => {
+    const text = "Echo ` @AP` and ask @AD.\n> @AP was here.";
+    expect(splitMentions(text, mentionables(all)).filter((r) => r.mention).map((r) => r.text)).toEqual(["@AD"]);
+    expect(route("> @AP answered.\nSummarise it.", yoke, all)).toEqual({ kind: "kitchen", project: "Y", label: "AD" });
+    expect(mentionAt("` @A`", 4)).toBeNull();
   });
   it("completes known handles by prefix", () => {
     expect(completions("a", mentionables(all)).map((m) => m.handle)).toEqual(["AD", "AP"]);
@@ -99,6 +182,19 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+
+  it("carries the sent group without mixing one recipient's reply or cancellation into the other", () => {
+    const events: ChatEvent[] = [
+      { type: "sent", id: "a", group_id: "group", at: 0, text: "@ap @dragon hi", to: "I", label: "AP" },
+      { type: "sent", id: "b", group_id: "group", at: 1, text: "@ap @dragon hi", to: "Y", label: "Dragon", cook: "dragon" },
+      { type: "reply", id: "b", at: 2, file: "b.md", seq: null, is_final: true, text: "hi back" },
+      { type: "cancelled", id: "a", at: 3 },
+    ];
+    const [ap, dragon] = turns(events);
+    expect(ap).toMatchObject({ id: "a", group_id: "group", cancelled: true, answered: false, replies: [] });
+    expect(dragon).toMatchObject({ id: "b", group_id: "group", answered: true, replies: [{ text: "hi back" }] });
+  });
+
   it("marks a cancelled message, which no longer waits for an answer", () => {
     const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "hi", to: "P", label: "AD" };
     const [t] = turns([sent, { type: "cancelled", id: "A", at: 5 }]);
@@ -153,10 +249,10 @@ describe("turns", () => {
     expect(isMine(fromSam, { id: "m2", name: "Alex", role: "guest" })).toBe(false);
     // Two guests may share a name; the member id tells them apart.
     expect(isMine(fromSam, { id: "m2", name: "Sam", role: "guest" })).toBe(false);
-    expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Host", "Sam", "Pat"]);
+    expect([old, fromSam, fromPat].map((t) => authorName(t.author))).toEqual(["Owner", "Sam", "Pat"]);
     // Someone invited is an Owner, Collaborator or Viewer, never a "guest", even with no name.
     expect(authorName({ id: "m9", name: " ", role: "guest" })).toBe("Invited person");
-    expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["host", "invited"]);
+    expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["owner", "invited"]);
     const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
   });
