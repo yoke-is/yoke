@@ -1,5 +1,5 @@
 import { parseKey, validId, seal, open } from './seal';
-import { inviteRoom } from '../invitePath';
+import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
 
@@ -26,16 +26,18 @@ export function parseLink(link: string, defaultRelay: string, trusted: string[],
   const named = fragment.split('&').filter(v => v.startsWith('relay=')).map(v => v.slice(6)).find(Boolean)?.replace(/\/$/, '').toLowerCase();
   if (named && (strictRelay || trusted.includes(named))) relay = named;
   if (!trusted.includes(relay)) throw new Error('This invite names an untrusted relay. Ask the host for a new link.');
-  const room = inviteRoom('/' + path.replace(/\/+$/, ''))?.toLowerCase();
-  if (!room) throw bad();
+  const invite = parseInvitePath('/' + path.replace(/\/+$/, ''));
+  if (!invite) throw bad();
+  const room = invite.room.toLowerCase();
   const key = field('k'), secret = field('i'), token = field('w');
   // A single-use invite carries a one-time token in place of the room key: the guest asks the
   // host's app for the key with it, and gets it at the host's Admit.
   const keyless = !key && !!parseKey(token);
   if (!(keyless || parseKey(key)) || !validId(secret)) throw new Error("This invite link is damaged: its key doesn't read. Ask the host to copy it again.");
-  let projectName = '';
-  try { projectName = decodeURIComponent(field('n')).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 120); }
-  catch { /* A missing or damaged display name doesn't affect the invitation. */ }
+  let projectName = invite.project ?? '';
+  try { projectName = decodeURIComponent(field('n')) || projectName; }
+  catch { /* Use the project from the path if the legacy name is damaged. */ }
+  projectName = projectName.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 120);
   return { room, relay, key, secret, ...(keyless ? { key_token: token } : {}), ...(projectName ? { projectName } : {}) };
 }
 const ASK_EVERY = 2 * 60 * 60 * 1000;
