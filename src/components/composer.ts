@@ -98,20 +98,31 @@ const taskMentions = new Map<string, string[]>();
  *  two identical pastes stay two. */
 const pastes = new Map<string, { text: string }[]>();
 export function hasComposerDrafts(): boolean {
-  // A Viewer's composer shows no draft, so none holds anything up.
-  if (state.role === "guest" && state.joined?.access === "viewer") return false;
+  // A greyed composer shows no draft, so none holds anything up.
+  if (guestCannotWrite()) return false;
   return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
-/** A Viewer's composer: greyed, with nothing to type into or send. */
-function viewOnly(): HTMLElement {
-  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
+/** A composer greyed with why: nothing to type into or send. */
+function viewOnly(why: string): HTMLElement {
+  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: why, "aria-label": `Message: ${why[0].toLowerCase()}${why.slice(1)}` }) as HTMLTextAreaElement;
   box.disabled = true;
   return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
 }
 
+/** Why a guest can't write here, or null when they can. Yoke refuses an ended guest's sends. */
+function guestCannotWrite(): string | null {
+  const v = state.role === "guest" ? state.joined : null;
+  if (!v) return null;
+  if (v.deleted) return "The host stopped sharing this project";
+  if (v.left_org) return "This project no longer lets your Yoke account in";
+  if (v.removed) return "The host removed you from this project";
+  return v.access === "viewer" ? "You can view only" : null;
+}
+
 export function composer(p: Project): HTMLElement {
-  if (state.role === "guest" && state.joined?.access === "viewer") return viewOnly();
+  const why = guestCannotWrite();
+  if (why) return viewOnly(why);
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
