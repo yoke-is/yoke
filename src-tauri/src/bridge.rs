@@ -1060,6 +1060,26 @@ impl KitchenBridge {
             } else {
                 out.stderr.trim()
             };
+            if *sub == "clock-out" && rest.first() == Some(&"--idle-only") {
+                let lines = || out.stderr.lines().chain(out.stdout.lines()).map(str::trim);
+                if lines().any(|line| line.starts_with("ERR_KITCHEN not_idle: ")) {
+                    return Err(BridgeError::Invalid(
+                        "The agent has work or its status has changed. Check before retiring it."
+                            .into(),
+                    ));
+                }
+                if lines().any(|line| {
+                    (line.starts_with("ERR_KITCHEN UNSUPPORTED:")
+                        && line.contains("clock-out-idle"))
+                        || (line.starts_with("ERR_USAGE ")
+                            && line.contains("unexpected argument '--idle-only'"))
+                }) {
+                    let mac = if host == LOCAL { "this Mac" } else { host };
+                    return Err(BridgeError::Invalid(format!(
+                        "Update Kitchen on {mac} to use idle-only retirement."
+                    )));
+                }
+            }
             return Err(BridgeError::Failed(format!(
                 "kitchen {sub} on {host}: {msg}"
             )));
@@ -3564,6 +3584,9 @@ case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) printf '%s\n' {status} ;;
+  clock-out)
+    if [ -e {dir}/clock-out-refused-out ]; then echo 'Warning from the remote shell' >&2; cat {dir}/clock-out-refused-out; exit 1; fi
+    if [ -e {dir}/clock-out-refused ]; then cat {dir}/clock-out-refused >&2; exit 1; fi ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
