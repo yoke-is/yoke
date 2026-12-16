@@ -58,6 +58,18 @@ try {
     await search.fill('merging');
     const mergeResult = results.getByRole('button', { name: /Ask before merging at/i });
     await mergeResult.waitFor();
+    // The down arrow goes from the box into the results, the up arrow back.
+    await search.press('ArrowDown');
+    assert.ok(await results.getByRole('button').first().evaluate((b) => document.activeElement === b), 'ArrowDown reaches the first result');
+    await page.keyboard.press('ArrowUp');
+    assert.ok(await search.evaluate((input) => document.activeElement === input), 'ArrowUp from the first result returns to the box');
+    // Escape clears the query and brings the sections back, without leaving Settings.
+    await search.press('Escape');
+    assert.equal(await search.inputValue(), '');
+    await autonomy.waitFor();
+    assert.equal(await settings.count(), 1, 'Escape in the box leaves Settings open');
+    await search.fill('merging');
+    await mergeResult.waitFor();
     await screenshot();
 
     await clear.click();
@@ -116,6 +128,11 @@ try {
     const listed = await nav.locator('button:visible:not([aria-label="Clear settings search"])').allTextContents();
     const sections = await page.locator('.settings-content > section:not([hidden]) > h2').allTextContents();
     assert.deepEqual(listed, sections, 'clearing restores every section in its usual order');
+
+    // ⌘F is on the shortcut sheet.
+    await page.keyboard.press('Meta+/');
+    await page.getByText('Search Settings, while it is open').waitFor();
+    await page.keyboard.press('Meta+/');
 
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'view' }));
     await search.waitFor({ state: 'detached' });

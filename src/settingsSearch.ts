@@ -88,26 +88,53 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
     });
   }
 
+  /** A dialog, menu or sheet on screen over Settings (they leave the keyboard where it was). */
+  const overlaid = () => [...document.querySelectorAll('[role=dialog], [role=menu], [aria-modal="true"], dialog[open]')]
+    .some((el) => !el.contains(input) && !el.closest("[hidden], details:not([open])") && !el.matches(".update-prompt"));
   input.addEventListener("input", refresh);
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape" && input.value && !overlaid()) {
+      // Clears the box first; with it empty, or with a dialog or menu over Settings, Escape goes
+      // on to close what it would anywhere in Settings.
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = "";
+      refresh();
+    } else if (event.key === "ArrowDown") {
+      const first = results.querySelector<HTMLButtonElement>("button");
+      if (!first) return;
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  // The arrow keys step through the results; up from the first goes back to the box.
+  results.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const buttons = [...results.querySelectorAll<HTMLButtonElement>("button")];
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    event.preventDefault();
+    const next = at + (event.key === "ArrowDown" ? 1 : -1);
+    if (next < 0) input.focus();
+    else buttons[Math.min(next, buttons.length - 1)].focus();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!results.hidden && displayed[0]) reveal(displayed[0]);
   });
-  function find(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
-    if (!input.getClientRects().length) return;
-    if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
-    event.preventDefault();
+  /** ⌘F (see shortcuts.json): the keyboard to the box, when it's on screen. */
+  function focus(): boolean {
+    if (!input.isConnected || !input.getClientRects().length) return false;
     input.focus();
     input.select();
+    return true;
   }
-  window.addEventListener("keydown", find);
   refresh();
 
   return {
-    element: h("div", { class: "settings-sidebar" }, form, nav, results), scheduleRefresh,
+    element: h("div", { class: "settings-sidebar" }, form, nav, results), scheduleRefresh, focus,
     dispose() {
-      window.removeEventListener("keydown", find);
       if (frame !== undefined) window.cancelAnimationFrame(frame);
       clearHighlight();
     },
