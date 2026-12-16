@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p", kitchen: { host: "local" } }], role: "host" } }));
 vi.mock("./app", () => app);
 const tellArci = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock("./arciTell", () => ({ tellArci }));
+vi.mock("./arciTell", () => ({ tellArci, noteTaskNews: () => {} }));
 
 const { chat, noteBeads } = await import("./chat");
 
