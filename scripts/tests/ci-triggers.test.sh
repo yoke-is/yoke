@@ -95,18 +95,22 @@ output=$(mktemp)
 fetched=$(mktemp)
 export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
-# Only a merge group diffs against its base, so only it fetches the base commit first.
+# A PR and a merge group diff against their base, so they fetch the base commit first; a scheduled
+# or manual run has none. Linux clippy runs on every run that has no base, and otherwise when the
+# change touches Rust, Cargo or CI files (needs-rust-linux.test.sh covers which).
 classify_case() { # event, changed paths, want macOS build, want app-bar fit[, merge-group runs]
   : > "$output"
   : > "$fetched"
-  want_fetch=""
-  [ "$1" = merge_group ] && want_fetch='fetch --no-tags --depth=1 origin base123'
-  if BASE=base123 CHANGED="$2" RUNS="${5:-}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+  want_fetch="" base=""
+  case "$1" in pull_request | merge_group) want_fetch='fetch --no-tags --depth=1 origin base123' base=base123 ;; esac
+  want_rust=true
+  [ -n "$base" ] && want_rust=$(tr ' ' '\n' <<<"$2" | scripts/ci/needs-rust-linux.sh)
+  if BASE=$base CHANGED="$2" RUNS="${5:-}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
       bash -eu -c "$classify" > /dev/null 2>&1 && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
-      [ "$(cat "$fetched")" = "$want_fetch" ]; then
-    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 fetched=[${want_fetch:-nothing}]"
+      grep -qx "rust_linux=$want_rust" "$output" && [ "$(cat "$fetched")" = "$want_fetch" ]; then
+    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 rust_linux=$want_rust fetched=[${want_fetch:-nothing}]"
   else
-    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4 and fetch [${want_fetch:-nothing}], fetched [$(cat "$fetched")]"
+    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4 rust_linux=$want_rust and fetch [${want_fetch:-nothing}], fetched [$(cat "$fetched")]"
     fail=1
   fi
 }
