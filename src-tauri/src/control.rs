@@ -898,7 +898,8 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            if matches!(e, Event::AgentChat { .. }) {
+            // Phones built before these variants can't decode them.
+            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
             out.push(self.out(
@@ -3428,6 +3429,20 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn reactions_are_not_sent_to_older_phone_clients() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({
+                "type":"reaction", "id":"r", "at":1, "target":"message|m0",
+                "emoji":"👍", "on":true, "author":{"name":"atlas","role":"agent"}
+            }))
+            .unwrap(),
+        );
+        assert!(!kinds(&c.tick(&h)).contains(&"event"));
     }
 
     #[test]

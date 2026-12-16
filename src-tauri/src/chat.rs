@@ -1654,9 +1654,15 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
+                // Recorded even while stopped: a reaction only adds a line here, and sends nothing.
                 if post.text.starts_with(reaction::MARKER) {
-                    let _ = self.agent_reaction(thread, &post.text)?;
-                    files.push(post.file);
+                    let known = |name: &str| agent::sender(bridge, project, name).is_ok();
+                    match self.agent_reaction(thread, &post.text, &known) {
+                        Ok(_) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error.into());
+                        }
+                    }
                     continue;
                 }
                 if post.text.starts_with(agent::MARKER) {

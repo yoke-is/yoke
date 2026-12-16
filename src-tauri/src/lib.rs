@@ -2252,8 +2252,7 @@ fn steer_refusal(
     None
 }
 
-/// Record a line of an @-bot exchange in project `id`'s thread. Only the
-/// host asks bots, so a "me" line is the host's.
+/// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
 #[tauri::command]
 async fn chat_react(
     b: State<'_, Bridge>,
@@ -2270,6 +2269,8 @@ async fn chat_react(
     .await
 }
 
+/// Record a line of an @-bot exchange in project `id`'s thread. Only the
+/// host asks bots, so a "me" line is the host's.
 #[tauri::command]
 async fn chat_record(
     b: State<'_, Bridge>,
