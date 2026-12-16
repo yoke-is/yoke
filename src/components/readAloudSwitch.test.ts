@@ -537,7 +537,7 @@ it("stopping a manual Listen leaves future Speak replies enabled", async () => {
   playback.setSpeakMode(false);
 });
 
-it("recovers from AI refusal without undoing an explicit stop", async () => {
+it("recovers automatic Speak replies after an AI status refusal", async () => {
   saved.clear(); document.body.replaceChildren(); status = ON; charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
   const mod = await load(), playback = await import("../speech/playback"); playback.setSpeakMode(true);
   status = { ...ON, enabled: false }; statusChanged(); await flush();
