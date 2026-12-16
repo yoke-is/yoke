@@ -597,9 +597,9 @@ class Board {
     set(to);
     this.render();
     let ok = true;
-    let done: { changed?: unknown; before?: unknown } | null = null;
+    let done: { changed?: unknown; before?: unknown; undo?: unknown } | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(undoOf === undefined ? {} : { undo: true }) });
+      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(undoOf === undefined ? {} : { undo: true }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -617,9 +617,12 @@ class Board {
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
     if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
+    const message = to ? `${to} is Accountable now.` : "Accountable is back to the default.";
+    // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
+    if (done?.undo === false) return this.toast(message);
     // Undo puts back what the host had, which may not be what this window last showed.
     const was = typeof done?.before === "string" ? done.before : before;
-    this.toast(to ? `${to} is Accountable now.` : "Accountable is back to the default.", () => void this.makeAccountable(b, was, to));
+    this.toast(message, () => void this.makeAccountable(b, was, to));
   }
 
   /** The host's own picks, read again; a pick being saved here keeps what this window shows. */

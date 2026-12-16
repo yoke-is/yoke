@@ -2237,8 +2237,9 @@ async fn accountable_set(
         return blocking(&b, move |_| {
             let undo = undo.unwrap_or(false);
             from_room(g.set_accountable(&bead, &name, expect.as_deref(), undo)).map(|done| {
+                // A host from before the check: changed, but it can't check an Undo first.
                 done.map_or_else(
-                    || serde_json::json!({ "changed": true }),
+                    || serde_json::json!({ "changed": true, "undo": false }),
                     accountable_answer,
                 )
             })

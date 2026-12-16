@@ -71,3 +71,24 @@ it("the host's open task shows a change a guest made, at the next poll", async (
   await vi.advanceTimersByTimeAsync(POLL_MS + 1);
   await vi.waitFor(() => expect(acc()!.value).toBe("Sam"));
 });
+
+it("a pick made from a stale view is refused, and the window shows who it is now", async () => {
+  const picks: Record<string, string> = {};
+  const { el, acc, call } = await setup((args) => {
+    if (args.expect !== (picks["demo-1"] ?? "")) throw { kind: "invalid", message: `Someone changed who is Accountable since: it's ${picks["demo-1"]} now` };
+    return { changed: true, before: args.expect };
+  }, () => picks);
+  // Someone made Sam Accountable after this window last read the picks.
+  picks["demo-1"] = "Sam";
+  pick(acc()!, "Ana");
+  await vi.waitFor(() => expect(el.textContent).toContain("it's Sam now"));
+  expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "" });
+  await vi.waitFor(() => expect(acc()!.value).toBe("Sam"));
+});
+
+it("a host whose Yoke can't check an Undo first gets no Undo offered", async () => {
+  const { el, acc } = await setup(() => ({ changed: true, undo: false }));
+  pick(acc()!, "Sam");
+  await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
+  expect(undo(el)).toBeUndefined();
+});
