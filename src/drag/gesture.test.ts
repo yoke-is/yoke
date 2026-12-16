@@ -10,12 +10,14 @@ vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) 
 vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
 
 afterEach(() => { vi.restoreAllMocks(); document.body.replaceChildren(); });
+// Its listeners stay on the window for the whole file: install them once.
+let install: Promise<void> | null = null;
+const installed = () => (install ??= import("./gesture").then((m) => m.installDragToChat()));
 
 it("a text drag, including Option-drag, copies text and asks only after its popup button is clicked", async () => {
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  const { installDragToChat } = await import("./gesture");
-  installDragToChat();
+  await installed();
   const p = document.createElement("p");
   p.className = "plain";
   p.textContent = "Hello reply text";
@@ -59,4 +61,38 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   expect(ask).toHaveBeenCalledTimes(2);
   expect(ask.mock.calls[1]?.[2]).toContain("non-text target");
+});
+
+it("Esc cancels a box drag at any point, from the press on: the box goes and nothing is asked or clicked", async () => {
+  await installed();
+  ask.mockClear();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "under the box" });
+  document.body.append(blank);
+  vi.spyOn(blank, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  const clicked = vi.fn();
+  blank.addEventListener("click", clicked);
+  const esc = () => { const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }); window.dispatchEvent(e); return e; };
+  const release = () => {
+    blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+    blank.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+  };
+  // Mid-drag, with the box drawn.
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+  blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
+  expect(document.querySelector(".yk-box")).not.toBeNull();
+  expect(esc().defaultPrevented).toBe(true);
+  expect(document.querySelector(".yk-box")).toBeNull();
+  release();
+  // Pressed, before the pointer has moved far enough to draw a box: moving on draws none.
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+  esc();
+  blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
+  expect(document.querySelector(".yk-box")).toBeNull();
+  release();
+  expect([ask.mock.calls.length, clicked.mock.calls.length]).toEqual([0, 0]);
+  // The next drag still asks.
+  blank.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 205, clientY: 205 }));
+  blank.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 280, clientY: 250 }));
+  blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
+  expect(ask).toHaveBeenCalledTimes(1);
 });

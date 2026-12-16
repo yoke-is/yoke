@@ -1038,6 +1038,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
+    // Draws pages with osascript, a process Stop would have to end.
+    ("pdf_pages", "show a PDF's pages"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
@@ -1087,6 +1089,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Add agent's model list reads a local file and starts nothing.
+    "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
     "library_list",
     "library_add",
