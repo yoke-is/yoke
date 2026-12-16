@@ -33,8 +33,10 @@ describe("an ask's work state", () => {
       noteBeads("p", [bead("yoke-7k2", { assignee: "eng1", status: "closed" })]);
       expect([line()?.textContent, line()?.title]).toEqual(["Done", "yoke-7k2 is done."]);
       // A filed epic reads as the Board shows it: from its tasks, though its own status is open.
+      noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", description: "", assignee: "eng1" })]);
+      expect(line()?.textContent).toBe("Claimed by eng1");
       noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", description: "", status: "in_progress", assignee: "eng1" })]);
-      expect(line()?.textContent).toBe("Working");
+      expect(line()?.textContent).toBe("Working: eng1");
       noteBeads("p", [bead("yoke-ep", { issue_type: "epic" }), bead("yoke-ep.1", { parent: "yoke-ep", description: "", labels: ["needs-you"] })]);
       expect([line()?.textContent, line()?.querySelector<HTMLElement>(".dot")?.style.background]).toEqual(["Blocked, needs you", "var(--bad, #a61b1b)"]);
       // Who is on a task is news the chat redraws for.

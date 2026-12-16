@@ -265,7 +265,7 @@ function rosterOf(p: Project): AgentState[] {
 
 /** Everything outside a turn that its nodes are drawn from, other than agent colours. */
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
-  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor];
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor, chat.beadStatus, chat.beadOwners];
   return JSON.stringify([
     // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
     identity(chat.threads.get(p.id)),

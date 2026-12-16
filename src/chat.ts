@@ -44,8 +44,9 @@ export const chat = {
   filedFor: new Map<string, Map<string, string[]>>(),
   /** Each project's in-progress beads by assignee, for an agent's task pill. */
   beadClaims: new Map<string, Map<string, string>>(),
-  /** Each project's beads' Responsible owners (bd assignee), for an ask's work state. */
-  beadOwners: new Map<string, Map<string, string>>(),
+  /** Each project's beads' Responsible owners, for an ask's work state: a task's bd assignee, an
+   *  epic's own or else its open tasks'. */
+  beadOwners: new Map<string, Map<string, string[]>>(),
   /** Each project's beads' status as the Board shows it (an epic's from its tasks), for an ask's
    *  work state; `beadColumns` keeps each bead's own, which an agent's mark reads. */
   beadStatus: new Map<string, Map<string, Column>>(),
@@ -153,6 +154,19 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
 }
 
+/** Who is Responsible for each bead that has someone: a task's assignee; an epic's own, or else
+ *  its open tasks' assignees, since that's who is on its work. */
+export function ownersOf(beads: readonly Bead[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const b of beads) if (b.assignee) out.set(b.id, [b.assignee]);
+  for (const e of beads) {
+    if (e.issue_type !== "epic" || e.assignee) continue;
+    const who = [...new Set(beads.filter((k) => k.parent === e.id && k.status !== "closed" && k.assignee).map((k) => k.assignee!))];
+    if (who.length) out.set(e.id, who);
+  }
+  return out;
+}
+
 /** Take a fresh list of the project's beads; true if anything the chat shows of them changed
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
@@ -170,7 +184,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldFiled = chat.filedFor.get(projectId);
   const claims = claimsOf(beads);
   const oldClaims = chat.beadClaims.get(projectId);
-  const owners = new Map(beads.flatMap((b) => (b.assignee ? [[b.id, b.assignee] as const] : [])));
+  const owners = ownersOf(beads);
   const oldOwners = chat.beadOwners.get(projectId);
   const status = new Map(beads.map((b) => [b.id, statusColumn(b, beads, byId)]));
   const oldStatus = chat.beadStatus.get(projectId);
@@ -191,7 +205,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     oldClaims?.size === claims.size &&
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     oldOwners?.size === owners.size &&
-    [...owners].every(([id, who]) => oldOwners.get(id) === who) &&
+    [...owners].every(([id, who]) => oldOwners.get(id)?.join() === who.join()) &&
     oldStatus?.size === status.size &&
     [...status].every(([id, c]) => oldStatus.get(id) === c) &&
     oldNeeds?.size === needs.size &&
