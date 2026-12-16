@@ -100,7 +100,7 @@ export function hostInviteNotice(): HTMLElement | null {
   const project = hostInvite.project;
   return h(
     "div",
-    { class: "update-prompt", role: "dialog", "aria-label": "Invite" },
+    { class: "update-prompt host-invite", role: "dialog", "aria-label": "Invite" },
     closeX(() => {
       hostInvite = null;
       render();
