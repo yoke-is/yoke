@@ -1527,6 +1527,16 @@ mod tests {
                 && why.contains("eight unanswered agent requests")),
             "{all:?}"
         );
+        // A new request in a file of the same name is refused on its own.
+        t.agent_outbox_with_transport(
+            &rig.bridge,
+            &source,
+            &post("ninth.md", "@AP another"),
+            &|| true,
+            &Accepted,
+        )
+        .unwrap();
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
         // Read again, the same refusal is still one file.
         t.agent_outbox_with_transport(
             &rig.bridge,
@@ -1536,7 +1546,7 @@ mod tests {
             &Accepted,
         )
         .unwrap();
-        assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
         // Nothing reaches a session while everything is stopped.
         t.agent_outbox_with_transport(
             &rig.bridge,
@@ -1546,7 +1556,7 @@ mod tests {
             &Accepted,
         )
         .unwrap();
-        assert_eq!(refusals(&rig, &source, "Dragon").len(), 2);
+        assert_eq!(refusals(&rig, &source, "Dragon").len(), 3);
         // An inbox that can't be written leaves the chat's note standing.
         fs::remove_dir_all(rig.dir.path().join(".yoke/sessions")).unwrap();
         fs::write(rig.dir.path().join(".yoke/sessions"), "").unwrap();
