@@ -278,7 +278,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   const person = loadPerson();
-  void watchSharedItemLinks(Promise.all([projects, person]));
+  void watchSharedItemLinks(Promise.allSettled([projects, person]));
   watchRelay();
   setInterval(tickClocks, 1000);
 }
