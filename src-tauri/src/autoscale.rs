@@ -98,7 +98,7 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
-fn free(a: &AgentState) -> bool {
+pub(crate) fn free(a: &AgentState) -> bool {
     matches!(a.role.as_str(), "cook" | "eng" | "")
         && !a.name.to_ascii_lowercase().starts_with("reviewer")
         && a.state == "idle"

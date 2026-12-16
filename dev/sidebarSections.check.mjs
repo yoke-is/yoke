@@ -1,0 +1,100 @@
+// Headless check of the sidebar's two lists, projects and agent conversations, at the default and the
+// smallest window: counts stay inside the sidebar, and agent conversations leave the projects their room.
+//   python3 scripts/check-ui.py -- node dev/sidebarSections.check.mjs OUT_DIR
+// With --base 6658cce6 it also takes before shots, from when each list kept its own height; that run fails.
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ?? 'after';
+mkdirSync(out, { recursive: true });
+
+// Every project has 2 new lines in its chat; its agents have said more than the 99 a count shows.
+const names = ['Yoke', 'Customer onboarding', 'Relay', 'Docs', 'Billing', 'Mobile', 'Voice', 'Support', 'Analytics', 'Brand', 'Hiring', 'Finance'];
+const projects = names.map((name, i) => ({ id: `01SIDE${i}`, name, folder: `/Users/me/code/p${i}`, kitchen: { host: 'local', name: `p${i}` } }));
+const at = Date.now() - 60 * 60_000;
+const thread = (id) => [
+  { type: 'sent', id: 'ask', at, text: 'What is left?', to: id, label: 'AD' },
+  ...[1, 2].map((n) => ({ type: 'posted', id: `post${n}`, at: at + n, file: `${n}.md`, text: `Update ${n}` })),
+  ...Array.from({ length: 120 }, (_, n) => ({ type: 'agent_chat', id: `talk${n}`, at: at + 10 + n, from: { name: 'fern', project: id }, to: { name: 'AD', project: id }, text: `Line ${n + 1}` })),
+];
+const start = { k: 'sent|ask', n: 0 };
+const read = Object.fromEntries(projects.flatMap(({ id }) => [[id, start], [`${id}#agents`, start]]));
+
+const measure = () => {
+  const side = document.querySelector('nav.side'), box = (el) => el.getBoundingClientRect();
+  const edge = box(side), list = box(side.querySelector('.side-lists, .projects')), projects = box(side.querySelector('.projects'));
+  const inView = (el) => box(el).top >= list.top - 1 && box(el).bottom <= list.bottom + 1;
+  const badges = [...side.querySelectorAll('.unread-badge')], talk = [...side.querySelectorAll('.agent-talk button')];
+  return {
+    outside: [...talk, ...badges].filter((el) => box(el).left < edge.left || box(el).right > edge.right).map((el) => el.textContent),
+    cut: badges.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    projectsInView: [...side.querySelectorAll('.projects > li')].filter(inView).length,
+    projectsRoom: Math.round(Math.min(list.bottom, projects.bottom) - Math.max(list.top, projects.top)),
+    accountInView: box(side.querySelector('.account')).bottom <= innerHeight,
+    lastAgentsInView: inView(talk.at(-1)),
+    underProjects: document.elementFromPoint(list.left + 60, list.top + 12)?.closest('.proj, .agent-talk button, .side-head')?.className,
+    marked: ['.proj[aria-current]', '.agent-talk [aria-current]'].map((row) => side.querySelector(row)).map((el) => el && getComputedStyle(el).backgroundColor),
+  };
+};
+
+const browser = await chromium.launch({ headless: true });
+const failures = [];
+try {
+  for (const [width, height] of [[1280, 820], [760, 520]]) try {
+    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
+    await page.addInitScript(({ projects, threads, read }) => {
+      if (localStorage.getItem('yoke.inbox.read')) return;
+      localStorage.setItem('yoke-mock-projects', JSON.stringify(projects));
+      for (const [id, events] of Object.entries(threads)) localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
+      localStorage.setItem('yoke.inbox.read', JSON.stringify({ host: read }));
+    }, { projects, threads: Object.fromEntries(projects.map(({ id }) => [id, thread(id)])), read });
+    await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const talk = page.locator('.agent-talk button');
+    await talk.locator('.unread-badge').nth(names.length - 1).waitFor({ state: 'attached' });
+    await page.screenshot({ path: `${out}/${tag}-${width}-lists.png` });
+    const first = await page.evaluate(measure);
+    const hidden = await page.addStyleTag({ content: '.side-group { display: none; }' });
+    const alone = await page.evaluate(measure);
+    await hidden.evaluate((style) => style.remove());
+
+    // Open the longest name's agents, scroll to the last row, and let the window redraw.
+    await talk.nth(1).click();
+    await talk.last().scrollIntoViewIfNeeded();
+    await page.mouse.move(width - 30, height / 2);
+    await page.evaluate(async () => (await import('/src/app.ts')).render());
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${out}/${tag}-${width}-scrolled.png` });
+    const scrolled = await page.evaluate(measure);
+    console.log(tag, `${width}x${height}`, JSON.stringify({ first, alone: alone.projectsRoom, scrolled }));
+
+    for (const at of [first, scrolled]) {
+      assert.deepEqual(at.outside, [], 'every row and count stays inside the sidebar');
+      assert.deepEqual(at.cut, [], 'every count shows whole');
+      assert(at.accountInView, 'the rows below the lists stay on screen');
+    }
+    assert.equal(first.projectsRoom, alone.projectsRoom, 'projects keep the room they have without agent conversations');
+    assert(first.projectsInView > 0, 'at least one whole project shows');
+    assert(scrolled.lastAgentsInView, 'a redraw keeps the reading position');
+    assert.notEqual(scrolled.underProjects, 'add', 'agent rows are under their own heading, never under Projects');
+    const [project, agents] = scrolled.marked;
+    assert.equal(agents, project, 'the open conversation is marked like the selected project');
+    await talk.last().focus();
+    for (let up = 1; up < names.length; up++) {
+      await page.keyboard.press('Shift+Tab');
+      const shown = await page.evaluate(() => {
+        const el = document.activeElement, { left, top } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + 60, top + 4));
+      });
+      assert(shown, 'keyboard focus never stops on a row under the heading');
+    }
+    await page.close();
+  } catch (e) {
+    failures.push(`${width}x${height}: ${e.message}`);
+  }
+  assert.deepEqual(failures, []);
+} finally {
+  await browser.close();
+}

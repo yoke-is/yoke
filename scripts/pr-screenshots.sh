@@ -45,6 +45,20 @@ if ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
   exit 1
 fi
 
+# Hash once so every push attempt uses the same screenshots that passed the duplicate check.
+files=("$@")
+blobs=()
+for i in "${!files[@]}"; do
+  blob=$(git hash-object -w -- "${files[i]}")
+  for previous in "${!blobs[@]}"; do
+    if [ "$blob" = "${blobs[previous]}" ]; then
+      printf 'identical screenshots: %s and %s; attach one copy\n' "${files[previous]}" "${files[i]}" >&2
+      exit 2
+    fi
+  done
+  blobs[i]=$blob
+done
+
 index=$(mktemp)
 trap 'rm -f "$index"' EXIT
 
@@ -60,9 +74,8 @@ for attempt in 1 2 3; do
   fi
   rm -f "$index"
   if [ -n "$parent" ]; then GIT_INDEX_FILE=$index git read-tree "$parent"; fi
-  for file in "$@"; do
-    blob=$(git hash-object -w -- "$file")
-    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,$pr/$(basename "$file")"
+  for i in "${!files[@]}"; do
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,${blobs[i]},$pr/$(basename "${files[i]}")"
   done
   tree=$(GIT_INDEX_FILE=$index git write-tree)
   commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for PR $pr")
