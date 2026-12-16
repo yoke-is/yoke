@@ -55,6 +55,7 @@
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   media               a reply carries pictures
+//   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up, and update=none keeps the update toast away
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -144,6 +145,7 @@ import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memory
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
+import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
 
@@ -884,6 +886,17 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
 }
 
+// `?reactions`: cheap acks: an agent's ✅ on your message, and 👍 from it and you on its reply.
+if (params.has("reactions") && !thread(seed[0].id).some((e) => e.id === "01REACT")) {
+  const id = "01REACT", at = Date.now() - 90_000, p = seed[0].id;
+  const agent = { name: "atlas", role: "agent" as const };
+  record(p, { type: "sent", id, at, text: "Merge the board paging fix once CI is green.", to: p, label: "AD" });
+  record(p, { type: "reply", id, at: at + 30_000, file: `${id}.md`, seq: null, is_final: true, text: "Merged. The board pages on big projects now." });
+  record(p, { type: "reaction", id: "01REACTA", at: at + 5_000, target: `message|${id}`, emoji: "✅", on: true, author: agent });
+  record(p, { type: "reaction", id: "01REACTB", at: at + 40_000, target: `reply|${id}|${id}.md`, emoji: "👍", on: true, author: agent });
+  record(p, { type: "reaction", id: "01REACTC", at: at + 50_000, target: `reply|${id}|${id}.md`, emoji: "👍", on: true });
+}
+
 // `?prs`: PR references in sent/reply prose and task details, with all three states.
 if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   const at = Date.now() - 60_000;
@@ -1465,6 +1478,15 @@ mockIPC(async (cmd, args) => {
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
+    // As chat::reaction's react: the host's, an offered emoji, on a message in the thread.
+    case "chat_react": {
+      if (guestIn(a.id)) throw { kind: "invalid", message: "Only the project owner can react here." };
+      const { target, emoji, on } = args as { target: string; emoji: string; on: boolean };
+      if (!(REACTIONS as readonly string[]).includes(emoji)) throw { kind: "invalid", message: "not a reaction Yoke offers" };
+      const e: ChatEvent = { type: "reaction", id: `01REACT${Date.now()}`, at: Date.now(), target, emoji, on };
+      record(a.id, e);
+      return e;
+    }
     case "chat_poll":
       return agentSnapshot("chat_poll", a.id, asRead(a.id, due(a.id)), (args as { since?: unknown }).since);
     case "chat_outbox":

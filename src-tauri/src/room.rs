@@ -2509,8 +2509,8 @@ impl HostRoom {
         let mut out = Vec::new();
         for (i, e) in events[from..].iter().enumerate() {
             // Agent coordination is private to the sending Mac. Older guests
-            // also cannot decode this additive event variant.
-            if matches!(e, Event::AgentChat { .. }) {
+            // also cannot decode these additive event variants.
+            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
                 continue;
             }
             match fit_event(e.clone()) {
