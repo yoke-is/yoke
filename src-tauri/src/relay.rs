@@ -532,17 +532,30 @@ pub fn socket_url(room: &Room) -> String {
 #[derive(Default)]
 struct Outgoing {
     queue: VecDeque<Frame>,
+    /// Parts of Library answers, up to 45 MB of them for one item: each waits for `queue`.
+    library: VecDeque<Frame>,
     sent: VecDeque<Frame>,
     awaiting: Option<usize>,
 }
 
 impl Outgoing {
+    fn add(&mut self, frames: impl IntoIterator<Item = Frame>) {
+        for f in frames {
+            let body = f.body.as_deref();
+            if body.is_some_and(crate::library_room::is_library) {
+                self.library.push_back(f);
+            } else {
+                self.queue.push_back(f);
+            }
+        }
+    }
     /// The next frame to send; `sent` once it was written.
     fn next(&self) -> Option<&Frame> {
-        self.queue.front()
+        self.queue.front().or(self.library.front())
     }
     fn sent(&mut self) {
-        self.sent.extend(self.queue.pop_front());
+        let f = self.queue.pop_front();
+        self.sent.extend(f.or_else(|| self.library.pop_front()));
     }
     /// Whether to ping now: none in flight. Counts the frames it will confirm.
     fn ping(&mut self) -> bool {
@@ -559,9 +572,10 @@ impl Outgoing {
     }
     /// A new connection: what wasn't confirmed goes first.
     fn reconnect(&mut self) {
-        while let Some(f) = self.sent.pop_back() {
-            self.queue.push_front(f);
-        }
+        let mut again = std::mem::take(&mut self.sent);
+        again.append(&mut self.queue);
+        again.append(&mut self.library);
+        self.add(again);
         self.awaiting = None;
     }
 }
@@ -644,15 +658,19 @@ pub(crate) fn connect(url: &str) -> Result<Socket, String> {
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
         .and_then(|()| tcp.set_write_timeout(Some(CONNECT_TIMEOUT)))
         .map_err(|e| e.to_string())?;
-    let (mut ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
-    let timeout = Some(READ_EVERY);
-    match ws.get_mut() {
-        MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
-        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(timeout),
+    let (ws, _) = tungstenite::client_tls(url, tcp).map_err(|e| e.to_string())?;
+    read_for(&ws, READ_EVERY)?;
+    Ok(ws)
+}
+
+/// How long a read on `ws` waits for something to arrive.
+fn read_for(ws: &Socket, wait: Duration) -> Result<(), String> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(wait)),
+        MaybeTlsStream::Rustls(s) => s.get_ref().set_read_timeout(Some(wait)),
         _ => Ok(()),
     }
-    .map_err(|e| e.to_string())?;
-    Ok(ws)
+    .map_err(|e| e.to_string())
 }
 
 /// One connection: whether the relay said hello, and how it ended.
@@ -739,6 +757,16 @@ fn session(
                 return end(greeted, Err(e.to_string()));
             }
         }
+        // With Library parts to send, only take what has already arrived.
+        let sending = greeted && !out.library.is_empty();
+        let wait = if sending {
+            Duration::from_millis(1)
+        } else {
+            READ_EVERY
+        };
+        if let Err(e) = read_for(&ws, wait) {
+            return end(greeted, Err(e));
+        }
         match ws.read() {
             Ok(m) => {
                 heard = Instant::now();
@@ -772,7 +800,7 @@ fn session(
                             if !replies.is_empty() {
                                 changed();
                             }
-                            out.queue.extend(replies);
+                            out.add(replies);
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
@@ -807,7 +835,13 @@ fn session(
                 )) {
                     return end(greeted, Err(e.to_string()));
                 }
+                // One Library part per pass: a big item takes a while on a slow upload, and
+                // chat, canvas, pings and Stop go on between its parts.
+                let library = out.queue.is_empty();
                 out.sent();
+                if library {
+                    break;
+                }
             }
         }
     }
@@ -832,7 +866,7 @@ fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::room::tests::{acks, host_room, sam, send, FakeSous};
+    use crate::room::tests::{acks, host_room, library_ask, sam, send, FakeSous};
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
@@ -1232,10 +1266,12 @@ mod tests {
         );
         let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
         ws.send(Message::text(hello.to_string())).unwrap();
+        // In one burst: the host has them all once it has the first.
         for f in frames {
-            ws.send(Message::text(serde_json::to_string(f).unwrap()))
+            ws.write(Message::text(serde_json::to_string(f).unwrap()))
                 .unwrap();
         }
+        ws.flush().unwrap();
         let mut got = Vec::new();
         while got.iter().filter(|f: &&Frame| f.kind == "ack").count() < acks_wanted {
             if let Ok(Message::Text(t)) = ws.read() {
@@ -1312,6 +1348,29 @@ mod tests {
         o.reconnect();
         assert_eq!(kinds(&o.queue), ["b", "c"]);
         assert!(o.ping(), "a new connection may ping");
+    }
+
+    #[test]
+    fn library_parts_wait_for_every_other_frame_also_on_a_new_connection() {
+        let f = |body: &str| Frame {
+            body: Some(body.into()),
+            ..Frame::default()
+        };
+        let mut o = Outgoing::default();
+        let send = |o: &mut Outgoing| {
+            let body = o.next().and_then(|f| f.body.clone());
+            o.sent();
+            body.unwrap_or_default()
+        };
+        o.add([f("lib-1"), f("chat 1"), f("lib-2"), f("lib-3")]);
+        assert_eq!([send(&mut o), send(&mut o)], ["chat 1", "lib-1"]);
+        o.add([f("chat 2")]);
+        assert_eq!([send(&mut o), send(&mut o)], ["chat 2", "lib-2"]);
+        // None of it confirmed: it all goes again, chat first.
+        o.reconnect();
+        let again: Vec<_> = (0..5).map(|_| send(&mut o)).collect();
+        assert_eq!(again, ["chat 1", "chat 2", "lib-1", "lib-2", "lib-3"]);
+        assert!(o.next().is_none());
     }
 
     /// Serves one connection that the relay closes with `code`, then watches for longer than
@@ -1525,6 +1584,62 @@ mod tests {
         );
         assert!(matches!(said[1], Ack::Answered { .. }));
         assert_eq!(h.room.revoked, ["m2"]);
+    }
+
+    #[test]
+    fn a_chat_message_is_answered_while_a_big_library_item_is_going_out() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{is_library, Ask};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        // It goes out in 27 parts.
+        let new = NewItem {
+            kind: Some(Kind::File),
+            mime: "application/octet-stream".into(),
+            data: Some(STANDARD.encode(vec![7; 3_200_000])),
+            ..NewItem::default()
+        };
+        let lib = Library::of(d.path(), "P").unwrap();
+        let item = lib.add(new, "DROdio", 1).unwrap().id;
+        let open = library_ask(&h, "m1", &Ask::Get { item });
+        let chat = send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"}));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let got = serve(&l, "host-1", 0, &[open, chat], 1);
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let parts = got
+            .iter()
+            .filter(|f| f.body.as_deref().is_some_and(is_library))
+            .count();
+        assert!(
+            (1..10).contains(&parts),
+            "{parts} parts went out before the chat message was answered"
+        );
     }
 
     #[test]
