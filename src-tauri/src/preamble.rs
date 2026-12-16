@@ -658,7 +658,7 @@ mod tests {
             ..Default::default()
         };
         let t = render_with_risks("01J", &scope("P"), &host("Pat"), "", "hi", 0, &yolo);
-        let first: String = t.lines().take(6).collect::<Vec<_>>().join("\n");
+        let (first, _) = t.split_once("This message is for the project").unwrap();
         assert!(
             first.contains("Act on everything below Very high risk without asking the host"),
             "{first}"
