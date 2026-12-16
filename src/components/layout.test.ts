@@ -572,7 +572,7 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false],
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Claude account", false], ["Session", false],
     ]);
     expect(tiles[4].textContent).toContain("Planned");
     expect(d.querySelector<HTMLDetailsElement>("details.agent-type-help")!.open).toBe(false);
@@ -597,6 +597,16 @@ describe("toolbar", () => {
     expect(advanced.querySelectorAll(".bots").length).toBe(1);
     expect(call.mock.calls.filter(([c]) => c === "list_plow_chats").length).toBe(1);
     expect(d.querySelector("form.hire")).toBeNull();
+  });
+
+  it("connects a session you run yourself from its own tile", async () => {
+    const { d } = await openAddAgent(false);
+    const tile = d.querySelector<HTMLButtonElement>(".type-session")!;
+    const form = () => d.querySelector("form.hire")!.getAttribute("aria-label");
+    tile.click();
+    expect([tile.getAttribute("aria-pressed"), form()]).toEqual(["true", "Connect a session"]);
+    d.querySelector<HTMLButtonElement>(".type-hire")!.click();
+    expect([tile.getAttribute("aria-pressed"), form()]).toEqual(["false", "New Claude agent"]);
   });
 
   it("opens the Grok and Codex desktop apps from their tiles", async () => {

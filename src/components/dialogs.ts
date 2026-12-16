@@ -19,8 +19,9 @@ import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
-import { Plus } from "lucide";
+import { Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
+import { connectSessionForm, sessionNames } from "./sessionMembers";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
@@ -204,6 +205,19 @@ function addAgentForm(p: Project): HTMLElement {
     accountTile.setAttribute("aria-description", "Sign in to another plan");
     kinds.push(h("li", {}, accountTile));
   }
+  const session = button(
+    [h("span", { class: "product-icon" }, icon(SquareTerminal, 22)), h("span", { class: "label" }, "Session"), h("span", { class: "blurb" }, "Connect")],
+    () => {
+      if (session.getAttribute("aria-pressed") === "true") return;
+      for (const x of tiles) x.setAttribute("aria-pressed", String(x === session));
+      hireBox.replaceChildren(connectSessionForm(p));
+      hireBox.querySelector("input")?.focus();
+    },
+    "type-tile type-session",
+  );
+  session.setAttribute("aria-description", "Connect a session you run yourself");
+  tiles.push(session);
+  kinds.push(h("li", {}, session));
   return h(
     "div",
     { class: "add-agent" },
@@ -220,7 +234,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
   const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
-  for (const pending of reserved) taken.add(pending);
+  for (const pending of [...reserved, ...sessionNames(p.id)]) taken.add(pending);
   for (const project of state.projects) {
     for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
   }

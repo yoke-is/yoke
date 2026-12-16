@@ -443,7 +443,7 @@ pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or a
 pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
 /// Why the host turns down a steer while it holds guests' messages for approval.
 pub const STEER_HELD: &str =
-    "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
+    "The host is approving messages from invited people first, so a steer can't go. Send it as a message instead";
 
 pub struct HostRoom {
     pub room: Room,
