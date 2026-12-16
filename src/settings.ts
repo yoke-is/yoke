@@ -1,5 +1,8 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { socialAccountsSection } from "./components/socialShare";
+import { browserGuest } from "./platform";
+import { state } from "./app";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -104,6 +107,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
+  const social = browserGuest ? null : socialAccountsSection(call);
+  if (state.role === "guest" && social) {
+    social.id = "settings-social-accounts";
+    social.tabIndex = -1;
+    el.append(h("div", { class: "settings-content" }, social));
+    revealSection = () => {
+      if (requestedSection !== "Social accounts") return;
+      requestedSection = null;
+      queueMicrotask(() => social.focus());
+    };
+    return el;
+  }
   bindSettingsDetails(el);
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
@@ -552,6 +567,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      social,
       phone,
       roomList,
       h(

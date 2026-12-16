@@ -105,10 +105,13 @@ describe("account menu", () => {
     expect(open.querySelector(".account-row")!.textContent).toBe("DROdio");
   });
 
-  it("a guest gets no Settings", () => {
+  it("a desktop guest opens their own Social accounts", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Help"]);
+    const open = draw();
+    expect(labels(open)).toEqual(["Social accounts", "Help"]);
+    press(open, "Social accounts");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
   });
 
   it("closes on Escape and on a press outside, not on a press inside", () => {

@@ -97,8 +97,10 @@ function menu(p: Person | null): HTMLElement {
         )
       : null,
     p ? item("Edit profile", then(openProfile)) : null,
-    // Settings (bots, tool paths) are the host's (D9).
-    state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    // Guests on a Mac have their own social accounts. Project settings stay on the host.
+    state.role === "guest"
+      ? browserGuest ? null : item("Social accounts", then(() => setMode({ kind: "settings" })))
+      : item("Settings", then(() => setMode({ kind: "settings" }))),
     item("Help", then(openHelp)),
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
