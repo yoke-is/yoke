@@ -131,14 +131,42 @@ try {
       { project, kind, id, title });
     assert.ok(!item.text.includes('Filed from the Yoke chat.'), 'The comment is outside the selected item');
     await closeDialog();
+    if (kind === 'task') {
+      const resize = drawer.getByRole('separator', { name: 'Resize the task panel' });
+      await resize.waitFor();
+      const original = await drawer.boundingBox();
+      const edge = await resize.boundingBox();
+      assert.ok(original && edge, 'Task overlay has a visible resize handle');
+      const y = edge.y + edge.height / 2;
+      await page.mouse.move(edge.x + edge.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(page.viewportSize().width - 1, y, { steps: 8 });
+      await page.mouse.up();
+      const minimum = Number(await resize.getAttribute('aria-valuemin'));
+      const compact = await drawer.boundingBox();
+      assert.ok(compact && compact.width < original.width && Math.abs(compact.width - minimum) <= 2,
+        'Task overlay shrank to its minimum width');
+      const header = drawer.locator('.drawer-head');
+      const bounds = await header.boundingBox();
+      const link = await share(header).boundingBox();
+      assert.ok(bounds && link && link.x >= bounds.x - 1 && link.x + link.width <= bounds.x + bounds.width + 1,
+        'The Secret link stays visible within the compact header');
+      await header.getByRole('button', { name: 'Canvas', exact: true }).click();
+      const canvas = page.locator('.canvas-panel .drawer-head');
+      await canvas.waitFor();
+      assert.equal(await share(canvas).count(), 0, 'The link belongs to task details');
+      await canvas.getByRole('button', { name: 'Canvas', exact: true }).click();
+      await canvas.waitFor({ state: 'hidden' });
+    }
     await drawer.getByRole('button', { name: 'Close', exact: true }).click();
   }
 
+  // The task case persists a compact width, so capture the wide epic first.
+  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
+  await boardItem('epic', 'yoke-7k2', 'Voice composer');
   const task = 'Detect when speech starts and stops';
   await page.locator('.board-view .card', { hasText: task }).locator('button.t').click();
   await boardItem('task', 'yoke-7k2.4', task);
-  await page.locator('button.epic[data-epic="yoke-7k2"]').click();
-  await boardItem('epic', 'yoke-7k2', 'Voice composer');
   assert.equal(await page.evaluate(() => window.secretItems.publications()), 0, 'Opening the dialog never publishes');
   assert.deepEqual(errors, []);
   console.log('Secret links: verified toolbar order, exact message/task/epic targets, and zero publications.');
