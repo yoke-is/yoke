@@ -21,12 +21,16 @@ describe("codeRanges: where a draft's code will show once sent", () => {
 
   it("marks a fenced block's fence lines and the lines between, closed or not", () => {
     const s = "look:\n```ts\nconst a = `x`;\n```\nafter `y`";
-    expect(show(s)).toEqual([["tick", "```ts"], ["code", "const a = `x`;"], ["tick", "```"], ["tick", "`"], ["code", "y"], ["tick", "`"]]);
-    expect(show("```\nopen")).toEqual([["tick", "```"], ["code", "open"]]);
+    expect(show(s)).toEqual([["tick", "```ts\n"], ["code", "const a = `x`;\n"], ["tick", "```"], ["tick", "`"], ["code", "y"], ["tick", "`"]]);
+    expect(show("```\nopen")).toEqual([["tick", "```\n"], ["code", "open"]]);
+    // Tildes, an indented fence, and a shorter run that doesn't close a longer fence.
+    expect(show("~~~\na\n~~~")).toEqual([["tick", "~~~\n"], ["code", "a\n"], ["tick", "~~~"]]);
+    expect(show("  ```\na")).toEqual([["tick", "  ```\n"], ["code", "a"]]);
+    expect(show("````\n```\n````")).toEqual([["tick", "````\n"], ["code", "```\n"], ["tick", "````"]]);
   });
 
   it("agrees with how the message renders", () => {
-    for (const s of ["run `npm test` now", "half `open", "\\`x\\`", "``a ` b``"]) {
+    for (const s of ["run `npm test` now", "half `open", "\\`x\\`", "``a ` b``", "a\\\\`x`", "\\``x``"]) {
       const rendered = JSON.stringify(parseMarkdown(s)).includes('"kind":"code"');
       expect(codeRanges(s).some((r) => r.kind === "code"), s).toBe(rendered);
     }

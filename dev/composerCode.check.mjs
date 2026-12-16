@@ -18,6 +18,7 @@ try {
   await box.waitFor();
   const shots = [
     ['short', 'Can you run `npm test -- composer` and tell me what fails?'],
+    ['fence', 'Try this:\n```sh\nnpm ci\nnpm run test:affected\n```'],
     ['long', 'Paste this: `const result = await fetchEverythingFromTheServer({ project, includeArchived: true, pageSize: 500 })` then rerun'],
   ];
   for (const [name, words] of shots) {

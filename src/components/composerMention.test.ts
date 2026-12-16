@@ -106,4 +106,23 @@ describe("@-mentions in the composer", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver run `npm test -- @reviewer18` please");
   });
+  it("still takes a whole pill away with one Backspace when code sits beside it", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector("textarea")!;
+    text.value = "`ls` @improver";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(text.value).toBe("`ls` ");
+    // Inside code, Backspace is the box's own.
+    text.value = "`@improver`";
+    text.selectionStart = text.selectionEnd = "`@improver".length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }))).toBe(true);
+    expect(text.value).toBe("`@improver`");
+  });
 });
