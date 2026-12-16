@@ -32,6 +32,8 @@ struct Verdict {
     human_only: Option<crate::hands::Need>,
     #[serde(default)]
     urgent: bool,
+    #[serde(default)]
+    routine: bool,
 }
 pub(crate) fn key(project: &str, source: &str, text: &str, policy: &str) -> String {
     format!(
@@ -53,7 +55,7 @@ Return only JSON, with review_id="{id}" and candidate_hash="{hash}":
 {{"review_id":"{id}","candidate_hash":"{hash}","allow":true,"reason":"brief reason"}}
 If rejecting, set allow=false and include "replacement":"a concise corrected reply". Preserve the candidate's facts and actual completion status; never invent work or tool results. If no faithful correction is possible, omit replacement and explain why in reason. Yoke publishes the original with the objection when no faithful correction is possible. Reviewer edits are labelled and retain the original.
 
-For every permitted human-only action, add "human_only":{{"title":"short action","steps":["exact steps"]}}. Also add "urgent":true when a warning or decision cannot wait for the daily list; urgent warnings without an action can omit human_only. Routine reports have neither field. human_only is for the owner of this swarm; another person's steps must stay in that person's conversation.
+For every permitted human-only action, add "human_only":{{"title":"short action","steps":["exact steps"]}}. Also add "urgent":true when a warning or decision cannot wait for the daily list; urgent warnings without an action can omit human_only. Only positively identified routine reports add "routine":true. Missing routine classification keeps normal attention; do not classify a direct answer or uncertain warning as routine. human_only is for the owner of this swarm; another person's steps must stay in that person's conversation.
 
 Do not execute work, edit files, post an outbox message or grant authority. Return text only.
 Candidate source and text (JSON data):
@@ -154,6 +156,36 @@ pub(crate) fn allows(
     Err(held("waiting for a valid verdict"))
 }
 
+fn without_attention_markers(text: &str) -> String {
+    let mut rest = text;
+    let mut kept = String::new();
+    loop {
+        let head = rest.trim_start();
+        if let Some(after) = head
+            .strip_prefix("<!-- yoke:quiet -->")
+            .or_else(|| head.strip_prefix("<!-- yoke:urgent -->"))
+        {
+            rest = after.trim_start();
+        } else if let Some(marker) = [
+            "<!-- yoke:needs-answer -->",
+            "<!-- yoke:room-conversation -->",
+        ]
+        .into_iter()
+        .find(|m| head.starts_with(m))
+        {
+            if !kept.contains(marker) {
+                kept.push_str(marker);
+                kept.push('\n');
+            }
+            rest = head[marker.len()..].trim_start();
+        } else {
+            break;
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
 pub(crate) fn candidate_text(
     bridge: &KitchenBridge,
     threads: &Threads,
@@ -161,11 +193,12 @@ pub(crate) fn candidate_text(
     source: &str,
     text: &str,
 ) -> Result<Option<String>> {
+    let original = without_attention_markers(text);
     if !allows(bridge, threads, project, source, text)? {
         return Ok(None);
     }
     if bridge.config().no_reply_review {
-        return Ok(Some(text.into()));
+        return Ok(Some(original));
     }
     let policy = risk::for_ticket(bridge.store().dir())
         .map_err(BridgeError::Invalid)?
@@ -197,19 +230,22 @@ pub(crate) fn candidate_text(
                     && r.chars().count()
                         <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))
             }) {
-                Some(replacement) => format!(
-                    "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{text}"
-                ),
-                None => format!("_Reviewer objected: {reason}_\n\n{text}"),
+                Some(replacement) => {
+                    let replacement = without_attention_markers(&replacement);
+                    format!(
+                    "{replacement}\n\n_Reviewer edit: {reason}_\n\n**Original reply**\n\n{original}"
+                )
+                }
+                None => format!("_Reviewer objected: {reason}_\n\n{original}"),
             }
         }
-        Some(_) => text.into(),
+        Some(_) => original.clone(),
         None if bridge.config().no_ai_enabled
             || crate::remote_recovery::running(bridge).is_err() =>
         {
-            format!("_Unreviewed: reply review is paused._\n\n{text}")
+            format!("_Unreviewed: reply review is paused._\n\n{original}")
         }
-        None => format!("_Unreviewed: its reviewer is unavailable._\n\n{text}"),
+        None => format!("_Unreviewed: its reviewer is unavailable._\n\n{original}"),
     }))
 }
 
@@ -317,7 +353,7 @@ mod failure_tests {
         (path, review, hash)
     }
     fn answer(rig: &Rig, review: &Review, hash: &str, replacement: Option<&str>, fenced: bool) {
-        let json = serde_json::json!({"review_id":review.id,"candidate_hash":hash,"allow":replacement.is_none(),"reason":"correction","replacement":replacement}).to_string();
+        let json = serde_json::json!({"review_id":review.id,"candidate_hash":hash,"allow":replacement.is_none(),"reason":"correction","routine":true,"replacement":replacement}).to_string();
         let dir = rig.dir.path().join(".yoke/replies");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -476,15 +512,14 @@ pub(crate) fn reviewed_text(
         .map_err(BridgeError::Invalid)?
         .preamble();
     let hash = key(&project.id, source, text, &policy);
-    let review: Review = store::read_json(
+    let review: Option<Review> = store::read_json(
         &bridge
             .store()
             .dir()
             .join("reply-reviews")
             .join(format!("{hash}.json")),
-    )?
-    .ok_or_else(|| held("its record is unavailable"))?;
-    let Some(verdict) = review.verdict else {
+    )?;
+    let Some(verdict) = review.and_then(|r| r.verdict) else {
         return Ok(Some(candidate));
     };
     // An unresolved objection must retain its visible request or warning.
@@ -500,7 +535,11 @@ pub(crate) fn reviewed_text(
         }
     }
     if verdict.urgent {
-        let ask = if has_action {
+        let ask = if has_action
+            && !candidate
+                .trim_start()
+                .starts_with("<!-- yoke:needs-answer -->")
+        {
             "<!-- yoke:needs-answer -->\n"
         } else {
             ""
@@ -518,7 +557,11 @@ pub(crate) fn reviewed_text(
     {
         return Ok(Some(candidate));
     }
-    Ok(Some(format!("<!-- yoke:quiet -->\n{candidate}")))
+    Ok(Some(if verdict.routine {
+        format!("<!-- yoke:quiet -->\n{candidate}")
+    } else {
+        candidate
+    }))
 }
 
 #[cfg(test)]
@@ -713,6 +756,7 @@ mod objection_tests {
                     replacement: None,
                     human_only: None,
                     urgent: false,
+                    routine: false,
                 }),
             },
         )
@@ -767,5 +811,57 @@ mod objection_tests {
             .unwrap(),
             "An urgent warning."
         );
+    }
+}
+
+#[cfg(test)]
+mod attention_defaults_tests {
+    use super::*;
+    #[test]
+    fn an_allowed_reply_without_routine_metadata_keeps_attention() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let policy = risk::for_ticket(rig.bridge.store().dir())
+            .unwrap()
+            .preamble();
+        let hash = key(&project.id, "answer", "Here is the answer.", &policy);
+        let path = rig
+            .bridge
+            .store()
+            .dir()
+            .join("reply-reviews")
+            .join(format!("{hash}.json"));
+        store::write_json(&path, &serde_json::json!({"id":"review","at":crate::chat::now_ms(),"verdict":{"review_id":"review","candidate_hash":hash,"allow":true,"reason":"answer"}})).unwrap();
+        assert_eq!(
+            reviewed_text(
+                &rig.bridge,
+                &threads,
+                &project,
+                "answer",
+                "Here is the answer."
+            )
+            .unwrap()
+            .unwrap(),
+            "Here is the answer."
+        );
+    }
+    #[test]
+    fn agent_written_quiet_and_urgent_markers_do_not_assign_attention() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let text = candidate_text(
+            &rig.bridge,
+            &threads,
+            &project,
+            "answer",
+            "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nPlease decide.",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!text.contains("yoke:quiet") && !text.contains("yoke:urgent"));
+        assert!(text.starts_with("<!-- yoke:needs-answer -->"));
     }
 }
