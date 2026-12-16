@@ -43,3 +43,18 @@ it("can't be edited or cancelled while adding, and keeps Choose… off for anoth
   expect(["name", "folder", "host"].map((n) => field(n).readOnly)).toEqual([false, false, false]);
   expect([button("Choose…").disabled, button("Cancel").disabled]).toEqual([true, false]);
 });
+
+it("opens the project only while this form is on screen", async () => {
+  const { addForm } = await import("./addForm");
+  const form = addForm() as HTMLFormElement;
+  document.body.append(form);
+  form.querySelector<HTMLInputElement>("[name=name]")!.value = "Sparkle";
+  form.querySelector<HTMLInputElement>("[name=folder]")!.value = "/Users/me/sparkle";
+  app.addProject.mockClear();
+  form.requestSubmit();
+  const shown = (app.addProject.mock.calls[0] as unknown[])[1] as () => boolean;
+  expect(shown()).toBe(true);
+  form.remove();
+  expect(shown()).toBe(false);
+  finish(null);
+});

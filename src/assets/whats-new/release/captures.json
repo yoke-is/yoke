@@ -1,157 +1,361 @@
 {
-  "version": "0.1.21",
-  "source": "14352167f13b560880c028c5e4bfb48ad25dc13b",
+  "version": "0.1.22",
+  "source": "1a661f658bc398853e59ca33bd2bbcbc3b060437",
   "images": [
     {
-      "id": "chat-search",
-      "file": "chat-search.png",
-      "alt": "Command-K finding a past chat message",
+      "id": "inbox",
+      "file": "inbox.png",
+      "alt": "The Inbox: two questions waiting for an answer, and a new reply",
       "steps": [
         {
-          "text": "Press ⌘K and type a few words from something said in a chat.",
-          "x": 47.2,
-          "y": 23.1
+          "text": "Inbox counts what waits for you in every project. Click it to see the list.",
+          "x": 21,
+          "y": 62
         },
         {
-          "text": "Pick a message to open its chat right at it.",
-          "x": 50,
-          "y": 51.7
+          "text": "Click an item to open that message in its chat.",
+          "x": 67.7,
+          "y": 37.6
         }
       ]
     },
     {
-      "id": "interrupt",
-      "file": "interrupt.png",
-      "alt": "Interrupt beside a message a busy agent is working on",
+      "id": "sidebar-unread",
+      "file": "sidebar-unread.png",
+      "alt": "The sidebar, counting what’s new in a project’s chat and between its agents",
       "steps": [
         {
-          "text": "Press Interrupt on your message to stop that agent’s current turn.",
-          "x": 72.5,
-          "y": 61.2
+          "text": "The count beside a project is what’s new in its chat.",
+          "x": 13.3,
+          "y": 16.8
         },
         {
-          "text": "Yoke says what stops and asks before it does.",
-          "x": 48.9,
-          "y": 61.3
+          "text": "Agent conversations opens what a project’s agents said to each other.",
+          "x": 9.3,
+          "y": 53.5
         }
       ]
     },
     {
-      "id": "picture-names",
-      "file": "picture-names.png",
-      "alt": "Pictures in a sent message, each with its file name",
+      "id": "message-actions",
+      "file": "message-actions.png",
+      "alt": "A chat message with Reply beside Copy, and its ⋯ menu open",
       "steps": [
         {
-          "text": "Each picture you send shows its file name.",
-          "x": 52.2,
-          "y": 72.5
+          "text": "Reply is its own button now, right after Copy.",
+          "x": 26.8,
+          "y": 46.4
         },
         {
-          "text": "On the host’s Mac, click the name to show the file in Finder.",
-          "x": 53.8,
-          "y": 52.1
+          "text": "Open ⋯ to draft the message in Grok or Codex.",
+          "x": 35.2,
+          "y": 63.8
         }
       ]
     },
     {
-      "id": "library-undo",
-      "file": "library-undo.png",
-      "alt": "The Library after a removal, with Undo",
+      "id": "keep-in-library",
+      "file": "keep-in-library.png",
+      "alt": "A file sent in the chat, with the Library icon that keeps it",
       "steps": [
         {
-          "text": "Removed something by mistake? Press Undo.",
+          "text": "Point at a file you sent and press its Library icon.",
+          "x": 60.3,
+          "y": 63.7
+        },
+        {
+          "text": "A copy stays in the project’s Library. Agents’ replies have the same icon.",
+          "x": 63.7,
+          "y": 55
+        }
+      ]
+    },
+    {
+      "id": "library-edit",
+      "file": "library-edit.png",
+      "alt": "A Library item open for editing",
+      "steps": [
+        {
+          "text": "Press an item’s pencil to rename it, or to change a text item’s words.",
+          "x": 49.9,
+          "y": 31
+        },
+        {
+          "text": "Save it. Undo puts back what was there before.",
+          "x": 44.9,
+          "y": 62.4
+        }
+      ]
+    },
+    {
+      "id": "people",
+      "file": "people.png",
+      "alt": "The People page: everyone in your projects, what they can do, and their agents",
+      "steps": [
+        {
+          "text": "Each person is listed with what they can do in each project.",
+          "x": 40,
+          "y": 19.2
+        },
+        {
+          "text": "Their agents are under them. Click one to open it in its project.",
+          "x": 32.9,
+          "y": 26.7
+        }
+      ]
+    },
+    {
+      "id": "waiting-to-join",
+      "file": "waiting-to-join.png",
+      "alt": "A card in the project’s chat for someone waiting to join, with Admit and Remove",
+      "steps": [
+        {
+          "text": "The project’s square turns red while someone waits for you to let them in.",
+          "x": 3.1,
+          "y": 25.9
+        },
+        {
+          "text": "A card in its chat says who, and as what. Press Admit to let them in, or Remove.",
+          "x": 35.3,
+          "y": 53.3
+        }
+      ]
+    },
+    {
+      "id": "task-people",
+      "file": "task-people.png",
+      "alt": "A task’s page, with who is Accountable, Responsible, Consulted and Informed",
+      "steps": [
+        {
+          "text": "Accountable is always a person. Responsible is whoever is doing it.",
+          "x": 42.1,
+          "y": 18.2
+        },
+        {
+          "text": "Add people or agents to Consulted and Informed.",
+          "x": 39.9,
+          "y": 52.5
+        }
+      ]
+    },
+    {
+      "id": "task-page",
+      "file": "task-page.png",
+      "alt": "A task’s page with Details and Comments open, and a High risk chip",
+      "steps": [
+        {
+          "text": "The chip says it’s the risk. Point at it to see what that level means.",
           "x": 41.6,
-          "y": 21.4
+          "y": 40
         },
         {
-          "text": "Press it again for the one before: every removal from the last day comes back.",
-          "x": 32.6,
-          "y": 21.5
+          "text": "Details and Comments are always open.",
+          "x": 31.2,
+          "y": 88.5
         }
       ]
     },
     {
-      "id": "library-open",
-      "file": "library-open.png",
-      "alt": "A stored Library file with Open and Download",
+      "id": "audit-log",
+      "file": "audit-log.png",
+      "alt": "A task’s page with its audit log open under Comments",
       "steps": [
         {
-          "text": "Open a stored file in its own app on your Mac.",
-          "x": 64.2,
-          "y": 29.3
+          "text": "Open Audit log, under Comments, to see what was done and when.",
+          "x": 33.9,
+          "y": 68.5
         },
         {
-          "text": "Download saves a copy in Downloads and shows it in Finder.",
-          "x": 72.8,
-          "y": 29.3
-        }
-      ]
-    },
-    {
-      "id": "library-guests",
-      "file": "library-guests.png",
-      "alt": "A guest’s view of a shared project’s Library",
-      "steps": [
-        {
-          "text": "Guests now see the project’s Library. It stays on the host’s Mac.",
-          "x": 37.8,
-          "y": 22.3
-        },
-        {
-          "text": "Owners and Collaborators can add to it; Viewers can look and open.",
+          "text": "It keeps agents’ progress notes and each change of who’s Accountable.",
           "x": 43.5,
-          "y": 13.2
+          "y": 80
         }
       ]
     },
     {
-      "id": "share-copy",
-      "file": "share-copy.png",
-      "alt": "Share this Project: a role’s secret link, with its copy button",
+      "id": "responsible-first",
+      "file": "responsible-first.png",
+      "alt": "A task nobody is Responsible for, with Start now",
       "steps": [
         {
-          "text": "Press the copy button beside a link to copy it again; a check shows it worked.",
-          "x": 74.9,
-          "y": 53.8
+          "text": "Pick who is Responsible, and the task can go In progress.",
+          "x": 72.4,
+          "y": 43.3
         },
         {
-          "text": "The open card shows who joined with the link. Revoke stops it working.",
-          "x": 73.8,
-          "y": 61.6
+          "text": "Or press Start now to ask the Concierge to assign an agent.",
+          "x": 85.2,
+          "y": 43.2
         }
       ]
     },
     {
-      "id": "account-menu",
-      "file": "account-menu.png",
-      "alt": "The account menu at the bottom of the sidebar",
+      "id": "arci-letters",
+      "file": "arci-letters.png",
+      "alt": "An agent’s reply with a coloured letter beside each person it names",
       "steps": [
         {
-          "text": "Click your name at the bottom of the sidebar for Settings, Help and What’s new.",
-          "x": 6.8,
-          "y": 32.1
+          "text": "Each letter says why that person is named: here, A for Accountable.",
+          "x": 9.7,
+          "y": 55.1
         },
         {
-          "text": "Check for updates from the same menu.",
-          "x": 11.1,
-          "y": 72.1
+          "text": "Point at a letter to read what it stands for.",
+          "x": 37.5,
+          "y": 60.5
         }
       ]
     },
     {
-      "id": "autonomy-instructions",
-      "file": "autonomy-instructions.png",
-      "alt": "Settings → Autonomy, with the agent instructions for the chosen level",
+      "id": "not-picked-up",
+      "file": "not-picked-up.png",
+      "alt": "A note in the chat that an agent hasn’t picked up a message",
       "steps": [
         {
-          "text": "Read and edit what agents are told at the level you picked.",
-          "x": 63.8,
-          "y": 48.4
+          "text": "After 5 minutes with no other work ahead of it, the chat says your message hasn’t been picked up, and why.",
+          "x": 47.7,
+          "y": 55.3
         },
         {
-          "text": "Go back to Yoke’s own wording any time.",
-          "x": 39,
-          "y": 71.3
+          "text": "It’s marked Needs you, so you can look at that agent or ask another one.",
+          "x": 14.8,
+          "y": 39.8
+        }
+      ]
+    },
+    {
+      "id": "ask-progress",
+      "file": "ask-progress.png",
+      "alt": "A line under your message that says how far its tasks have got",
+      "steps": [
+        {
+          "text": "Once your message is filed as tasks, this line says how far they’ve got.",
+          "x": 20.3,
+          "y": 66.6
+        },
+        {
+          "text": "Click a task’s pill to open the task.",
+          "x": 26.6,
+          "y": 57.9
+        }
+      ]
+    },
+    {
+      "id": "send-now",
+      "file": "send-now.png",
+      "alt": "The voice countdown, with Return to send now",
+      "steps": [
+        {
+          "text": "Stop talking, and Yoke counts down before it sends.",
+          "x": 72.1,
+          "y": 65.5
+        },
+        {
+          "text": "Press Return to send it at once.",
+          "x": 81,
+          "y": 65.5
+        }
+      ]
+    },
+    {
+      "id": "automatic-staffing",
+      "file": "automatic-staffing.png",
+      "alt": "Settings → Automatic staffing, turned on",
+      "steps": [
+        {
+          "text": "Turn it on, and Yoke adds agents when tasks are ready and a Mac has room.",
+          "x": 4.6,
+          "y": 43.8
+        },
+        {
+          "text": "This line says what it did last, or why it’s paused.",
+          "x": 30.1,
+          "y": 56.4
+        }
+      ]
+    },
+    {
+      "id": "backlog-sweep",
+      "file": "backlog-sweep.png",
+      "alt": "Settings → Idle agents, with the review of blocked tasks turned on",
+      "steps": [
+        {
+          "text": "Tick this, and the Concierge goes over blocked tasks and gives ready tasks to idle agents.",
+          "x": 4.6,
+          "y": 57.7
+        },
+        {
+          "text": "It covers projects with Keep improving on, and follows your Autonomy settings.",
+          "x": 46.4,
+          "y": 64.3
+        }
+      ]
+    },
+    {
+      "id": "agent-pill",
+      "file": "agent-pill.png",
+      "alt": "The Agents panel, with one agent’s row open",
+      "steps": [
+        {
+          "text": "Click an agent’s icon or name to open its row.",
+          "x": 46.3,
+          "y": 14
+        },
+        {
+          "text": "In an open row, click the name to rename the agent.",
+          "x": 52.9,
+          "y": 27.8
+        }
+      ]
+    },
+    {
+      "id": "remote-agents",
+      "file": "remote-agents.png",
+      "alt": "Another Mac’s agents in the Agents panel, one of them open",
+      "steps": [
+        {
+          "text": "Your other Macs’ agents are listed under Remote. Click one to open it.",
+          "x": 68.5,
+          "y": 62.2
+        },
+        {
+          "text": "Open, it shows the agent’s task, and you can rename it.",
+          "x": 69.5,
+          "y": 30.2
+        }
+      ]
+    },
+    {
+      "id": "retire-now",
+      "file": "retire-now.png",
+      "alt": "An idle agent’s row, saying when it retires, with Retire now",
+      "steps": [
+        {
+          "text": "Point at an idle agent to see how long until it retires.",
+          "x": 59,
+          "y": 56.8
+        },
+        {
+          "text": "Press Retire now to let it go at once.",
+          "x": 73,
+          "y": 56.6
+        }
+      ]
+    },
+    {
+      "id": "claude-pointer",
+      "file": "claude-pointer.png",
+      "alt": "Add agent, offering to write a CLAUDE.md that points at AGENTS.md",
+      "steps": [
+        {
+          "text": "Yoke says when a project’s folder has only AGENTS.md, which Claude agents don’t read.",
+          "x": 48.3,
+          "y": 45.7
+        },
+        {
+          "text": "Press this to write a CLAUDE.md that points at it. Undo is in the project’s chat.",
+          "x": 64.6,
+          "y": 58.4
         }
       ]
     }

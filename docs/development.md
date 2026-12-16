@@ -32,6 +32,9 @@ same on a GitHub-hosted Mac, for a manual run or a `v*` tag; its secrets, listed
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic).
+For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
+run `nvm install` once and `nvm use` from the checkout before running `npm test`.
+
 UI without the backend: `npm run dev`, then open http://localhost:1420/dev/mock.html.
 
 Yoke keeps its state as plain JSON in `~/Library/Application Support/is.yoke.app/`:
