@@ -523,7 +523,7 @@ class Board {
       await this.call<string>("accountable_set", { id: this.project.id, bead: b.id, name: to });
     } catch (e) {
       ok = false;
-      this.toast(`Couldn't change who is Accountable for ${b.id}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
     }
     this.accounting.delete(b.id);
     this.accountableGen++;
@@ -565,7 +565,7 @@ class Board {
     try {
       return await this.call<string>("bead_write", { id: this.project.id, bead, write });
     } catch (e) {
-      this.toast(`Couldn't change ${bead}: ${asUiError(e).message}`);
+      this.toast(`Couldn't change ${this.label(bead)}: ${asUiError(e).message}`);
       return null;
     }
   }
@@ -578,12 +578,12 @@ class Board {
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
     // Nobody Responsible is checked below, so it's ignored here (a stand-in owner).
     if (columnOf({ ...b, assignee: b.assignee?.trim() || "someone", status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
-      this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
+      this.toast(`Can't move ${this.label(b)} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
     const refusal = to === "in_progress" ? startRefusal(b) : null;
     if (refusal) {
-      this.toast(`Can't move ${b.id} to In progress: ${refusal}`);
+      this.toast(`Can't move ${this.label(b)} to In progress: ${refusal}`);
       return false;
     }
     const before = b.status;
@@ -592,7 +592,7 @@ class Board {
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
-    this.toast(`Moved ${b.id} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
     await this.reread();
     return true;
   }
@@ -602,6 +602,14 @@ class Board {
     this.generation += 1;
     this.inflight = null;
     return this.refresh();
+  }
+
+  /** How a person reads a bead's id: task-… or epic-…, never the raw bd id (AGENTS.md). */
+  private label(of: Bead | string): string {
+    if (typeof of !== "string") return beadLabel(of.id, isEpic(of));
+    // Only an id: a bead not in the loaded list (mid-refresh, just removed) reads as a task.
+    const b = this.beads?.find((x) => x.id === of);
+    return beadLabel(of, b ? isEpic(b) : false);
   }
 
   private toast(text: string, undo?: () => void) {
@@ -1454,7 +1462,7 @@ class Board {
       if (this.starting.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       if (columnOf(b, byId) === "blocked") {
-        this.toast(`Can't start ${b.id}: ${blockedWhy(b, byId)}.`);
+        this.toast(`Can't start ${this.label(b)}: ${blockedWhy(b, byId)}.`);
         this.render();
         return;
       }
