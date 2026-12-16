@@ -1796,7 +1796,9 @@ class Board {
           if (add.value) void this.setList(b, which, [...names, add.value]);
         });
       }
-      const said = which === "informed" ? informedNote(p.host, guests, accountable, names) : null;
+      const said = which !== "informed" ? null
+        : isEpic(b) ? "Yoke tells people about tasks, not epics, for now."
+        : informedNote(p.host, guests, accountable, names);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };

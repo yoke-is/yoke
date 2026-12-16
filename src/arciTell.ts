@@ -54,11 +54,13 @@ interface SentChange extends Pick<TaskChange, "title" | "to"> {
 
 /** Tell this guest, `member` in `room`, of the tasks that became blocked or finished and concern
  *  them. The host's app sends its latest changes every time, so the last one told is kept. What
- *  changed before this Yoke's first look isn't news, so that look only notes where to start. */
+ *  changed before this Yoke's first look isn't news, so that look only notes where to start, and
+ *  a browser gives it (`first`) even while the person is at another tab. */
 export async function tellGuest(room: string, member: string) {
-  const sent = await call<SentChange[] | null>("room_task_changes", { id: room }).catch(() => null);
-  if (!sent) return;
   const key = `yoke.told.${room}.${member}`;
+  const first = localStorage.getItem(key) === null;
+  const sent = await call<SentChange[] | null>("room_task_changes", { id: room, first }).catch(() => null);
+  if (!sent) return;
   const last = localStorage.getItem(key);
   const fresh = sent.filter((c) => c.at > Number(last));
   if (last !== null && !fresh.length) return;

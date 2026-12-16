@@ -118,6 +118,22 @@ describe("a guest", () => {
     expect(tellAboutTask).toHaveBeenCalledTimes(1);
   });
 
+  it("in a browser hears what changed after they were let in, though they were at another tab until now", async () => {
+    stored.clear();
+    let here = false;
+    let sent: unknown[] = [{ ...shipped, at: 3, title: "Before they joined" }];
+    // What src/web/tauri.ts answers: a browser holds changes back while the person is away.
+    call.mockImplementation(async (_cmd: string, args: { first?: boolean }) => (here || args.first ? sent : null));
+    const { tellGuest } = await import("./arciTell");
+    await tellGuest("room", "sam");
+    sent = [...sent, shipped];
+    await tellGuest("room", "sam");
+    expect(tellAboutTask).not.toHaveBeenCalled();
+    here = true;
+    await tellGuest("room", "sam");
+    expect(tellAboutTask.mock.calls).toEqual([["room", "Done: Ship it · Proj", "You're Accountable for it."]]);
+  });
+
   it("hears nothing while the changes can't be read, and is told once they can", async () => {
     call.mockRejectedValue({ kind: "failed", message: "not in a room" });
     const { tellGuest } = await import("./arciTell");

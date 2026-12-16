@@ -10,11 +10,11 @@ const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task"
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "c", name: "Cy", admitted: true, role: "viewer" }, { id: "w", name: "Wren", admitted: false, role: "viewer" }];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(guest = false, fail = false, informed: string[] = []) {
+async function setup(guest = false, fail = false, informed: string[] = [], issue_type = "task") {
   let lists: Record<string, { consulted?: string[]; informed?: string[] }> = { "demo-1": { consulted: ["fern"], informed } };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...task }];
-    if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
+    if (cmd === "beads_list") return [{ ...task, issue_type }];
+    if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
     if (cmd === "host_name") return "DROdio";
     if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
     if (cmd === "accountable_list") return { "demo-1": "Ana" };
@@ -51,6 +51,11 @@ it("shows Consulted and Informed, offering people and agents not already listed"
 it("names someone on the Informed list whom the host hasn't let in, as they aren't told", async () => {
   const { list } = await setup(false, false, ["Cy", "Wren"]);
   expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told yet: Yoke tells only the project's people for now.");
+});
+
+it("doesn't say anyone is told of an epic, as no one is", async () => {
+  const { list } = await setup(false, false, ["DROdio", "Cy"], "epic");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells people about tasks, not epics, for now.");
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {

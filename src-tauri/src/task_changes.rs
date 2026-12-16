@@ -11,7 +11,7 @@ use crate::arci_lists::Lists;
 use crate::beads::Bead;
 use crate::bridge::Result;
 use crate::chat::{Event, Role};
-use crate::room::Member;
+use crate::room::{Member, RoomRole};
 
 /// How many changes go with the tasks, for guests who were away.
 const KEPT: usize = 20;
@@ -162,7 +162,7 @@ impl Look<'_> {
     }
 
     /// The members to tell of `b`. Picks, lists and authors are people's names, so a member goes by
-    /// theirs.
+    /// theirs. A Viewer is never Accountable, even under the name of someone who is.
     fn concerned(&self, b: &Bead, by_id: &HashMap<&str, &Bead>) -> BTreeMap<String, Why> {
         let picks = self.picks;
         let people = crate::accountable::people(&picks.host, self.members);
@@ -174,7 +174,7 @@ impl Look<'_> {
         for m in self.members.iter().filter(|m| m.admitted) {
             let name = m.name.trim().to_lowercase();
             let is = |n: &str| !name.is_empty() && n.trim().to_lowercase() == name;
-            if is(accountable) {
+            if m.role != RoomRole::Viewer && is(accountable) {
                 tell.insert(m.id.clone(), Why::Accountable);
             } else if informed.iter().any(|n| is(n)) {
                 tell.insert(m.id.clone(), Why::Informed);
@@ -188,13 +188,13 @@ impl Look<'_> {
 mod tests {
     use super::*;
     use crate::chat::Author;
-    use crate::room::RoomRole;
     use serde_json::json;
 
     fn member(id: &str, name: &str, admitted: bool, role: RoomRole) -> Member {
         Member {
             id: id.into(),
             name: name.into(),
+            photo: None,
             admitted,
             role,
         }
@@ -284,6 +284,31 @@ mod tests {
         assert_eq!(
             json!(host.changes.latest),
             json!([{"at": 3_000, "id": "t", "title": "Ship it", "to": "done", "tell": {"m1": "accountable", "m2": "informed"}}])
+        );
+    }
+
+    #[test]
+    fn a_viewer_with_the_accountable_persons_name_isnt_told_they_are_accountable() {
+        let mut host = Host::informing_ana(&["informed"]);
+        host.members = vec![
+            member("m1", "Ana", true, RoomRole::Collaborator),
+            member("m2", "ana", true, RoomRole::Viewer),
+            member("m3", "Dan", true, RoomRole::Viewer),
+        ];
+        host.picks.chosen.insert("anas".into(), "Ana".into());
+        // No one is chosen for the other two, so they're Dan's, the host's.
+        let tasks = |status: &str| json!([{"id": "anas", "status": status}, {"id": "dans", "status": status}, {"id": "informed", "status": status}]);
+        host.look(&tasks("open"));
+        host.look(&tasks("closed"));
+        let told: Vec<_> = host
+            .changes
+            .latest
+            .iter()
+            .map(|c| (&c.id, &c.tell))
+            .collect();
+        assert_eq!(
+            json!(told),
+            json!([["anas", {"m1": "accountable"}], ["informed", {"m1": "informed", "m2": "informed"}]])
         );
     }
 
