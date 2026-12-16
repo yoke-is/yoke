@@ -5950,20 +5950,20 @@ mod tests {
     }
 
     /// Each place outside guest.rs that asks how this Mac runs, by function (`run/…` is one of
-    /// its background loops), in source order: lib.rs, then unblocker.rs.
+    /// its background loops), in source order: lib.rs, then unblocker.rs. A `!` marks a negated ask.
     const SITES: &[&str] = &[
-        "list_projects hosting",
+        "list_projects !hosting",
         "capture_anywhere_key joined",
         "take_shared_item_link hosting",
         "take_shared_item_link joined",
-        "kitchen_status hosting",
-        "has_beads hosting",
-        "chat_history hosting",
+        "kitchen_status !hosting",
+        "has_beads !hosting",
+        "chat_history !hosting",
         "chat_send hosting",
         "chat_send joined",
-        "chat_send hosting",
-        "chat_interrupt hosting",
-        "host_work_paused hosting",
+        "chat_send !hosting",
+        "chat_interrupt !hosting",
+        "host_work_paused !hosting",
         "presence_state hosting",
         "presence_state hosting",
         "presence_set hosting",
@@ -5975,30 +5975,30 @@ mod tests {
         "presence_retry hosting",
         "presence_retry hosting",
         "chat_agent_action hosting",
-        "chat_poll hosting",
-        "chat_outbox hosting",
-        "beads_list hosting",
+        "chat_poll !hosting",
+        "chat_outbox !hosting",
+        "beads_list !hosting",
         "room_task_changes hosting",
         "room_accountable hosting",
-        "accountable_set hosting",
+        "accountable_set !hosting",
         "autoscale_undo host_work_paused",
-        "library_list hosting",
-        "library_add hosting",
-        "library_content hosting",
-        "library_edit hosting",
-        "library_remove hosting",
-        "library_restore hosting",
-        "library_make_memories hosting",
+        "library_list !hosting",
+        "library_add !hosting",
+        "library_content !hosting",
+        "library_edit !hosting",
+        "library_remove !hosting",
+        "library_restore !hosting",
+        "library_make_memories !hosting",
         "page_preview_open joined",
         "run hosting",
         "run/autoscale_watch host_work_paused",
-        "run/limit_watch hosting",
-        "run/knightwatch_loop hosting",
+        "run/limit_watch !hosting",
+        "run/knightwatch_loop !hosting",
         "run/knightwatch_loop host_work_paused",
-        "run/presence_loop hosting",
-        "run/presence_loop host_work_paused",
+        "run/presence_loop !hosting",
+        "run/presence_loop !host_work_paused",
         "run/presence_for_agents host_work_paused",
-        "run/presence_for_agents host_work_paused",
+        "run/presence_for_agents !host_work_paused",
         "run/presence_for_agents hosting",
         "hands_refresh hosting",
         "active hosting",
@@ -6151,7 +6151,13 @@ mod tests {
                     (".joined()", "joined"),
                     ("host_work_paused(&", "host_work_paused"),
                 ] {
-                    out.extend(l.matches(ask).map(|_| format!("{f}{part} {says}")));
+                    for (i, _) in l.match_indices(ask) {
+                        // A `!` before the receiver (`!g.hosting()`) inverts the gate: record it.
+                        let before = l[..i]
+                            .trim_end_matches(|c: char| c.is_alphanumeric() || "_.".contains(c));
+                        let not = if before.ends_with('!') { "!" } else { "" };
+                        out.push(format!("{f}{part} {not}{says}"));
+                    }
                 }
             }
             out
