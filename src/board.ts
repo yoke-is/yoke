@@ -173,6 +173,9 @@ class Board {
   private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
   /** Bead id → the person the host chose as Accountable; the rest use the default. */
   private accountable: Record<string, string> = {};
+  /** A guest's room: the host's name and who may be Accountable, as the host sent them with
+   *  the tasks, and whether this guest may change it; null until the host has. */
+  private roomAccountable: { host: string; people: string[]; canChange: boolean } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bumped when a pick starts and when its save settles: a list read that overlapped either is dropped. */
@@ -309,6 +312,8 @@ class Board {
       if (changed) this.render();
       this.land(beads);
       this.onBeads(beads);
+      // The host's latest Accountable choices came with these tasks.
+      if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // The open card's thread: an agent answers there with `bd comment`.
       // Not while the card is already being read: a slower, older answer could land last.
       if (this.detail && !this.room && !this.renaming && !this.posting && !this.readingDetails.has(this.detail.id)) void this.reload(this.detail.id);
@@ -355,7 +360,11 @@ class Board {
     this.focusDrawer = true;
     taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
-    if (this.room) return this.render();
+    if (this.room) {
+      // Who is Accountable came with the host's tasks.
+      void this.loadRoomAccountable().then((changed) => changed && this.detail?.id === id && this.render());
+      return this.render();
+    }
     void this.loadPeople();
     const read = this.readDetail(id);
     this.render();
@@ -417,6 +426,26 @@ class Board {
     if (this.detail) this.render();
   }
 
+  /** A guest's Accountable choices, from the host's latest tasks; true when they changed. */
+  private async loadRoomAccountable(): Promise<boolean> {
+    const gen = this.accountableGen;
+    const [sent, access] = await Promise.all([
+      this.call<{ host?: unknown; people?: unknown; chosen?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      import("./app").then((m) => m.state?.joined?.access, () => undefined),
+    ]);
+    const before = JSON.stringify([this.roomAccountable, this.accountable]);
+    if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
+    else {
+      const people = sent.people.filter((n): n is string => typeof n === "string");
+      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator" };
+      const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
+      if (gen === this.accountableGen && !this.accounting.size) {
+        this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
+      }
+    }
+    return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
+  }
+
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
   private readonly assigning = new Set<string>();
 
@@ -472,13 +501,15 @@ class Board {
     return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
   }
 
-  /** Who is Accountable for `b`, picked by the host among the project's people. A guest's board
-   *  doesn't hold the host's choice, so it shows no row rather than a guess. */
+  /** Who is Accountable for `b`, picked among the project's people. A guest's board shows the
+   *  host's choice as the host sent it, and no row before it has rather than a guess; only an
+   *  Owner or Collaborator may change it there. */
   private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement | null {
     const p = this.people;
-    if (this.room || !p) return null;
-    const host = p.host;
-    const people = accountablePeople(host, p.members);
+    const sent = this.roomAccountable;
+    if (this.room ? !sent : !p) return null;
+    const host = sent && this.room ? sent.host : p!.host;
+    const people = sent && this.room ? sent.people : accountablePeople(host, p!.members);
     const chosen = this.accountable;
     const label = h("span", { class: "muted" }, "Accountable");
     const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
@@ -489,7 +520,9 @@ class Board {
       ...people.map((name) => h("option", { value: name }, name)),
     );
     pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
-    pick.disabled = this.accounting.has(b.id);
+    const readOnly = this.room && !sent?.canChange;
+    pick.disabled = this.accounting.has(b.id) || readOnly;
+    if (readOnly) pick.title = "Accountable: always a person. Only Owners and Collaborators can change it.";
     pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
     return h("label", { class: "assignee-label accountable-label" }, label, pick);
   }

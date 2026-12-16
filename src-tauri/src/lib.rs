@@ -195,6 +195,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "accountable_list",
     "accountable_set",
+    "room_accountable",
     "host_name",
     "canvas_load",
     "canvas_stamp",
@@ -2110,16 +2111,36 @@ async fn accountable_list(
     blocking(&b, move |b| Ok(accountable::list(b.store().dir(), &id)?)).await
 }
 
+/// Who is Accountable in a guest's room, as the host sent it with the beads: `{host, people,
+/// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
+#[tauri::command]
+async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
+    if g.mode() == guest::Mode::Host {
+        return Ok(None);
+    }
+    from_room(g.with(&id, |r| r.accountable()))
+}
+
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
 /// refused unless it names the host or an admitted Owner or Collaborator.
+/// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
+/// the change under their name.
 #[tauri::command]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    g: GuestState<'_>,
     id: String,
     bead: String,
     name: String,
 ) -> R<String> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+        })
+        .await;
+    }
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
@@ -4839,6 +4860,7 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            room_accountable,
             host_name,
             canvas_load,
             canvas_stamp,
