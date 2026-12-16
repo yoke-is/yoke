@@ -176,10 +176,13 @@ describe("the host's card panel and moves", () => {
     expect(section.classList.contains("needs-you")).toBe(true);
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
     expect(section.querySelector(".why")?.textContent).toBe("No blocker details yet.");
+    expect(section.querySelector(".proposal")?.textContent).toBe("No separate fix was recorded.");
+    expect(section.querySelector(".how")?.textContent).toBe("approve the staging deploy.");
     expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock .approve")).toBeNull());
+    expect(drawer(el)!.querySelector(".unblock .proposal")?.textContent).toBe("No separate fix was recorded.");
     expect(drawer(el)!.querySelector(".unblock .how")?.textContent).toBe("approve the staging deploy.");
   });
 
@@ -359,7 +362,7 @@ it("shows every part of the task open: Needs you under the title, then the assig
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
   expect(panel.querySelector('[data-task-section="comments"] .comment-box')).not.toBeNull();
   expect(panel.querySelector('[data-task-section="comments"]')!.textContent).toContain("Unblock: approve only the staging deploy.");
-  expect(needsYou.querySelector(".proposal")!.textContent).toBe("approve only the staging deploy.");
+  expect(needsYou.querySelector(".how")!.textContent).toBe("approve only the staging deploy.");
   expect(needsYou.querySelector(".needs-you-action .approve")!.textContent).toBe("Approve");
 });
 
