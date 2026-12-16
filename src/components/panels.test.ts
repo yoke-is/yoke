@@ -479,8 +479,15 @@ describe("agents panel", () => {
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // The time left heads the ⋯ menu, above Keep; the row keeps its name and height.
+    // Hovered or focused, the row says in words how long is left and offers Retire now; the
+    // line is there only then (agents.css), and the time left also heads the ⋯ menu, above Keep.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
+    const line = row(el, "rev").querySelector(".retire-line")!;
+    expect(line.querySelector("[data-retires-at]")!.textContent).toBe("5 min until retired");
+    const now = [...line.querySelectorAll("button")].find((b) => b.textContent === "Retire now")!;
+    expect(now.getAttribute("aria-label")).toBe("Retire rev now");
+    click(now);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", expect.objectContaining({ cook: "rev" })));
     await menuOf("rev");
     el = await panel();
     expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
