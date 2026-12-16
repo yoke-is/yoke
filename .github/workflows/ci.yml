@@ -20,10 +20,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # macOS runners are scarce, so the macOS legs run only for a change they
-  # check: Rust, scripts, CI, Cargo or package files (scripts/ci/needs-macos.sh). Such a PR runs
-  # them before it queues, so a Rust error shows on the PR instead of failing a merge group and
-  # rebuilding every group behind it. A merge group runs them when any PR in it has such a change.
+  # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
+  # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
+  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
+  # in it changes something they check: Rust, scripts, CI, Cargo or package files
+  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. So a Rust error
+  # first shows when the queue drops the PR; run cargo fmt, clippy and test before queueing.
   # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
   changes:
     runs-on: ubuntu-latest
@@ -41,19 +43,22 @@ jobs:
           bash scripts/tests/relay-staging-deploy.test.sh
       - id: classify
         env:
-          # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
-          # A PR's base.sha can trail main by whatever landed since its last push, which can only add
-          # paths, so at worst the macOS legs run when they were not needed.
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          # The base-branch commit a merge group is compared with; the shallow clone lacks it.
+          BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
-            pull_request | merge_group)
+            pull_request) base=pr ;;
+            merge_group)
               git fetch --no-tags --depth=1 origin "$BASE"
               base=$BASE
               ;;
             *) base= ;;
           esac
-          if [ -n "$base" ]; then
+          if [ "$base" = pr ]; then
+            echo "macOS jobs wait for the merge queue"
+            macos=false
+            app_bar_fit=false
+          elif [ -n "$base" ]; then
             files=$(git diff --name-only --no-renames "$base" HEAD)
             printf '%s\n' "$files"
             app_bar_fit=false
@@ -259,8 +264,8 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
-  # The one required check. It passes when every leg that should run passed, including a PR or
-  # merge group whose macOS legs were skipped because it changed nothing they check.
+  # The one required check. It passes when every leg that should run passed, including a PR (its
+  # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
     needs: [changes, web, relay, build-and-test, app-bar-fit]
