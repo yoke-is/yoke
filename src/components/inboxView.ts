@@ -7,7 +7,7 @@ import { readCursors, saveCursors } from "../inboxRead";
 import { isRemoteAgent } from "../logic";
 import type { ChatEvent } from "../thread";
 import { firstLine } from "../attention";
-import { showInChat } from "./chatView";
+import { showAnswerInChat, showInChat } from "./chatView";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
 
@@ -144,10 +144,11 @@ export function hasAgentTalk(project: string): boolean {
   return has;
 }
 
-function open(item: InboxItem) {
+function open(item: InboxItem, answer: boolean) {
   setMode({ kind: "view" });
   select(item.project);
-  showInChat(item.project, item.key);
+  if (answer) showAnswerInChat(item);
+  else showInChat(item.project, item.key);
 }
 
 function ago(at: number, now: number): string {
@@ -158,7 +159,7 @@ function ago(at: number, now: number): string {
   return hrs < 24 ? `${hrs} h ago` : `${Math.floor(hrs / 24)} d ago`;
 }
 
-function section(title: string, empty: string, items: InboxItem[], now: number): HTMLElement {
+function section(title: string, empty: string, items: InboxItem[], now: number, answer = false): HTMLElement {
   return h(
     "section",
     { class: "inbox-section", "aria-label": title },
@@ -170,7 +171,7 @@ function section(title: string, empty: string, items: InboxItem[], now: number):
             h("span", { class: "inbox-who" }, i.who),
             h("span", { class: "inbox-text" }, firstLine(i.text, 160)),
             h("span", { class: "inbox-ago muted" }, ago(i.at, now)),
-          ], () => open(i), "inbox-item");
+          ], () => open(i, answer), "inbox-item");
           row.setAttribute("title", `Open in ${i.projectName}'s chat`);
           return h("li", {}, row);
         }))
@@ -193,7 +194,7 @@ export function inboxView(): HTMLElement {
     "main",
     { class: "form-view inbox" },
     h("div", { class: "inbox-head" }, h("p", { class: "muted" }, "Across every project. Questions stay until you answer them; the rest clear once you've seen them."), markRead),
-    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now),
+    section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),
   );

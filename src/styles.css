@@ -304,6 +304,10 @@ input, select { font: inherit; color: inherit; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 .rail-line i.hot { background: var(--faint); }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
+.rail-answers { background: none; pointer-events: none; }
+.rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
+.rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
+.rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) {
   .rail-line i { transition: none; }
 }
