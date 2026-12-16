@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("../chat", () => ({ messageAuthor: () => null }));
+vi.mock("../role", () => ({ isGuestIn: (id: string) => id === "guest" }));
 import { call, render } from "../app";
 import { shippingSection, shippingView, WEEKS } from "./shippingStats";
 import type { Bead } from "../boardLogic";
@@ -22,17 +23,43 @@ it("draws a year of days for each person who may be Accountable, counting what s
   const view = shippingView("p", { beads, host: "Me", members: [{ name: "Sam", admitted: true }, { name: "Vi", admitted: true, role: "viewer" }], chosen: {} }, false, now);
   const rows = [...view.querySelectorAll("li[data-person]")];
   expect(rows.map((r) => r.getAttribute("data-person"))).toEqual(["Me", "Sam"]);
-  expect(rows[0].querySelector(".ship-person")?.textContent).toBe("Me2 shipped in the last year");
-  expect(rows[1].querySelector(".ship-person")?.textContent).toBe("Sam1 shipped in the last year");
+  const line = (row: Element) => [row.querySelector(".ship-person strong")?.textContent, row.querySelector(".ship-person span")?.textContent];
+  expect(line(rows[0])).toEqual(["Me", "2 shipped in the last year"]);
+  expect(line(rows[1])).toEqual(["Sam", "1 shipped in the last year"]);
   expect(rows[0].querySelectorAll(".ship-days > .ship-day")).toHaveLength(WEEKS * 7);
-  const sunday = rows[0].querySelector('[data-day="2026-12-14"]')!;
-  expect(sunday.getAttribute("data-count")).toBe("2");
-  expect(sunday.className).toContain("ship-l4");
-  expect(sunday.getAttribute("title")).toMatch(/^2 shipped on /);
+  const monday = rows[0].querySelector('[data-day="2026-12-14"]')!;
+  expect(monday.getAttribute("data-count")).toBe("2");
+  expect(monday.className).toContain("ship-l4");
+  expect(monday.getAttribute("title")).toMatch(/^2 shipped on /);
   // Days after today are blank, never counted as nothing shipped.
   expect(rows[0].querySelector('[data-day="2026-12-17"]')).toBeNull();
   expect(rows[0].querySelectorAll(".ship-future")).toHaveLength(3);
   expect(view.textContent).not.toContain("Nothing shipped in the last year yet.");
+  expect(view.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("keeps the last read on screen when reading again fails, and says so", () => {
+  const value = { beads: [bead({ id: "a", close_reason: "Merged in #1" })], host: "Me", members: [], chosen: {} };
+  const view = shippingView("p", value, true, now);
+  expect(view.querySelector('[role="alert"]')?.textContent).toBe("Couldn't read this project's tasks again. Showing the last read.");
+  expect(view.querySelector('li[data-person="Me"] .ship-person span')?.textContent).toBe("1 shipped in the last year");
+});
+
+it("shows no graph in a project this Mac joined as a guest, whose closings stay on the host's Mac", () => {
+  expect(shippingSection({ id: "guest", name: "Theirs" } as Project)).toBeNull();
+  expect(call).not.toHaveBeenCalled();
+});
+
+it("names the host Host when the Mac's account name couldn't be read", async () => {
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1" })];
+    if (cmd === "host_name") throw new Error("no name");
+    return null;
+  });
+  const p = { id: "nameless", name: "Nameless" } as Project;
+  shippingSection(p);
+  await vi.waitFor(() => expect(render).toHaveBeenCalled());
+  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Host"]);
 });
 
 it("says when nothing has shipped, and when the tasks couldn't be read", () => {
@@ -52,9 +79,9 @@ it("reads the tasks, the host and who is Accountable, then draws them", async ()
     throw new Error(cmd);
   });
   const p = { id: "load-test", name: "Load" } as Project;
-  expect(shippingSection(p).textContent).toContain("Reading tasks…");
+  expect(shippingSection(p)!.textContent).toContain("Reading tasks…");
   await vi.waitFor(() => expect(render).toHaveBeenCalled());
   expect(call).toHaveBeenCalledWith("beads_list", { id: "load-test", known: "" });
-  const view = shippingSection(p);
-  expect(view.querySelector('li[data-person="Sam"] .ship-person')?.textContent).toBe("Sam1 shipped in the last year");
+  const view = shippingSection(p)!;
+  expect(view.querySelector('li[data-person="Sam"] .ship-person span')?.textContent).toBe("1 shipped in the last year");
 });
