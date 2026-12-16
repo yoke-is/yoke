@@ -83,6 +83,90 @@ pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<Strin
         .map(str::to_string)
 }
 
+/// What a Yoke that hosts projects tells someone about an invite it can't take: the project's
+/// name as the host's app put it in the link, and the browser join for it, if its relay offers one.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct HostInvite {
+    pub project: Option<String>,
+    pub browser: Option<String>,
+}
+
+/// `link`'s project name and browser join. The browser join is the one the relay's own join page
+/// offers, which `page` reads: only that page knows whether the relay's web app is ready.
+pub fn host_invite(
+    link: &str,
+    default_relay: &str,
+    page: impl Fn(&str) -> Option<String>,
+) -> HostInvite {
+    let Ok(i) = parse_link(link, default_relay) else {
+        return HostInvite::default();
+    };
+    let frag = link.trim().split_once('#').map_or("", |(_, f)| f);
+    let field = |f: &str, k: &str| {
+        f.split('&')
+            .find_map(|kv| kv.strip_prefix(k))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let project = field(frag, "n=")
+        .and_then(|n| unescape(&n))
+        .map(|n| crate::chat::display_name(&n))
+        .filter(|n| !n.is_empty());
+    // The web app can't ask for a room key yet, so a single-use invite, which carries none, can't.
+    let browser = i.key.as_ref().and_then(|_| {
+        let html = page(&format!("{}/join/{}", i.relay, i.room))?;
+        let attr = |name: &str| {
+            let (_, rest) = html.split_once(&format!("{name}=\""))?;
+            rest.split_once('"').map(|(v, _)| v.to_string())
+        };
+        let (web_relay, app) = (attr("data-web-join-relay")?, attr("data-web-join-app")?);
+        let mut frag = frag.to_string();
+        if field(&frag, "relay=").is_none() {
+            frag = format!("{frag}&relay={}", i.relay);
+        }
+        let named = field(&frag, "relay=")?;
+        let ready = !web_relay.is_empty()
+            && named.trim_end_matches('/').eq_ignore_ascii_case(&web_relay)
+            && app.starts_with("https://");
+        ready.then(|| format!("{app}/join/{}#{frag}", i.room))
+    });
+    HostInvite { project, browser }
+}
+
+/// The relay's join page for an invite, or None when it can't be read.
+pub fn join_page(url: &str) -> Option<String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build();
+    agent.get(url).call().ok()?.into_string().ok()
+}
+
+/// A percent-encoded link field, as the host's app writes the project's name.
+fn unescape(s: &str) -> Option<String> {
+    let (mut out, mut b) = (Vec::new(), s.bytes());
+    while let Some(c) = b.next() {
+        out.push(match c {
+            b'%' => {
+                u8::from_str_radix(std::str::from_utf8(&[b.next()?, b.next()?]).ok()?, 16).ok()?
+            }
+            c => c,
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The log line for an invite Yoke was opened with: its room, never its key or secret, and
+/// what Yoke did with it.
+pub fn invite_log(link: &str, mode: Mode) -> String {
+    let room = parse_link(link, "").map_or_else(|_| "?".into(), |i| i.room);
+    let did = match mode {
+        Mode::Host => "refused it: this Yoke hosts projects",
+        Mode::Guest => "refused it: already in a project",
+        Mode::Fresh => "put it in the Join form",
+    };
+    format!("yoke: opened with an invite to room {room}; {did}")
+}
+
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>` (or `#i=<secret>&w=<token>`), or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`. Either form may name the
 /// room's relay in `&relay=`; it counts only when it is one of Yoke's own relays or
@@ -2072,6 +2156,72 @@ mod tests {
         .unwrap();
         let e = GuestRoom::load(d.path()).err().expect("unreadable");
         assert!(!format!("{e} {e:?}").contains(secret), "leaked in: {e:?}");
+    }
+
+    #[test]
+    fn a_hosting_yoke_names_an_invites_project_and_the_browser_join_its_relay_offers() {
+        let key = RoomKey::random().encode();
+        let staging = crate::relay::STAGING_RELAY;
+        let link = format!(
+            "yoke://join/{ROOM}#k={key}&i=abc&n=Site%20%26%20co%20%E2%9C%93&r=owner&relay={staging}"
+        );
+        let page = |html: &'static str| {
+            move |url: &str| {
+                assert_eq!(url, format!("{staging}/join/{ROOM}"));
+                Some(html.to_string())
+            }
+        };
+        let ready = r#"<html lang="en" data-web-join-relay="https://relay-staging.yoke.is" data-web-join-app="https://app-staging.yoke.is">"#;
+        let off = r#"<html lang="en" data-web-join-relay="" data-web-join-app="">"#;
+        let got = host_invite(&link, "https://relay.test", page(ready));
+        assert_eq!(got.project.as_deref(), Some("Site & co ✓"));
+        let frag = link.split_once('#').unwrap().1;
+        assert_eq!(
+            got.browser,
+            Some(format!("https://app-staging.yoke.is/join/{ROOM}#{frag}"))
+        );
+        // The relay hasn't turned its web app on, or can't be read: no browser join.
+        assert_eq!(host_invite(&link, "", page(off)).browser, None);
+        assert_eq!(host_invite(&link, "", |_| None).browser, None);
+        // Without relay=, the relay the link is on, as its join page adds it.
+        let bare = format!("{staging}/join/{ROOM}#k={key}&i=abc");
+        assert_eq!(
+            host_invite(&bare, "", page(ready)),
+            HostInvite {
+                project: None,
+                browser: Some(format!(
+                    "https://app-staging.yoke.is/join/{ROOM}#k={key}&i=abc&relay={staging}"
+                )),
+            }
+        );
+        // A single-use invite carries no room key for the browser to use; nothing to ask.
+        let token = RoomKey::random().encode();
+        let keyless = format!("yoke://join/{ROOM}#i=abc&w={token}&n=Site&relay={staging}");
+        let got = host_invite(&keyless, "", |_| panic!("asked the relay"));
+        assert_eq!((got.project.as_deref(), got.browser), (Some("Site"), None));
+        assert_eq!(
+            host_invite("yoke://settings", "", |_| panic!("asked the relay")),
+            HostInvite::default()
+        );
+    }
+
+    #[test]
+    fn the_log_names_an_opened_invites_room_and_what_yoke_did_but_not_its_secrets() {
+        let key = RoomKey::random().encode();
+        let link = format!("yoke://join/{ROOM}#k={key}&i=s3cret&n=Site");
+        let lines = [Mode::Host, Mode::Guest, Mode::Fresh].map(|m| invite_log(&link, m));
+        let opened = format!("yoke: opened with an invite to room {ROOM};");
+        assert_eq!(
+            lines,
+            [
+                format!("{opened} refused it: this Yoke hosts projects"),
+                format!("{opened} refused it: already in a project"),
+                format!("{opened} put it in the Join form"),
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|l| !l.contains(&key) && !l.contains("s3cret")));
     }
 
     #[test]

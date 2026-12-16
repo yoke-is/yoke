@@ -118,6 +118,8 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    // What a hosting Yoke says about an invite it can't take.
+    "host_invite",
     "worker_setup",
     "nearby_macs",
     "worker_folders",
@@ -907,8 +909,27 @@ struct JoinLink(std::sync::Mutex<Option<String>>);
 
 /// The invite link Yoke was opened with, once; the window puts it in the Join form.
 #[tauri::command]
-fn take_join_link(j: State<'_, JoinLink>) -> Option<String> {
-    j.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+fn take_join_link(j: State<'_, JoinLink>, g: GuestState<'_>) -> Option<String> {
+    let link = j.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    eprintln!("{}", guest::invite_log(&link, g.mode()));
+    Some(link)
+}
+
+/// An invite a hosting Yoke can't take: its project's name and browser join, if any.
+#[tauri::command]
+async fn host_invite(link: String, s: State<'_, Arc<stop::Stop>>) -> R<guest::HostInvite> {
+    // Stopped: no new reads from the relay, so no browser join.
+    let ask = !s.is_stopped();
+    // one-shot: reads one invite's join page from its relay, ended by a 5 s timeout
+    tauri::async_runtime::spawn_blocking(move || {
+        let page = |url: &str| ask.then(|| guest::join_page(url)).flatten();
+        guest::host_invite(&link, &relay::base(), page)
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })
 }
 
 /// Keep an opened `yoke://join/…` link for the window, and tell it one came.
@@ -5228,6 +5249,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            host_invite,
             pull_request,
             open_spoken_content,
             open_in_app,
