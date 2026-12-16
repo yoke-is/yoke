@@ -120,7 +120,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         await room.connect(); result = room.view(); break;
       }
       case 'guest_open': {
-        const record = records.find(r => r.room === args.room);
+        const record = records.find(r => r.room === args.room && r.member && !r.secret);
         if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
         result = (await openStored(record, person)).view(); break;
       }

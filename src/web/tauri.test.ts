@@ -53,6 +53,24 @@ it('reads inactive rooms from storage and distinguishes unavailable activity fro
   } finally { bridge.dispose(); }
 });
 
+it('opens a saved room only after its invite has been redeemed', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  const relay = 'https://yoke.is';
+  const sub = 'A';
+  await store.signIn({ sub, name: sub, signedIn: true });
+  await store.write(sub, { room: 'pending', relay, key: 'key', name: sub, secret: 'pending-invite' });
+  const socket = vi.fn();
+  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1 }, () => sub, relay, [relay]);
+  try {
+    await expect(bridge.invoke('guest_open', { room: 'pending' })).rejects.toThrow('This browser no longer has the key');
+    expect(socket).not.toHaveBeenCalled();
+    expect(await bridge.invoke('guest_view')).toBeNull();
+  } finally {
+    bridge.dispose();
+    store.db.close();
+  }
+});
+
 it('refuses a send or leave from the old project while a different room is opening', async () => {
   const store = await BrowserStore.open(new IDBFactory());
   const sub = 'A', relay = 'https://yoke.is';

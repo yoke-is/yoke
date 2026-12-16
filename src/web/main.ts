@@ -1,12 +1,12 @@
 import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite } from "./client";
-import { takeFragment } from "./guest";
+import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;
-const initialInvite = takeFragment(location, history);
+const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
 if (callback) history.replaceState(null, "", "/");
 
 function notice(message: string) {
@@ -45,14 +45,25 @@ async function bootWeb() {
     changed: () => {},
   };
   const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, initialInvite);
-  client.auth.onSignedOut(() => location.replace("/"));
+  let sharedItem = initialSharedItem;
+  const takePendingSharedItem = () => {
+    const pending = env.session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
+    env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
+    return parseSharedItem(pending);
+  };
+  client.auth.onSignedOut(() => {
+    takePendingSharedItem();
+    location.replace("/");
+  });
 
   let resumeJoin = false;
   if (callback) {
     const invite = takeSignInInvite(env.session);
+    const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
       resumeJoin = !!invite;
+      sharedItem = invite ? null : item;
     } catch {
       notice("Sign-in didn't finish. Try signing in again.");
     }
@@ -61,6 +72,22 @@ async function bootWeb() {
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
     switch (cmd) {
+      case "web_shared_item": {
+        const item = sharedItem;
+        if (args.signedIn) sharedItem = null;
+        return item as T;
+      }
+      case "auth_sign_in": {
+        takePendingSharedItem();
+        if (sharedItem) env.session.setItem(SHARED_ITEM_AFTER_SIGN_IN, sharedItemFragment(sharedItem));
+        try { return await client.invoke<T>(cmd, args); }
+        catch (error) { takePendingSharedItem(); throw error; }
+      }
+      case "auth_cancel_sign_in": {
+        sharedItem = null;
+        takePendingSharedItem();
+        return client.invoke<T>(cmd, args);
+      }
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = false;
