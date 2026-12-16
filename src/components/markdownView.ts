@@ -5,6 +5,7 @@ import { connectionsRunning } from "../stopSignal";
 import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
 import { pageDeployAccess } from "./pageDeploy";
+import { roleIn } from "../role";
 import { prPill, prText } from "./prPill";
 import { prReferences, saysPr } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
@@ -26,7 +27,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
-    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), literal));
+    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), project, literal));
   };
   let images = 0;
   let pastes = 0;
@@ -37,7 +38,9 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
-      return page ? pagePreview(page, { ...pageDeployAccess(project ?? state.selected, state.role !== "host"), scope: `${scope || state.selected || "window"}:${index}`, guest: state.role !== "host", running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { url }) }) : h("p", { class: "notice" }, pageSummary(b));
+      const id = project ?? state.selected;
+      const guest = roleIn(id) !== "host";
+      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${scope || state.selected || "window"}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
     }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
@@ -53,7 +56,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, literal: (text: string) => string, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
@@ -62,17 +65,17 @@ function inline(x: Inline, decorate: Decorate, literal: (text: string) => string
       return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, literal, inLink)))];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
     case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], literal, true)))];
+      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
   }
 }
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
-export function link(href: string, children: Child[]): HTMLElement {
+export function link(href: string, children: Child[], project: string | null = null): HTMLElement {
   const ref = prReferences(href);
   if (ref.length === 1 && ref[0].kind === "pr" && ref[0].url === href) {
-    return prPill({ ...ref[0], text: children.map(c => typeof c === "string" ? c : c instanceof Node ? c.textContent : "").join("") }, null, call);
+    return prPill({ ...ref[0], text: children.map(c => typeof c === "string" ? c : c instanceof Node ? c.textContent : "").join("") }, project, call);
   }
 
   // No href: the webview then has no URL to open in this window (context menu, drag).

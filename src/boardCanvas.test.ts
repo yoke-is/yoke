@@ -655,7 +655,7 @@ describe("a card's canvases in a room", () => {
     hostAnswers = async (parts) => {
       await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
       await new Promise((r) => setTimeout(r, 0));
-      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+      await guestTake("r1", (async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     const el = await openCard("t-1", true);
     expect(tabs(el)).toEqual([]);
@@ -673,7 +673,7 @@ describe("a card's canvases in a room", () => {
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_load");
     expect(cmds).not.toContain("canvas_save");
-    expect(call).toHaveBeenCalledWith("guest_canvas_send", { parts: [expect.objectContaining({ doc: "t-1/c2", op: "sync1" })] });
+    expect(call).toHaveBeenCalledWith("guest_canvas_send", { id: "r1", parts: [expect.objectContaining({ doc: "t-1/c2", op: "sync1" })] });
   });
 
   it("on a guest's Mac, Send to agents asks the host, which snapshots its own copy", async () => {
@@ -692,7 +692,7 @@ describe("a card's canvases in a room", () => {
     hostAnswers = async (parts) => {
       await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
       await new Promise((r) => setTimeout(r, 0));
-      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+      await guestTake("r1", (async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     const el = await openCard("t-1", true);
     await vi.waitFor(() => expect(el.querySelector('.canvas-thumb[data-canvas="c1"]')).not.toBeNull());
@@ -780,7 +780,7 @@ describe("Share and Export on a canvas", () => {
     hostAnswers = async (parts) => {
       await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
       await new Promise((r) => setTimeout(r, 0));
-      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+      await guestTake("r1", (async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     // Ids no other test opens: a guest's live canvas stays joined across boards.
     const opened = () => call.mock.calls.filter((c) => c[0] === "guest_canvas_send").flatMap((c) => (c[1] as { parts: { doc: string; op: string }[] }).parts).filter((p) => p.op === "sync1").map((p) => p.doc);
@@ -801,7 +801,7 @@ describe("Share and Export on a canvas", () => {
     hostAnswers = async (parts) => {
       await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
       await new Promise((r) => setTimeout(r, 0));
-      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
+      await guestTake("r1", (async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     landOn("t-1");
     let el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);

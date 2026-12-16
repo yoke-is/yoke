@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
+import { focusAgain, focusKeyed } from "./dom";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -252,6 +253,7 @@ class Board {
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
+  private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
 
   constructor(
     readonly project: Project,
@@ -336,6 +338,7 @@ class Board {
       this.error = null;
       if (changed) this.render();
       this.land(beads);
+      this.landShared(beads);
       this.onBeads(beads);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
@@ -355,6 +358,7 @@ class Board {
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
       if (!same) this.render();
+      this.missShared();
     } finally {
       if (this.inflight === token) this.inflight = null;
     }
@@ -368,6 +372,7 @@ class Board {
   }
 
   async open(id: string) {
+    this.sharedItem = null;
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
@@ -519,12 +524,14 @@ class Board {
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
     const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    focusKeyed(pick, `assignee-pick:${b.id}`);
     pick.value = current;
     pick.disabled = this.assigning.has(b.id);
     pick.addEventListener("change", () => {
       if (pick.value === INVITE) {
         pick.value = current;
-        void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id));
+        // The board may have redrawn the picker by now: the dialog gives focus back to the new one.
+        void import("./components/dialogs").then((m) => (focusAgain(pick), m.openDialog("invite", this.project.id)));
         return;
       }
       void this.assign(b, pick.value);
@@ -839,7 +846,7 @@ class Board {
 
   /** In a room an added canvas is shared live: a guest's always, the host's when this project has a room open. */
   private async liveCanvas(bead: string, canvas: string): Promise<LivePanel | null> {
-    if (this.room) return (await import("./canvas/live")).guestPanel(this.call, bead, canvas);
+    if (this.room) return (await import("./canvas/live")).guestPanel(this.project.id, this.call, bead, canvas);
     const room = await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null);
     return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead, canvas) : null;
   }
@@ -856,13 +863,38 @@ class Board {
     void this.open(id);
   }
 
+  openShared(id: string, kind: "task" | "epic", onMissing: () => void) {
+    const target = { id, kind, onMissing };
+    this.sharedItem = target;
+    if (this.beads && !this.stale) this.landShared(this.beads);
+    else void this.refresh();
+    setTimeout(() => {
+      if (!this.stopped && this.sharedItem === target) this.missShared();
+    }, 10_000);
+  }
+
+  private missShared() {
+    const target = this.sharedItem;
+    this.sharedItem = null;
+    target?.onMissing();
+  }
+
+  private landShared(beads: Bead[]) {
+    // An empty guest list can mean the host's snapshot hasn't arrived yet.
+    if (!this.sharedItem || (this.room && !beads.length)) return;
+    const { id, kind, onMissing } = this.sharedItem;
+    this.sharedItem = null;
+    if (beads.some((b) => b.id === id && (kind === "epic") === (b.issue_type === "epic"))) void this.open(id);
+    else onMissing();
+  }
+
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
   private hostCanvasesSection(bead: string): HTMLElement | null {
     const ids = this.hostCanvases.get(bead);
     if (ids === undefined) {
       this.hostCanvases.set(bead, "asking");
       void import("./canvas/live")
-        .then((m) => m.guestCanvases(this.call, bead))
+        .then((m) => m.guestCanvases(this.project.id, this.call, bead))
         .catch(() => null)
         .then((got) => {
           if (this.stopped || this.hostCanvases.get(bead) !== "asking") return;
@@ -1914,7 +1946,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
+    return taskMediaGrid(images, { ...this.links.pageAccess?.(), scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { id: this.project.id, url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -2207,6 +2239,11 @@ export function stopBoard() {
 /** Open a bead's card on the shown board (the chat's bead chips use this). */
 export function openBead(id: string) {
   current?.open(id);
+}
+
+export function openSharedBead(project: string, id: string, kind: "task" | "epic", onMissing: () => void) {
+  if (current?.project.id === project) current.openShared(id, kind, onMissing);
+  else onMissing();
 }
 
 window.addEventListener("focus", () => current?.refresh());

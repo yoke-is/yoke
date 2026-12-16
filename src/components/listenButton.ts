@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2 } from "lucide";
 import { maskUrl } from "./icons";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
@@ -13,6 +13,7 @@ import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from ".
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 import { toast } from "./toast";
+import { guestHere } from "../role";
 import { followAlong } from "../speech/followAlong";
 import { updateSpeechOutput, onRepliesMuted, repliesMuted, speakModeActive } from "../speech/playback";
 
@@ -159,7 +160,7 @@ function redraw(s: PlayerState) {
  *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
  *  read and charge). `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestHere()) return null;
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
