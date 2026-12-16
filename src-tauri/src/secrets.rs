@@ -22,8 +22,12 @@ const PREFIXES: &[&str] = &[
     "ASIA",
 ];
 
-fn suspicious(word: &str) -> bool {
-    if PREFIXES.iter().any(|prefix| {
+/// Links anyone may open by design, so their long ids aren't keys. Only a known
+/// prefix inside one is hidden.
+const PUBLIC_LINKS: &[&str] = &["https://chief.bot/shared/"];
+
+fn prefixed(word: &str) -> bool {
+    PREFIXES.iter().any(|prefix| {
         word.match_indices(prefix).any(|(at, _)| {
             (at == 0 || !word.as_bytes()[at - 1].is_ascii_alphanumeric())
                 && word.len() - at - prefix.len()
@@ -33,7 +37,11 @@ fn suspicious(word: &str) -> bool {
                         8
                     }
         })
-    }) {
+    })
+}
+
+fn suspicious(word: &str) -> bool {
+    if prefixed(word) {
         return true;
     }
     if word.len() < 32 {
@@ -55,20 +63,32 @@ fn suspicious(word: &str) -> bool {
         || (word.len() >= 40 && word.bytes().all(|b| b.is_ascii_hexdigit()) && entropy >= 3.0)
 }
 
+/// The public link `rest` starts with, up to the end of its path.
+fn public_link(rest: &str) -> Option<&str> {
+    let base = PUBLIC_LINKS.iter().find(|base| rest.starts_with(**base))?;
+    let path = &rest[base.len()..];
+    let end = path
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "_/-".contains(c)))
+        .unwrap_or(path.len());
+    Some(&rest[..base.len() + end])
+}
+
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
-    let mut start = 0;
-    for (at, c) in text.char_indices() {
-        if !is_word(c) {
-            let word = &text[start..at];
-            out.push_str(if suspicious(word) { MARKER } else { word });
-            out.push(c);
-            start = at + c.len_utf8();
-        }
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let (piece, hide) = if let Some(link) = public_link(rest) {
+            (link, prefixed(link))
+        } else if is_word(c) {
+            let word = &rest[..rest.find(|c| !is_word(c)).unwrap_or(rest.len())];
+            (word, suspicious(word))
+        } else {
+            (&rest[..c.len_utf8()], false)
+        };
+        out.push_str(if hide { MARKER } else { piece });
+        rest = &rest[piece.len()..];
     }
-    let word = &text[start..];
-    out.push_str(if suspicious(word) { MARKER } else { word });
     out
 }
 
