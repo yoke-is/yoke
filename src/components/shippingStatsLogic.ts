@@ -1,0 +1,76 @@
+/** Shipping stats: for each person, the tasks they were Accountable for that shipped, by day. */
+
+export interface ClosedTask {
+  id: string;
+  status: string;
+  issue_type: string;
+  closed_at: string | null;
+  close_reason?: string | null;
+}
+
+/** Words a closing uses when the work went out: a merge, a release or a live deploy. */
+const SHIPPED = /\b(merged|landed|shipped|released|published|deployed|went live|is live|live on)\b/i;
+/** Closings that name a merge without shipping this task: a duplicate, a replaced task, an
+ *  unmerged pull request, or a lesson merged into memory. */
+const NOT_SHIPPED = /^\s*(duplicate|superseded)\b|\b(not|never) (merged|shipped|shipping)\b|\bunmerged\b|\bmerged into\b[^.;]*\bmemor(y|ies)\b/i;
+
+/** A closed task, not an epic, whose closing says it went out. */
+export function shippedWork(b: ClosedTask): boolean {
+  if (b.status !== "closed" || b.issue_type === "epic" || !b.closed_at) return false;
+  const why = b.close_reason ?? "";
+  return SHIPPED.test(why) && !NOT_SHIPPED.test(why);
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+/** A date's local day, as YYYY-MM-DD. */
+export const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/** `count` whole weeks, Sunday to Saturday, the last holding `today`: each week's seven day keys. */
+export function weeksEnding(today: Date, count: number): string[][] {
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay() - 7 * (count - 1));
+  return Array.from({ length: count }, (_, w) =>
+    Array.from({ length: 7 }, (_, d) => dayKey(new Date(start.getFullYear(), start.getMonth(), start.getDate() + w * 7 + d))));
+}
+
+export interface PersonShipped {
+  name: string;
+  total: number;
+  /** Day key → tasks shipped that day; days with none are absent. */
+  days: Map<string, number>;
+  /** The most shipped on any one day shown. */
+  busiest: number;
+}
+
+/** Each person's shipped tasks over `days` (day keys, oldest first), most shipped first. Everyone
+ *  in `people` is listed, with none when they shipped none; so is anyone else a task names. */
+export function shippedBy<T extends ClosedTask>(
+  beads: readonly T[],
+  accountable: (b: T) => string,
+  days: readonly string[],
+  people: readonly string[],
+): PersonShipped[] {
+  const shown = new Set(days);
+  const out: PersonShipped[] = [];
+  const of = (name: string) => {
+    let p = out.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!p) out.push((p = { name, total: 0, days: new Map(), busiest: 0 }));
+    return p;
+  };
+  for (const name of people) of(name);
+  for (const b of beads) {
+    if (!shippedWork(b)) continue;
+    const at = new Date(b.closed_at!);
+    if (Number.isNaN(at.getTime())) continue;
+    const day = dayKey(at);
+    if (!shown.has(day)) continue;
+    const p = of(accountable(b));
+    const n = (p.days.get(day) ?? 0) + 1;
+    p.days.set(day, n);
+    p.total += 1;
+    p.busiest = Math.max(p.busiest, n);
+  }
+  return out.map((p, i) => ({ p, i })).sort((a, b) => b.p.total - a.p.total || a.i - b.i).map(({ p }) => p);
+}
+
+/** A day's shade, 0 for none and 1 to 4 up to the person's busiest day. */
+export const level = (count: number, busiest: number) => (count <= 0 || busiest <= 0 ? 0 : Math.min(4, Math.ceil((count / busiest) * 4)));
