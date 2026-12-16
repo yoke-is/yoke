@@ -13,9 +13,10 @@ let open = false;
 let accountShown = false;
 let outside: AbortController | null = null;
 
-function setOpen(on: boolean) {
+/** `byPointer`: a press outside closed it, and the press puts focus where it landed. */
+function setOpen(on: boolean, byPointer = false) {
   const was = open;
-  const inside = !!document.activeElement?.closest(".account");
+  const inside = !byPointer && !!document.activeElement?.closest(".account");
   open = on;
   accountShown = false;
   outside?.abort();
@@ -24,13 +25,22 @@ function setOpen(on: boolean) {
     // A press anywhere outside the menu and its row closes it.
     outside = new AbortController();
     document.addEventListener("pointerdown", (e) => {
-      if (!(e.target instanceof Element && e.target.closest(".account"))) close();
+      if (!(e.target instanceof Element && e.target.closest(".account"))) setOpen(false, true);
     }, { capture: true, signal: outside.signal });
   }
   render();
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
   if (on && !was) document.querySelector<HTMLElement>(".account-menu .item")?.focus();
-  else if (!on && was && inside) document.querySelector<HTMLElement>(".account .account-row, .account .account-more")?.focus();
+  else if (!on && was && inside) document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
+}
+
+/** After a render rebuilds the open menu, put focus back on the item that had it, so the
+ *  arrow keys keep working. Called while the old menu is still in the page. */
+function keepFocus() {
+  const old = document.activeElement?.closest(".account-menu");
+  if (!old) return;
+  const at = [...old.querySelectorAll(".item")].indexOf(document.activeElement as Element);
+  queueMicrotask(() => document.querySelectorAll<HTMLElement>(".account-menu .item")[at]?.focus());
 }
 
 /** Up and Down move between the menu's items, wrapping at the ends. */
@@ -61,7 +71,8 @@ export function resetAccountMenu() {
 }
 
 function avatar(p: Person): HTMLElement {
-  return h("span", { class: "avatar", "aria-hidden": "true" }, (Array.from(shownName(p))[0] ?? "?").toUpperCase());
+  const first = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(shownName(p))[Symbol.iterator]().next().value?.segment;
+  return h("span", { class: "avatar", "aria-hidden": "true" }, (first ?? "?").toUpperCase());
 }
 
 function item(label: string, onClick: () => void): HTMLButtonElement {
@@ -79,6 +90,7 @@ function menu(p: Person | null): HTMLElement {
       }, "item menu-head")
     : null;
   head?.setAttribute("aria-expanded", String(accountShown));
+  keepFocus();
   const updates = updateMenuItems(close);
   const el = h(
     "div",
