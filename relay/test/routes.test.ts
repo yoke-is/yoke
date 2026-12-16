@@ -36,6 +36,9 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/signed-in",
     "https://yoke.is/signed-in?code=x",
     "https://yoke.is/auth-logo.svg",
+    "https://yoke.is/api/deploys/proj_1",
+    "https://yoke.is/api/deploys/proj_1/rollback",
+    "https://yoke.is/api/mail/device_1",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });
@@ -47,6 +50,8 @@ describe("production routes on yoke.is", () => {
     expect(routed("https://yoke.is/apix")).toBe(false);
     expect(routed("https://yoke.is/signin")).toBe(false);
     expect(routed("https://yoke.is/auth-logo.png")).toBe(false);
+    expect(routed("https://yoke.is/api/mailing")).toBe(false);
+    expect(routed("https://yoke.is/api/deploysx")).toBe(false);
   });
 
   it("reserves the /api/credits prefix for the relay, which answers unknown paths with 404", () => {
