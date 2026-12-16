@@ -361,12 +361,15 @@ caller and valid hosting configuration. Roll out staging before production; rout
 does not enable deploys. See [hosting setup](../hosting/README.md) for the environment pairs.
 
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
-  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
+  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`) for
+  the project's own preview, or `<project>.<product>` (the same characters) for a named product.
+  Each preview has its own Worker, live slot, access setting and Deploy pack. The deploy,
+  takedown, status, rollback, access and grant routes accept either form.
   Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
   base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
   `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
   or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
-  `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
+  `ydp-` plus 20 hex characters of SHA-256 of the user id, a newline and the preview id. The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
   carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
@@ -375,13 +378,14 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
   serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
   again returns to the newer upload. A version carries its own static assets. Answers 200
-  `{ url }`; 404 `nothing_live` when the project isn't in the person's live list; 409
+  `{ url }`; 404 `nothing_live` when the preview isn't in the person's live list; 409
   `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
   counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`. The preview's links, grants and sessions are deleted with it.
 - `POST /api/deploys/<project>/links` makes a link that lets one person outside the project open the
-  caller's live preview, and answers 200 `{ id, url, expires }`. `url` holds the secret, which no
+  caller's live preview, and answers 200 `{ id, url, expires }`. The links routes use the base
+  project id. `url` holds the secret, which no
   other answer repeats. It can be used once, within 7 days. 404 `nothing_live`; 409
   `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
   preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
@@ -399,7 +403,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
   the previews they opened.
-- `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
+- `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
   or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
@@ -420,8 +424,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set;
   429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
   Cloudflare is called; 429 `daily_quota` past 20 deploys in a UTC day, and 429 `live_quota` for a
-  new project while 10 of the person's previews are live (both kept in the person's
-  `CreditAccount` object: the day's count and the ids of their live projects; a takedown frees a
+  new preview while 10 of the person's previews are live (both kept in the person's
+  `CreditAccount` object: the day's count and the ids of their live previews; a takedown frees a
   place; a deploy refused here isn't counted, one that fails at Cloudflare is, and a failed first
   deploy's half-made Worker is taken down before its place is given back); 402
   `insufficient_credits` with `price_credits` when the period can't be paid for (its place is
