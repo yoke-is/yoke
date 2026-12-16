@@ -82,7 +82,9 @@ export function avatar(name: string, photo: string | null | undefined): HTMLElem
   return h("span", { class: "avatar", "aria-hidden": "true" }, face(photo, (first ?? "?").toUpperCase()));
 }
 
-/** A project member's avatar, with who it is on hover and for a screen reader. */
-export function memberAvatar(letters: string, name: string, photo?: string | null, label = name): HTMLElement {
-  return h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, face(photo, letters));
+/** A project member's avatar, with who it is on hover and for a screen reader (`label`). Beside
+ *  their name it needs no words of its own: `label` is null there. */
+export function memberAvatar(letters: string, name: string, photo?: string | null, label: string | null = name): HTMLElement {
+  const words: Record<string, string> = label === null ? { "aria-hidden": "true" } : { title: name, role: "img", "aria-label": label };
+  return h("span", { class: "member-avatar", ...words }, face(photo, letters));
 }

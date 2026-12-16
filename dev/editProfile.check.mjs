@@ -1,7 +1,7 @@
 // Headless check of Edit profile in the mock, in Chromium and in WebKit (the app's own engine):
-// the name and photo a person sets show in their account row, and other people's photos show in
-// the project header, the Share dialog and an Owner guest's list. A phone's sideways picture comes
-// out upright, square and without the rest of its file.
+// the name and photo a person sets show in their account row, and people's photos show in the
+// project header, the Share dialog, the People page and an Owner guest's list. A phone's sideways
+// picture comes out upright, square and without the rest of its file.
 //   python3 scripts/check-ui.py -- node dev/editProfile.check.mjs OUT_DIR
 // With --base origin/main it also takes the same views before the change.
 import assert from 'node:assert/strict';
@@ -179,12 +179,22 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     await share.locator('.share-person').first().scrollIntoViewIfNeeded();
     await shot('7-share', page.getByRole('dialog', { name: /^Share the/ }));
 
+    await open('signedin=1&ownphoto=1&members=5');
+    await page.locator('.side').getByRole('button', { name: 'People', exact: true }).click();
+    const directory = page.locator('main.directory');
+    await directory.locator('.dir-person').nth(2).waitFor();
+    if (!before) {
+      await round(directory, 4);
+      await directory.locator('.dir-person').first().locator('.face').waitFor();
+    }
+    await shot('8-people');
+
     await open('signedin=1&mode=guest&access=owner');
     await page.getByRole('button', { name: "See who's here" }).click();
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');
     if (!before) await round(facts, 1);
-    await shot('8-owner-guest', facts);
+    await shot('9-owner-guest', facts);
 
     assert.deepEqual(errors, []);
     console.log(`${engine} (${tag}): OK`);

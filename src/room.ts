@@ -508,7 +508,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             h(
               "div",
               { class: "share-person" },
-              memberAvatar(initials(m.name), m.name, photoAt(m.photo)),
+              memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
