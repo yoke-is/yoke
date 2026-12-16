@@ -781,6 +781,25 @@ describe("invites", () => {
     expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
   });
 
+  it("someone who leaves while waiting, just before the host's Remove lands, is still removed", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: tok })).status).toBe(204);
+    // Their row went with the leave; the Remove still counts.
+    const remove = await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken });
+    expect([remove.status, await remove.json()]).toEqual([404, { error: "no_member" }]);
+    const refused = await redeem(r.room, link.secret, tok);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "removed" });
+    // A new invite still lets them wait for Admit, marked as returning.
+    expect(await (await redeem(r.room, await invite(r), tok)).json()).toMatchObject({ admitted: false });
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: false, returning: true });
+  });
+
   it("someone removed who leaves while waiting to come back is still removed", async () => {
     const r = await createRoom();
     const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
