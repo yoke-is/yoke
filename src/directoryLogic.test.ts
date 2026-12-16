@@ -27,6 +27,16 @@ describe("directory", () => {
     expect(directory("DROdio", null, projects).map((p) => [p.name, p.you])).toEqual([["DROdio", true], ["Ana", false], ["Ben", false], ["Zed", false]]);
   });
 
+  it("gives each person the photo a room has for them, and a Mac's account none", () => {
+    const at = (n: string) => `https://img.clerk.com/${n}`;
+    const [p, q] = projects;
+    const people = directory("DROdio", null, [
+      { ...p, members: [{ name: "Ana", admitted: true, photo: null }, { name: "Ben", admitted: true }, { name: "Cy", admitted: false, photo: at("cy") }] },
+      { ...q, members: [{ name: "Ana", admitted: true, photo: at("ana") }] },
+    ]);
+    expect(people.map((x) => [x.name, x.photo])).toEqual([["DROdio", null], ["Ana", at("ana")], ["Ben", null], ["Zed", null]]);
+  });
+
   it("says what each person may do in each project", () => {
     const [me, ana, ben] = directory("DROdio", null, projects);
     expect(me.roles.map((r) => [r.projectName, r.role])).toEqual([["Yoke", "host"], ["Site", "host"]]);
@@ -112,6 +122,6 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ name: "You", you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
   });
 });
