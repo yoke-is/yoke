@@ -158,7 +158,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             paired
               ? settingsHelp("Every phone that scanned this Mac's code can see and act on your projects, including one with alerts turned off. Unpairing cuts them all off; pair again to use one.")
               : null,
-            paired ? h("p", { class: "help" }, "Unpair cuts off every phone.") : null,
+            paired ? h("p", { class: "help", id: "phone-unpair-help" }, "Unpair cuts off every phone.") : null,
             paired ? unpairButton() : null,
           )
         : null,
@@ -169,6 +169,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
 
   function unpairButton() {
     const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
+    b.setAttribute("aria-describedby", "phone-unpair-help");
     b.disabled = unpairing || pairingNow;
     return h("div", { class: "row" }, b);
   }

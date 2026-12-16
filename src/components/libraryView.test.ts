@@ -236,3 +236,30 @@ describe("a pill's recheck while an add finishes", () => {
     }
   });
 });
+
+describe("a reply kept from the chat before the Library's first list arrives", () => {
+  it("is shown once that list answers without it", async () => {
+    vi.resetModules();
+    const { keptInLibrary, libraryView: fresh } = await import("./libraryView");
+    const call = app.call as unknown as Mock<(cmd: string) => Promise<unknown>>;
+    const base = call.getMockImplementation()!;
+    let answerList = () => {};
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "library_list") {
+        const list = [...items];
+        await new Promise<void>((r) => (answerList = r));
+        return list;
+      }
+      return base(cmd);
+    });
+    try {
+      fresh(project);
+      keptInLibrary("p1", { id: "k1", kind: "text", title: "Kept reply", mime: "text/plain", size: 1, excerpt: "", file: "k1.txt", added_by: "AD", added_at: 9 } as never);
+      answerList();
+      await flush();
+      expect(fresh(project).textContent).toContain("Kept reply");
+    } finally {
+      call.mockImplementation(base);
+    }
+  });
+});
