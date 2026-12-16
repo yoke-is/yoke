@@ -25,8 +25,8 @@ try {
   console.log(`${kind}: card before ${hasCard}, light before ${await light.count()}`);
   await page.screenshot({ path: `${out}/${kind}-1-chat-before.png` });
 
-  await page.getByRole('button', { name: 'Invite people' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Share this Project' });
+  await page.locator('button.bar-act[aria-label="Invite people"]').click();
+  const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
   const admit = dialog.getByRole('button', { name: 'Admit Wren Ito' });
   await admit.waitFor();
   await dialog.screenshot({ path: `${out}/${kind}-2-share-before.png` });
