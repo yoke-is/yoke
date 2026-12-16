@@ -338,11 +338,26 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list li { padding: 6px 0; border-top: 1px solid var(--rule); font-size: 12.5px; }
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
 .board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
-/* The task drawer's assignee picker, styled like the memory editor's. */
+/* People attached to a task, with suggestions anchored to the editable tags. */
 .drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
-.drawer .arci-remove { border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
+.drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
 .drawer .arci-note { flex-basis: 100%; font-size: 11px; }
-.drawer .assignee-pick, .drawer .accountable-pick, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .task-person-input, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.drawer .assignee-label { display: inline-flex; align-items: center; gap: 6px; }
+.drawer .assignee-label { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
+.drawer .task-people-picker { position: relative; display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
+.drawer .task-people-picker .arci-chip { min-width: 0; max-width: 100%; }
+.drawer .arci-default { color: var(--muted); }
+.drawer .arci-person { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer .task-person-input { width: 8.5rem; min-width: 0; font: inherit; }
+.drawer .task-people-options {
+  position: absolute; inset: calc(100% + 3px) 0 auto auto; z-index: 2;
+  width: max-content; min-width: max(100%, 8.5rem); max-width: 200px; max-height: 156px; overflow: auto;
+  padding: 3px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white);
+  box-shadow: 0 5px 14px rgba(21, 20, 15, .12); font-size: 12px;
+}
+.drawer .task-people-option, .drawer .task-people-group { padding: 3px 6px; }
+.drawer .task-people-option { overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
+.drawer .task-people-option:is(:hover, [aria-selected="true"]) { background: var(--side-sel); }
+.drawer .task-people-group { font-weight: 600; color: var(--muted); }
