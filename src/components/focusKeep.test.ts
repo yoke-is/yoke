@@ -69,6 +69,15 @@ it("falls back when the control is gone or disabled after the redraw", () => {
   expect(document.activeElement).toBe(document.querySelector(".close"));
 });
 
+it("with a spot per control, a control that disappears before the focused one doesn't move focus onto another", () => {
+  render();
+  item("Sign out").focus();
+  const spots = ["Profile", "Settings", "Sign out"].map((n) => ({ within: ".menu", controls: `.item[data-name="${n}"]`, fallback: ".close" }));
+  names = ["Settings", "Sign out"];
+  redrawKeepingFocus(render, ...spots);
+  expect(document.activeElement).toBe(item("Sign out"));
+});
+
 it("leaves focus alone outside its controls, and when the control survives or focus moved on", () => {
   render();
   const outside = document.createElement("input");

@@ -85,7 +85,8 @@ function redraw() {
   redrawKeepingFocus(
     render,
     { controls: ".shipped-open", key: "data-product" },
-    { within: PANEL, controls: PANEL_CONTROLS.join(", "), fallback: `${PANEL} .side-panel-close` },
+    // One spot per control, so each is found again by what it is, never by its place.
+    ...PANEL_CONTROLS.map((controls) => ({ within: PANEL, controls, fallback: `${PANEL} .side-panel-close` })),
   );
 }
 
