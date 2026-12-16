@@ -2705,7 +2705,11 @@ fn fit_beads_within(list: &serde_json::Value, reserve: usize) -> serde_json::Val
     let all = list.as_array().cloned().unwrap_or_default();
     let (open, closed): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b["status"] != "closed");
     let (mut beads, mut size, mut omitted) = (Vec::new(), 40, 0);
-    for b in open.into_iter().chain(closed) {
+    for mut b in open.into_iter().chain(closed) {
+        // Why a task was closed is the host's own record, read only by its Deploy tab.
+        if let Some(b) = b.as_object_mut() {
+            b.remove("close_reason");
+        }
         let n = b.to_string().len() + 1;
         if size + n + reserve > MAX_PLAIN {
             omitted += 1;
@@ -3230,6 +3234,18 @@ pub(crate) mod tests {
     use super::*;
     use crate::chat::Role;
     use std::cell::RefCell;
+
+    #[test]
+    fn room_beads_leave_out_why_a_task_was_closed() {
+        let list = serde_json::json!([
+            {"id": "a-1", "title": "Ship it", "status": "closed", "close_reason": "Merged in #12"},
+            {"id": "a-2", "title": "Open one", "status": "open"},
+        ]);
+        let fitted = fit_beads(&list);
+        assert_eq!(fitted["beads"].as_array().unwrap().len(), 2);
+        assert!(!fitted.to_string().contains("close_reason"));
+        assert!(!fitted.to_string().contains("Merged in #12"));
+    }
 
     #[derive(Default)]
     pub(crate) struct FakeSous {

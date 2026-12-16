@@ -11,6 +11,7 @@ import { reloadCi, starterCi } from "./starterCi";
 import { COST } from "../knightwatchSettings";
 import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 import { pullRequestSection, reloadPullCount, type OpenPull } from "./deployPulls";
+import { reloadShipping, shippingSection } from "./shippingStats";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -228,6 +229,7 @@ async function refresh(p: Project, state: Loaded) {
   reloadPreview(p);
   reloadCi(p);
   reloadAsk(p, () => void refresh(p, state));
+  reloadShipping(p);
   state.loading = true;
   state.error = undefined;
   render();
@@ -307,5 +309,6 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
       h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id))) : null,
+    shippingSection(p),
   );
 }
