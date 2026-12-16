@@ -4,6 +4,7 @@
 # a throwaway repo with an origin/main ref stands in for a worktree.
 # Run: bash scripts/tests/stop-cargo-check.test.sh
 set -uo pipefail
+unset YOKE_CARGO
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
@@ -67,8 +68,8 @@ run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works 
 # Every command on this machine's PATH but cargo, linked into one directory, and a HOME
 # with none.
 nocargo="$tmp/nocargo"; mkdir -p "$nocargo"; IFS=: read -ra dirs <<< "$PATH"
-for d in "${dirs[@]}"; do for f in "$d"/*; do n="${f##*/}"
-  [ "$n" != cargo ] && [ -x "$f" ] && [ ! -e "$nocargo/$n" ] && ln -s "$f" "$nocargo/$n"
+for d in "${dirs[@]}"; do [ -n "$d" ] || continue; for f in "$d"/*; do n="${f##*/}"
+  [ "$n" != cargo ] && [ -f "$f" ] && [ -x "$f" ] && [ ! -e "$nocargo/$n" ] && ln -s "$f" "$nocargo/$n"
 done; done
 expect "the cargo-free PATH has git but no cargo" "git" "$(PATH="$nocargo" command -v git >/dev/null && echo git)$(PATH="$nocargo" command -v cargo)"
 reset; echo '// edit' >> "$r/src-tauri/src/main.rs"
