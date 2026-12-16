@@ -44,6 +44,9 @@ const HOSTED = String.raw`(?:(?:${LABEL}){2,}[a-z]{2,}|${LABEL}(?:app|so|run|inf
 // (/O'Connor?code=1), so no part of a path or query is left to be read.
 const URL_CHARS = String.raw`[^\s<>"\x60]+`;
 const URL_RUN = new RegExp(String.raw`https?:\/\/${URL_CHARS}|(?<![\p{L}\p{N}.@/_\\-])(?:${HOST}[/?#]|${HOSTED})${URL_CHARS}`, "giu");
+// The rest of an address chat cut its link short of: up to a space, or a dash, ellipsis or
+// double quote, which chat ends links at because a real address would percent-encode them.
+const GLUED = /^[^\s<>"\x60“”«»…–—]+/;
 // Sentence punctuation and closing quotes after an address, which are read as written.
 const URL_TRAIL = /[.,;:!?'’)\]}]+$/;
 // Link words that are themselves an address: a URL with a scheme, or a schemeless address.
@@ -126,7 +129,7 @@ class Reader {
     let at = 0;
     if (this.glued) {
       this.glued = false;
-      at = (/^[^\s<>"\x60]+/.exec(s)?.[0] ?? "").replace(URL_TRAIL, "").length;
+      at = (GLUED.exec(s)?.[0] ?? "").replace(URL_TRAIL, "").length;
     }
     for (const m of s.matchAll(URL_RUN)) {
       if (m.index < at) continue;
@@ -179,6 +182,7 @@ class Reader {
       if (child.nodeType === 3) this.text(child as Text);
       else if (child.nodeType === 1) this.element(child as Element);
     }
+    this.glued = false;
     if (paragraph) this.close();
   }
 }

@@ -187,6 +187,20 @@ describe("prepareSpeech", () => {
     }
   });
 
+  it("reads the words after a link that chat ends at a dash, ellipsis or quote, or at its element's end", () => {
+    for (const [text, spoken] of [
+      ["See yoke.is—it works.", "See link to yoke.is—it works."],
+      ["See yoke.is/docs…then go.", "See link to yoke.is…then go."],
+      ["See “yoke.is/docs”now.", "See “link to yoke.is”now."],
+    ]) {
+      const el = reply("");
+      el.append(...markdown(text));
+      expect(prepareSpeech(el)[0].text, text).toBe(spoken);
+    }
+    const [p] = prepareSpeech(reply(`<p><strong><a data-href="https://yoke.is/docs">yoke.is/docs</a></strong>now.</p>`));
+    expect(p.text).toBe("link to yoke.isnow.");
+  });
+
   it("reads an address with an apostrophe in its path as its site, leaving a closing quote", () => {
     const [p] = prepareSpeech(reply("<p>Try 'a.com/x', ‘c.com/teachers’/reset?code=1234’ and myapp.vercel.app/#/x.</p>"));
     expect(p.text).toBe("Try 'link to a.com', ‘link to c.com’ and link to myapp.vercel.app.");
