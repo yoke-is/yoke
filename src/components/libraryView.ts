@@ -8,7 +8,7 @@ import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
@@ -28,6 +28,8 @@ interface Shelf {
   /** The title of the item whose reference was copied last. */
   copied?: string;
   reads: Reads;
+  /** Changes confirmed since the list read last started, made again on a list that predates them. */
+  local: LocalChange[];
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
   /** The item edited last, as it was, for Undo. */
@@ -83,6 +85,8 @@ interface Recording {
 let recording: Recording | null = null;
 /** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
 let micTurn = 0;
+/** The project whose Library is on screen, or null once the Library is left. */
+let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
@@ -91,13 +95,20 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false } };
+    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
   }
   return s;
 }
 
 const REFRESH_FAILED = "Couldn't refresh the Library:";
+
+/** Makes a change the host confirmed to the list shown, and keeps it so a list read that
+ *  started before it can't undo it on screen. */
+function confirmed(s: Shelf, c: Omit<LocalChange, "turn">) {
+  if (Array.isArray(s.items)) s.items = applyChange(s.items, c);
+  s.local.push({ turn: s.reads.started, ...c });
+}
 
 async function load(p: Project) {
   const s = shelf(p.id);
@@ -109,7 +120,7 @@ async function load(p: Project) {
     if (turn > r.applied) {
       r.applied = turn;
       r.failed = false;
-      s.items = items;
+      ({ items: s.items, pending: s.local } = withLocalChanges(items, s.local, turn));
       if (s.error?.startsWith(REFRESH_FAILED)) s.error = undefined;
     }
   } catch (e) {
@@ -132,7 +143,7 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
   render();
   try {
     const added = await call<LibraryItem>("library_add", { id: p.id, item });
-    if (Array.isArray(s.items)) s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
+    if (Array.isArray(s.items)) confirmed(s, { put: added });
     else void load(p);
     return added;
   } catch (e) {
@@ -204,7 +215,7 @@ async function remove(p: Project, item: LibraryItem) {
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
-    if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
+    confirmed(s, { gone: item.id });
     contents.delete(item.id);
     previews.delete(item.id);
     thumbnails.delete(thumbnailKey(p.id, item));
@@ -305,7 +316,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
   render();
   try {
     const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { ...change, expected: before } });
-    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === i.id ? after : x));
+    confirmed(s, { put: after });
     if ("text" in change) {
       contents.delete(i.id);
       previews.delete(i.id);
@@ -328,7 +339,7 @@ async function undoEdit(p: Project) {
   render();
   try {
     const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
-    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === back.id ? back : x));
+    confirmed(s, { put: back });
     contents.delete(back.id);
     previews.delete(back.id);
     s.error = undefined;
@@ -418,11 +429,13 @@ async function addPaste(p: Project, find = false) {
     render();
     return;
   }
-  const added = await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, titled: true, text });
+  const title = f.pasteTitle.value;
+  const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
-    f.paste.value = "";
-    f.pasteTitle.value = "";
-    shelf(p.id).adder = null;
+    // A save can take seconds: only what it saved is cleared, never what was typed since.
+    if (f.paste.value === text) f.paste.value = "";
+    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -453,13 +466,14 @@ async function addMemoryFile(p: Project, file: File) {
 
 async function addUrl(p: Project) {
   const f = inputs(p);
-  const url = webAddress(f.url.value);
+  const typed = f.url.value;
+  const url = webAddress(typed);
   if (!url) {
     shelf(p.id).error = "Add a web address, like https://example.com.";
     render();
     return;
   }
-  if (await add(p, "the link", { kind: "url", url })) {
+  if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.url.value = "";
     shelf(p.id).adder = null;
     render();
@@ -541,6 +555,7 @@ async function saveTake(p: Project) {
 
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
+  onScreen = null;
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
   micTurn++;
@@ -938,6 +953,9 @@ export function libraryView(p: Project): HTMLElement {
   if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
+  // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
+  else if (onScreen !== p.id) void load(p);
+  onScreen = p.id;
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
   for (const d of DENSITIES) {
@@ -1004,7 +1022,7 @@ export function libraryView(p: Project): HTMLElement {
 /** An item kept from the chat: shown at the top of the project's Library if it's loaded. */
 export function keptInLibrary(project: string, item: LibraryItem) {
   const s = shelves.get(project);
-  if (s && Array.isArray(s.items)) s.items = [item, ...s.items.filter((i) => i.id !== item.id)];
+  if (s) confirmed(s, { put: item });
 }
 
 const requested = new Set<string>();
