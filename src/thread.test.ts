@@ -182,6 +182,25 @@ describe("mention autocomplete", () => {
 });
 
 describe("turns", () => {
+  it("keys each reply uniquely within its turn, and keeps a reply's key when a late note sorts in ahead of it", () => {
+    const sent: ChatEvent = { type: "sent", id: "A", at: 0, text: "hi", to: "Y", label: "AD" };
+    const final: ChatEvent = { type: "reply", id: "A", at: 5, file: "A.md", seq: null, is_final: true, text: "done" };
+    // One poll stamps every file it finds with the same time.
+    const note: ChatEvent = { type: "reply", id: "A", at: 5, file: "A.1.md", seq: 1, is_final: false, text: "working" };
+    const before = turns([sent, final])[0].replies.map((r) => r.key);
+    const after = turns([sent, final, note])[0].replies;
+    expect(after.map((r) => r.text)).toEqual(["working", "done"]);
+    expect(after[1].key).toBe(before[0]);
+    expect(new Set(after.map((r) => r.key)).size).toBe(2);
+  });
+
+  it("keys two bot lines of the same exchange and millisecond apart", () => {
+    const bot = (role: "me" | "bot", text: string): ChatEvent => ({ type: "bot", id: "B", at: 7, alias: "grok", role, from: role === "bot" ? "Grok" : "me", text });
+    const keys = turns([bot("me", "ask"), bot("bot", "one"), bot("bot", "two")])[0].replies.map((r) => r.key);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(2);
+  });
+
 
   it("carries the sent group without mixing one recipient's reply or cancellation into the other", () => {
     const events: ChatEvent[] = [
@@ -499,7 +518,7 @@ describe("beadMentions", () => {
     const child = turns([ev({ type: "sent", id: "m8", at: 1, text: `yoke-7k2.4 first, ${"y ".repeat(100)}then yoke-7k2 itself`, to: "p", label: "AD", author: me })]);
     expect(beadMentions(child, "yoke-7k2")[0].snippet).toMatch(/then yoke-7k2 itself$/);
     const noted = turns(events);
-    expect(beadMentions([{ ...noted[1], replies: [{ at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
+    expect(beadMentions([{ ...noted[1], replies: [{ key: "bot|m2|note|1", at: 1, text: "yoke-7k2.4 working", isFinal: false, note: true }] }], "yoke-7k2.4").map((m) => m.key)).toEqual(["m2"]);
   });
 });
 

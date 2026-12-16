@@ -3,9 +3,10 @@
 import { Copy, Download, MessageSquare, Pencil, Share2 } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
-import { icon, iconButton, type Icon } from "./icons";
-import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { writeClipboard } from "./copyButton";
+import { iconButton } from "./icons";
+import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { createViewerAnnotation } from "./viewerAnnotation";
 
 export interface Viewed {
   name: string;
@@ -16,11 +17,13 @@ export interface Viewed {
 }
 
 export interface ViewerActions {
-  copy: () => Promise<void>;
+  /** Each action receives the image currently displayed in the viewer. */
+  copy: (picture: string) => Promise<void>;
   /** True after saving the image, false when the person dismisses the picker. */
-  download: () => Promise<boolean>;
+  download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
-  chat?: () => void;
+  chat: (picture: string) => void;
+  requiresAnnotationToChat?: boolean;
 }
 
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
@@ -54,31 +57,63 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
   const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
-  const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name });
+  const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
     : first;
   const note = h("p", { class: "viewer-note", role: "status" });
   const share = !v.pdf && !browserGuest && isShareableImage(v.picture) ? shareActions(first, note) : null;
-  const tools = !v.pdf && actions ? imageActions(actions, note, () => shut(), share?.trigger) : share ? [share.trigger] : [];
-  const bar = tools.length ? h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...tools) : null;
+  const tools = !v.pdf && actions ? imageActions(actions, first, note, startAnnotation, () => shut(), share?.trigger) : null;
+  const bar = tools?.bar ?? (share && h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, share.trigger));
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
   let watcher: IntersectionObserver | null = null;
+  let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
+  const say = (message: string) => { note.textContent = message; };
+
+  function startAnnotation() {
+    if (!tools || annotation) return;
+    share?.dismiss(false);
+    first.hidden = tools.bar.hidden = true;
+    annotation = createViewerAnnotation(first, finishAnnotation, say);
+    dialog.insertBefore(annotation.el, note);
+    annotation.mount();
+  }
+
+  function finishAnnotation(picture?: string) {
+    const finished = annotation;
+    if (!tools || !finished) return;
+    annotation = null;
+    finished.dispose();
+    finished.el.remove();
+    if (picture) first.src = picture;
+    first.hidden = tools.bar.hidden = false;
+    tools.updateChat();
+    tools.annotate.focus();
+  }
+
   const shut = () => {
     document.removeEventListener("keydown", key, true);
     watcher?.disconnect();
+    annotation?.dispose();
+    annotation = null;
     scrim.remove();
     (typeof opener === "function" ? opener() : opener)?.focus();
   };
   const key = (e: KeyboardEvent) => {
     // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
-    if (!scrim.isConnected) return document.removeEventListener("keydown", key, true);
+    if (!scrim.isConnected) {
+      annotation?.dispose();
+      annotation = null;
+      return document.removeEventListener("keydown", key, true);
+    }
     if (e.key === "Escape") {
+      if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (share && !share.panel.hidden) share.dismiss();
+      if (annotation) finishAnnotation();
+      else if (share && !share.panel.hidden) share.dismiss();
       else shut();
     }
   };
@@ -86,13 +121,17 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
-  // Focus stays in the viewer, including the open share options or scrollable PDF pages.
+  // Focus stays in the viewer, including the active editor, Share options or PDF pages.
+  const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
   dialog.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab") return;
+    if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
-    const stops: HTMLElement[] = v.pdf ? [close, body] : [close, ...tools.flatMap((tool) =>
-      share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls.filter((control) => !control.disabled)] : [tool],
-    )];
+    const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, [tabindex]",
+    )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
+      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
+        share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls.filter((control) => !control.disabled)] : [tool],
+      )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
     const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
     stops[next].focus();
@@ -110,12 +149,12 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-function imageActions(actions: ViewerActions, note: HTMLElement, close: () => void, share?: HTMLButtonElement) {
+function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTMLElement, startAnnotation: () => void, close: () => void, share?: HTMLButtonElement) {
   let busy = false;
   const run = async (act: () => Promise<boolean>, success: string, failure: string) => {
     if (busy) return;
     busy = true;
-    const controls = [copy, download];
+    const controls = [copy, download, annotate];
     for (const button of controls) button.setAttribute("aria-disabled", "true");
     note.textContent = "";
     try {
@@ -128,21 +167,30 @@ function imageActions(actions: ViewerActions, note: HTMLElement, close: () => vo
     }
   };
   const copy = iconButton(Copy, "Copy", () => void run(async () => {
-    await actions.copy();
+    await actions.copy(image.src);
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
-  const download = iconButton(Download, "Download", () => void run(() => actions.download(), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const unavailable = (node: Icon, name: string, title = `${name} (coming soon)`) => h("button", {
-    type: "button", class: "viewer-action", "aria-label": name, "aria-disabled": "true", title,
-  }, icon(node));
-  const ask = actions.chat;
-  const noContext = "No text or labeled items in this selection.";
-  if (!ask) note.textContent = noContext;
-  const chat = ask ? iconButton(MessageSquare, "Chat", () => {
+  const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
+  const annotate = iconButton(Pencil, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const original = image.src;
+  const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
+  const chat = iconButton(MessageSquare, "Chat", () => {
+    if (!canChat()) return;
+    const picture = image.src;
     close();
-    ask();
-  }, "viewer-action") : unavailable(MessageSquare, "Chat", noContext);
-  return [copy, download, unavailable(Pencil, "Annotate"), ...(share ? [share] : []), chat];
+    actions.chat(picture);
+  }, "viewer-action");
+  const updateChat = () => {
+    const available = canChat();
+    const explanation = "No text or labeled items in this selection.";
+    chat.title = available ? "Chat" : explanation;
+    if (available) chat.removeAttribute("aria-disabled");
+    else chat.setAttribute("aria-disabled", "true");
+    note.textContent = available ? "" : explanation;
+  };
+  updateChat();
+  const buttons = [copy, download, annotate, ...(share ? [share] : []), chat];
+  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
