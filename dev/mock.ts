@@ -83,6 +83,10 @@ const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+// ?social=x begins with a test account connected. Mock publication and undo stay in this page.
+let mockX = params.get("social") === "x" ? "yoke_demo" : null;
+let mockPostId = 0;
+const mockXPosts = new Set<string>();
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
 let mockKwInstalled = false;
@@ -1015,6 +1019,24 @@ mockIPC(async (cmd, args) => {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
+    case "social_x_status":
+      return { available: !params.has("nosocial"), username: person ? mockX : null };
+    case "social_x_connect":
+      if (!person) throw { kind: "social", message: "Sign in to Yoke to use your X account." };
+      return { available: true, username: (mockX = "yoke_demo") };
+    case "social_x_disconnect":
+      if (!person) throw { kind: "social", message: "Sign in to Yoke to use your X account." };
+      return { available: true, username: (mockX = null) };
+    case "social_x_publish": {
+      if (!person || !mockX || a.expectedUsername !== mockX) throw { kind: "social", message: "The connected X account changed. Open Share again." };
+      if (!String(a.picture).startsWith("data:image/png;base64,") || !String(a.text).trim()) throw { kind: "invalid" };
+      const id = String(++mockPostId);
+      mockXPosts.add(id);
+      return { id, url: `https://x.com/${mockX}/status/${id}` };
+    }
+    case "social_x_undo":
+      if (!mockXPosts.delete(a.id)) throw { kind: "missing" };
+      return null;
     case "auth_person":
       return person;
     case "auth_available":

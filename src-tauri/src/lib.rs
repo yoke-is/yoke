@@ -86,6 +86,8 @@ mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
+mod social_share;
+mod social_x;
 pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
@@ -372,6 +374,12 @@ const GUEST_SAFE: &[&str] = &[
     "auth_set_name",
     "auth_set_photo",
     "auth_remove_photo",
+    // Local social accounts belong to this Mac's signed-in user, even in a guest window.
+    "social_x_status",
+    "social_x_connect",
+    "social_x_disconnect",
+    "social_x_publish",
+    "social_x_undo",
     // Clerk's image host only: the photos of the room's host, and of the people an Owner guest's
     // list names.
     "person_photo",
@@ -844,6 +852,56 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
+}
+
+async fn on_social<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    // one-shot: one person-initiated social account action
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|_| Err("Yoke couldn't finish the X action.".into()))
+        .map_err(|message| UiError {
+            kind: "social".into(),
+            message,
+        })
+}
+
+#[tauri::command]
+async fn social_x_status() -> R<social_share::Status> {
+    on_social(social_share::status).await
+}
+
+#[tauri::command]
+async fn social_x_connect(s: State<'_, Arc<stop::Stop>>) -> R<social_share::Status> {
+    let stop = Arc::clone(s.inner());
+    on_social(move || social_share::connect(&stop)).await
+}
+
+#[tauri::command]
+async fn social_x_disconnect(s: State<'_, Arc<stop::Stop>>) -> R<social_share::Status> {
+    let stop = Arc::clone(s.inner());
+    on_social(move || social_share::disconnect(&stop)).await
+}
+
+#[tauri::command]
+async fn social_x_publish(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    picture: String,
+    text: String,
+    expected_username: String,
+) -> R<social_share::Post> {
+    let dir = b.store().dir().to_path_buf();
+    let stop = Arc::clone(s.inner());
+    on_social(move || social_share::publish(&dir, &stop, &picture, &text, &expected_username)).await
+}
+
+#[tauri::command]
+async fn social_x_undo(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: String) -> R<()> {
+    let dir = b.store().dir().to_path_buf();
+    let stop = Arc::clone(s.inner());
+    on_social(move || social_share::undo(&dir, &stop, &id)).await
 }
 
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
@@ -5804,6 +5862,11 @@ pub fn run() {
             auth_remove_photo,
             person_photo,
             auth_cancel_sign_in,
+            social_x_status,
+            social_x_connect,
+            social_x_disconnect,
+            social_x_publish,
+            social_x_undo,
             attention::set_badge,
             attention::notify,
             list_projects,

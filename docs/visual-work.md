@@ -32,6 +32,12 @@ Attached pictures and editable scenes remain together under the app’s `sketche
 
 Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
 
+## Share a selection to X
+
+To enable sharing a selection to X in a build, set `YOKE_X_CLIENT_ID` to the public OAuth 2.0 Native App client ID at compile time. Register `http://127.0.0.1:18493/callback` in the X Developer Console and enable read and write access. The X developer app needs API access for uploading media and creating posts. No client secret is required. A local development run can read the same public ID from its environment.
+
+Sign in to Yoke, connect X under **Settings → Social accounts**, then open Share on a selection and select your connected account. **Send** posts the current image with the text you wrote. Use **Undo** in Share to remove a confirmed post.
+
 ## Repeat the browser check
 
 For publishing a built preview, record the actual native thread post and isolated wrapper, then replay them under the production CSP with host, Viewer and Collaborator windows. The HTTPS demo is intercepted locally; the check does not make a paid deployment:
