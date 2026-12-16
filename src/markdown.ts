@@ -140,6 +140,53 @@ export function codeFenceMarker(line: string): string | undefined {
 
 export const closesCodeFence = (line: string, marker: string) => line.trim().startsWith(marker);
 
+/** A stretch of a draft that shows as code once sent: its backticks or fence lines (`tick`), or the code they hold. */
+export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
+
+/**
+ * Where `text`'s code is, by offset, in order: each fenced block (its fence lines and the lines
+ * between, to the end when it never closes) and each inline code span. A span is a run of backticks
+ * closed by the next run of the same length in its paragraph, as {@link parseInline} reads it.
+ */
+export function codeRanges(text: string): CodeRange[] {
+  const out: CodeRange[] = [];
+  const add = (start: number, end: number, kind: CodeRange["kind"]) => {
+    if (end > start) out.push({ start, end, kind });
+  };
+  let fence: string | undefined;
+  let para = null as { start: number; end: number } | null;
+  const flush = () => {
+    if (!para) return;
+    for (const m of text.slice(para.start, para.end).matchAll(/(?<![\\`])(`+)(?!`)([^]*?)(?<!`)\1(?!`)/g)) {
+      const at = para.start + m.index;
+      const n = m[1].length;
+      add(at, at + n, "tick");
+      add(at + n, at + m[0].length - n, "code");
+      add(at + m[0].length - n, at + m[0].length, "tick");
+    }
+    para = null;
+  };
+  let start = 0;
+  for (const line of text.split("\n")) {
+    const end = start + line.length;
+    if (fence) {
+      const closes = closesCodeFence(line, fence);
+      add(start, end, closes ? "tick" : "code");
+      if (closes) fence = undefined;
+    } else if ((fence = codeFenceMarker(line))) {
+      flush();
+      add(start, end, "tick");
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      para = { start: para?.start ?? start, end };
+    }
+    start = end + 1;
+  }
+  flush();
+  return out;
+}
+
 type Item = { kind: "ul" | "ol"; start: number; text: string };
 
 function listItem(line: string): Item | null {

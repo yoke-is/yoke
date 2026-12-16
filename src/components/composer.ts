@@ -8,6 +8,7 @@ import { botSuggestions } from "../bots";
 import { chat, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
+import { codeRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, recipientMentions, splitMentions } from "../thread";
@@ -372,6 +373,27 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
+/** The draft's runs: its code (from {@link codeRanges}) and, outside it, the mentions in `mentions`. */
+function draftMarks(draft: string, mentions: { text: string; mention: boolean }[]): { text: string; mark?: "pill" | "code" | "tick" }[] {
+  const ranges: { start: number; end: number; mark: "pill" | "code" | "tick" }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
+  let at = 0;
+  for (const m of mentions) {
+    const start = at;
+    at += m.text.length;
+    if (m.mention && !ranges.some((r) => r.mark !== "pill" && r.start < at && start < r.end)) ranges.push({ start, end: at, mark: "pill" });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  const out: { text: string; mark?: "pill" | "code" | "tick" }[] = [];
+  let last = 0;
+  for (const r of ranges) {
+    if (r.start > last) out.push({ text: draft.slice(last, r.start) });
+    out.push({ text: draft.slice(r.start, r.end), mark: r.mark });
+    last = r.end;
+  }
+  if (last < draft.length) out.push({ text: draft.slice(last) });
+  return out;
+}
+
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
@@ -389,7 +411,8 @@ function build(): Built {
     onlyOnScreen: true,
     prefs: voicePrefs(() => current?.id),
     // A name the sent message will show as a mention shows as one while it's written.
-    marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
+    // So does code between backticks; a name inside code stays plain, as it will once sent.
+    marks: (draft) => draftMarks(draft, shown ? splitMentions(draft, knownMentions(shown)) : []),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;
