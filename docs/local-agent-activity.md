@@ -22,7 +22,7 @@ The host reads its configured project's `kitchen status --full`, then uses
 that response's `--since` cursor on later polls. The swarm runtime returns the complete
 agent roster on incremental reads; the cursor filters only tickets and reports. No tickets are sent and no agents
 are started or stopped by capture. Every project is also read about every 30 seconds while
-Yoke is open, so the log fills when nobody has a message waiting. A project on another Mac is read the same way, with
+Yoke is open and not stopped (five minutes after a failed read), so the log fills when nobody has a message waiting. A project on another Mac is read the same way, with
 `kitchen status --full` over the existing SSH connection, at most once every 30 seconds
 while Yoke is open and never while everything is stopped (Stop also ends a read in flight); after a failed read (the
 Mac is asleep or out of reach, or its swarm runtime is too old for full status) Yoke leaves
