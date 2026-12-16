@@ -134,11 +134,10 @@ async function main() {
     // A redraw can replace the element a scene's frame() marked, taking the mark with it. One more
     // try from a fresh page covers that; a control that's really missing fails both times.
     const capture = async (id, scene, retried = false) => {
-      let page, marked = false;
+      let page;
       try {
         page = await fresh(scene.query);
         const { selector, pad = 16 } = await scene.run({ page });
-        marked = (await page.locator('[data-release-frame]').count()) > 0;
         await ready(page, selector, scene.steps);
         const target = page.locator(selector).first();
         await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
@@ -159,9 +158,10 @@ async function main() {
         await page.screenshot({ path: join(out, file), clip });
         images.push({ id, file, alt: scene.alt, steps });
       } catch (e) {
+        const marked = await page?.evaluate(() => window.__releaseFramed === true).catch(() => false);
         const lost = !retried && marked && (await page.locator('[data-release-frame]').count().catch(() => 1)) === 0;
         if (lost) {
-          console.error(`Scene ${id}: the page redrew what the scene marked; trying once more`);
+          console.error(`Scene ${id}: the page redrew what frame() marked; trying once more. Give this scene a stable selector instead of frame().`);
           await page.context().close();
           page = null;
           return capture(id, scene, true);
