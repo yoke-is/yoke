@@ -40,6 +40,13 @@ function namedProducts(project: string) {
   const list = [...namedPreviews.values()].filter(product => product.id.startsWith(`${project}.`));
   return (siteMode === "several" ? [demo, ...list] : list).filter(product => previewOnline.get(product.id) !== false);
 }
+/** Each private product's links. `?links=two`: one used, one not; `?links=fail`: they can't be read. */
+const productLinks = new Map<string, { id: string; used: number | null; name: string }[]>();
+function linksOf(product: string) {
+  const some = params.get("links") === "two" ? [{ id: "a".repeat(32), used: Date.now() - 2 * 86_400_000, name: "Ada Park" }, { id: "b".repeat(32), used: null, name: "Sam" }] : [];
+  if (!productLinks.has(product)) productLinks.set(product, some);
+  return productLinks.get(product)!;
+}
 /** Each project's secret links, as `room_links` lists them. */
 const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting
@@ -2096,6 +2103,17 @@ mockIPC(async (cmd, args) => {
       }
       return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
+    case "product_links":
+      if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };
+      return [...linksOf(String(a.id))];
+    case "product_link_make": {
+      const random = () => crypto.randomUUID().replace(/-/g, "");
+      linksOf(String(a.id)).push({ id: random(), used: null, name: String(a.name) });
+      return `https://relay-staging.yoke.is/preview/ydp-${a.id}#link=${random()}`;
+    }
+    case "product_link_remove":
+      productLinks.set(String(a.id), linksOf(String(a.id)).filter((l) => l.id !== a.link));
+      return null;
     case "product_thumbnail": {
       const sample = SHIPPED.findIndex(([id]) => id === a.id);
       const kind = sample === -1 && (siteMode === "several" || namedPreviews.size) ? String(a.id).includes(".") ? 0 : 1 : sample;

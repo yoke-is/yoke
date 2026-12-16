@@ -360,8 +360,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
   with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`) for
   the project's own preview, or `<project>.<product>` (the same characters) for a named product.
-  Each preview has its own Worker, live slot, access setting and Deploy pack. The deploy,
-  takedown, status, rollback, access and grant routes accept either form.
+  Each preview has its own Worker, live slot, access setting, links and Deploy pack. The deploy,
+  takedown, status, rollback, access, grant and links routes accept either form.
   Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
   base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
   `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
@@ -381,15 +381,15 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`. The preview's links, grants and sessions are deleted with it.
 - `POST /api/deploys/<project>/links` makes a link that lets one person outside the project open the
-  caller's live preview, and answers 200 `{ id, url, expires }`. The links routes use the base
-  project id. `url` holds the secret, which no
+  caller's live preview, and answers 200 `{ id, url, expires }`. `url` holds the secret, which no
   other answer repeats. It can be used once, within 7 days. 404 `nothing_live`; 409
   `redeploy_required` for a preview from before access existed; 409 `too_many_links` at 50 for one
   preview, used and unused together; 403 `blocked`; 429 past the `preview-link:<user>` limit on
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
-  Expired links that nobody used are left out.
+  Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
+  goes with the next change to the preview's links, or its takedown.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
@@ -399,7 +399,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
-  the previews they opened.
+  the previews they opened. Who a link is for never reaches the relay: the Mac keeps it, in
+  `deploy-access.jsonl`.
 - `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
