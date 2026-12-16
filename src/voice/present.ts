@@ -5,7 +5,7 @@ import { type LevelSample, type Mode, type VoiceView } from "./controller";
 export const BACKGROUND = "Paused while Yoke is in the background";
 export const OUTPUT_PAUSED = "Paused while Yoke speaks";
 
-export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn";
+export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" | "blocked" | "warn" | "responding";
 
 export interface BarState {
   visible: boolean;
@@ -29,7 +29,7 @@ const STAGE_LABEL = {
   load: "Loading speech model",
 } as const;
 
-export function barState(v: VoiceView): BarState {
+export function barState(v: VoiceView, replyMuted = false): BarState {
   const hidden: BarState = { visible: false, caption: "", tone: "idle", levels: false };
   if (!v.available || (v.mode === "send" && !v.listening)) return hidden;
   if (v.problem && v.problem.kind.startsWith("mic-")) {
@@ -45,7 +45,7 @@ export function barState(v: VoiceView): BarState {
   }
   if (v.muted) return { visible: true, caption: "Mic off", tone: "muted", levels: false };
   if (v.mode === "speak" && v.background) return { visible: true, caption: BACKGROUND, tone: "muted", levels: false };
-  if (v.outputPlaying) return { visible: true, caption: OUTPUT_PAUSED, tone: "muted", levels: false };
+  if (v.outputPlaying) return { visible: true, caption: replyMuted ? "Muted" : "Responding", tone: "responding", levels: false };
   if (v.starting) return { visible: true, caption: "Starting mic", tone: "busy", levels: false };
   if (v.listening) {
     if (v.problem?.kind === "silent-mic") return { visible: true, caption: "Mic is silent", tone: "warn", levels: true };

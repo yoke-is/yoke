@@ -89,9 +89,9 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on staging, `w=`, `b=`, `c=` after a `b=`, `r=`, `n=`, in that order; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed can't come back through a reusable link (403 `removed`); a single-use invite redeemed after the removal lets them in again, and then reusable links work for them too |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role}]}`; `photo` is `null` for someone without one |
-| `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit |
+| `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/leave` | the signed-in guest | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
@@ -179,7 +179,7 @@ refuses it. Alerts for one room replace each other on the phone
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
 
@@ -206,7 +206,10 @@ as waiting, and they wait for the host's Admit again. A role that goes down keep
 admit. A member added through a reusable link is admitted already, whatever their role
 was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
 a guest still waiting for Admit who opens a reusable link is admitted then, gets the
-second `hello` and the backlog, and the host gets the frame again. When a guest still
+second `hello` and the backlog, and the host gets the frame again. Someone the host
+removed who redeems a single-use invite gets a frame with `"returning":true` and never
+`"admitted":true`, as does any later frame about them until the host admits them, so a
+host can tell them from a frame sent before the removal. When a guest still
 waiting for Admit leaves (`POST /leave`), the host gets
 `{"v":1,"seq":9,"from":"relay","type":"member","body":"","member":"user_2abcDEF","left":true}`,
 with no `name`, so a host from before this frame ignores it. A client can't send a `member` frame (`bad_type`), and `"relay"`
@@ -358,12 +361,15 @@ caller and valid hosting configuration. Roll out staging before production; rout
 does not enable deploys. See [hosting setup](../hosting/README.md) for the environment pairs.
 
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
-  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
+  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`) for
+  the project's own preview, or `<project>.<product>` (the same characters) for a named product.
+  Each preview has its own Worker, live slot, access setting, links and Deploy pack. The deploy,
+  takedown, status, rollback, access, grant and links routes accept either form.
   Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
   base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
   `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
   or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
-  `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
+  `ydp-` plus 20 hex characters of SHA-256 of the user id, a newline and the preview id. The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
   carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
@@ -372,7 +378,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
   serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
   again returns to the newer upload. A version carries its own static assets. Answers 200
-  `{ url }`; 404 `nothing_live` when the project isn't in the person's live list; 409
+  `{ url }`; 404 `nothing_live` when the preview isn't in the person's live list; 409
   `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
   counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
@@ -385,7 +391,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `ROOMS_RL`. It needs the allowlist and the switch, as a deploy does.
 - `GET /api/deploys/<project>/links` answers `{ links: [{ id, made, expires, used }] }` for the caller's
   own preview: `used` is when a link was used, or null, never by whom, and `expires` is null once it was.
-  Expired links that nobody used are left out.
+  Expired links that nobody used are left out, and don't count toward the 50; what is stored for one
+  goes with the next change to the preview's links, or its takedown.
 - `DELETE /api/deploys/<project>/links/<id>` removes a link, used or not, with the grants and sessions
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
@@ -395,8 +402,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
   a deploy of a preview that was down. Someone who deletes their own Yoke account stays on the links
   they used, as an id that no longer leads anywhere: finding them would take a record per person of
-  the previews they opened.
-- `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
+  the previews they opened. Who a link is for never reaches the relay: the Mac keeps it, in
+  `deploy-access.jsonl`.
+- `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
   read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
   or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
@@ -417,8 +425,8 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set;
   429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
   Cloudflare is called; 429 `daily_quota` past 20 deploys in a UTC day, and 429 `live_quota` for a
-  new project while 10 of the person's previews are live (both kept in the person's
-  `CreditAccount` object: the day's count and the ids of their live projects; a takedown frees a
+  new preview while 10 of the person's previews are live (both kept in the person's
+  `CreditAccount` object: the day's count and the ids of their live previews; a takedown frees a
   place; a deploy refused here isn't counted, one that fails at Cloudflare is, and a failed first
   deploy's half-made Worker is taken down before its place is given back); 402
   `insufficient_credits` with `price_credits` when the period can't be paid for (its place is

@@ -139,7 +139,7 @@ describe("join page", () => {
   });
 
   it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
-    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE", "&n=%F3%A0%81%81", "&n=%E1%9E%B4", "&n=%E2%80%8D%EF%B8%8F"]) {
+    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=A%+1B", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE", "&n=%F3%A0%81%81", "&n=%E1%9E%B4", "&n=%E2%80%8D%EF%B8%8F"]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV${n}`);
       joinPage(w);
       expect(els.name.textContent).toBe("a Yoke project");

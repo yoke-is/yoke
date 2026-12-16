@@ -119,6 +119,7 @@ pub struct Utterance {
     /// None, or an id the Mac doesn't have, means the system default voice.
     pub voice: Option<String>,
     pub av_rate: f32,
+    pub volume: f32,
 }
 
 /// The speech engine underneath: AVSpeechSynthesizer on a Mac, a stub in tests.
@@ -169,6 +170,7 @@ pub struct SpeakRequest {
     /// The reply's final paragraph: when it ends, so does the playback, and playing the reply
     /// again needs a new charge.
     pub last: bool,
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,6 +337,7 @@ impl Speech {
                 text: req.text,
                 voice: req.voice,
                 av_rate: av_rate(req.rate),
+                volume: if req.muted { 0.0 } else { 1.0 },
             },
         );
         Ok(())
@@ -380,6 +383,7 @@ impl Speech {
                 text: PREVIEW_TEXT.into(),
                 voice,
                 av_rate: av_rate(rate),
+                volume: 1.0,
             },
         );
         Ok(())
@@ -536,6 +540,7 @@ mod commands {
         rate: f64,
         reply_key: String,
         last: bool,
+        muted: Option<bool>,
     ) -> Result<(), UiError> {
         let ai_enabled = !bridge.config().no_ai_enabled;
         let emit: Emit = Arc::new(move |ev| {
@@ -548,6 +553,7 @@ mod commands {
             rate,
             reply_key,
             last,
+            muted: muted.unwrap_or(false),
         };
         speech.speak(req, ai_enabled, emit).map_err(|r| UiError {
             kind: r.kind().into(),
@@ -711,6 +717,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         sinks: Mutex<Vec<Sink>>,
         rates: Mutex<Vec<f32>>,
+        volumes: Mutex<Vec<f32>>,
         voices: Mutex<Vec<Option<String>>>,
     }
 
@@ -724,6 +731,7 @@ mod tests {
                 .unwrap()
                 .push(format!("speak {}", u.text));
             self.0.rates.lock().unwrap().push(u.av_rate);
+            self.0.volumes.lock().unwrap().push(u.volume);
             self.0.voices.lock().unwrap().push(u.voice);
             self.0.sinks.lock().unwrap().push(sink);
         }
@@ -840,6 +848,7 @@ mod tests {
             rate: 1.0,
             reply_key: reply.into(),
             last: false,
+            muted: false,
         }
     }
 
@@ -853,6 +862,18 @@ mod tests {
 
     fn done(id: &str) -> TtsEvent {
         TtsEvent::Done { id: id.into() }
+    }
+
+    #[test]
+    fn muted_replies_keep_word_progress_without_audible_volume() {
+        let (speech, stub, seen, emit) = setup();
+        speech.record_charge("r1");
+        let mut request = req("u1", "Hello world", "r1");
+        request.muted = true;
+        speech.speak(request, true, emit).unwrap();
+        assert_eq!(*stub.volumes.lock().unwrap(), vec![0.0]);
+        stub.sink(0)(SynthEvent::Word { start: 0, len: 5 });
+        assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 5)]);
     }
 
     #[test]

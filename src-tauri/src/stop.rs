@@ -1016,6 +1016,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     // Read in the background as people are drawn; until Resume they show as their initials.
     ("auth_photo", "load your photo"),
@@ -1026,6 +1027,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("page_preview_share", "share a preview"),
     ("site_access_set", "change preview access"),
     ("site_preview_open", "open a preview"),
+    ("product_links", "read a product's links"),
+    ("product_link_make", "add people to a product"),
+    ("product_link_remove", "remove a product's link"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
@@ -1072,6 +1076,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("library_make_memories", "make memories from a Library item"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1100,6 +1105,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    "hands_list",
+    "hands_set_done",
+    "hands_seen",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // The Library is files on this Mac; adding a link fetches nothing.
@@ -1112,6 +1120,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "library_edit",
     "library_remove",
     "library_restore",
+    "library_memory_available",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",
@@ -3149,6 +3158,9 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["product_links", "product_link_make", "product_link_remove"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in [
             "chat_history",
             "beads_list",

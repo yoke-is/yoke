@@ -802,9 +802,13 @@ impl HostRoom {
         }
     }
 
-    /// Sealed `{host: "online"}`, so guests can tell when the host is away.
+    /// A sealed heartbeat that tells guests which Library replies the host supports.
     pub fn presence(&self) -> Frame {
-        self.out("presence", "host", &serde_json::json!({"host": "online"}))
+        self.out(
+            "presence",
+            "host",
+            &serde_json::json!({"host": "online", "libraryRecipient": true}),
+        )
     }
 
     /// The room key wrapped to `member`'s pinned one-time key: unsealed, since they can't open
@@ -1417,6 +1421,11 @@ impl HostRoom {
             }
         };
         let req = p.req.clone();
+        let recipient = match p.recipient.as_deref() {
+            Some(id) if id == member => Some(member),
+            Some(_) => return Vec::new(),
+            None => None,
+        };
         let Some(message) = self.library_in.take(member, p, std::time::Instant::now()) else {
             return Vec::new();
         };
@@ -1428,12 +1437,12 @@ impl HostRoom {
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
         let room = &self.room.room;
-        lr::seal(&self.key, Sender::Host, room, &req, &reply, &payload).unwrap_or_else(|error| {
-            lr::seal(
+        lr::seal_reply(&self.key, room, &req, recipient, &reply, &payload).unwrap_or_else(|error| {
+            lr::seal_reply(
                 &self.key,
-                Sender::Host,
                 room,
                 &req,
+                recipient,
                 &Reply::Refused { error },
                 &[],
             )

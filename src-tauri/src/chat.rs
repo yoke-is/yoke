@@ -577,7 +577,8 @@ fn page_references(text: &str) -> String {
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
-    audit: Mutex<()>,
+    /// Projects whose agent activity is being read now; each is read by one poll at a time.
+    audit: Mutex<HashSet<String>>,
     polling: Mutex<HashSet<String>>,
     /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
     cancelling: Mutex<HashSet<String>>,
@@ -592,6 +593,10 @@ pub struct Threads {
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
+    /// When each project on another Mac may next have its agent activity read over SSH.
+    remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's latest failure to read its agents' activity, until a read works.
+    activity_errors: Mutex<HashMap<String, String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -602,7 +607,7 @@ impl Threads {
         Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
-            audit: Mutex::new(()),
+            audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
@@ -610,6 +615,8 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
+            remote_activity: Mutex::new(HashMap::new()),
+            activity_errors: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -1597,7 +1604,7 @@ impl Threads {
                         }
                     }
                 } else {
-                    match crate::reply_review::candidate_text(
+                    match crate::reply_review::reviewed_text(
                         bridge,
                         self,
                         project,
@@ -1642,10 +1649,20 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        let raw = bridge.poll_replies(&project, id)?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let owner_reply = !bridge.config().no_reply_review && self.load(thread)?.iter().any(|e| matches!(e, Event::Sent {id: asked, author, ..} if asked == id && author.role == Role::Host));
         let mut replies = Vec::new();
         let mut failed = None;
-        for mut reply in bridge.poll_replies(&project, id)? {
-            match crate::reply_review::candidate_text(
+        for mut reply in raw {
+            let review = if owner_reply {
+                crate::reply_review::reviewed_text
+            } else {
+                crate::reply_review::candidate_text
+            };
+            match review(
                 bridge,
                 self,
                 &project,

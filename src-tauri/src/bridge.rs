@@ -263,6 +263,7 @@ pub struct KitchenBridge {
     swarm_lock: Mutex<()>,
     /// One swarm check per Mac at a time; checks of different Macs run side by side.
     swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    preview_writes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -328,6 +329,7 @@ impl KitchenBridge {
             split_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_passes: Mutex::new(HashMap::new()),
+            preview_writes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -418,6 +420,18 @@ impl KitchenBridge {
                 .or_default(),
         )
     }
+
+    /// Keep each project's preview changes and their log entries in order.
+    pub(crate) fn preview_write(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.preview_writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(project.to_string())
+                .or_default(),
+        )
+    }
+
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
             .lock()
@@ -954,6 +968,75 @@ impl KitchenBridge {
 
     pub(crate) fn kitchen_call(&self, host: &str, kitchen: &str, args: &[&str]) -> Result<String> {
         self.kitchen_call_within(host, kitchen, args, CALL_TIMEOUT)
+    }
+
+    /// `kitchen_call`, given up as soon as `cancelled` says so; on another Mac the SSH call is
+    /// killed then, and the answer is a failure.
+    pub(crate) fn kitchen_call_until(
+        &self,
+        host: &str,
+        kitchen: &str,
+        args: &[&str],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        let stopped = || BridgeError::Failed("Everything is stopped.".into());
+        if cancelled() {
+            return Err(stopped());
+        }
+        if host == LOCAL {
+            return self.kitchen_call(host, kitchen, args);
+        }
+        let (sub, rest) = args.split_first().expect("subcommand");
+        let mut argv = vec![self.tool(host, "kitchen")?, sub.to_string()];
+        if cancelled() {
+            return Err(stopped());
+        }
+        if !kitchen.is_empty() {
+            argv.extend(["--kitchen".to_string(), kitchen.to_string()]);
+        }
+        argv.extend(rest.iter().map(|s| s.to_string()));
+        let ssh = self
+            .config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into());
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let script = login_script(&remote_script("/", &argv));
+        let (out, _) = self.ssh_resolving(host, CALL_TIMEOUT, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|e| match e {
+                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                other => BridgeError::Unreachable(format!("{host}: {other}")),
+            })?
+            .ok_or_else(stopped)
+        })?;
+        if out.code == Some(STALE_TOOL) {
+            // The cached path went stale: look it up again on the next call.
+            let mut c = self.config.lock().unwrap();
+            c.remote_tools.remove(host);
+            let _ = self.save_config(&c);
+            return Err(BridgeError::MissingTool(format!(
+                "kitchen on {host} (moved or removed)"
+            )));
+        }
+        if !out.success() {
+            return Err(BridgeError::Failed(format!("kitchen {sub} on {host}")));
+        }
+        Ok(out.stdout)
     }
 
     fn kitchen_call_within(
@@ -2607,6 +2690,16 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn preview_writes_only_wait_for_their_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = KitchenBridge::open_unresolved(Store::new(dir.path().to_owned()));
+        let lock = bridge.preview_write("P1");
+        let _held = lock.lock().unwrap();
+        assert!(bridge.preview_write("P1").try_lock().is_err());
+        assert!(bridge.preview_write("P2").try_lock().is_ok());
+    }
+
+    #[test]
     fn a_ticket_id_is_read_from_what_kitchen_printed() {
         let sent = |out: &str| Sent {
             message_id: "m".into(),
@@ -3173,6 +3266,52 @@ HOME={root} exec /bin/sh -s
             matches!(&err, BridgeError::Failed(m) if m == "Worker setup stopped."),
             "{err}"
         );
+    }
+
+    #[test]
+    fn stop_ends_a_remote_kitchen_read_in_flight() {
+        let rig = Rig::new();
+        let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
+        let started = Instant::now();
+        let stop_after = |t: Duration| move || started.elapsed() > t;
+        let err = rig
+            .bridge
+            .kitchen_call_until(
+                "slow",
+                "k",
+                &["status", "--full"],
+                &stop_after(Duration::from_millis(300)),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the SSH call was killed, not waited out"
+        );
+        let err = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| true)
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Everything is stopped."),
+            "{err}"
+        );
+        assert!(rig.calls().is_empty(), "nothing starts while stopped");
+        let out = rig
+            .bridge
+            .kitchen_call_until("box", "k", &["status"], &|| false)
+            .unwrap();
+        assert!(!out.is_empty());
+        assert_eq!(rig.calls()[0][..3], ["status", "--kitchen", "k"]);
     }
 
     #[test]
@@ -4160,7 +4299,7 @@ esac
             sh_quote(folder.to_str().unwrap()),
             sh_quote(bd.to_str().unwrap())
         );
-        let out = std::process::Command::new("/bin/sh")
+        let out = git_fixture_command("/bin/sh")
             .arg("-c")
             .arg(&script)
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
@@ -4180,8 +4319,29 @@ esac
             .collect()
     }
 
+    fn git_fixture_command(program: &str) -> std::process::Command {
+        static CHECKOUT_VARIABLES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = CHECKOUT_VARIABLES.get_or_init(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--local-env-vars"])
+                .output()
+                .expect("run git to list checkout variables");
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        });
+        let mut command = std::process::Command::new(program);
+        for name in names {
+            command.env_remove(name);
+        }
+        command
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = git_fixture_command("git")
             .arg("-C")
             .arg(dir)
             .args(args)

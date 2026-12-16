@@ -1,6 +1,6 @@
 //! A project's Library: the files, pasted text, links and voice recordings people keep for it.
 //!
-//! Everything stays on the host Mac as plain files under the store folder:
+//! The Library is stored on the host Mac as plain files under the store folder:
 //! `library/<project id>/items.json` lists the items, and each item's content is
 //! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
 //! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
@@ -366,6 +366,61 @@ impl Library {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (found, path) = self.find_stored(item)?;
         Ok((found.mime, fs::read(path)?))
+    }
+
+    /// Read the selected item's saved text or extract the selectable text from its PDF.
+    pub fn memory_text(
+        &self,
+        item: &str,
+        expected_file: &str,
+        give_up: &dyn Fn() -> bool,
+    ) -> io::Result<String> {
+        let selected = || {
+            let (found, path) = self.stored(item)?;
+            if found.file.as_deref() != Some(expected_file) {
+                return Err(invalid(
+                    "This item's content changed. Open it again before sending it to Memory.",
+                ));
+            }
+            Ok((found, path))
+        };
+        let (found, path) = selected()?;
+        let max = crate::sparkle::LIBRARY_MAX_TEXT;
+        let read_text = || {
+            read_capped(&path, max * 4).ok_or_else(|| {
+                invalid("Memory needs readable UTF-8 text of at most 8,000 characters.")
+            })
+        };
+        let text = match (found.kind, path.extension().and_then(|ext| ext.to_str())) {
+            (Kind::Text, _) | (Kind::File, Some("txt" | "md")) => read_text()?,
+            (Kind::File, Some("pdf")) => {
+                let saved = fs::symlink_metadata(&path)?;
+                if !saved.is_file() || saved.len() > MAX_BYTES as u64 {
+                    return Err(invalid("Memory needs a saved PDF of at most 25 MB."));
+                }
+                let text = crate::capture::pdf_text(&path, max, give_up)?;
+                // Undo retains the bytes after removal, so check that the item is still selected.
+                selected()?;
+                text
+            }
+            _ => {
+                return Err(invalid(
+                    "Memory can read pasted text, .txt or .md files, and PDFs with selectable text.",
+                ));
+            }
+        };
+        if text.chars().count() > max {
+            return Err(invalid(
+                "Memory can read up to 8,000 characters from this item.",
+            ));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return Err(invalid("Memory needs a plain text file."));
+        }
+        Ok(text)
     }
 
     /// A listed item and the path of its saved file. Callers read the file after the lock is
@@ -1094,6 +1149,51 @@ fn extension(kind: Kind, title: &str, mime: &str) -> String {
         _ => "bin",
     }
     .into()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn test_pdf_with_pages(streams: &[String]) -> Vec<u8> {
+    use std::fmt::Write;
+
+    let mut kids = String::new();
+    for i in 0..streams.len() {
+        write!(kids, "{} 0 R ", 4 + i * 2).unwrap();
+    }
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", streams.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    for stream in streams {
+        let content = objects.len() + 2;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 100] /Resources << /Font << /F1 3 0 R >> >> /Contents {content} 0 R >>"
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ));
+    }
+    objects.push("<< /Title (Private PDF metadata) >>".into());
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", n + 1).unwrap();
+    }
+    let xref = pdf.len();
+    let count = offsets.len();
+    writeln!(pdf, "xref\n0 {}\n0000000000 65535 f ", count + 1).unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R /Info {count} 0 R >>\nstartxref\n{xref}\n%%EOF",
+        count + 1
+    )
+    .unwrap();
+    pdf.into_bytes()
 }
 
 #[cfg(test)]
@@ -2049,6 +2149,128 @@ mod tests {
         assert_eq!(c.mime, "image/png");
         assert_eq!(c.data, b64(&[137, 80, 78, 71]));
         assert!(l.content("../items").is_err());
+    }
+
+    #[test]
+    fn memory_reads_only_selected_text_in_this_library() {
+        let (dir, l) = lib();
+        let other = Library::of(dir.path(), "other").unwrap();
+        let elsewhere = add_text(&other, "Different project", "private notes");
+        let pasted = add_text(&l, "Notes", "one\ntwo");
+        let markdown = add_file(&l, "notes.MD", "", "# Café".as_bytes());
+        let binary = add_file(&l, "recording.txt", "", b"not\0text");
+        let pdf = add_file(&l, "notes.pdf", "", b"ordinary text in an unsupported file");
+        let over = add_text(
+            &l,
+            "Long notes",
+            &"é".repeat(crate::sparkle::LIBRARY_MAX_TEXT + 1),
+        );
+
+        let read = |item: &Item| l.memory_text(&item.id, item.file.as_deref().unwrap(), &|| false);
+        assert_eq!(read(&pasted).unwrap(), "one\ntwo");
+        assert_eq!(read(&markdown).unwrap(), "# Café");
+        let edited = l
+            .edit(
+                &pasted.id,
+                Edit {
+                    text: Some("different text".into()),
+                    expected: EditVersion {
+                        file: pasted.file.clone(),
+                        title: None,
+                    },
+                    ..Edit::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        assert!(read(&pasted).is_err());
+        assert_eq!(read(&edited).unwrap(), "different text");
+        for item in [elsewhere, binary, pdf, over] {
+            assert!(read(&item).is_err(), "{}", item.title);
+        }
+        l.remove(&pasted.id, "AD", 3).unwrap();
+        assert!(read(&edited).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_extracts_selectable_pdf_words_from_the_selected_file() {
+        let (_dir, l) = lib();
+        let pdf = test_pdf_with_pages(&[
+            r"BT /F1 12 Tf 15 30 Td (Caf\351 notes) Tj ET".into(),
+            "BT /F1 12 Tf 15 30 Td (Ship on Tuesday) Tj ET".into(),
+        ]);
+        let a = add_file(&l, "Private name.PDF", "application/pdf", &pdf);
+        let b = add_file(&l, "Unselected.pdf", "application/pdf", &pdf);
+        let file = a.file.as_deref().unwrap();
+        assert!(l
+            .memory_text(&a.id, b.file.as_deref().unwrap(), &|| false)
+            .is_err());
+        assert_eq!(
+            l.memory_text(&a.id, file, &|| false).unwrap(),
+            "Café notes\nShip on Tuesday"
+        );
+        assert_eq!(
+            l.memory_text(&a.id, file, &|| true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        let removing = std::cell::Cell::new(true);
+        let remove_while_reading = || {
+            if removing.replace(false) {
+                l.remove(&a.id, "AD", 2).unwrap();
+            }
+            false
+        };
+        let error = l
+            .memory_text(&a.id, file, &remove_while_reading)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_extracts_selectable_text_from_a_pdf_with_a_large_image() {
+        let (_dir, l) = lib();
+        // A 1024×1024 RGB image uses three uncompressed bytes per pixel.
+        let pixels = "anx".repeat(1024 * 1024);
+        let page = format!(
+            "q 80 0 0 80 15 10 cm BI /W 1024 /H 1024 /CS /RGB /BPC 8 ID\n{pixels}\nEI Q\n\
+             BT /F1 12 Tf 115 50 Td (Caption beside the image) Tj ET"
+        );
+        let pdf = test_pdf_with_pages(&[page]);
+        let item = add_file(&l, "Illustrated notes.pdf", "application/pdf", &pdf);
+        let file = item.file.as_deref().unwrap();
+        assert_eq!(
+            l.memory_text(&item.id, file, &|| false).unwrap(),
+            "Caption beside the image"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memory_refuses_pdfs_without_readable_text_or_over_the_limit() {
+        let (_dir, l) = lib();
+        let read = |pdf: &[u8]| {
+            let item = add_file(&l, "notes.pdf", "application/pdf", pdf);
+            l.memory_text(&item.id, item.file.as_deref().unwrap(), &|| false)
+        };
+        let stream = |chars| format!("BT /F1 0.1 Tf 15 30 Td ({}) Tj ET", r"\351".repeat(chars));
+        let max = crate::sparkle::LIBRARY_MAX_TEXT;
+        let at_limit =
+            test_pdf_with_pages(&[stream(max), "BT /F1 12 Tf 15 30 Td ( ) Tj ET".into()]);
+        assert_eq!(read(&at_limit).unwrap(), "é".repeat(max));
+        for chars in [max + 1, 2 * max + 1] {
+            assert!(read(&test_pdf_with_pages(&[stream(chars)]))
+                .unwrap_err()
+                .to_string()
+                .contains("8,000 characters"));
+        }
+        assert!(read(&test_pdf_with_pages(&["10 10 20 20 re f".into()]))
+            .unwrap_err()
+            .to_string()
+            .contains("no selectable text"));
+        assert!(read(b"not a PDF").is_err());
     }
 
     #[test]
