@@ -38,7 +38,7 @@ check merge_group present
 check workflow_dispatch present
 check schedule present
 check push absent
-# Execute the classifier block as Actions does; no GitHub token or changed-file API is needed.
+# Execute the classifier block as Actions does, with git and gh stubbed below.
 classify=$(awk '
   /      - id: classify/ { step = 1; next }
   step && /^        run: \|/ { body = 1; next }
@@ -63,13 +63,29 @@ git() {
   esac
 }
 export -f git
-# gh is a stub for the merge-queue check a scheduled run makes: $QUEUED is the count of merge-group
-# CI runs it reports for each status asked about, and "fail" makes the call fail.
+# gh is a stub for the merge-queue check a scheduled run makes. $RUNS lists unfinished merge-group
+# runs as id:count, the count being that run's unfinished macOS jobs; "fail" makes the run listing
+# fail, and a count of "fail" or "bad" makes that run's jobs call fail or print a non-number.
 gh() {
+  local runs="api repos/yoke-is/yoke/actions/workflows/ci.yml/runs?event=merge_group&per_page=50"
   case "$*" in
-    "api repos/yoke-is/yoke/actions/workflows/ci.yml/runs?event=merge_group&status="*" --jq .total_count")
-      [ "$QUEUED" = fail ] && { echo "gh: HTTP 502" >&2; return 1; }
-      echo "$QUEUED"
+    "$runs --jq "*)
+      [ "$RUNS" = fail ] && { echo "gh: HTTP 502" >&2; return 1; }
+      for r in $RUNS; do echo "${r%%:*}"; done
+      ;;
+    "api repos/yoke-is/yoke/actions/runs/"*"/jobs?per_page=100 --jq "*)
+      local id=${2#repos/yoke-is/yoke/actions/runs/}
+      id=${id%%/*}
+      for r in $RUNS; do
+        [ "${r%%:*}" = "$id" ] || continue
+        case "${r#*:}" in
+          fail) echo "gh: HTTP 502" >&2; return 1 ;;
+          bad) echo null ;;
+          *) echo "${r#*:}" ;;
+        esac
+        return 0
+      done
+      echo "unexpected run $id" >&2; return 2
       ;;
     *) echo "unexpected gh $*" >&2; return 2 ;;
   esac
@@ -85,8 +101,8 @@ classify_case() { # event, changed paths, want macOS build, want app-bar fit[, m
   : > "$fetched"
   want_fetch=""
   [ "$1" = merge_group ] && want_fetch='fetch --no-tags --depth=1 origin base123'
-  if BASE=base123 CHANGED="$2" QUEUED="${5:-0}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
-      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
+  if BASE=base123 CHANGED="$2" RUNS="${5:-}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null 2>&1 && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
       [ "$(cat "$fetched")" = "$want_fetch" ]; then
     echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 fetched=[${want_fetch:-nothing}]"
   else
@@ -115,10 +131,14 @@ classify_case merge_group relay/src/worker.ts false false
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true
 # GitHub starts scheduled runs hours late, often while the queue is busy; a scheduled run then
-# leaves the Macs to the merge queue. If the queue can't be read, it runs them as before.
-classify_case schedule "" false false 2
+# leaves the Macs to queued or running macOS jobs of merge groups. A group with none (UI or docs
+# only, or done with its Macs) doesn't count. If the runs can't be read, it runs them as before.
+classify_case schedule "" false false "11:0 12:1"
+classify_case schedule "" true true "11:0 12:0"
 classify_case schedule "" true true fail
-classify_case workflow_dispatch src/main.ts true true 2
+classify_case schedule "" true true "11:2 12:fail"
+classify_case schedule "" true true "11:bad"
+classify_case workflow_dispatch src/main.ts true true "11:2"
 
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
