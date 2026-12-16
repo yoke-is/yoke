@@ -75,15 +75,17 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
     highlight(-1);
     status.textContent = "";
   };
-  const show = (activeId: string | null = null) => {
+  const show = (activeId: string | null = null, highlightMatch = false) => {
     if (busy) return;
     const query = input.value.trim().toLocaleLowerCase();
     const rows: HTMLElement[] = [];
     options = [];
     let group: HTMLElement | null = null;
+    let groupName: string | undefined;
     for (const [index, choice] of choices.entries()) {
       if (!choice.name.toLocaleLowerCase().includes(query)) continue;
-      if (choice.group !== (group?.getAttribute("aria-label") ?? undefined)) {
+      if (choice.group !== groupName) {
+        groupName = choice.group;
         group = choice.group ? h("div", { role: "group", "aria-label": choice.group },
           h("div", { class: "task-people-group", "aria-hidden": "true" }, choice.group)) : null;
         if (group) rows.push(group);
@@ -101,13 +103,13 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
       options.push(option);
     }
     list.replaceChildren(...(rows.length ? rows : [h("div", { class: "task-people-group", "aria-hidden": "true" }, "No matches")]));
-    status.textContent = options.length ? "" : "No matches";
     list.hidden = false;
+    queueMicrotask(() => { status.textContent = !list.hidden && !options.length ? "No matches" : ""; });
     input.setAttribute("aria-expanded", "true");
-    highlight(options.findIndex(option => option.id === activeId));
+    highlight(highlightMatch && query && options.length === 1 ? 0 : options.findIndex(option => option.id === activeId));
   };
   restore.set(input, show);
-  input.addEventListener("input", () => show());
+  input.addEventListener("input", () => show(null, true));
   input.addEventListener("click", () => { if (list.hidden) show(); });
   input.addEventListener("blur", () => queueMicrotask(() => {
     // The window redraw can reparent the drawer and immediately restore focus.
@@ -122,14 +124,9 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
       const next = event.key === "ArrowDown" ? (active + 1) % options.length : (active > 0 ? active - 1 : options.length - 1);
       highlight(next);
       options[active].scrollIntoView?.({ block: "nearest" });
-    } else if (!list.hidden && event.key === "Enter") {
-      const only = options.length === 1 ? options[0] : null;
-      const exact = only?.textContent?.toLocaleLowerCase() === input.value.trim().toLocaleLowerCase();
-      const choice = options[active] ?? (exact ? only : null);
-      if (choice) {
-        event.preventDefault();
-        choice.click();
-      }
+    } else if (!list.hidden && event.key === "Enter" && options[active]) {
+      event.preventDefault();
+      options[active].click();
     } else if (!list.hidden && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
