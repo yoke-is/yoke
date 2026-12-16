@@ -160,6 +160,9 @@ it('asks for the key again only every two hours, however often the socket comes 
   // One lost on the way, or let go by the relay after a day, is made good later.
   now = 1000 + 2 * 60 * 60 * 1000; await hello();
   expect(wire.filter(f => f.type === 'send')).toHaveLength(2);
+  // A clock set back doesn't silence it.
+  now = 500; await hello();
+  expect(wire.filter(f => f.type === 'send')).toHaveLength(3);
   // The host still shows as there while the guest waits.
   await g.onFrame({ type: 'presence', from: 'h', body: 'p1.v2.unreadable', seq: 9 });
   expect(g.view().host_online).toBe(true); expect(g.record.last_seq).toBeUndefined();

@@ -82,7 +82,7 @@ export class GuestRoom {
         // Web browsers cannot send protocol ping frames. Reconnect after silence to probe the relay.
         if (this.env.now() - this.heard >= 60000) ws.close();
         // A guest let in by the relay hears the host and never reconnects, so it asks again from here.
-        else if (this.connected && this.waiting()) void this.ask();
+        else if (this.connected && this.waiting()) void this.ask().catch(() => {});
         this.env.changed();
       }, 20000);
     } catch { this.retry(refresh); }
@@ -144,8 +144,9 @@ export class GuestRoom {
   private async ask() {
     const { key_ask, key_token, room, member, key_asked } = this.record;
     if (!key_ask || !key_token || !member || !this.socket) return;
-    // Kept with the room, so a reload or a second tab doesn't ask sooner.
-    if (key_asked !== undefined && this.env.now() - key_asked < ASK_EVERY) return;
+    // Kept with the room, so a reload doesn't ask sooner. A clock set back counts as long ago.
+    const age = key_asked === undefined ? Infinity : this.env.now() - key_asked;
+    if (age >= 0 && age < ASK_EVERY) return;
     const body = askBody(key_ask, key_token, room, member);
     if (!body) return;
     this.socket.send(JSON.stringify({ v: 1, type: 'send', body }));
