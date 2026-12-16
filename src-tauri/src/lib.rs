@@ -2032,6 +2032,7 @@ async fn chat_send(
     context: Option<String>,
     cook: Option<String>,
     steer: Option<bool>,
+    group_id: Option<String>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2063,7 +2064,19 @@ async fn chat_send(
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
         }
-        if let Some(cook) = cook.as_deref().filter(|c| *c != "sous") {
+        let cook = cook.as_deref().filter(|c| *c != "sous");
+        if let Some(group_id) = group_id {
+            return Ok(Some(t.send_grouped(
+                b,
+                &id,
+                &to,
+                cook,
+                &text,
+                context.as_deref(),
+                group_id,
+            )?));
+        }
+        if let Some(cook) = cook {
             return Ok(Some(t.send_to_cook(
                 b,
                 &id,
@@ -5958,6 +5971,7 @@ mod tests {
         let ana = root(s, Some("user_ana")).unwrap();
         let events = vec![crate::chat::Event::Sent {
             ticket: None,
+            group_id: None,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),

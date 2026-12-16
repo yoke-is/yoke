@@ -53,13 +53,13 @@ describe("@ a cook", () => {
     document.body.replaceChildren();
   });
 
-  it("sends a message that starts with @cook to that cook, and the rest to the Concierge", async () => {
+  it("sends to the named cook even when the mention is not at the start", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
     expect(await m.sendMessage(p as never, "@codex-1 fix the flaky test")).toBe(true);
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix the flaky test", cook: "codex-1" });
     await m.sendMessage(p as never, "ask @codex-1 how it's going");
-    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask @codex-1 how it's going" });
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "ask @codex-1 how it's going", cook: "codex-1" });
     // Something to say, in any script: sent.
     for (const said of ["@codex-1 привет", "@codex-1 日本語でお願い", "@codex-1 👍", "@codex-1 +1", "@codex-1 e\u0301"]) {
       expect(await m.sendMessage(p as never, said)).toBe(true);
@@ -87,12 +87,12 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask another, ⌥↩ to steer it mid-task");
+    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const asCollaborator = await open();
-    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask an agent");
+    expect(asCollaborator.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask one agent");
     expect(pills(asCollaborator, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asCollaborator, "g1")).toEqual(["@codex-1", "@AD"]);
     const { knownMentions } = await import("./chatView");
@@ -295,7 +295,7 @@ describe("@ a cook", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 fix it", cook: "codex-1" }));
   });
 
-  it("offers this project's cooks, not the Concierge, when a message starts with @", async () => {
+  it("offers this project's cooks at the start and middle of a host draft", async () => {
     await load();
     const { composer } = await import("./composer");
     const wrap = composer(p as never);
@@ -310,10 +310,9 @@ describe("@ a cook", () => {
     text.selectionStart = text.selectionEnd = 2;
     text.dispatchEvent(new Event("input"));
     expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual([]);
-    // Partway through, a cook's name wouldn't reach the cook, so it isn't offered there.
     text.value = "ask @c";
     text.selectionStart = text.selectionEnd = 6;
     text.dispatchEvent(new Event("input"));
-    expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual([]);
+    expect([...wrap.querySelectorAll(".mentions li")].map((li) => li.textContent)).toEqual(rows);
   });
 });

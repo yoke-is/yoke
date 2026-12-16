@@ -13,7 +13,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   const box = page.locator('.composer-wrap textarea');
   await box.waitFor();
-  assert.match(await box.getAttribute('placeholder'), /⌥↩ to steer it mid-task$/);
+  assert.match(await box.getAttribute('placeholder'), /⌥↩ to steer one mid-task$/);
   await page.locator('.composer-wrap').screenshot({ path: `${out}/1-placeholder.png` });
   await box.click();
   await box.fill('@mock use the v2 endpoint instead');
@@ -49,7 +49,7 @@ try {
     await page.locator('html[data-mock-ready]').waitFor();
     const guestBox = page.locator('.composer-wrap textarea');
     await guestBox.waitFor();
-    if (access === 'owner') assert.match(await guestBox.getAttribute('placeholder'), /⌥↩ to steer an agent mid-task$/);
+    if (access === 'owner') assert.match(await guestBox.getAttribute('placeholder'), /⌥↩ to steer one mid-task$/);
     await guestBox.fill('@mock use the v2 endpoint instead');
     await page.keyboard.press('Escape');
     await guestBox.press('Alt+Enter');

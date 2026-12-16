@@ -1429,6 +1429,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         };
         let e = Event::Sent {
             ticket: None,
+            group_id: None,
             id: id.into(),
             at,
             text: "ok".into(),
