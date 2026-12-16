@@ -75,6 +75,7 @@ async function home(env: ClerkEnv, user: string): Promise<Instance> {
 function remember(user: string, i: Instance) {
   if (homes.size >= 10_000) homes.clear();
   homes.set(user, trimmed(i.CLERK_ISSUER)!);
+  strangers.delete(user);
 }
 
 /** The secret key of the instance that knows `user`, for a caller that talks to Clerk itself. */
