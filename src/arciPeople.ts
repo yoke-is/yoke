@@ -23,3 +23,18 @@ export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], pri
   const matches = choices.filter((p) => named(arciName(p)) || (typeof p !== "string" && priorNames?.[p.id]?.some(named)));
   return matches.length === 1 ? matches[0] : undefined;
 }
+
+/** What a picker shows for each entry: its name, and for a person whose name another choice
+ *  shares, a hint (`hint`, such as their role), then the end of their id when that is shared too. */
+export function arciLabeller(choices: readonly ArciEntry[], hint: (entry: ArciEntry) => string | undefined): (entry: ArciEntry) => string {
+  const key = (entry: ArciEntry) => arciName(entry).trim().toLowerCase();
+  return (entry) => {
+    const name = arciName(entry);
+    const same = choices.filter((c) => key(c) === key(entry));
+    if (same.length < 2) return name;
+    const said = hint(entry);
+    const tail = typeof entry !== "string" && same.filter((c) => hint(c) === said).length > 1 ? `…${entry.id.slice(-4)}` : "";
+    const parts = [said, tail].filter(Boolean);
+    return parts.length ? `${name} (${parts.join(", ")})` : name;
+  };
+}
