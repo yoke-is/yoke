@@ -164,6 +164,8 @@ class Board {
   private accountable: Record<string, string> = {};
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
+  /** Bumped by each pick, so a list read before it can't put the old choice back. */
+  private accountableGen = 0;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
   private inflight: object | null = null;
@@ -350,6 +352,7 @@ class Board {
 
   /** Read again at each card: someone may have joined the room since. */
   private async loadPeople() {
+    const gen = this.accountableGen;
     const [host, room, relayUp, chosen] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
       this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
@@ -358,7 +361,7 @@ class Board {
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
-    if (chosen && typeof chosen === "object" && !this.accounting.size) this.accountable = { ...chosen };
+    if (chosen && typeof chosen === "object" && gen === this.accountableGen) this.accountable = { ...chosen };
     if (this.detail) this.render();
   }
 
@@ -387,17 +390,23 @@ class Board {
 
   private assigneePicker(b: Bead): HTMLElement {
     const p = this.people;
-    const { people, agents, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
+    const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
     const INVITE = "\u0000invite";
     const options = (names: string[]) => names.map((name) => h("option", { value: name }, name));
     const pick = h(
       "select",
       { class: "assignee-pick", "aria-label": "Responsible" },
       h("option", { value: "" }, "Nobody"),
-      ...(agents.length ? [h("optgroup", { label: "People" }, ...options(people)), h("optgroup", { label: "Agents" }, ...options(agents))] : options(people)),
+      ...(agents.length || others.length
+        ? [
+            h("optgroup", { label: "People" }, ...options(people)),
+            agents.length ? h("optgroup", { label: "Agents" }, ...options(agents)) : null,
+            others.length ? h("optgroup", { label: "Other" }, ...options(others)) : null,
+          ]
+        : options(people)),
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
-    const current = [...people, ...agents].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
     pick.value = current;
     pick.disabled = this.assigning.has(b.id);
     pick.addEventListener("change", () => {
@@ -411,15 +420,15 @@ class Board {
     return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
   }
 
-  /** Who is Accountable for `b`: the host picks among the project's people; a guest sees who is. */
-  private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement {
+  /** Who is Accountable for `b`, picked by the host among the project's people. A guest's board
+   *  doesn't hold the host's choice, so it shows no row rather than a guess. */
+  private accountableRow(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement | null {
     const p = this.people;
-    const host = p?.host ?? "";
-    const people = accountablePeople(host, p?.members ?? []);
+    if (this.room || !p) return null;
+    const host = p.host;
+    const people = accountablePeople(host, p.members);
     const chosen = this.accountable;
-    const now = accountableFor(b, byId, chosen, people, host);
     const label = h("span", { class: "muted" }, "Accountable");
-    if (this.room || !p) return h("span", { class: "assignee-label accountable-label" }, label, " ", now.name || "the host");
     const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host);
     const pick = h(
       "select",
@@ -444,6 +453,7 @@ class Board {
       this.accountable = next;
     };
     this.accounting.add(b.id);
+    this.accountableGen++;
     set(to);
     this.render();
     let ok = true;

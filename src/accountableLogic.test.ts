@@ -28,6 +28,12 @@ describe("accountableFor", () => {
     expect(accountableFor(task, byId, { e: "Ben" }, people, "DROdio")).toEqual({ name: "Ben", from: "epic" });
   });
 
+  it("a task under an epic that falls back to the host says so", () => {
+    const e2: { id: string; parent?: string; created_by?: string } = { id: "e2", created_by: "ops" };
+    const t2 = { id: "t2", parent: "e2" };
+    expect(accountableFor(t2, new Map([["e2", e2], ["t2", t2]]), {}, people, "DROdio")).toEqual({ name: "DROdio", from: "host" });
+  });
+
   it("the host's choice on the task wins", () => {
     expect(accountableFor(task, byId, { t: "ben", e: "Ana" }, people, "DROdio")).toEqual({ name: "Ben", from: "chosen" });
   });

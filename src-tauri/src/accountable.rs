@@ -22,6 +22,9 @@ use crate::store::{read_json, write_json};
 const FILE: &str = "accountable.json";
 pub const LOG: &str = "accountable.jsonl";
 
+/// Held across each read, change and write of the file, so two picks can't lose one.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Project id → bead id → the person Accountable for it.
 type Saved = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -90,6 +93,7 @@ pub fn set(
             ))
         })?)
     };
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(FILE);
     let mut saved: Saved = read_json(&path)?.unwrap_or_default();
     let beads = saved.entry(project.to_string()).or_default();

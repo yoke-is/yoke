@@ -13,7 +13,7 @@ const members = [
 ];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
-async function setup(fail = false) {
+async function setup(fail = false, guest = false) {
   let chosen: Record<string, string> = {};
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [{ ...task }];
@@ -29,13 +29,13 @@ async function setup(fail = false) {
     }
     return null;
   });
-  const el = boardView(project as never, call as never, false, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"]);
+  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"]);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
   const acc = () => el.querySelector<HTMLSelectElement>(".drawer select.accountable-pick");
   const resp = () => el.querySelector<HTMLSelectElement>(".drawer select.assignee-pick");
-  await vi.waitFor(() => expect(acc()?.options.length).toBe(3));
+  if (!guest) await vi.waitFor(() => expect(acc()?.options.length).toBe(3));
   return { el, call, acc, resp };
 }
 const texts = (s: HTMLSelectElement | null) => [...(s?.options ?? [])].map((o) => o.textContent);
@@ -71,4 +71,11 @@ it("a refused change puts the one before back and says why", async () => {
   acc()!.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Accountable for demo-1: nope"));
   expect(acc()!.value).toBe("");
+});
+
+it("a guest's board, which doesn't hold the host's choice, shows no Accountable row", async () => {
+  const { el, call } = await setup(false, true);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
+  expect(el.querySelector(".drawer .accountable-label")).toBeNull();
+  expect(call.mock.calls.some(([cmd]) => cmd === "accountable_list")).toBe(false);
 });

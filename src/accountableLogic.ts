@@ -44,7 +44,11 @@ export function accountableFor(
     const pick = person(chosen[t.id]);
     if (pick) return { name: pick, from: "chosen" };
     const epic = t.parent ? byId.get(t.parent) : undefined;
-    if (epic && !seen.has(epic.id)) return { ...of(epic), from: "epic" };
+    if (epic && !seen.has(epic.id)) {
+      const up = of(epic);
+      // The host stays the host's: "from the epic" would say the epic chose them.
+      return up.from === "host" ? up : { ...up, from: "epic" };
+    }
     const creator = person(t.created_by);
     return creator ? { name: creator, from: "creator" } : { name: host, from: "host" };
   };
