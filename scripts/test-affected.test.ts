@@ -35,7 +35,8 @@ const REPO: Record<string, string> = {
   "scripts/tests/notary.test.sh": "echo notary",
   "scripts/tests/ci.test.sh": `for t in ${SHELL_TESTS}; do echo $t; done`,
   "relay/src/room.ts": "export const room = 1;",
-  "relay/test/room.test.ts": 'import { room } from "../src/room";',
+  "relay/test/room.test.ts": 'import { room } from "../src/room"; import { gate } from "../../hosting/gate";',
+  "hosting/gate.ts": "export const gate = 1;",
   "src/shortcuts.json": "{}",
   "docs/guide.md": "# Guide",
   "src-tauri/src/lib.rs": 'mod chat;\nmod store;\n#[cfg(feature = "voice")]\nmod speech;\nfn run() { chat::send(); store::read(); team::list(); speech::say(); }\n#[cfg(test)] mod tests {\n #[test]\n fn opens() {}\n #[tokio::test]\n #[ignore]\n async fn every_command_is_listed() {}\n}',
@@ -123,6 +124,7 @@ it("picks the shell tests that read the folder, or name a changed script from th
 
 it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("relay/src/room.ts")).toMatchObject({ ui: ["src/colors.test.ts"], rust: [], relay: true, binaries: false, phone: false });
+  expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
 });
@@ -177,17 +179,18 @@ describe("on a real checkout", () => {
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
-    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}" });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}" });
     const good = run();
     expect(good.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
     expect(good.stdout).toContain("\nscripts/tests/ci.test.sh\n");
-    expect(good.stdout).toContain("\ncargo: test --lib --features dev-tools,update-e2e -- --quiet links:: pinned:: every_\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features dev-tools,update-e2e -- --quiet links:: pinned:: tests::opens every_\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features voice,dev-tools -- --quiet speech:: every_\n");
     expect(good.stdout).toContain("\nEverything picked passed.\n");
     expect(good.status).toBe(0);
-    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    write(dir, { "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "exit 3" });
     const bad = run({ CARGO_STATUS: "101" });
     expect(bad.stdout).toContain("run `npm ci` in relay/");
-    expect(bad.stdout).toContain("\nFailed: relay tests, Rust tests\n");
+    expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
   }, 60_000);
 
