@@ -50,6 +50,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod page_publish;
 pub mod pinned;
 pub mod preamble;
 pub mod presence;
@@ -125,6 +126,7 @@ const HOST_ONLY: &[&str] = &[
     "site_roll_back",
     "site_access_set",
     "site_preview_open",
+    "page_preview_share",
     "products",
     "product_thumbnail",
     "starter_ci_state",
@@ -201,7 +203,6 @@ const HOST_ONLY: &[&str] = &[
     "bead_set_priority",
     "bead_write",
     "accountable_list",
-    "accountable_set",
     "arci_lists",
     "arci_list_set",
     "accountable_history",
@@ -325,7 +326,9 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
-    // A guest's branch reads what the host's app sent.
+    // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
+    "room_accountable",
+    "accountable_set",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "stop_state",
@@ -1147,8 +1150,10 @@ async fn site_deploy_state(
         let pack = (local && !stop.is_stopped())
             .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
             .flatten();
+        // Only a preview that is up has an access to show: the next deploy sets its own.
+        let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {
-            access: (local && !stop.is_stopped())
+            access: (up && local && !stop.is_stopped())
                 .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), &id))
                 .flatten(),
             local,
@@ -1205,6 +1210,30 @@ async fn site_deploy(
     .await
 }
 
+#[tauri::command]
+async fn page_preview_share(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    url: String,
+    source: page_publish::Source,
+) -> R<Event> {
+    let threads = Arc::clone(t.inner());
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(page_publish::share(
+            b.store(),
+            &threads,
+            &id,
+            source,
+            &url,
+            &|| stop.is_stopped(),
+        )?)
+    })
+    .await
+}
+
 /// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
 /// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
 fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
@@ -1219,9 +1248,14 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
         let stopped = || stop.is_stopped();
-        products::refresh(&store, &entry, &stopped, &|url, out| {
-            products::shoot_with_browser(url, out, &stopped)
-        });
+        let open = |url: &str| {
+            let (base, token) = (relay::base(), relay::clerk_token());
+            site_deploy::open_access_at(&base, &token, &entry.project, url, true).ok()
+        };
+        let shoot =
+            |url: &str, out: &std::path::Path| products::shoot_with_browser(url, out, &stopped);
+        let shoot = products::shoot_as_host(&open, &shoot);
+        products::refresh(&store, &entry, &stopped, &shoot);
     });
 }
 
@@ -1236,18 +1270,24 @@ async fn products(
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let projects = b.store().load_projects()?.unwrap_or_default();
-        // The Deploy tab's own read of each preview's state; none while everything is stopped.
-        let relay = |id: &str| {
+        // The Deploy tab's own reads of each preview; none while everything is stopped.
+        let state = |id: &str| {
             (!stop.is_stopped())
                 .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
                 .flatten()
                 .map(|p| p.state)
         };
+        let access = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::access_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+        };
         Ok(products::list(
             b.store(),
             &projects,
             project.as_deref(),
-            &relay,
+            &state,
+            &access,
         ))
     })
     .await
@@ -1443,8 +1483,9 @@ async fn site_preview_open(b: State<'_, Bridge>, id: String) -> R<()> {
             message: "Couldn't open the preview. Sign in and try again.".into(),
         };
         let preview = site_deploy::live(b.store(), &id).ok_or_else(fail)?;
-        let url = site_deploy::open_access_at(&relay::base(), &relay::clerk_token(), &id, &preview)
-            .map_err(|_| fail())?;
+        let (base, token) = (relay::base(), relay::clerk_token());
+        let url =
+            site_deploy::open_access_at(&base, &token, &id, &preview, false).map_err(|_| fail())?;
         links::open(&url).map_err(|_| fail())
     })
     .await
@@ -2055,7 +2096,7 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
     .map_err(Into::into)
 }
 
-/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+/// Read one PR through the host's GitHub login; shorthand uses the project's repository.
 #[tauri::command]
 async fn pull_request(
     b: State<'_, Bridge>,
@@ -2163,6 +2204,16 @@ async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value
     from_room(g.with(&id, |r| r.task_changes()))
 }
 
+/// Who is Accountable in a guest's room, as the host sent it with the beads: `{host, people,
+/// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
+#[tauri::command]
+async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
+    if g.mode() == guest::Mode::Host {
+        return Ok(None);
+    }
+    from_room(g.with(&id, |r| r.accountable()))
+}
+
 /// Each change of who is Accountable for `bead`, oldest first, for the task's audit log.
 #[tauri::command]
 async fn accountable_history(
@@ -2178,14 +2229,24 @@ async fn accountable_history(
 
 /// Make `name` Accountable for `bead` as the host (empty: back to the default);
 /// refused unless it names the host or an admitted Owner or Collaborator.
+/// A guest's Owner or Collaborator asks the host's app instead, which checks them and records
+/// the change under their name.
 #[tauri::command]
 async fn accountable_set(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    g: GuestState<'_>,
     id: String,
     bead: String,
     name: String,
 ) -> R<String> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.set_accountable(&bead, &name)).map(|_| String::new())
+        })
+        .await;
+    }
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
@@ -3995,7 +4056,7 @@ async fn room_invite(
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, name.as_deref())
+        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
     })
     .await
 }
@@ -4052,6 +4113,7 @@ async fn room_invite_email(
     name: String,
     email: String,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
 ) -> R<()> {
     let email = email.trim().to_string();
@@ -4061,7 +4123,7 @@ async fn room_invite_email(
     let role = invite_role(role.as_deref())?;
     let shown = name.clone();
     let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, Some(&shown))
+        r.invite(&id, bead.as_deref(), canvas.as_deref(), role, Some(&shown))
     })
     .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
@@ -4268,11 +4330,16 @@ async fn agent_move_paused(
     .await
 }
 
-/// The latest automatic or button move, for its Move back (none once it was moved back), and
-/// the agents the watcher leaves alone.
+/// The latest move for Move back, the agents the watcher leaves alone, and when it moves running agents.
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
-    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+    blocking(&b, |b| {
+        Ok(limit_move::move_state(
+            b.store(),
+            b.config().switch_at().unwrap_or(0),
+        )?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -5012,6 +5079,7 @@ pub fn run() {
             site_access_set,
             site_preview_open,
             site_deploy,
+            page_preview_share,
             site_take_down,
             site_roll_back,
             products,
@@ -5082,6 +5150,7 @@ pub fn run() {
             accountable_list,
             accountable_set,
             room_task_changes,
+            room_accountable,
             arci_lists,
             arci_list_set,
             accountable_history,
@@ -5800,6 +5869,10 @@ mod tests {
         assert!(guest_may("tts_stop"));
         assert!(!guest_may("open_spoken_content"));
         assert!(guest_may("room_task_changes"));
+        // Who is Accountable: read from the host's snapshot, changed by asking the host's app.
+        assert!(guest_may("room_accountable"));
+        assert!(guest_may("accountable_set"));
+        assert!(!guest_may("accountable_list"));
     }
 
     #[test]

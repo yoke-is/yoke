@@ -114,7 +114,8 @@
 .live-view .live-press[hidden] { display: none; }
 
 /* Remote: other Macs' agents, in every project's panel. */
-.remote-group h2, .session-group h2 { margin-top: 22px; }
+.remote-group .panel-head { margin: 17px 0 7px; }
+.session-group h2 { margin-top: 22px; }
 /* A session's name does nothing when pressed, so it has no hover. */
 .session-group .name:hover { background: none; }
 /* A long name is cut short, not its mark. */

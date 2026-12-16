@@ -1231,6 +1231,26 @@ impl Threads {
         self.append(thread, std::slice::from_ref(e))
     }
 
+    /// A reserved post still renders as a preview on older guests. Repeating a share after
+    /// a lost answer reuses the recorded post instead of duplicating it in the conversation.
+    pub(crate) fn publish_preview(&self, thread: &str, text: String) -> io::Result<Event> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(event) = self.load(thread)?.into_iter().rev().find(|event| {
+            matches!(event, Event::Posted { file, text: old, .. } if file.starts_with("yoke-preview/") && old == &text)
+        }) {
+            return Ok(event);
+        }
+        let id = ulid::Ulid::new().to_string();
+        let event = Event::Posted {
+            file: format!("yoke-preview/{id}.json"),
+            id,
+            at: now_ms(),
+            text,
+        };
+        self.append(thread, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread

@@ -48,7 +48,7 @@ export function previewLogin(env: Env, name: string, open: boolean): Response {
   const origin = env.DEPLOY_LOGIN_ORIGIN;
   if (!origin) return new Response("Preview sign-in is unavailable.", { status: 503 });
   if (!open) {
-    const page = signInPage(env, `${origin}/preview-open/${name}`);
+    const page = signInPage(env, { home: `${origin}/preview-open/${name}` });
     if (page.status !== 200) return page;
     const nonce = /'nonce-([^']+)'/.exec(page.headers.get("content-security-policy") ?? "")?.[1];
     if (!nonce) return new Response("Preview sign-in is unavailable.", { status: 503 });

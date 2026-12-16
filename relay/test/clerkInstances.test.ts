@@ -1,0 +1,128 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ClerkUnavailable, membership, profile, verifyToken, type Person } from "../src/clerk";
+import worker, { type Env, type Room } from "../src/index";
+
+// The relay's own instance is the test config's; the second stands in for the one apps move to.
+const ALT = { CLERK_ALT_ISSUER: "https://clerk.next.test", CLERK_ALT_AUDIENCE: "yoke-desktop-next", CLERK_ALT_SECRET_KEY: "sk_live_next_fake" };
+const MAIN_SECRET = (env as unknown as { CLERK_SECRET_KEY: string }).CLERK_SECRET_KEY;
+let altPrivate: CryptoKey;
+let settings: Env;
+
+beforeAll(async () => {
+  const pair = await generateKeyPair("RS256", { extractable: true });
+  altPrivate = pair.privateKey;
+  settings = { ...env, ...ALT, CLERK_ALT_JWT_KEY: await exportSPKI(pair.publicKey) } as Env;
+});
+afterEach(() => vi.restoreAllMocks());
+
+async function token(user: string, { issuer, client, key }: { issuer: string; client: string; key: CryptoKey }) {
+  return new SignJWT({ client_id: client })
+    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+    .setSubject(user).setIssuer(issuer).setExpirationTime("1h")
+    .sign(key);
+}
+const mainKey = () => importPKCS8(env.TEST_JWT_PRIVATE, "RS256");
+const mainToken = async (user: string) => token(user, { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, key: await mainKey() });
+const altToken = (user: string, client = ALT.CLERK_ALT_AUDIENCE) => token(user, { issuer: ALT.CLERK_ALT_ISSUER, client, key: altPrivate });
+
+/** Clerk's Backend API: each instance (by its secret key) knows only its own users. */
+function clerk(users: Record<string, string[]>, down: Record<string, number> = {}) {
+  const asked: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    const secret = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
+    asked.push(`${init?.method ?? "GET"} ${url.pathname} ${secret}`);
+    if (down[secret]) return new Response(null, { status: down[secret] });
+    const user = url.pathname.match(/^\/v1\/users\/(user_\w+)$/)?.[1];
+    if (!user || !users[secret]?.includes(user)) return new Response(null, { status: 404 });
+    if (init?.method === "DELETE") return new Response(null, { status: 200 });
+    return Response.json({ id: user, first_name: "Sam", primary_email_address_id: "e1", email_addresses: [{ id: "e1", email_address: "sam@example.com" }] });
+  });
+  return asked;
+}
+
+describe("a relay that accepts two Clerk instances", () => {
+  it("takes a sign-in from either instance, each held to its own app id", async () => {
+    expect(await verifyToken(await mainToken("user_main1"), settings)).toMatchObject({ user: "user_main1" });
+    expect(await verifyToken(await altToken("user_next1"), settings)).toMatchObject({ user: "user_next1" });
+    // The second instance's token with the first instance's app id isn't this app there.
+    expect(await verifyToken(await altToken("user_next1", env.CLERK_AUDIENCE), settings)).toBeNull();
+  });
+
+  it("refuses a token that names the second instance but was signed with another key", async () => {
+    const forged = await token("user_next2", { issuer: ALT.CLERK_ALT_ISSUER, client: ALT.CLERK_ALT_AUDIENCE, key: await mainKey() });
+    expect(await verifyToken(forged, settings)).toBeNull();
+  });
+
+  it("without the second instance set, refuses its sign-ins as before", async () => {
+    expect(await verifyToken(await altToken("user_next3"), env as Env)).toBeNull();
+    expect(await verifyToken(await mainToken("user_main3"), env as Env)).toMatchObject({ user: "user_main3" });
+  });
+
+  it("looks a person up only in the instance their token came from", async () => {
+    const verified = await verifyToken(await altToken("user_next4"), settings);
+    expect(verified).toMatchObject({ user: "user_next4", issuer: ALT.CLERK_ALT_ISSUER });
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next4"] });
+    expect(await profile(settings, "user_next4", verified!.issuer)).toMatchObject({ name: "Sam", email: "sam@example.com" });
+    expect(await membership(settings, "org_next", "user_next4", verified!.issuer)).toBeNull();
+    expect(asked).toEqual([`GET /v1/users/user_next4 ${ALT.CLERK_ALT_SECRET_KEY}`, `GET /v1/organizations/org_next/memberships ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    // A socket from before issuers were kept names none: the first instance, as always.
+    asked.length = 0;
+    expect(await profile(settings, "user_next4", undefined)).toBeNull();
+    expect(asked).toEqual([`GET /v1/users/user_next4 ${MAIN_SECRET}`]);
+  });
+
+  it("isn't stopped by the other instance being down", async () => {
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next7"] }, { [MAIN_SECRET]: 503 });
+    expect(await profile(settings, "user_next7", ALT.CLERK_ALT_ISSUER)).toMatchObject({ name: "Sam" });
+    expect(asked).toEqual([`GET /v1/users/user_next7 ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    await expect(profile(settings, "user_main7", env.CLERK_ISSUER)).rejects.toThrow(ClerkUnavailable);
+  });
+
+  it("a room never takes one instance's answer for the other's, even for the same user id", async () => {
+    const asked = clerk({ [MAIN_SECRET]: ["user_same"] });
+    const stub = settings.ROOMS.get(settings.ROOMS.idFromName("same-id"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "same-id", true);
+    await runInDurableObject(stub, async (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES ('user_same', 0, 1)");
+      const room = relay as unknown as { env: Env; person(user: string, issuer: string | undefined): Promise<Person | null> };
+      room.env = settings;
+      const main = `GET /v1/users/user_same ${MAIN_SECRET}`;
+      for (const issuer of [env.CLERK_ISSUER, `${env.CLERK_ISSUER}/`, undefined]) {
+        expect(await room.person("user_same", issuer)).toMatchObject({ name: "Sam" });
+        expect(asked).toEqual([main]);
+      }
+      expect(await room.person("user_same", ALT.CLERK_ALT_ISSUER)).toBeNull();
+      expect(asked).toEqual([main, `GET /v1/users/user_same ${ALT.CLERK_ALT_SECRET_KEY}`]);
+    });
+  });
+
+  it("deletes an account in the instance the person signed in with", async () => {
+    const bearer = await altToken("user_next6");
+    const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next6"] });
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => (new URL(String(input)).origin === "https://sparkle.test" ? new Response(null, { status: 204 }) : answer(input, init)));
+    const res = await worker.fetch(
+      new Request("https://relay.test/api/account", { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } }),
+      { ...settings, ROOMS_RL: { limit: async () => ({ success: true }) } } as Env,
+    );
+    expect(res.status).toBe(204);
+    expect(asked.filter((a) => a.startsWith("DELETE /v1/users"))).toEqual([`DELETE /v1/users/user_next6 ${ALT.CLERK_ALT_SECRET_KEY}`]);
+  });
+
+  it("refuses to delete an account in an instance whose secret key it doesn't have, before touching anything", async () => {
+    const bearer = await altToken("user_next10");
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => { asked.push(String(input)); return new Response(null, { status: 204 }); });
+    const res = await worker.fetch(
+      new Request("https://relay.test/api/account", { method: "DELETE", headers: { authorization: `Bearer ${bearer}` } }),
+      { ...settings, CLERK_ALT_SECRET_KEY: undefined, ROOMS_RL: { limit: async () => ({ success: true }) } } as Env,
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "account_deletion_unavailable" });
+    expect(asked).toEqual([]);
+  });
+});
