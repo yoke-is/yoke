@@ -145,7 +145,8 @@ jobs:
         run: npm test
 
   # The screenshot captures wait on labels and classes a UI change can rename. The App screenshots
-  # workflow runs them on PRs without blocking; here a group that would strand one can't land.
+  # workflow runs them on PRs without blocking (keep its steps and paths in step with these); here
+  # a group that would strand one can't land.
   capture:
     needs: changes
     if: needs.changes.outputs.capture == 'true'
@@ -168,6 +169,15 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 180 -- node scripts/screenshots/capture.mjs "$RUNNER_TEMP/app-images"
       - name: Every release scene captures
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: queue-captures-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/app-images
+            ${{ runner.temp }}/release-scenes
+          retention-days: 7
+          if-no-files-found: ignore
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
