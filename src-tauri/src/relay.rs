@@ -444,10 +444,10 @@ impl crate::room::Links for Api {
     }
 
     fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
-        #[derive(serde::Deserialize)]
-        struct List {
-            invites: Vec<crate::room::RelayInvite>,
-        }
+        self.history().map(|l| l.invites)
+    }
+
+    fn history(&self) -> Result<crate::room::InviteList, String> {
         let r = agent()
             .get(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -458,11 +458,7 @@ impl crate::room::Links for Api {
                 Err(_) => NO_LINKS.into(),
             });
         }
-        let r: List = r
-            .map_err(identity)?
-            .into_json()
-            .map_err(|e| e.to_string())?;
-        Ok(r.invites)
+        r.map_err(identity)?.into_json().map_err(|e| e.to_string())
     }
 }
 

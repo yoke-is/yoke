@@ -482,3 +482,37 @@ describe("copying a secret link", () => {
     expect(card("Owner").classList.contains("open")).toBe(false);
   });
 });
+
+it("lists every invite with who made it, where it stands and who joined, and reads it again after a revoke", async () => {
+  const dec = (d: number) => new Date(2026, 11, d, 12).getTime();
+  let revoked = false;
+  const history = () => [
+    { id: "l-owner", role: "owner", reusable: true, created: dec(14), expires: null, status: revoked ? "revoked" : "active", revoked: revoked ? dec(15) : null, by: "Ana", revoked_by: null, people: [{ name: "Bo", admitted: true }, { name: "Cy", admitted: false }] },
+    { id: "once", role: "viewer", reusable: false, created: dec(10), expires: dec(17), status: "expired", revoked: null, by: null, revoked_by: null, people: [] },
+  ];
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return revoked ? [] : [link("owner", 2)];
+    if (cmd === "room_invites") return history();
+    if (cmd === "room_link_revoke") return void (revoked = true);
+    return null;
+  });
+  const p = project("sharing-history");
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (2)"));
+  const fold = document.querySelector<HTMLDetailsElement>(".share-history")!;
+  expect(fold.open).toBe(false);
+  fold.open = true;
+  fold.dispatchEvent(new Event("toggle"));
+  const rows = () => [...document.querySelectorAll(".share-invite")].map((r) => r.textContent);
+  expect(rows()).toEqual([
+    "Owner secret linkOpen · never expiresMade by Ana · Dec 14BoIn the projectCyWaiting for Admit",
+    "Viewer single-use inviteExpired Dec 17Made by you · Dec 10No one joined through it",
+  ]);
+  openCard("Owner");
+  inCard("Owner", "Revoke")!.click();
+  await vi.waitFor(() => expect(rows()[0]).toContain("Revoked Dec 15"));
+  // Unfolded stays unfolded across the redraw.
+  expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
+});

@@ -749,11 +749,22 @@ describe("invites", () => {
     expect(once.expires).toBe(once.created + 7 * 86400_000);
     const ada = seat(r.org, "Ada");
     expect(await (await redeem(r.room, once.secret, await token(ada))).json()).toMatchObject({ role: "owner", admitted: false });
-    const { invites } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    const { invites, people } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(invites).toEqual([
       { id: once.id, role: "owner", created: once.created, reusable: false, expires: once.expires, used: true, joined: 1 },
       { id: link.id, role: "collaborator", created: link.created, reusable: true, expires: null, used: false, joined: 0 },
     ]);
+    expect(people).toEqual([{ id: ada, invite: once.id }]);
+  });
+
+  it("names who joined through a revoked link, by id only", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const listed = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(listed).toEqual({ invites: [], people: [{ id: ada, invite: link.id }] });
   });
 
   it("a guest waiting for Admit is let in at once by opening a reusable link", async () => {

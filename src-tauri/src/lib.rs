@@ -247,6 +247,7 @@ const HOST_ONLY: &[&str] = &[
     "room_invite_email",
     "room_link",
     "room_links",
+    "room_invites",
     "room_link_revoke",
     "room_owned",
     "room_delete",
@@ -3868,6 +3869,13 @@ async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Ve
     .await
 }
 
+/// Every invite the project room has made, newest first: who made it, its role, expiry, whether
+/// it was used or revoked, and who joined through it. Never the links themselves.
+#[tauri::command]
+async fn room_invites(r: RoomsState<'_>, id: String) -> R<Vec<room::InviteView>> {
+    on_rooms(r, move |r| r.invites(&id)).await
+}
+
 /// Revoke one of the project room's secret links: nobody else joins through it.
 #[tauri::command]
 async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
@@ -5056,6 +5064,7 @@ pub fn run() {
             room_invite_email,
             room_link,
             room_links,
+            room_invites,
             room_link_revoke,
             room_act,
             app_mode,

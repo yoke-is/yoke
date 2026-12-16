@@ -10,9 +10,9 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
-import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
+import { ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
-import { Check, Copy, Link, Mail, Users, X } from "lucide";
+import { Check, Copy, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -163,6 +163,57 @@ async function loadLinks(p: Project) {
   render();
 }
 
+/** Each project's invite history, once read: every invite made, newest first. */
+const history = new Map<string, InviteView[]>();
+const loadingHistory = new Set<string>();
+/** Why the last read of a project's invite history failed. */
+const historyErrors = new Map<string, string>();
+/** Projects whose Invite history is unfolded. */
+const historyOpen = new Set<string>();
+
+async function loadHistory(p: Project) {
+  if (loadingHistory.has(p.id)) return;
+  loadingHistory.add(p.id);
+  try {
+    const got = await call<InviteView[] | null>("room_invites", { id: p.id });
+    history.set(p.id, Array.isArray(got) ? got : []);
+    historyErrors.delete(p.id);
+  } catch (e) {
+    historyErrors.set(p.id, (e as UiError).message);
+  } finally {
+    loadingHistory.delete(p.id);
+  }
+  render();
+}
+
+/** Every invite the project has made: who made it, its role, whether it is open, used, expired
+ *  or revoked, and who joined through it. Folded until the host opens it. */
+function inviteHistory(p: Project): HTMLElement | null {
+  const all = history.get(p.id);
+  const error = historyErrors.get(p.id);
+  if (!all?.length && !error) return null;
+  const row = (v: InviteView) =>
+    h(
+      "li",
+      { class: `share-invite ${v.status}` },
+      h("div", { class: "share-invite-head" }, h("span", { class: "share-invite-title" }, inviteTitle(v)), h("span", { class: "share-invite-state" }, inviteState(v))),
+      h("div", { class: "share-joined" }, inviteMade(v)),
+      v.people.length
+        ? h("ul", { class: "share-invite-people" }, ...v.people.map((x) => h("li", {}, h("span", { class: "share-person-name" }, x.name), h("span", { class: "share-person-role" }, personOutcome(x)))))
+        : h("div", { class: "share-joined" }, v.status === "active" ? "No one has joined through it yet" : "No one joined through it"),
+    );
+  const fold = h(
+    "details",
+    { class: "share-card share-history" },
+    h("summary", {}, icon(History), `Invite history (${all?.length ?? 0})`),
+    error ? h("div", { class: "room-note", role: "alert" }, error, " ", button("Try again", () => (historyErrors.delete(p.id), void loadHistory(p)), "link")) : null,
+    all?.length ? h("ul", { class: "share-invites" }, ...all.map(row)) : null,
+  ) as HTMLDetailsElement;
+  fold.open = historyOpen.has(p.id);
+  fold.addEventListener("toggle", () => (fold.open ? historyOpen.add(p.id) : historyOpen.delete(p.id)));
+  return fold;
+}
+
 /** How long a role's copy icon shows its check. */
 export const COPIED_MS = 2000;
 /** The role whose link was just copied, per project, until COPIED_MS passes. */
@@ -257,6 +308,7 @@ function createLink(p: Project, role: RoomRole, bead?: string) {
       }
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
+      void loadHistory(p);
       openCards.set(p.id, role);
       render();
       if (await slot.give(linkOn(l.url, bead))) showCopied(p, role);
@@ -279,6 +331,7 @@ function revokeLink(p: Project, l: LinkView) {
       await call("room_link_revoke", { id: p.id, link: l.id });
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
+      void loadHistory(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
     }),
   );
@@ -359,6 +412,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
         const sent = { email, role };
         emailed.set(p.id, [...(emailed.get(p.id) ?? []).filter((x) => x.email.toLowerCase() !== same), sent]);
         lastEmailed.set(p.id, sent);
+        void loadHistory(p);
       }),
     );
   });
@@ -419,7 +473,9 @@ export async function prepareInvite(p: Project) {
     // Opening the dialog reads who has joined and the links as they are now; the cards keep
     // showing the links last read until the new read answers.
     linkErrors.delete(p.id);
+    historyErrors.delete(p.id);
     void loadLinks(p);
+    void loadHistory(p);
     void act(p, "refresh");
     return;
   }
@@ -467,6 +523,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
+  if (!history.has(p.id) && !loadingHistory.has(p.id) && !historyErrors.has(p.id) && !r.cut_off) void loadHistory(p);
   // A held message from someone not listed yet: read who has joined, once per person.
   // Once listed, forget the ask: someone removed who writes again is read again.
   for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
@@ -522,6 +579,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
           ),
         )
       : null,
+    inviteHistory(p),
     // A room from before Hold left the dialog keeps holding until the host stops it here.
     r.hold ? h("div", { class: "room-note" }, "Guest messages wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
     ...r.held.map((x) =>

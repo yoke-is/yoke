@@ -489,6 +489,14 @@ impl Rooms {
         self.with(project, |h, _, api| (h.links(api), Vec::new()))
     }
 
+    /// Every invite the project room has made, newest first, with who joined through each.
+    pub fn invites(&self, project: &str) -> Result<Vec<room::InviteView>, String> {
+        let now = crate::chat::now_ms();
+        self.with(project, |h, _, api| {
+            (h.invite_history(api, now), Vec::new())
+        })
+    }
+
     /// Revoke one of the project room's secret links, and log it.
     pub fn revoke_link(&self, project: &str, id: &str) -> Result<(), String> {
         let gone = self.with(project, |h, _, api| (h.revoke_link(id, api), Vec::new()))?;
