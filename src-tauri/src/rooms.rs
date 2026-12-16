@@ -470,6 +470,15 @@ impl Rooms {
         })
     }
 
+    /// Ask the relay to email the invite `link` to `to`. True once it has sent it; false when the
+    /// host's mail app has to send it instead (see `relay::Api::email_invite`).
+    pub fn email_invite(&self, project: &str, to: &str, link: &str, name: &str) -> bool {
+        self.with(project, |_, _, api| {
+            (Ok(api.email_invite(to, link, name)), Vec::new())
+        })
+        .unwrap_or(false)
+    }
+
     /// The project room's reusable secret link for `role`, made now if it has none (the
     /// link carries the room key: show it, never log it). A new link is logged.
     pub fn link(&self, project: &str, role: room::RoomRole) -> Result<room::LinkView, String> {

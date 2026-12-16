@@ -76,7 +76,17 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
     `);
+  }
+
+  /** Count one invite email this person sends at `now`, unless they already sent `perDay` in
+   *  the last day. Only the time is kept. */
+  async countInviteEmail(now: number, perDay: number): Promise<boolean> {
+    this.sql.exec("DELETE FROM invite_emails WHERE at <= ?", now - DAY_MS);
+    if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM invite_emails").one().n >= perDay) return false;
+    this.sql.exec("INSERT INTO invite_emails (at) VALUES (?)", now);
+    return true;
   }
 
   async enroll(owner: string, mac: Omit<MacRecord, "created" | "revoked">): Promise<{ id: string } | { error: string; status: number }> {

@@ -3500,17 +3500,23 @@ async fn room_invite_email(
     email: String,
     bead: Option<String>,
     role: Option<String>,
-) -> R<()> {
+) -> R<String> {
     let email = email.trim().to_string();
     if !links::is_email(&email) {
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
-    let shown = name.clone();
-    let link = on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), role, Some(&shown))
+    let (shown, to) = (name.clone(), email.clone());
+    // Yoke's relay emails it when it can; otherwise the host's own mail app sends it.
+    let (link, sent) = on_rooms(r, move |r| {
+        let link = r.invite(&id, bead.as_deref(), role, Some(&shown))?;
+        let sent = r.email_invite(&id, &to, &link, &shown);
+        Ok((link, sent))
     })
     .await?;
+    if sent {
+        return Ok("sent".into());
+    }
     let (subject, body) = room::invite_mail(&name, role, &link);
     // one-shot: hands one message to the mail app
     tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
@@ -3523,7 +3529,8 @@ async fn room_invite_email(
         .map_err(|_| UiError {
             kind: "failed".into(),
             message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
-        })
+        })?;
+    Ok("mail_app".into())
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
