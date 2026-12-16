@@ -215,3 +215,22 @@ export function canSaveEdit(e: EditState): boolean {
   if (e.read === undefined) return true;
   return typeof e.words === "object" && "saved" in e.words;
 }
+
+/** A change this window made to the list: an item put in (added or changed) or one gone.
+ *  `turn` is the list read last started when the host confirmed it. */
+export type LocalChange = { turn: number; put?: LibraryItem; gone?: string };
+
+/** `items` with one change made: a put replaces the item with its id, or goes first. */
+export function applyChange(items: LibraryItem[], c: Omit<LocalChange, "turn">): LibraryItem[] {
+  if (c.gone) return items.filter((i) => i.id !== c.gone);
+  const put = c.put;
+  if (!put) return items;
+  return items.some((i) => i.id === put.id) ? items.map((i) => (i.id === put.id ? put : i)) : [put, ...items];
+}
+
+/** A list from read `turn`, with the changes confirmed after that read started made on top,
+ *  and the changes it already holds dropped. */
+export function withLocalChanges(list: LibraryItem[], changes: readonly LocalChange[], turn: number): { items: LibraryItem[]; pending: LocalChange[] } {
+  const pending = changes.filter((c) => c.turn >= turn);
+  return { items: pending.reduce(applyChange, list), pending };
+}
