@@ -1005,16 +1005,20 @@ fn may_carry_a_secret(url: &str) -> bool {
     if authority.contains('@') || url.contains('#') {
         return true;
     }
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 13] = [
         "key",
         "token",
         "secret",
         "sig",
         "auth",
         "pass",
+        "pwd",
         "code",
         "session",
         "credential",
+        "jwt",
+        "otp",
+        "ticket",
     ];
     let query = rest.split_once('?').map_or("", |(_, q)| q);
     query.split('&').any(|pair| {
@@ -1302,6 +1306,7 @@ mod tests {
         add("https://pat:hunter2@example.com/");
         add("https://files.example.com/a.pdf?X-Amz-Signature=abc");
         add("https://example.com/cb?access_token=abc");
+        add("https://us02web.zoom.us/j/123?pwd=abc");
         add("https://example.com/docs#setup");
         let plain = add("https://example.com/docs?page=2&q=deploy");
         let agents = fs::read_to_string(l.agents_index().unwrap()).unwrap();
@@ -1311,7 +1316,7 @@ mod tests {
         let listed: Vec<AgentItem> = read_json(&l.agents_path()).unwrap().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, plain.id);
-        assert_eq!(l.list().unwrap().len(), 6, "the Library keeps them all");
+        assert_eq!(l.list().unwrap().len(), 7, "the Library keeps them all");
     }
 
     #[test]
