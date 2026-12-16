@@ -442,8 +442,8 @@ fn guest_may(cmd: &str) -> bool {
 }
 
 /// A guest's window, or a first launch that hasn't chosen, runs only what GUEST_SAFE lists.
-fn mode_refusal(mode: guest::Mode, cmd: &str) -> Option<UiError> {
-    if mode == guest::Mode::Host || guest_may(cmd) {
+fn mode_refusal(hosting: bool, cmd: &str) -> Option<UiError> {
+    if hosting || guest_may(cmd) {
         return None;
     }
     Some(UiError {
@@ -523,7 +523,7 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project>> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return Ok(g.projects());
     }
     blocking(&b, |b| Ok(b.ensure_seeded()?)).await
@@ -655,7 +655,7 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
             }
             // A guest's window attaches nothing.
             let guest = app.try_state::<Arc<guest::Guest>>();
-            if guest.is_some_and(|g| g.mode() == guest::Mode::Guest) {
+            if guest.is_some_and(|g| g.joined()) {
                 return;
             }
             let Some(window) = app.get_webview_window("main") else {
@@ -969,12 +969,14 @@ async fn take_shared_item_link(
         let Some(person) = auth::person()? else {
             return Ok(None);
         };
-        let project = match guest.mode() {
-            guest::Mode::Host => rooms.project_for_shared_item(&link.room),
-            guest::Mode::Guest => guest
+        let project = if guest.hosting() {
+            rooms.project_for_shared_item(&link.room)
+        } else if guest.joined() {
+            guest
                 .may_open_shared_item(&link.room, &person.user_id)
-                .then_some(link.room),
-            guest::Mode::Fresh => None,
+                .then_some(link.room)
+        } else {
+            None
         };
         Ok(project.map(|project| shared_item_link::Destination {
             project,
@@ -1781,7 +1783,7 @@ async fn kitchen_status(
     s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<serde_json::Value> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(
             g.with(&id, |r| r.agents())
                 .and_then(|a| a.ok_or_else(|| "The host hasn't shared its agents yet.".into())),
@@ -1813,7 +1815,7 @@ async fn kitchen_status(
 
 #[tauri::command]
 async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<bool> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(g.with(&id, |r| r.has_beads()));
     }
     blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
@@ -1954,7 +1956,7 @@ async fn chat_history(
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<Event>> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(g.with(&id, |r| r.thread()));
     }
     let t = Arc::clone(t.inner());
@@ -1992,14 +1994,20 @@ async fn chat_send(
     steer: Option<bool>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
-    if let Some(why) = steer_refusal(g.mode(), steer, cook.as_deref(), context.as_deref()) {
+    if let Some(why) = steer_refusal(
+        g.hosting(),
+        g.joined(),
+        steer,
+        cook.as_deref(),
+        context.as_deref(),
+    ) {
         return Err(UiError {
             kind: "invalid".into(),
             message: why.into(),
         });
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
@@ -2052,7 +2060,7 @@ async fn chat_interrupt(
     to: String,
     cook: String,
 ) -> R<Event> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return Err(UiError {
             kind: "invalid".into(),
             message: "Only the host can interrupt an agent.".into(),
@@ -2072,7 +2080,8 @@ const STEER_ONE_AGENT: &str = "Steer goes to one agent: start the message with i
 /// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
 /// quoted context (a steer is typed as one line into that agent's session).
 fn steer_refusal(
-    mode: guest::Mode,
+    hosting: bool,
+    joined: bool,
     steer: bool,
     cook: Option<&str>,
     context: Option<&str>,
@@ -2081,7 +2090,7 @@ fn steer_refusal(
         return None;
     }
     // A guest's steer goes to the host's app, which lets an admitted Owner's through.
-    if mode == guest::Mode::Fresh {
+    if !hosting && !joined {
         return Some(
             "Only the host or an Owner can steer an agent. Your message can go to the Concierge instead.",
         );
@@ -2128,8 +2137,8 @@ async fn chat_cancel(
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
-fn presence_host(mode: guest::Mode) -> R<()> {
-    if mode == guest::Mode::Host {
+fn presence_host(hosting: bool) -> R<()> {
+    if hosting {
         Ok(())
     } else {
         Err(UiError {
@@ -2139,6 +2148,13 @@ fn presence_host(mode: guest::Mode) -> R<()> {
     }
 }
 
+/// Host work in the background (automatic staffing, Knightwatch, Here/Away) waits while
+/// everything is stopped or this Mac doesn't host. Read on every tick, so choosing to host or
+/// leaving a room takes effect without a restart.
+fn host_work_paused(stop: &stop::Stop, g: &guest::Guest) -> bool {
+    stop.is_stopped() || !g.hosting()
+}
+
 #[tauri::command]
 async fn presence_state(
     b: State<'_, Bridge>,
@@ -2146,12 +2162,12 @@ async fn presence_state(
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
 ) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
+    presence_host(g.hosting())?;
     let p = Arc::clone(p.inner());
     let s = Arc::clone(s.inner());
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        presence_host(g.mode())?;
+        presence_host(g.hosting())?;
         Ok(p.state(chat::now_ms(), s.is_stopped())?)
     })
     .await
@@ -2164,12 +2180,12 @@ async fn presence_set(
     g: GuestState<'_>,
     mode: presence::Mode,
 ) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
+    presence_host(g.hosting())?;
     let p = Arc::clone(p.inner());
     let s = Arc::clone(s.inner());
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        presence_host(g.mode())?;
+        presence_host(g.hosting())?;
         Ok(p.set(mode, chat::now_ms(), s.is_stopped())?)
     })
     .await
@@ -2179,10 +2195,10 @@ async fn presence_destinations(
     b: State<'_, Bridge>,
     g: GuestState<'_>,
 ) -> R<Vec<presence::Destination>> {
-    presence_host(g.mode())?;
+    presence_host(g.hosting())?;
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        presence_host(g.mode())?;
+        presence_host(g.hosting())?;
         Ok(presence::Presence::destinations(b)?)
     })
     .await
@@ -2196,12 +2212,12 @@ async fn presence_configure(
     chat: Option<String>,
     auto_after_minutes: u32,
 ) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
+    presence_host(g.hosting())?;
     let p = Arc::clone(p.inner());
     let s = Arc::clone(s.inner());
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        presence_host(g.mode())?;
+        presence_host(g.hosting())?;
         Ok(p.configure(b, chat, auto_after_minutes, chat::now_ms(), s.is_stopped())?)
     })
     .await
@@ -2213,12 +2229,12 @@ async fn presence_retry(
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
 ) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
+    presence_host(g.hosting())?;
     let p = Arc::clone(p.inner());
     let s = Arc::clone(s.inner());
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        presence_host(g.mode())?;
+        presence_host(g.hosting())?;
         Ok(p.retry(chat::now_ms(), s.is_stopped())?)
     })
     .await
@@ -2237,7 +2253,7 @@ async fn chat_agent_action(
     confirm: bool,
     since: Option<u64>,
 ) -> R<Polled> {
-    let host = g.mode() == guest::Mode::Host;
+    let host = g.hosting();
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
@@ -2267,7 +2283,7 @@ async fn chat_poll(
     id: String,
     since: Option<u64>,
 ) -> R<Polled> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
@@ -2291,7 +2307,7 @@ async fn chat_outbox(
     id: String,
     since: Option<u64>,
 ) -> R<Polled> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
@@ -2333,7 +2349,7 @@ async fn beads_list(
     known: Option<String>,
 ) -> R<serde_json::Value> {
     // A guest's list comes from the host's snapshot: always the whole list.
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return from_room(g.with(&id, |r| r.beads()));
     }
     blocking(&b, move |b| {
@@ -2471,7 +2487,7 @@ async fn accountable_list(
 /// concerns, as the host sent them with the beads. The window tells this guest of theirs once.
 #[tauri::command]
 async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value> {
-    if g.mode() == guest::Mode::Host {
+    if g.hosting() {
         return Ok(serde_json::json!([]));
     }
     from_room(g.with(&id, |r| r.task_changes()))
@@ -2481,7 +2497,7 @@ async fn room_task_changes(g: GuestState<'_>, id: String) -> R<serde_json::Value
 /// chosen}`, or null before it has (or from a host whose Yoke doesn't send it).
 #[tauri::command]
 async fn room_accountable(g: GuestState<'_>, id: String) -> R<Option<serde_json::Value>> {
-    if g.mode() == guest::Mode::Host {
+    if g.hosting() {
         return Ok(None);
     }
     from_room(g.with(&id, |r| r.accountable()))
@@ -2516,7 +2532,7 @@ async fn accountable_set(
     expect: Option<String>,
     version: Option<usize>,
 ) -> R<serde_json::Value> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.set_accountable(&bead, &name, expect.as_deref(), version)).map(|done| {
@@ -2813,7 +2829,7 @@ async fn autoscale_undo(
         Arc::clone(g.inner()),
     );
     blocking(&b, move |b| {
-        let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+        let paused = || host_work_paused(&s, &g);
         r.undo(
             &autoscale::Live { b, paused: &paused },
             limit_move::now_secs(),
@@ -3371,7 +3387,7 @@ async fn library_list(
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<library::Item>> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(
@@ -3396,7 +3412,7 @@ async fn library_add(
     item: library::NewItem,
 ) -> R<library::Item> {
     // A guest's goes to the host's app, which adds it under the guest's name if their role may.
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room((|| {
@@ -3424,7 +3440,7 @@ async fn library_content(
     id: String,
     item: String,
 ) -> R<library::Content> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(
@@ -3525,7 +3541,7 @@ async fn library_edit(
     item: String,
     change: library::Edit,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         let words = change.text.is_some();
         let payload = change.text.unwrap_or_default().into_bytes();
         let ask = library_room::Ask::Edit {
@@ -3550,7 +3566,7 @@ async fn library_remove(
     id: String,
     item: String,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
             .await;
     }
@@ -3569,7 +3585,7 @@ async fn library_restore(
     item: String,
     edit: Option<library::UndoEdit>,
 ) -> R<library::Item> {
-    if g.mode() != guest::Mode::Host {
+    if !g.hosting() {
         return library_change_in_room(
             &b,
             &g,
@@ -3621,7 +3637,7 @@ async fn library_make_memories(
             if stop.is_stopped() {
                 return Err("Everything is stopped. Resume to make memories.".into());
             }
-            if g.mode() != guest::Mode::Host {
+            if !g.hosting() {
                 return Err("Only the host can send Library text to Memory.".into());
             }
             let config = b.config();
@@ -5056,7 +5072,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
-    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
+    page_preview::viewer_may_open(g.joined(), &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),
@@ -5211,7 +5227,7 @@ pub fn run() {
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
-    let host = guest.mode() == guest::Mode::Host;
+    let host = guest.hosting();
     if host {
         // The tool lookup can take seconds (a login shell); the window shouldn't wait.
         let b = Arc::clone(&bridge);
@@ -5243,7 +5259,7 @@ pub fn run() {
             Arc::clone(&autoscaler),
         );
         presence::PresenceLoop::new(autoscale::EVERY, move || {
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             if let Err(e) = r.tick(
                 &autoscale::Live {
                     b: &b,
@@ -5258,7 +5274,7 @@ pub fn run() {
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
-            if g.mode() != guest::Mode::Host {
+            if !g.hosting() {
                 return;
             }
             let live = limit_move::Live { b: &b, stop: &s };
@@ -5273,10 +5289,10 @@ pub fn run() {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
         let runner = Arc::clone(&knightwatch_runner);
         presence::PresenceLoop::new(knightwatch_runner::EVERY, move || {
-            if g.mode() != guest::Mode::Host {
+            if !g.hosting() {
                 return;
             }
-            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            let paused = || host_work_paused(&s, &g);
             runner.tick(&knightwatch_runner::Live {
                 bridge: &b,
                 paused: &paused,
@@ -5292,10 +5308,10 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let last = std::sync::Mutex::new(String::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
-            if g.mode() != guest::Mode::Host {
+            if !g.hosting() {
                 return;
             }
-            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let host = || !host_work_paused(&s, &g);
             let error = match p.tick(&b, &t, chat::now_ms(), &host) {
                 Ok(_) => String::new(),
                 Err(e) => e.to_string(),
@@ -5315,7 +5331,7 @@ pub fn run() {
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
         presence::PresenceLoop::new(presence::TICK_EVERY, move || {
-            if g.mode() != guest::Mode::Host || s.is_stopped() {
+            if host_work_paused(&s, &g) {
                 return;
             }
             let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
@@ -5325,7 +5341,7 @@ pub fn run() {
             };
             let json = presence::for_agents(&snap);
             let hosts: Vec<&str> = projects.iter().map(|p| p.kitchen.host.as_str()).collect();
-            let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let go = || !host_work_paused(&s, &g);
             let outcomes = copies.publish(
                 &json,
                 hosts.iter().copied(),
@@ -5769,7 +5785,7 @@ pub fn run() {
     let modes = Arc::clone(&modes_of);
     builder
         .invoke_handler(move |invoke| {
-            if let Some(e) = mode_refusal(modes.mode(), invoke.message.command()) {
+            if let Some(e) = mode_refusal(modes.hosting(), invoke.message.command()) {
                 invoke.resolver.reject(e);
                 return true;
             }
@@ -5929,9 +5945,223 @@ mod tests {
 
     #[test]
     fn here_away_is_owned_by_the_host() {
-        assert!(super::presence_host(crate::guest::Mode::Host).is_ok());
-        assert!(super::presence_host(crate::guest::Mode::Guest).is_err());
-        assert!(super::presence_host(crate::guest::Mode::Fresh).is_err());
+        assert!(super::presence_host(true).is_ok());
+        assert!(super::presence_host(false).is_err());
+    }
+
+    /// Each place outside guest.rs that asks how this Mac runs, by function (`run/…` is one of
+    /// its background loops), in source order: lib.rs, then unblocker.rs.
+    const SITES: &[&str] = &[
+        "list_projects hosting",
+        "capture_anywhere_key joined",
+        "take_shared_item_link hosting",
+        "take_shared_item_link joined",
+        "kitchen_status hosting",
+        "has_beads hosting",
+        "chat_history hosting",
+        "chat_send hosting",
+        "chat_send joined",
+        "chat_send hosting",
+        "chat_interrupt hosting",
+        "host_work_paused hosting",
+        "presence_state hosting",
+        "presence_state hosting",
+        "presence_set hosting",
+        "presence_set hosting",
+        "presence_destinations hosting",
+        "presence_destinations hosting",
+        "presence_configure hosting",
+        "presence_configure hosting",
+        "presence_retry hosting",
+        "presence_retry hosting",
+        "chat_agent_action hosting",
+        "chat_poll hosting",
+        "chat_outbox hosting",
+        "beads_list hosting",
+        "room_task_changes hosting",
+        "room_accountable hosting",
+        "accountable_set hosting",
+        "autoscale_undo host_work_paused",
+        "library_list hosting",
+        "library_add hosting",
+        "library_content hosting",
+        "library_edit hosting",
+        "library_remove hosting",
+        "library_restore hosting",
+        "library_make_memories hosting",
+        "page_preview_open joined",
+        "run hosting",
+        "run/autoscale_watch host_work_paused",
+        "run/limit_watch hosting",
+        "run/knightwatch_loop hosting",
+        "run/knightwatch_loop host_work_paused",
+        "run/presence_loop hosting",
+        "run/presence_loop host_work_paused",
+        "run/presence_for_agents host_work_paused",
+        "run/presence_for_agents host_work_paused",
+        "run/presence_for_agents hosting",
+        "hands_refresh hosting",
+        "active hosting",
+        "new hosting",
+    ];
+
+    /// A copy of Yoke in a state it can launch in, from what is on disk: "host", "joined" or
+    /// "fresh" (not chosen yet).
+    fn guest_in(state: &str) -> (tempfile::TempDir, crate::guest::Guest) {
+        let d = tempfile::tempdir().unwrap();
+        match state {
+            "host" => crate::guest::choose_host(d.path()).unwrap(),
+            "joined" => std::fs::write(d.path().join("guest.json"), "{}").unwrap(),
+            _ => {}
+        }
+        let g = crate::guest::Guest::new(d.path().to_path_buf());
+        (d, g)
+    }
+
+    #[test]
+    fn each_kind_of_app_mode_check_answers_for_a_host_a_joined_copy_and_an_unchosen_one() {
+        // What each kind of check answers: (state,
+        // hosting, joined, a host-only command refused, Here/Away refused, a steer refused, a
+        // page on the host's network refused, background host work paused).
+        let before = [
+            ("host", true, false, false, false, false, false, false),
+            ("joined", false, true, true, true, false, true, true),
+            ("fresh", false, false, true, true, true, false, true),
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let running = crate::stop::Stop::load(d.path());
+        for (state, hosting, joined, refused, away, steer, page, paused) in before {
+            let (_d, g) = guest_in(state);
+            assert_eq!(g.hosting(), hosting, "{state}");
+            assert_eq!(g.joined(), joined, "{state}");
+            for cmd in HOST_ONLY {
+                let got = super::mode_refusal(g.hosting(), cmd).is_some();
+                assert_eq!(got, refused, "{state} {cmd}");
+            }
+            for cmd in GUEST_SAFE {
+                assert!(
+                    super::mode_refusal(g.hosting(), cmd).is_none(),
+                    "{state} {cmd}"
+                );
+            }
+            assert_eq!(super::presence_host(g.hosting()).is_err(), away, "{state}");
+            let steered = super::steer_refusal(g.hosting(), g.joined(), true, Some("eng1"), None);
+            assert_eq!(steered.is_some(), steer, "{state}");
+            let local = crate::page_preview::viewer_may_open(g.joined(), "http://127.0.0.1:3000");
+            assert_eq!(local.is_err(), page, "{state}");
+            assert_eq!(super::host_work_paused(&running, &g), paused, "{state}");
+        }
+    }
+
+    #[test]
+    fn background_host_work_waits_for_hosting_and_for_resume_and_reads_both_live() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let (_g, g) = guest_in("fresh");
+        assert!(super::host_work_paused(&stop, &g));
+        g.choose_host().unwrap();
+        assert!(
+            !super::host_work_paused(&stop, &g),
+            "hosting starts it without a restart"
+        );
+        stop.stop("key");
+        assert!(
+            super::host_work_paused(&stop, &g),
+            "the global stop pauses it"
+        );
+    }
+
+    /// App code of a source file: every `#[cfg(test)] mod … { … }` block left out.
+    fn app_code(src: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut lines = src.lines().peekable();
+        while let Some(l) = lines.next() {
+            if l == "#[cfg(test)]"
+                && lines.peek().is_some_and(|n| {
+                    n.trim_start_matches("pub(crate) ").starts_with("mod ") && n.ends_with('{')
+                })
+            {
+                for l in lines.by_ref() {
+                    if l == "}" {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.push(l);
+        }
+        out
+    }
+
+    #[test]
+    fn nothing_outside_guest_rs_reads_the_app_mode_but_hosting_and_joined() {
+        // The window is told the mode itself (`app_mode`); every check asks a question instead.
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") || path.ends_with("guest.rs") {
+                    continue;
+                }
+                let src = std::fs::read_to_string(&path).unwrap();
+                for l in app_code(&src) {
+                    let read = l.contains(".mode()") && !l.contains("permissions()");
+                    let named = ["Mode::Host", "Mode::Guest", "Mode::Fresh"]
+                        .iter()
+                        .any(|m| l.contains(m));
+                    if (read || named) && l.trim() != "mode: g.mode()," {
+                        found.push(format!("{}: {}", path.display(), l.trim()));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_place_that_asks_how_this_mac_runs_is_listed_with_its_question() {
+        // Every place that asks, by the function (or, in `run`, the loop) it is in. A new check
+        // or one that changes its question changes this list on purpose.
+        fn sites(src: &str) -> Vec<String> {
+            let (mut f, mut part, mut out) = (String::new(), String::new(), Vec::new());
+            for l in app_code(src) {
+                let t = l.trim_start();
+                if let Some(i) = l.find("fn ").filter(|_| !t.starts_with("//")) {
+                    let name: String = l[i + 3..]
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        (f, part) = (name, String::new());
+                    }
+                }
+                if f == "run" && t.starts_with("let ") && t.ends_with(" = {") {
+                    part = format!("/{}", &t[4..t.len() - 4]);
+                }
+                for (ask, says) in [
+                    (".hosting()", "hosting"),
+                    (".joined()", "joined"),
+                    ("host_work_paused(&", "host_work_paused"),
+                ] {
+                    out.extend(l.matches(ask).map(|_| format!("{f}{part} {says}")));
+                }
+            }
+            out
+        }
+        let got = [
+            sites(include_str!("lib.rs")),
+            sites(include_str!("unblocker.rs")),
+        ]
+        .concat();
+        assert_eq!(got, SITES);
     }
 
     #[test]
@@ -6175,7 +6405,7 @@ mod tests {
         let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
         // Every command meets the mode gate first, and a refusal ends it before any route runs.
         let gate = router
-            .find("mode_refusal(modes.mode(), invoke.message.command())")
+            .find("mode_refusal(modes.hosting(), invoke.message.command())")
             .expect("the invoke handler checks mode_refusal");
         let refused = &router[gate..router[gate..].find("return true;").unwrap() + gate];
         assert!(refused.contains("invoke.resolver.reject(e);"));
@@ -6244,38 +6474,37 @@ mod tests {
 
     #[test]
     fn a_steer_needs_a_room_one_agent_and_no_quote() {
-        use crate::guest::Mode;
         assert_eq!(
-            super::steer_refusal(Mode::Guest, false, None, Some("q")),
+            super::steer_refusal(false, true, false, None, Some("q")),
             None
         );
         assert_eq!(
-            super::steer_refusal(Mode::Host, true, Some("eng1"), None),
+            super::steer_refusal(true, false, true, Some("eng1"), None),
             None
         );
         assert_eq!(
-            super::steer_refusal(Mode::Host, true, Some("eng1"), Some(" ")),
+            super::steer_refusal(true, false, true, Some("eng1"), Some(" ")),
             None
         );
         // A guest's steer is the host's to allow; a window that joined no room has no one to ask.
         assert_eq!(
-            super::steer_refusal(Mode::Guest, true, Some("eng1"), None),
+            super::steer_refusal(false, true, true, Some("eng1"), None),
             None
         );
-        assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
+        assert!(super::steer_refusal(false, false, true, Some("eng1"), None)
             .unwrap()
             .starts_with("Only the host or an Owner"));
-        assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
+        assert!(super::steer_refusal(false, true, true, Some("sous"), None).is_some());
         // A guest's steer to no agent stops here, before it could become a queued message.
         assert_eq!(
-            super::steer_refusal(Mode::Guest, true, None, None),
+            super::steer_refusal(false, true, true, None, None),
             Some(super::STEER_ONE_AGENT)
         );
-        assert!(super::steer_refusal(Mode::Guest, true, Some("eng1"), Some("[q]")).is_some());
+        assert!(super::steer_refusal(false, true, true, Some("eng1"), Some("[q]")).is_some());
         for cook in [None, Some("sous")] {
-            assert!(super::steer_refusal(Mode::Host, true, cook, None).is_some());
+            assert!(super::steer_refusal(true, false, true, cook, None).is_some());
         }
-        assert!(super::steer_refusal(Mode::Host, true, Some("eng1"), Some("[quote]")).is_some());
+        assert!(super::steer_refusal(true, false, true, Some("eng1"), Some("[quote]")).is_some());
     }
 
     #[test]
@@ -6390,23 +6619,21 @@ mod tests {
 
     #[test]
     fn a_guest_or_unchosen_window_is_refused_every_host_only_command_but_never_stop() {
-        use crate::guest::Mode;
-        for mode in [Mode::Guest, Mode::Fresh] {
-            for cmd in HOST_ONLY {
-                let e = super::mode_refusal(mode, cmd).unwrap_or_else(|| panic!("{mode:?} {cmd}"));
-                assert_eq!(e.kind, "host_only", "{cmd}");
-            }
-            for cmd in GUEST_SAFE {
-                assert!(super::mode_refusal(mode, cmd).is_none(), "{mode:?} {cmd}");
-            }
-            assert!(super::mode_refusal(mode, "a_command_nobody_classified").is_some());
-            // The global stop works on every Mac, whatever it is.
-            for cmd in ["stop_state", "stop_all", "resume_all"] {
-                assert!(super::mode_refusal(mode, cmd).is_none(), "{mode:?} {cmd}");
-            }
+        // A joined window and one that hasn't chosen are both not hosting.
+        for cmd in HOST_ONLY {
+            let e = super::mode_refusal(false, cmd).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(e.kind, "host_only", "{cmd}");
+        }
+        for cmd in GUEST_SAFE {
+            assert!(super::mode_refusal(false, cmd).is_none(), "{cmd}");
+        }
+        assert!(super::mode_refusal(false, "a_command_nobody_classified").is_some());
+        // The global stop works on every Mac, whatever it is.
+        for cmd in ["stop_state", "stop_all", "resume_all"] {
+            assert!(super::mode_refusal(false, cmd).is_none(), "{cmd}");
         }
         for cmd in HOST_ONLY.iter().chain(GUEST_SAFE) {
-            assert!(super::mode_refusal(Mode::Host, cmd).is_none(), "{cmd}");
+            assert!(super::mode_refusal(true, cmd).is_none(), "{cmd}");
         }
     }
 
@@ -6475,7 +6702,7 @@ async fn hands_list(b: State<'_, Bridge>) -> R<hands::Snapshot> {
 async fn hands_refresh(b: State<'_, Bridge>, g: GuestState<'_>) -> R<hands::Snapshot> {
     let guest = Arc::clone(g.inner());
     blocking(&b, move |b| {
-        hands::sync_tasks(b, &|| guest.mode() == guest::Mode::Host)?;
+        hands::sync_tasks(b, &|| guest.hosting())?;
         Ok(hands::read(b)?)
     })
     .await

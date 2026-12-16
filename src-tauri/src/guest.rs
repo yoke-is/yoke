@@ -1813,6 +1813,17 @@ impl Guest {
         *self.mode.lock().unwrap()
     }
 
+    /// This Mac runs its own projects: their agents, rooms and background work.
+    pub fn hosting(&self) -> bool {
+        self.mode() == Mode::Host
+    }
+
+    /// This Mac is in a project it joined, whether or not that room is connected right now.
+    /// Neither this nor `hosting` is a first launch that hasn't chosen yet.
+    pub fn joined(&self) -> bool {
+        self.mode() == Mode::Guest
+    }
+
     /// Host on this Mac. Refused while in a room; a saved room that couldn't be
     /// read is set aside first.
     pub fn choose_host(&self) -> Result<(), String> {
