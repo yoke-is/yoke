@@ -20,7 +20,7 @@ expect() { # name want got
 # Three third-party crates. `app` shares its name with the checkouts' own crate, as the ICU crate
 # `yoke` does with this app. `leaf` has a build script, whose path goes into the compiled crate, so
 # each checkout's copy differs, as serde's does. The script also names its sources, in cargo's home,
-# as tauri's does. LEAF picks where it keeps its file.
+# as tauri's does. LEAF picks where it keeps a file that `leaf` looks for when it runs.
 crate() { # name version [dependencies]
   mkdir -p "$tmp/vendor/$1/src"
   printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\n[dependencies]\n%s\n' "$1" "$2" "${3:-}" > "$tmp/vendor/$1/Cargo.toml"
@@ -44,13 +44,14 @@ fn main() {
         }
     }
     let kept = match leaf.as_str() {
+        "" => env::var("CARGO_MANIFEST_DIR").unwrap(),
         "outside" => Path::new(&out).ancestors().nth(5).unwrap().join("kept").display().to_string(),
         "workspace" => Path::new(&out).ancestors().nth(6).unwrap().join("kept").display().to_string(),
         "above" => format!("{out}/../../kept"),
         _ => format!("{out}/kept"),
     };
-    fs::write(&kept, "").unwrap();
-    println!("cargo:rustc-env=KEPT={kept}");
+    if !leaf.is_empty() { fs::write(&kept, "").unwrap(); }
+    if leaf != "written" { println!("cargo:rustc-env=KEPT={kept}"); }
     let value = if leaf == "written" { format!("{kept:?}") } else { "env!(\"KEPT\")".into() };
     fs::write(format!("{out}/kept.rs"), format!("pub const KEPT: &str = {value};")).unwrap();
 }
@@ -134,9 +135,10 @@ printf 2020-W01-0123456789ab > "$tmp/two/target/debug/.cargo-warm"
 build two test
 expect "a checkout from an earlier week, or another Rust version, adds nothing" "" "$(ls "$warm" | grep 2020)"
 
-# Cargo corrects a build script's own output folder where the script printed it, and nothing else.
-# `workspace` is the checkout's source folder, which is known by being in the home folder.
-for LEAF in outside above written workspace; do
+# Cargo corrects a build script's own output folder where the script printed it, and nothing else:
+# not in a crate the script handed it to (`exported`). `workspace` is the checkout's source folder,
+# which is known by being in the home folder.
+for LEAF in outside above written exported workspace; do
   export LEAF YOKE_CARGO_WARM_DIR="$tmp/warm-$LEAF"
   [ "$LEAF" = workspace ] || export HOME="$tmp/elsewhere"
   checkout "$LEAF-a"; build "$LEAF-a"; rm -rf "${tmp:?}/$LEAF-a"
@@ -158,10 +160,11 @@ expect "a half-compiled crate isn't kept, so a whole one can be" "app v0.1.0" "$
 
 unset YOKE_CARGO_WARM_DIR
 checkout busy; mkdir -p "$tmp/busy/target/debug"
-python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w"); time.sleep(3)' \
-  "$tmp/busy/target/debug/.cargo-build-lock" "$tmp/locked" &
+( exec 9> "$tmp/busy/target/debug/.cargo-build-lock"; python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+  touch "$tmp/locked"; wait_for "$tmp/compiling" ) &
 wait_for "$tmp/locked"
-build busy; st=$?
+stand_in busy-cargo "[ \"\$1\" != build ] || touch '$tmp/compiling'; exec cargo \"\$@\""
+YOKE_CARGO="$tmp/busy-cargo" build busy; st=$?
 expect "a folder another cargo is building in is left alone" "0 $everything" "$st $(compiled busy)"
 
 # An editor's cargo can start building as this one ends. It is a real one, so this also shows that
@@ -181,6 +184,11 @@ build broken; st=$?
 expect "a failed build keeps cargo's exit status" 101 "$st"
 checkout mended; build mended
 expect "and its third-party crates are kept all the same" "app v0.1.0" "$(compiled mended)"
+
+mkdir -p "$tmp/outside/1" "$tmp/outside/2" "$tmp/outside/3"
+stand_in rogue-cargo "cargo \"\$@\"; st=\$?; [ \"\$1\" != build ] || printf %s '$tmp/outside' > target/debug/.cargo-warm; exit \$st"
+checkout rogue; YOKE_CARGO="$tmp/rogue-cargo" build rogue
+expect "nothing is deleted outside the warm folder, whatever a build folder says it belongs to" "1 2 3" "$(ls "$tmp/outside" | paste -sd' ' -)"
 
 checkout blocked; : > "$tmp/a-file"; YOKE_CARGO_WARM_DIR="$tmp/a-file/warm" build blocked; st=$?
 expect "a warm folder that can't be used is reported, and never stops a build" "0 1 built from blocked and blocked" \
