@@ -80,7 +80,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   const account = mixed ? "Claude account" : "account";
   const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
-  const condition = switchAt ? "as they become idle" : "if they pause on a limit";
+  const condition = switchAt ? "one at a time" : "if they pause on a limit";
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";

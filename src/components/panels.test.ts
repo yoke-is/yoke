@@ -139,6 +139,18 @@ describe("agents panel", () => {
     click((await menuOf(name)).find((b) => b.textContent === label)!);
   }
 
+  it("keeps read-aloud off an open agent's row and its ⋯ menu, and gives the Concierge no menu", async () => {
+    const { setVoicePreview, voices } = await import("../voices");
+    setVoicePreview(() => {});
+    // app has a voice and a speed an earlier version saved for it.
+    voices.choices = { voices: { system: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.25 } } };
+    voices.list = [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+    expect((await menuOf("app")).map((i) => i.textContent)).toContain("Instructions");
+    const el = await panel();
+    expect(row(el, "app").textContent).not.toMatch(/Read aloud|Voice|Speed/);
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
+  });
+
   it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
     const el = await panel();
     const concierge = row(el, "Concierge");
