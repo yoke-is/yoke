@@ -2559,7 +2559,7 @@ async fn chat_outbox(
     });
     let (review_threads, review_bridge, review_thread) =
         (Arc::clone(&t), Arc::clone(b.inner()), id.clone());
-    let sweep_bridge = Arc::clone(b.inner());
+    let (sweep_bridge, sweep_stop) = (Arc::clone(b.inner()), Arc::clone(&stop));
     let result = blocking(&b, move |b| {
         let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
         // Checked again right before each send: a review can start or be superseded mid-poll.
@@ -2577,7 +2577,7 @@ async fn chat_outbox(
     });
     // Apart from the review queue's lock: its remote reads can wait on a slow Mac. At most hourly.
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = reply_review::sweep_if_due(&sweep_bridge) {
+        if let Err(error) = reply_review::sweep_if_due(&sweep_bridge, &|| sweep_stop.is_stopped()) {
             crate::report::record(&format!("sweeping reply review records: {error}"));
         }
     });
