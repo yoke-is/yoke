@@ -10,15 +10,23 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import { openPopover, type Popover } from "./popover";
 import { installTextSelection } from "./textSelection";
+import { guestHere, isGuestIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
+
+/** In a mixed window, only panes showing the joined project can supply its context. */
+function inAskScope(el: Element | null, project: string | null): boolean {
+  return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
+    el?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject === project);
+}
 
 /** What the box covers, read from the stamped elements (clipped to what's scrolled into view). */
 export function collect(sel: Rect): YokeContext[] {
   const candidates: { rect: Rect; ctx: YokeContext }[] = [];
   for (const el of document.querySelectorAll(`[${CONTEXT_ATTR}]`)) {
-    if (el.closest(".yk-pop, .yk-copy")) continue;
+    if (el.closest(".yk-pop, .yk-copy") || !inAskScope(el, state.selected)) continue;
     const ctx = readContext(el);
-    if (ctx) candidates.push({ rect: visibleRect(el), ctx });
+    if (!ctx || (ctx.kind === "project" && ctx.id !== state.selected && guestHere())) continue;
+    candidates.push({ rect: visibleRect(el), ctx });
   }
   return pick(candidates, sel);
 }
@@ -42,7 +50,7 @@ function visibleText(sel: Rect): string {
   };
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const parent = n.parentElement;
-    if (!parent || !n.textContent?.trim()) continue;
+    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim()) continue;
     const c = clipOf(parent);
     if (!c) continue;
     const range = document.createRange();
@@ -86,18 +94,18 @@ function where(): string {
 }
 
 export function installDragToChat(): void {
-  let start: Point | null = null;
+  let start: (Point & { project: string }) | null = null;
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   /** Esc ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
 
-  installTextSelection((text, rect) => {
+  installTextSelection((text, rect, origin) => {
     const project = selectedProject();
-    if (!project) return null;
+    if (!project || !inAskScope(origin, project.id)) return null;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
-      if (selectedProject()?.id !== project.id) return;
+      if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;
       dismiss();
       const pop = openPopover(project, rect, block, () => {
         if (popover === pop) popover = null;
@@ -141,11 +149,12 @@ export function installDragToChat(): void {
       // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       if (popover && !target?.closest(".yk-pop")) dismiss();
-      if (!mayStartDrag(e) || !target || !selectedProject()) return;
+      const project = selectedProject();
+      if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
       // xterm selects on its own surface, including cells with no DOM text node.
       if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY)) return;
       if (!startsAsk(target, e.altKey)) return;
-      start = { x: e.clientX, y: e.clientY };
+      start = { x: e.clientX, y: e.clientY, project: project.id };
     },
     true,
   );
@@ -181,12 +190,13 @@ export function installDragToChat(): void {
         return;
       }
       const sel = rectOf(start, { x: e.clientX, y: e.clientY });
+      const project = start.project;
       const kept = box;
       box = null;
       endDrag();
       swallowClick();
       const p = selectedProject();
-      if (!p) {
+      if (!p || p.id !== project) {
         kept.remove();
         return;
       }

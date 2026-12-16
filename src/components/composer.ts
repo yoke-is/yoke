@@ -29,6 +29,8 @@ import { knownMentions, showInChat } from "./chatView";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
+import { isGuestIn, roleIn } from "../role";
+import { voicePrefs } from "../voicePrefs";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -52,7 +54,7 @@ function choicesFor(query: string, leading: boolean): Choice[] {
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
   // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
-  if (state.role === "guest") return [...cooks, ...tasks];
+  if (isGuestIn(current?.id)) return [...cooks, ...tasks];
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -111,16 +113,16 @@ function viewOnly(): HTMLElement {
 }
 
 export function composer(p: Project): HTMLElement {
-  if (state.role === "guest" && state.joined?.access === "viewer") return viewOnly();
+  if (isGuestIn(p.id) && state.joined?.access === "viewer") return viewOnly();
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
-  syncAttachIcons(built.attach);
+  syncAttachIcons(built.attach, p);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[state.role === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
+  built.sketch.replaceChildren(...[roleIn(p.id) === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -130,6 +132,8 @@ export function composer(p: Project): HTMLElement {
 
 function take(b: Built, p: Project) {
   current = p;
+  // Before the draft goes in: words put in the box can start Auto-send's countdown.
+  b.vc.controller.reloadAutoSend();
   setDraft(b, drafts.get(p.id) ?? "");
   label(b, p);
   showRef(b);
@@ -213,7 +217,7 @@ function withRef(id: string | undefined, text: string): string {
 
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
-  const hint = state.role === "guest"
+  const hint = isGuestIn(p.id)
     ? (state.joined?.access === "owner" ? " — @ to ask an agent, ⌥↩ to steer an agent mid-task" : " — @ to ask an agent")
     : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`;
   b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
@@ -376,6 +380,7 @@ function build(): Built {
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
+    prefs: voicePrefs(() => current?.id),
     // A name the sent message will show as a mention shows as one while it's written.
     marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
     // Throwing hands the words back to the composer, which shows why.

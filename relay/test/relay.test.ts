@@ -1153,6 +1153,47 @@ describe("membership", () => {
 });
 
 describe("sockets", () => {
+  it("classifies a targeted Library reply for its admitted requester alone", () => {
+    const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
+    const guest = { deadline: 0, member: "reader", role: "guest", admitted: true } as const;
+    const reply = { v: 1, from: "host", device: "host", type: "presence", body: "lib-request-0.sealed", to: guest.member } as const;
+    expect(deliverable(reply, guest)).toBe(true);
+    expect(deliverable(reply, { ...guest, member: "other" })).toBe(false);
+    expect(deliverable(reply, { ...guest, admitted: false })).toBe(false);
+    expect(deliverable(reply, { ...host, role: "remote" })).toBe(false);
+  });
+
+  it("delivers a host Library reply as ephemeral presence to the requesting guest", async () => {
+    const r = await createRoom();
+    const reader = await guest(r, { name: "Reader" });
+    const peer = await guest(r, { name: "Peer" });
+    const waiting = await guest(r, { name: "Waiting", admit: false });
+    const host = await authed(r.room, r.hostToken, 3);
+    const rc = await authed(r.room, reader.token);
+    const pc = await authed(r.room, peer.token);
+    const wc = await authed(r.room, waiting.token);
+    const phone = await remote(r.room, r.hostToken, 3);
+    expect(host.hello.libraryUnicast).toBe(true);
+    const body = "lib-request-0.sealed";
+    host.send({ type: "library-reply", to: reader.member, body });
+    expect(await rc.next()).toEqual({ v: 1, from: r.host, device: "host", type: "presence", body });
+    await Promise.all([pc.quiet(), wc.quiet(), phone.quiet()]);
+    const after = await authed(r.room, reader.token);
+    await after.quiet();
+    for (const client of [pc, phone]) {
+      client.send({ type: "library-reply", to: reader.member, body });
+      expect(await client.next()).toMatchObject({ type: "error", error: "host_only" });
+    }
+    for (const invalid of [
+      { body },
+      { to: "", body },
+      { to: reader.member, body: "cursor.sealed" },
+    ]) {
+      host.send({ type: "library-reply", ...invalid });
+      expect(await host.next()).toMatchObject({ type: "error", error: "bad_library_reply" });
+    }
+  });
+
   it("routes a guest's Library presence only to the host", () => {
     const host = { deadline: 0, member: "host", role: "host", admitted: true } as const;
     const remote = { ...host, role: "remote" } as const;

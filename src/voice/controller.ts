@@ -396,6 +396,15 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Read Auto-send again: the words now go to another project, which may keep its own. */
+  reloadAutoSend(): void {
+    const on = this.o.prefs?.get(AUTO_KEY) !== "false";
+    if (on === this.s.autoSend) return;
+    this.s.autoSend = on;
+    this.armTimer();
+    this.changed();
+  }
+
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
   retry(): void {
     if (!this.s.available) return;

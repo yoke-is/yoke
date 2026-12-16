@@ -8,8 +8,8 @@ the existing prompt controls, including their fresh-screen and authority checks.
 
 Reply review identifies human-only requests against the current owner's autonomy
 policy. Its bound verdict may add `human_only: {title, steps}` and `urgent: true`.
-Guest replies remain replies to the guest, never assignments to the host. The
-periodic task sweep also reviews open `needs-you` tasks with current comments;
+Replies to people you invited stay in their conversations. The periodic task
+sweep also reviews open `needs-you` tasks with current comments;
 a label alone does not establish that a person must act. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.
@@ -31,5 +31,5 @@ review work while local reads and reversible acknowledgements remain available.
 
 State and acknowledgement history live in `hands.json` in Yoke's local data
 folder. A candidate's identity includes project, source, text and policy; repeated
-polls do not duplicate it. These records are host-only IPC and are not published
-to guests. Personal details are never placed in a public Board task by this code.
+polls do not duplicate it. Only the host's app can read these records over IPC.
+Personal details are never placed in a public Board task by this code.

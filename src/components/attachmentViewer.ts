@@ -21,10 +21,10 @@ interface Pages {
 }
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
-/** The backend and who this window is, loaded only when a PDF needs more pages. */
+/** The backend and who this window is in the project on screen, loaded only when a PDF needs more pages. */
 let backend = async (): Promise<{ call: Call; host: boolean }> => {
-  const app = await import("../app");
-  return { call: app.call as Call, host: app.state.role === "host" };
+  const [app, { roleIn }] = await Promise.all([import("../app"), import("../role")]);
+  return { call: app.call as Call, host: roleIn(app.state.selected) === "host" };
 };
 /** Test hook: where a PDF's pages come from. */
 export function useViewerBackend(b: typeof backend) {

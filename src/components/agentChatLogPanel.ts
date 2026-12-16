@@ -8,6 +8,7 @@ import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
+import { viewerIn } from "../role";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
@@ -120,7 +121,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   const stored = chat.threads.get(p.id) ?? [];
   const lines = agentChatLog(stored);
   const drawn = lines.slice(windowStart(l.win, lines.map((e) => e.id))).reverse();
-  const waiting = new Set(waitingAsks(stored, chat.viewer, writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const waiting = new Set(waitingAsks(stored, viewerIn(p.id), writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
   // A row not drawn this time, or drawn in full because it waits on the viewer, is drawn anew later.
   const ids = new Set(drawn.filter((e) => !waiting.has(e.id)).map((e) => e.id));
   for (const [key, row] of l.rows) if (!ids.has(row.dataset.msg!)) l.rows.delete(key);
