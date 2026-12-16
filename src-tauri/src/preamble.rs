@@ -1,6 +1,8 @@
 //! The versioned block Yoke puts in front of every message to a sous. It tells
 //! the sous where to write its reply file (see `bridge::poll_replies`).
 
+use std::collections::BTreeMap;
+
 use crate::chat::{display_name, Author, Role};
 use crate::said::Said;
 
@@ -29,6 +31,8 @@ pub struct Scope {
     /// What the Library holds for the project's agents ([`crate::library::Library::agents_brief`])
     /// when they run on the Mac that keeps it.
     pub library: Option<String>,
+    /// The project's jobs as this message's reader should know them ([`jobs_brief`]).
+    pub jobs: Option<String>,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -89,6 +93,90 @@ pub struct Peer {
     pub name: String,
     pub kitchen: String,
     pub folder: String,
+}
+
+/// What every agent told a job's rules also learns.
+const JOB_RULES: &str = "  These rules bind you. Only the project's owners change them, in Yoke; to
+  suggest a change, say so in your reply.
+";
+
+/// A job's name as people read it.
+fn job_name(job: &str) -> String {
+    let mut c = job.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// A job's rules, numbered, with the label of work each checked rule keeps to some agents.
+fn job_rules(job: &crate::jobs::Job) -> String {
+    if job.rules.is_empty() {
+        return "  It has no rules yet.\n".into();
+    }
+    let mut out = format!("  Its rules, version {}:\n", job.version);
+    for (i, r) in job.rules.iter().enumerate() {
+        out.push_str(&format!("  {}. {}\n", i + 1, inline(&r.text)));
+        if let Some(c) = &r.check {
+            out.push_str(&format!(
+                "     Tasks labelled {} go only to: {}.\n",
+                inline(&c.label),
+                inline(&c.allowed.join(", "))
+            ));
+        }
+    }
+    out
+}
+
+/// The jobs turned on in a project, as the agent `reader` should know them: the Concierge
+/// learns who leads each one, a lead its job's rules and workers, a worker its job's rules and
+/// lead. None for an agent in no job, and for a project with no job turned on.
+pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Option<String> {
+    let on = jobs.iter().filter(|(_, j)| j.on);
+    if reader == crate::bridge::CHIEF_OF_STAFF {
+        let lines: Vec<String> = on
+            .map(|(k, j)| match &j.lead {
+                Some(lead) => format!("  - {}: led by {}\n", job_name(k), inline(lead)),
+                None => format!(
+                    "  - {}: no lead now; hand its work out yourself until the owner picks one\n",
+                    job_name(k)
+                ),
+            })
+            .collect();
+        return (!lines.is_empty()).then(|| {
+            format!(
+                "- Jobs in this project. Hand work in a job to its lead, who directs it inside
+  that job; work in no job, and work across jobs, stays with you:\n{}",
+                lines.concat()
+            )
+        });
+    }
+    let is = |n: &String| n.eq_ignore_ascii_case(reader);
+    for (k, j) in on {
+        if j.lead.as_ref().is_some_and(is) {
+            let workers = if j.workers.is_empty() {
+                "It has no workers yet.".to_string()
+            } else {
+                format!("Its workers: {}.", inline(&j.workers.join(", ")))
+            };
+            return Some(format!(
+                "- You lead the {} job in this project. {workers} Direct its work inside the job.\n{}{JOB_RULES}",
+                job_name(k),
+                job_rules(j)
+            ));
+        }
+        if j.workers.iter().any(is) {
+            let lead = match &j.lead {
+                Some(lead) => format!(", led by {}", inline(lead)),
+                None => ", which has no lead now; ask the Concierge".into(),
+            };
+            return Some(format!(
+                "- You work in the {} job in this project{lead}.\n{}{JOB_RULES}",
+                job_name(k),
+                job_rules(j)
+            ));
+        }
+    }
+    None
 }
 
 /// How the peers sit in the preamble.
@@ -417,6 +505,7 @@ fn scope(id: &str) -> Scope {
         improving: false,
         share: None,
         library: None,
+        jobs: None,
     }
 }
 
@@ -602,6 +691,7 @@ pub fn render_with_risks(
             ("room_ok", ROOM_OK),
             ("share", &share),
             ("library", &library),
+            ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -1683,6 +1773,150 @@ kitchen() {{ {ticket}; }}",
             let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
             assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
         }
+    }
+
+    fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {
+        use crate::jobs::{Check, Job, Rule};
+        let job = Job {
+            on,
+            lead: Some("ash".into()),
+            workers: vec!["copywriter".into(), "Birch".into()],
+            rules: vec![
+                Rule {
+                    id: "r1".into(),
+                    text: "Only the Copywriter writes marketing copy.\nIf there isn't one, ask the lead.".into(),
+                    check: Some(Check {
+                        label: "copy".into(),
+                        allowed: vec!["copywriter".into()],
+                        fallback: "Assign campaign copy to a copywriter".into(),
+                    }),
+                    blocking: true,
+                },
+                Rule {
+                    id: "r2".into(),
+                    text: "Keep the brand voice.".into(),
+                    ..Rule::default()
+                },
+            ],
+            version: 3,
+        };
+        BTreeMap::from([("marketing".to_string(), job)])
+    }
+
+    fn with_jobs(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> String {
+        let s = Scope {
+            jobs: jobs_brief(jobs, reader),
+            ..scope("P")
+        };
+        render_with("01J", &s, &host("Pat"), "", "hi", 0)
+    }
+
+    #[test]
+    fn each_reader_learns_the_jobs_it_needs() {
+        let jobs = marketing(true);
+        let concierge = with_jobs(&jobs, "sous");
+        let (head, _) = concierge.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- Jobs in this project. Hand work in a job to its lead, who directs it inside\n  that job; work in no job, and work across jobs, stays with you:\n  - Marketing: led by ash\n"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("brand voice"),
+            "the Concierge gets no rules: {head}"
+        );
+
+        let lead = with_jobs(&jobs, "ash");
+        let (head, _) = lead.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- You lead the Marketing job in this project. Its workers: copywriter, Birch. Direct its work inside the job.\n  Its rules, version 3:\n  1. Only the Copywriter writes marketing copy. If there isn't one, ask the lead.\n     Tasks labelled copy go only to: copywriter.\n  2. Keep the brand voice.\n  These rules bind you. Only the project's owners change them, in Yoke; to\n  suggest a change, say so in your reply.\n"),
+            "{head}"
+        );
+
+        // Names match as the Jobs dialog compares them, without case.
+        let worker = with_jobs(&jobs, "birch");
+        let (head, _) = worker.split_once("[End of Yoke preamble").unwrap();
+        assert!(
+            head.contains("- You work in the Marketing job in this project, led by ash.\n  Its rules, version 3:\n  1. Only the Copywriter"),
+            "{head}"
+        );
+        assert!(!head.contains("Its workers"), "{head}");
+
+        let none = with_jobs(&jobs, "oak");
+        assert_eq!(
+            none,
+            render("01J", "P", &host("Pat"), "hi"),
+            "an agent in no job"
+        );
+        for t in [&concierge, &lead, &worker] {
+            let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+            assert_eq!(kitchen_words(head), Vec::<String>::new(), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_job_without_a_lead_says_so_to_the_concierge_and_its_workers() {
+        let mut jobs = marketing(true);
+        let job = jobs.get_mut("marketing").unwrap();
+        job.lead = None;
+        job.rules.clear();
+        let t = with_jobs(&jobs, "sous");
+        assert!(t.contains("  - Marketing: no lead now; hand its work out yourself until the owner picks one\n"), "{t}");
+        let t = with_jobs(&jobs, "copywriter");
+        assert!(t.contains("- You work in the Marketing job in this project, which has no lead now; ask the Concierge.\n  It has no rules yet.\n"), "{t}");
+        assert_eq!(jobs_brief(&jobs, "ash"), None, "ash no longer leads it");
+    }
+
+    #[test]
+    fn a_project_with_no_job_turned_on_gets_todays_text() {
+        let today = render("01J", "P", &host("Pat"), "hi");
+        for reader in ["sous", "ash", "copywriter", "oak"] {
+            assert_eq!(jobs_brief(&marketing(false), reader), None);
+            assert_eq!(jobs_brief(&BTreeMap::new(), reader), None);
+            assert_eq!(with_jobs(&marketing(false), reader), today, "{reader}");
+        }
+        // The slot sits between two others and adds nothing, not even a line, when empty.
+        assert!(TEMPLATE.contains("{{library}}{{jobs}}{{peers}}"));
+        assert!(!today.contains("{{jobs}}"));
+    }
+
+    #[test]
+    fn a_rule_edited_between_two_sends_reaches_the_next_with_its_new_version() {
+        use crate::jobs::{self, Job, Rule};
+        let dir = tempfile::tempdir().unwrap();
+        let send = || {
+            let jobs = jobs::for_ticket(dir.path(), "P").unwrap();
+            with_jobs(&jobs, "ash")
+        };
+        let rule = |text: &str| Rule {
+            id: "r1".into(),
+            text: text.into(),
+            ..Rule::default()
+        };
+        let job = Job {
+            on: true,
+            lead: Some("ash".into()),
+            rules: vec![rule("Write short headlines.")],
+            ..Job::default()
+        };
+        jobs::set(dir.path(), "P", "marketing", job.clone(), "Pat", 0).unwrap();
+        let first = send();
+        assert!(
+            first.contains("  Its rules, version 1:\n  1. Write short headlines.\n"),
+            "{first}"
+        );
+        let edited = Job {
+            rules: vec![rule("Write headlines of at most eight words.")],
+            ..job
+        };
+        jobs::set(dir.path(), "P", "marketing", edited, "Pat", 1).unwrap();
+        let second = send();
+        assert!(
+            second.contains(
+                "  Its rules, version 2:\n  1. Write headlines of at most eight words.\n"
+            ),
+            "{second}"
+        );
+        assert!(!second.contains("short headlines"), "{second}");
     }
 
     #[test]
