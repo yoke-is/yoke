@@ -2136,7 +2136,7 @@ async fn chat_interrupt(
     if !g.hosts(&id) {
         return Err(UiError {
             kind: "invalid".into(),
-            message: "Only the host can interrupt an agent.".into(),
+            message: "Only the project owner can interrupt an agent.".into(),
         });
     }
     let t = Arc::clone(t.inner());
@@ -2174,7 +2174,7 @@ fn steer_refusal(
     // A guest's steer goes to the host's app, which lets an admitted Owner's through.
     if mode == guest::Mode::Fresh {
         return Some(
-            "Only the host or an Owner can steer an agent. Your message can go to the Concierge instead.",
+            "Only an Owner can steer an agent. Your message can go to the Concierge instead.",
         );
     }
     if cook.is_none_or(|c| c == "sous") {
@@ -6452,7 +6452,7 @@ mod tests {
         );
         assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
             .unwrap()
-            .starts_with("Only the host or an Owner"));
+            .starts_with("Only an Owner can steer"));
         assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
         // A guest's steer to no agent stops here, before it could become a queued message.
         assert_eq!(

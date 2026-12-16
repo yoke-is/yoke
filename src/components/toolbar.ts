@@ -58,7 +58,7 @@ export function toolbar(): HTMLElement {
     h("h1", {}, p.name),
     toggle,
     guest ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     browserGuest ? null : availabilityControl(),
     // Rooms and bots are the host's (D9).

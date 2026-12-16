@@ -560,7 +560,7 @@ class Board {
     const pick = h(
       "select",
       { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, unsure ? "Default (the host's Mac works it out)" : defaultLabel(fallback)),
+      h("option", { value: "" }, unsure ? "Default (the project owner's Mac works it out)" : defaultLabel(fallback)),
       ...people.map((name) => h("option", { value: name }, name)),
     );
     pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
@@ -767,7 +767,7 @@ class Board {
   private shared(id: string): BeadDetail | UiError | null {
     if (!this.beads) return null;
     const bead = this.beads.find((b) => b.id === id);
-    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
+    return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
   }
 
   get openTask(): string | null {
@@ -912,8 +912,8 @@ class Board {
           }
         });
     }
-    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the host for this task's canvases…");
-    if (ids === null) return h("p", { class: "muted" }, "The host didn't say which canvases this task has. Open it again to ask again.");
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the project owner for this task's canvases…");
+    if (ids === null) return h("p", { class: "muted" }, "The project owner didn't say which canvases this task has. Open it again to ask again.");
     if (!ids.length) return null;
     const buttons = ids.map((canvas, i) => {
       const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
@@ -1638,7 +1638,7 @@ class Board {
       });
       return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
     }
-    const why = this.room ? "Only the host can start this task." : "";
+    const why = this.room ? "Only the project owner can start this task." : "";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
     start.disabled = !!why;
     start.addEventListener("click", async () => {
@@ -1722,7 +1722,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the host's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);
