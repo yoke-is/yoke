@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -177,8 +178,11 @@ def fill(cargo):
 
 
 def save(debug):
-    # Only the mark's last part is used: whatever it says, nothing outside WARM is written or deleted.
-    warm, build = Path(WARM) / Path((debug / MARK).read_text()).name, debug / "build"
+    mark = (debug / MARK).read_text()
+    # Copies are written and deleted where it says, and a build could have changed it.
+    if not re.fullmatch(r"\d{4}-W\d\d-[0-9a-f]{12}", mark):
+        raise ValueError(f"{debug / MARK} says {mark!r}")
+    warm, build = Path(WARM) / mark, debug / "build"
     with no_cargo_building(debug):
         newest = copies(warm)[-1:]
         kept = set().union(*map(units, newest))
