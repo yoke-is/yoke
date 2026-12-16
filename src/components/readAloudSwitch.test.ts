@@ -61,7 +61,8 @@ async function load(naturalSpeech = false) {
   return mod;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  (await import("../speech/playback")).setSpeakMode(false);
   document.body.replaceChildren(); saved.clear(); status = ON;
   charge = { status: "ok", balance_units: 1 }; app.state.role = "host";
 });
@@ -143,7 +144,7 @@ it("reads new replies in Speak by default and keeps muted word playback metered 
   playback.setSpeakMode(false);
 });
 
-it("does not restore a hidden legacy read-aloud switch", async () => {
+it("reads nothing before Speak is on, even with a legacy saved preference", async () => {
   saved.clear(); saved.set("yoke.readAloud", "1"); document.body.replaceChildren(); status = ON;
   const mod = await load();
   mod.readNewReply("p:legacy", Date.now() + 1, "p:legacy#0", () => body("Legacy preference."));
@@ -238,5 +239,46 @@ it("shows the player's charge refusal visibly without repeating its announcement
   mod.readNewReply("p:refused", Date.now() + 1, "refused", () => body("Refused.")); await flush();
   expect(document.querySelector(".toast")?.textContent).toContain("no credits left");
   expect(document.querySelector('.visually-hidden[role="status"]')?.textContent).toContain("no credits left");
-  expect(document.querySelector(".toast")?.getAttribute("aria-hidden")).toBe("true");
+  expect(document.querySelector(".toast")?.getAttribute("role")).toBe("region");
+});
+
+it.each([
+  ["AI Enabled is off", { ...ON, enabled: false, active: false }],
+  ["no credits left", { ...ON, active: false, balance_units: 0 }],
+])("keeps %s visible after five seconds with an Open Settings action", async (words, refused) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await load(); (await import("../speech/playback")).setSpeakMode(true);
+    status = refused; statusChanged(); await flush();
+    await vi.advanceTimersByTimeAsync(5000);
+    const notice = document.querySelector(".toast")!;
+    expect(notice?.textContent).toContain(words);
+    const open = [...notice.querySelectorAll("button")].find(b => b.textContent === "Open Settings");
+    expect(open).toBeDefined(); open!.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+    expect(notice.isConnected).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it("starts an already queued automatic reply after Escape ends a manual Listen", async () => {
+  const mod = await load(); (await import("../speech/playback")).setSpeakMode(true);
+  const { shared } = await import("./listenButton");
+  await shared().play("manual", body("Manual."));
+  mod.readNewReply("p:queued", Date.now() + 1, "queued", () => body("Queued automatic reply.")); await flush();
+  expect(spoken()).toHaveLength(1);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["Manual.", "Queued automatic reply."]);
+});
+
+it("dismisses a refusal explicitly and clears a status notice after recovery", async () => {
+  await load(); (await import("../speech/playback")).setSpeakMode(true);
+  const refuse = async () => { status = { ...ON, active: false, balance_units: 0 }; statusChanged(); await flush(); };
+  await refuse();
+  const dismiss = [...document.querySelectorAll<HTMLButtonElement>(".speak-refusal button")].find(b => b.textContent === "Dismiss");
+  expect(dismiss).toBeDefined(); dismiss!.click();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
+  status = ON; statusChanged(); await flush();
+  await refuse(); expect(document.querySelector(".speak-refusal")).not.toBeNull();
+  status = ON; statusChanged(); await flush();
+  expect(document.querySelector(".speak-refusal")).toBeNull();
 });
