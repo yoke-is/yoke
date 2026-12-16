@@ -13,6 +13,9 @@ describe("shippedWork", () => {
       "v0.1.21 published, live checks passed",
       "CSS refresh landed and current main deployed",
       "Shipped in #450 (7460044b); #428 superseded",
+      "PR #1045 merged into main as bd11ee1b on 2026-12-16",
+      "own app PR352 merged into main01a0ffba64",
+      "Merged yoke-site#193 (2c737709); the picture names folded into the existing cards' copy",
     ]) expect(shippedWork(task("a", reason)), reason).toBe(true);
   });
 
@@ -34,6 +37,13 @@ describe("shippedWork", () => {
       "Won't do, not deployed",
       "Obsolete: already merged upstream in #12",
       "Code is ready but not released",
+      "Merged into the per-agent voice and speed bead (yoke-0stj.27)",
+      "Ticket 6a28f748: stacked-child queueing merged into stacked-pr-squash-conflicts. No code change.",
+      "Folded into the Speak switch (yoke-0stj.15)",
+      "Folded into needs-you yoke-x98o",
+      "Ticket 6a28f748: semantic-conflict lesson merged into bd memory rebase-read-merged-neighbour.",
+      "Regression already landed per the bead; general rule in bd memory regression-scenario-must-distinguish.",
+      "Lesson recorded as bd memory gate-edges; both gated beads already released",
     ]) expect(shippedWork(task("a", reason)), String(reason)).toBe(false);
   });
 
