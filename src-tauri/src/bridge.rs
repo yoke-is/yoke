@@ -3276,6 +3276,8 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             let mut config = Config {
                 user_name: "Pat".into(),
+                // Most fixtures test transport, not the asynchronous reply reviewer.
+                no_reply_review: true,
                 tools: tools.clone(),
                 ..Default::default()
             };
@@ -3283,6 +3285,10 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             let store = Store::new(d.join("support"));
             let bridge = KitchenBridge::with_config(store, config, d.join("control"));
             Rig { dir, bridge }
+        }
+
+        pub(crate) fn review_replies(&self) {
+            self.bridge.config.lock().unwrap().no_reply_review = false;
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
