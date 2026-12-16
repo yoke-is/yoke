@@ -1394,13 +1394,25 @@ impl KitchenBridge {
         text: &str,
         running: &dyn Fn() -> bool,
     ) -> Result<bool> {
+        if !running() {
+            return Ok(false);
+        }
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
         let body = format!("Yoke notice: {text} No action or reply needed.");
         if !running() {
             return Ok(false);
         }
-        self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
+            .map_err(|error| match error {
+                BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
+                    BridgeError::NotDelivered(detail)
+                }
+                BridgeError::Failed(detail) | BridgeError::Timeout(detail) => {
+                    BridgeError::Unconfirmed(detail)
+                }
+                other => other,
+            })?;
         Ok(true)
     }
 

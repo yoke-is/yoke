@@ -22,19 +22,19 @@ async function setup(guest = false, fail = false, informed: string[] = [], issue
     if (cmd === "arci_lists") return structuredClone(lists);
     if (cmd === "arci_list_set") {
       if (fail) throw { kind: "invalid", message: "nope" };
-      const { bead, list, names, agents = [] } = args as { bead: string; list: "consulted" | "informed"; names: string[]; agents?: string[] };
+      const { bead, list, names, agents = {} } = args as { bead: string; list: "consulted" | "informed"; names: string[]; agents?: Record<string, string> };
       const before = lists[bead];
       const saved = {
         ...before,
         [list]: names,
-        ...(list === "informed" ? { informed_agents: names.filter((n) => agents.includes(n) || before.informed_agents?.includes(n)) } : {}),
+        ...(list === "informed" ? { informed_agents: Object.fromEntries(Object.entries({ ...before.informed_agents, ...agents }).filter(([name]) => names.includes(name))) } : {}),
       };
       lists = { ...lists, [bead]: saved };
       return saved;
     }
     return null;
   });
-  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"]);
+  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"], () => new Map([["fern", "fern"], ["cl-106", "worker-106"]]));
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
@@ -70,7 +70,7 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
   const { call, add, chips, el, list } = await setup();
   add("informed").value = "cl-106";
   add("informed").dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"], agents: ["cl-106"] }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"], agents: { "cl-106": "worker-106" } }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
   expect(chips("informed")).toEqual(["cl-106"]);
   expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells cl-106 in chat.");

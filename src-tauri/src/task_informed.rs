@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arci_lists::Lists;
 use crate::beads::{self, Bead};
-use crate::bridge::{AgentState, KitchenBridge, Result};
+use crate::bridge::{AgentState, BridgeError, KitchenBridge, Result};
 use crate::chat::Threads;
 use crate::room::Member;
 use crate::rooms::Rooms;
@@ -15,6 +15,7 @@ use crate::store::{read_json, write_json, Project};
 use crate::task_changes::{task_states, State};
 
 pub const EVERY: Duration = Duration::from_secs(30);
+const DELIVERY_ATTEMPTS: u8 = 6;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Baseline {
@@ -41,6 +42,8 @@ struct Notice {
     bead: String,
     cook: String,
     to: State,
+    #[serde(default)]
+    attempts: u8,
 }
 
 impl Notice {
@@ -85,14 +88,16 @@ fn observe(was: &Observed, beads: &[Bead], lists: &BTreeMap<String, Lists>) -> O
     let informed = |id: &str| {
         lists
             .get(id)
-            .map_or(&[][..], |l| l.informed_agents.as_slice())
+            .into_iter()
+            .flat_map(|l| l.informed_agents.values())
     };
     // An agent removed from the list or a change that has been reversed no longer needs a notice.
     let mut pending: Vec<_> = was
         .pending
         .iter()
         .filter(|n| {
-            states.get(n.bead.as_str()) == Some(&Some(n.to)) && informed(&n.bead).contains(&n.cook)
+            states.get(n.bead.as_str()) == Some(&Some(n.to))
+                && informed(&n.bead).any(|cook| cook.eq_ignore_ascii_case(&n.cook))
         })
         .cloned()
         .collect();
@@ -108,10 +113,12 @@ fn observe(was: &Observed, beads: &[Bead], lists: &BTreeMap<String, Lists>) -> O
             continue;
         };
         if *before != Some(*to) && beads::check_bead_id(bead).is_ok() {
-            pending.extend(informed(bead).iter().map(|cook| Notice {
+            let cooks: std::collections::BTreeSet<_> = informed(bead).collect();
+            pending.extend(cooks.into_iter().map(|cook| Notice {
                 bead: (*bead).into(),
                 cook: cook.clone(),
                 to: *to,
+                attempts: 0,
             }));
         }
     }
@@ -130,23 +137,33 @@ fn deliver(
     project: &str,
     running: &dyn Fn() -> bool,
     mut send: impl FnMut(&Notice) -> Result<bool>,
+    mut failed: impl FnMut(&Notice, bool) -> Result<()>,
 ) -> Result<()> {
-    while running() {
-        let Some(first) = ledger.get_mut(project).filter(|p| !p.pending.is_empty()) else {
+    for _ in 0..ledger[project].pending.len() {
+        if !running() {
             break;
-        };
-        let notice = first.pending.remove(0);
-        // If we crash after dispatch, the runtime may have accepted the notice already.
+        }
+        let mut notice = ledger.get_mut(project).unwrap().pending.remove(0);
+        // If we crash during dispatch, the runtime may already have accepted the notice.
         write_json(path, ledger)?;
         match send(&notice) {
             Ok(true) => {}
             Ok(false) => {
-                // Stop took effect before dispatch. Keep the notice for Resume.
                 ledger.get_mut(project).unwrap().pending.insert(0, notice);
                 write_json(path, ledger)?;
                 break;
             }
-            Err(error) => crate::applog::write(&format!("Informed agent {}: {error}", notice.cook)),
+            Err(error) => {
+                crate::applog::write(&format!("Informed agent {}: {error}", notice.cook));
+                let uncertain = matches!(error, BridgeError::Unconfirmed(_));
+                notice.attempts += 1;
+                if uncertain || notice.attempts >= DELIVERY_ATTEMPTS {
+                    failed(&notice, uncertain)?;
+                } else {
+                    ledger.get_mut(project).unwrap().pending.push(notice);
+                    write_json(path, ledger)?;
+                }
+            }
         }
     }
     Ok(())
@@ -179,27 +196,58 @@ impl Delivery<'_> {
         if !pending || !(self.running)() {
             return Ok(());
         }
-        let status = self.bridge.status(project)?;
+        let status = self.bridge.status(project);
         let host = self.bridge.host_author().name;
         let members = self
             .rooms
             .view(&project.id)
             .map(|r| r.members)
             .unwrap_or_default();
-        deliver(self.path, ledger, &project.id, self.running, |notice| {
-            let Some(cook) = available(&status.agents, &host, &members)
+        deliver(
+            self.path,
+            ledger,
+            &project.id,
+            self.running,
+            |notice| {
+                let latest = crate::arci_lists::list(self.bridge.store().dir(), &project.id)?;
+                if !latest.get(&notice.bead).is_some_and(|list| {
+                    list.informed_agents
+                        .values()
+                        .any(|a| a.eq_ignore_ascii_case(&notice.cook))
+                }) {
+                    return Ok(true);
+                }
+                let cook = available(
+                    &status.as_ref().map_err(Clone::clone)?.agents,
+                    &host,
+                    &members,
+                )
                 .find(|n| n.eq_ignore_ascii_case(&notice.cook))
-            else {
-                return Ok(true);
-            };
-            self.threads.send_informed_notice(
-                self.bridge,
-                project,
-                cook,
-                &notice.text(),
-                self.running,
-            )
-        })
+                .ok_or_else(|| {
+                    BridgeError::NotDelivered("Waiting for the agent to be available.".into())
+                })?;
+                self.threads.send_informed_notice(
+                    self.bridge,
+                    project,
+                    cook,
+                    &notice.text(),
+                    self.running,
+                )
+            },
+            |notice, uncertain| {
+                let said = if uncertain {
+                    "Couldn't confirm delivery to"
+                } else {
+                    "Couldn't notify"
+                };
+                self.threads.record_informed_notice(
+                    project,
+                    &notice.cook,
+                    format!("{said} {}. {}", notice.cook, notice.text()),
+                )?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -248,7 +296,7 @@ mod tests {
                 "demo-1".into(),
                 Lists {
                     informed: vec!["fern".into(), "Ana".into()],
-                    informed_agents: vec!["fern".into()],
+                    informed_agents: BTreeMap::from([("fern".into(), "fern".into())]),
                     ..Default::default()
                 },
             ),
@@ -263,7 +311,7 @@ mod tests {
                 "demo-3".into(),
                 Lists {
                     informed: vec!["fern".into()],
-                    informed_agents: vec!["fern".into()],
+                    informed_agents: BTreeMap::from([("fern".into(), "fern".into())]),
                     ..Default::default()
                 },
             ),
@@ -302,7 +350,7 @@ mod tests {
             "demo-1".into(),
             Lists {
                 informed: vec!["fern".into()],
-                informed_agents: vec!["fern".into()],
+                informed_agents: BTreeMap::from([("fern".into(), "fern".into())]),
                 informed_baseline: baseline(&open, "demo-1"),
                 ..Default::default()
             },
@@ -324,26 +372,101 @@ mod tests {
                     bead: "demo-1".into(),
                     cook: "fern".into(),
                     to: State::Done,
+                    attempts: 0,
                 }],
             },
         )]);
-        deliver(&path, &mut ledger, "p", &|| false, |_| {
-            panic!("dispatched during Stop")
-        })
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| false,
+            |_| panic!("dispatched during Stop"),
+            |_, _| panic!("reported failure"),
+        )
         .unwrap();
-        deliver(&path, &mut ledger, "p", &|| true, |_| Ok(false)).unwrap();
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| true,
+            |_| Ok(false),
+            |_, _| panic!("reported failure"),
+        )
+        .unwrap();
         let mut ledger: Ledger = read_json(&path).unwrap().unwrap();
         let mut sent = Vec::new();
-        deliver(&path, &mut ledger, "p", &|| true, |n| {
-            sent.push(n.text());
-            Ok(true)
-        })
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| true,
+            |n| {
+                sent.push(n.text());
+                Ok(true)
+            },
+            |_, _| panic!("reported failure"),
+        )
         .unwrap();
         let mut reloaded: Ledger = read_json(&path).unwrap().unwrap();
-        deliver(&path, &mut reloaded, "p", &|| true, |_| {
-            panic!("dispatched twice")
-        })
+        deliver(
+            &path,
+            &mut reloaded,
+            "p",
+            &|| true,
+            |_| panic!("dispatched twice"),
+            |_, _| panic!("reported failure"),
+        )
         .unwrap();
         assert_eq!(sent, ["task-1 is done."]);
+    }
+
+    #[test]
+    fn a_known_refusal_retries_but_an_uncertain_send_is_never_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notices.json");
+        let mut ledger = BTreeMap::from([(
+            "p".into(),
+            Observed {
+                states: BTreeMap::new(),
+                pending: vec![Notice {
+                    bead: "demo-1".into(),
+                    cook: "fern".into(),
+                    to: State::Done,
+                    attempts: 0,
+                }],
+            },
+        )]);
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| true,
+            |_| Err(BridgeError::NotDelivered("Swarm unavailable.".into())),
+            |_, _| panic!("reported failure before retrying"),
+        )
+        .unwrap();
+        let mut ledger: Ledger = read_json(&path).unwrap().unwrap();
+        assert_eq!(ledger["p"].pending[0].attempts, 1);
+        let mut failures = Vec::new();
+        deliver(
+            &path,
+            &mut ledger,
+            "p",
+            &|| true,
+            |_| {
+                Err(BridgeError::Unconfirmed(
+                    "Connection lost during send.".into(),
+                ))
+            },
+            |n, uncertain| {
+                failures.push((n.cook.clone(), uncertain));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let reloaded: Ledger = read_json(&path).unwrap().unwrap();
+        assert!(reloaded["p"].pending.is_empty());
+        assert_eq!(failures, [("fern".into(), true)]);
     }
 }

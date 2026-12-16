@@ -2520,23 +2520,29 @@ async fn arci_list_set(
     bead: String,
     list: String,
     names: Vec<String>,
-    agents: Option<Vec<String>>,
+    agents: Option<std::collections::BTreeMap<String, String>>,
 ) -> R<arci_lists::Lists> {
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
         let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
         let people = accountable::people(&host, &members);
-        let agents: Vec<_> = agents
+        let agents: std::collections::BTreeMap<_, _> = agents
             .unwrap_or_default()
             .into_iter()
-            .filter(|name| {
-                agents::check_cook(name).is_ok() && !task_informed::person(name, &host, &members)
+            .filter(|(name, cook)| {
+                cook != "sous"
+                    && agents::check_cook(cook).is_ok()
+                    && !task_informed::person(name, &host, &members)
+                    && !task_informed::person(cook, &host, &members)
             })
             .collect();
         let baseline = if list == "informed" && !agents.is_empty() {
-            let project = b.store().get_project(&id)?;
-            task_informed::baseline(&beads::list(b, &project)?, &bead)
+            b.store()
+                .get_project(&id)
+                .ok()
+                .and_then(|project| beads::list(b, &project).ok())
+                .and_then(|beads| task_informed::baseline(&beads, &bead))
         } else {
             None
         };

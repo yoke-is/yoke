@@ -30,9 +30,9 @@ pub struct Lists {
     pub consulted: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub informed: Vec<String>,
-    /// Names explicitly picked as agents by the host. Older lists only stored display names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub informed_agents: Vec<String>,
+    /// Display names explicitly picked as agents by the host, mapped to swarm handles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub informed_agents: BTreeMap<String, String>,
     /// State when the first agent was picked, before the background watcher has seen the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) informed_baseline: Option<crate::task_informed::Baseline>,
@@ -56,10 +56,10 @@ struct Line<'a> {
     list: &'a str,
     before: &'a [String],
     after: &'a [String],
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    agents_before: &'a Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    agents_after: &'a Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agents_before: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agents_after: &'a BTreeMap<String, String>,
 }
 
 /// Names as a list keeps them: trimmed, one line each, once each (case aside), in order.
@@ -94,11 +94,22 @@ pub fn set(
     by: &str,
     people: &[String],
 ) -> Result<()> {
-    set_with_agents(dir, project, bead, which, names, by, people, &[], None).map(|_| ())
+    set_with_agents(
+        dir,
+        project,
+        bead,
+        which,
+        names,
+        by,
+        people,
+        &BTreeMap::new(),
+        None,
+    )
+    .map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn set_with_agents(
+pub(crate) fn set_with_agents(
     dir: &Path,
     project: &str,
     bead: &str,
@@ -106,7 +117,7 @@ pub fn set_with_agents(
     names: &[String],
     by: &str,
     people: &[String],
-    agents: &[String],
+    agents: &BTreeMap<String, String>,
     baseline: Option<crate::task_informed::Baseline>,
 ) -> Result<Lists> {
     crate::beads::check_bead_id(bead)?;
@@ -133,11 +144,13 @@ pub fn set_with_agents(
     let agents_after = if which == "informed" {
         after
             .iter()
-            .filter(|n| {
-                agents_before.iter().any(|a| a.eq_ignore_ascii_case(n))
-                    || agents.iter().any(|a| a.eq_ignore_ascii_case(n))
+            .filter_map(|name| {
+                agents_before
+                    .iter()
+                    .chain(agents)
+                    .find(|(a, _)| a.eq_ignore_ascii_case(name))
+                    .map(|(_, handle)| (name.clone(), handle.clone()))
             })
-            .cloned()
             .collect()
     } else {
         agents_before.clone()
@@ -251,11 +264,14 @@ mod tests {
             &names,
             "DROdio",
             &p,
-            &["fern".into()],
+            &BTreeMap::from([("fern".into(), "fern-1".into())]),
             None,
         )
         .unwrap();
-        assert_eq!(updated.informed_agents, ["fern"]);
+        assert_eq!(
+            updated.informed_agents,
+            BTreeMap::from([("fern".into(), "fern-1".into())])
+        );
         assert_eq!(list(dir.path(), "p").unwrap()["demo-1"], updated);
         set(
             dir.path(),

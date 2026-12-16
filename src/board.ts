@@ -269,6 +269,7 @@ class Board {
     readonly presentation?: DetailPresentation,
     /** The project's agents by name, read at each render: who besides people can be Responsible. */
     private readonly roster: () => string[] = () => [],
+    private readonly informedRoster: () => ReadonlyMap<string, string> = () => new Map(roster().map((name) => [name, name])),
   ) {
     if (presentation) {
       this.el.classList.add("task-panel", "panel");
@@ -1807,6 +1808,10 @@ class Board {
     const guests = p.members.filter((m) => m.admitted).map((m) => m.name);
     const everyone = [...people];
     const roster = this.roster();
+    const informedRoster = this.informedRoster();
+    const picked = this.lists[b.id]?.informed_agents ?? {};
+    const activeHandles = new Set(informedRoster.values());
+    const activePicks = Object.entries(picked).filter(([, cook]) => activeHandles.has(cook)).map(([name]) => name);
     for (const n of [...guests, ...roster])
       if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
     const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
@@ -1819,7 +1824,10 @@ class Board {
         x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
         return h("span", { class: "arci-chip" }, n, x);
       });
-      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      const peopleOrAgents = which === "informed"
+        ? everyone.filter((n) => informedRoster.has(n) || [...people, ...guests].includes(n))
+        : everyone;
+      const left = peopleOrAgents.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
       const add = left.length
         ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
         : null;
@@ -1829,14 +1837,13 @@ class Board {
           if (!add.value) return;
           const name = add.value;
           const same = (n: string) => n.toLowerCase() === name.toLowerCase();
-          const asAgent = which === "informed" && roster.some(same) && ![...people, ...guests].some(same);
-          const agents = this.lists[b.id]?.informed_agents ?? [];
-          void this.setList(b, which, [...names, name], asAgent ? [...agents, name] : agents);
+          const cook = which === "informed" && ![...people, ...guests].some(same) ? informedRoster.get(name) : undefined;
+          void this.setList(b, which, [...names, name], cook ? { ...picked, [name]: cook } : picked);
         });
       }
       const said = which !== "informed" ? null
         : isEpic(b) ? "Yoke tells people about tasks, not epics, for now."
-        : informedNote(p.host, guests, accountable, names, roster, this.lists[b.id]?.informed_agents);
+        : informedNote(p.host, guests, accountable, names, [...informedRoster.keys(), ...activePicks], activePicks);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -1844,12 +1851,12 @@ class Board {
   }
 
   /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
-  private async setList(b: Bead, which: "consulted" | "informed", names: string[], picked?: string[]) {
+  private async setList(b: Bead, which: "consulted" | "informed", names: string[], picked?: Record<string, string>) {
     if (this.listing.has(b.id)) return;
     const before = this.lists[b.id] ?? {};
     const previous = before[which] ?? [];
-    const previousAgents = before.informed_agents ?? [];
-    const agents = (picked ?? previousAgents).filter((n) => names.includes(n));
+    const previousAgents = before.informed_agents ?? {};
+    const agents = Object.fromEntries(Object.entries(picked ?? previousAgents).filter(([name]) => names.includes(name)));
     const put = (list: ArciLists) => {
       this.lists = { ...this.lists, [b.id]: list };
     };
@@ -1859,8 +1866,8 @@ class Board {
     this.render();
     let ok = true;
     try {
-      const selected = which === "informed" ? agents.filter((n) => !previousAgents.includes(n)) : [];
-      const saved = await this.call<ArciLists>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names, ...(selected.length ? { agents: selected } : {}) });
+      const selected = which === "informed" ? Object.entries(agents).filter(([name]) => !Object.hasOwn(previousAgents, name)) : [];
+      const saved = await this.call<ArciLists>("arci_list_set", { id: this.project.id, bead: b.id, list: which, names, ...(selected.length ? { agents: Object.fromEntries(selected) } : {}) });
       put(saved);
     } catch (e) {
       ok = false;
@@ -2203,10 +2210,11 @@ export function boardView(
   startReason?: () => string | null,
   presentation?: DetailPresentation,
   roster?: () => string[],
+  informedRoster?: () => ReadonlyMap<string, string>,
 ): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedRoster);
     current.start();
   } else current.chatChanged();
   return current.el;

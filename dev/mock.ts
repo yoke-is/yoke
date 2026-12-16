@@ -1425,12 +1425,12 @@ mockIPC(async (cmd, args) => {
     case "arci_lists":
       return Object.fromEntries(arciLists);
     case "arci_list_set": {
-      const { list, names, agents = [] } = args as { list: "consulted" | "informed"; names: string[]; agents?: string[] };
+      const { list, names, agents = {} } = args as { list: "consulted" | "informed"; names: string[]; agents?: Record<string, string> };
       const before = arciLists.get(a.bead);
       const saved = {
         ...before,
         [list]: names,
-        ...(list === "informed" ? { informed_agents: names.filter((n) => agents.includes(n) || before?.informed_agents?.includes(n)) } : {}),
+        ...(list === "informed" ? { informed_agents: Object.fromEntries(Object.entries({ ...before?.informed_agents, ...agents }).filter(([name]) => names.includes(name))) } : {}),
       };
       arciLists.set(a.bead, saved);
       return saved;

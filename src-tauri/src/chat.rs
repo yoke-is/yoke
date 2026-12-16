@@ -877,10 +877,23 @@ impl Threads {
         if !bridge.send_informed_notice(project, cook, text, running)? {
             return Ok(false);
         }
+        self.record_informed_notice(project, cook, format!("@{cook} {text}"))
+            .map_err(|e| {
+                BridgeError::Unconfirmed(format!("Notice sent, but chat could not save it: {e}"))
+            })?;
+        Ok(true)
+    }
+
+    pub(crate) fn record_informed_notice(
+        &self,
+        project: &Project,
+        cook: &str,
+        text: String,
+    ) -> io::Result<()> {
         let event = Event::Sent {
             id: crate::store::new_id(),
             at: now_ms(),
-            text: format!("@{cook} {text}"),
+            text,
             to: project.id.clone(),
             label: cook.into(),
             cook: Some(cook.into()),
@@ -893,8 +906,7 @@ impl Threads {
             ticket: None,
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(&project.id, &[event])?;
-        Ok(true)
+        self.append(&project.id, &[event])
     }
 
     /// Ticket `cook` in `to`'s kitchen as the host, and record the message in

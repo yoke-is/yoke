@@ -36,10 +36,9 @@ function workers(p: Project) {
 }
 
 /** The project's agents by the names the agents panel shows. */
-function roster(p: Project): string[] {
+function roster(p: Project) {
   const st = state.status.get(p.id);
-  const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  return list.map((a) => agentName(p, a, agents.aliases[p.id]));
+  return st && typeof st === "object" && "agents" in st ? st.agents : [];
 }
 
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
@@ -55,7 +54,10 @@ function content(p: Project, presentation?: DetailPresentation) {
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p).map((a) => agentName(p, a, agents.aliases[p.id])), () => {
+    const cooks = roster(p).filter((a) => a.role !== "sous");
+    return new Map(cooks.map((a) => [agentName(p, a, agents.aliases[p.id]), a.name]));
+  });
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */

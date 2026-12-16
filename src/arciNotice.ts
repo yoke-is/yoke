@@ -15,7 +15,7 @@ export interface TaskChange {
 export interface ArciLists {
   consulted?: string[];
   informed?: string[];
-  informed_agents?: string[];
+  informed_agents?: Record<string, string>;
 }
 
 /** Tasks (not epics) that are blocked or done in `after` and weren't in `before`. */

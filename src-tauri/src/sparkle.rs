@@ -321,7 +321,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 cook,
                 author,
                 ..
-            } => {
+            } if author.role != crate::chat::Role::Notice => {
                 if let Some(c) = cook {
                     cooks.insert(id, c);
                 }
@@ -1907,6 +1907,25 @@ mod tests {
             is_final,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn an_informed_notice_does_not_leave_the_macs_chat_for_memory() {
+        let author = Author {
+            role: crate::chat::Role::Notice,
+            name: "Yoke".into(),
+            ..Author::default()
+        };
+        let events = [sent(
+            "m1",
+            1,
+            "@fern task-12 is done.",
+            author,
+            Some("fern"),
+        )];
+        let (turns, origins) = turns(&events, "Dan");
+        assert!(turns.is_empty());
+        assert!(origins.is_empty());
     }
 
     #[test]
