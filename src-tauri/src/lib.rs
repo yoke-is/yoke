@@ -34,6 +34,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+pub mod keywrap;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
@@ -51,6 +52,7 @@ pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
 pub mod page_publish;
+pub mod photo;
 pub mod pinned;
 pub mod preamble;
 pub mod presence;
@@ -71,6 +73,7 @@ pub mod rooms;
 pub mod said;
 pub mod seal;
 mod secrets;
+mod session_inbox;
 pub mod session_members;
 pub mod setup;
 pub mod shortcuts;
@@ -341,6 +344,12 @@ const GUEST_SAFE: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
+    "auth_photo",
+    "auth_set_name",
+    "auth_set_photo",
+    "auth_remove_photo",
+    // Clerk's image host only: the photos of the people an Owner guest's list names.
+    "person_photo",
     "app_mode",
     "choose_host",
     "guest_join",
@@ -794,6 +803,68 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
     .await
 }
 
+/// `expected_user`'s own photo as a `data:` URL; `None` when they have none. One that can't be
+/// read is an error instead, so the window never says someone with a photo has none.
+#[tauri::command]
+async fn auth_photo(expected_user: String) -> R<Option<String>> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        let unread = || auth::AuthError::Account("Your photo couldn't be loaded.".into());
+        let kept = yoke_account::profile(&relay::base(), &token).map_err(|_| unread())?;
+        let Some(photo) = kept.photo else {
+            return Ok(None);
+        };
+        photo::load(&photo).map(Some).ok_or_else(unread)
+    })
+    .await
+}
+
+/// Change `expected_user`'s own name in their Yoke account; who they are now.
+#[tauri::command]
+async fn auth_set_name(expected_user: String, name: String) -> R<auth::Person> {
+    on_auth(move || {
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::set_name(&relay::base(), token, &name)
+        })
+    })
+    .await
+}
+
+/// Put `jpeg` (base64) in place of `expected_user`'s own photo.
+#[tauri::command]
+async fn auth_set_photo(expected_user: String, jpeg: String) -> R<auth::Person> {
+    use base64::Engine;
+    on_auth(move || {
+        // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
+        let jpeg = jpeg.unwrap_or_default();
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::set_photo(&relay::base(), token, &jpeg)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auth_remove_photo(expected_user: String) -> R<auth::Person> {
+    on_auth(move || {
+        auth::edit_profile(&expected_user, |token| {
+            yoke_account::remove_photo(&relay::base(), token)
+        })
+    })
+    .await
+}
+
+/// A room member's photo, at the address the relay gave for it, as a `data:` URL.
+#[tauri::command]
+async fn person_photo(photo: String) -> Option<String> {
+    // one-shot: one picture read, with its own time limit
+    tauri::async_runtime::spawn_blocking(move || photo::load(&photo))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tauri::command]
 fn app_mode(g: GuestState<'_>) -> AppMode {
     AppMode {
@@ -898,7 +969,7 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
-/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// An Owner guest's invite link for `role`, made by the host's app (it lets one person join:
 /// show it, never log it).
 #[tauri::command]
 async fn guest_invite(
@@ -4033,7 +4104,7 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
-/// (it carries the room key: show it, never log it).
+/// (it lets one person join: show it, never log it).
 #[tauri::command]
 async fn room_invite(
     r: RoomsState<'_>,
@@ -5090,6 +5161,11 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_photo,
+            auth_set_name,
+            auth_set_photo,
+            auth_remove_photo,
+            person_photo,
             auth_cancel_sign_in,
             attention::set_badge,
             attention::notify,

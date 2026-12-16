@@ -117,7 +117,9 @@ blocks).
 
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
-command in `YOKE_MOCK_URL`. Its server and timed-out checker are stopped on success, failure,
+command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
+(`scripts/slot.sh`); waiting for one doesn't count toward `--timeout`.
+Its server and timed-out checker are stopped on success, failure,
 timeout or interruption. A port collision fails startup; it never adopts or stops an existing
 listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not

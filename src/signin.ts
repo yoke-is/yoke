@@ -112,7 +112,7 @@ function cancel() {
 
 /** What a failed account action says: the backend's own words for an account failure, which
  *  are written to be shown, and fixed words for anything else, which might not be. */
-function accountFailure(e: unknown): string {
+export function accountFailure(e: unknown): string {
   const err = e as Partial<UiError> | null;
   return err?.kind === "account" && err.message ? err.message : "Couldn't finish. Check your connection, then try again.";
 }
@@ -181,11 +181,21 @@ async function finishAccount() {
   } catch (e) {
     a.error = accountFailure(e);
     // A deletion that got through can still fail at the last local step: show who is signed in now.
-    person = await call<Person | null>("auth_person").catch(() => person ?? null);
+    await rereadPerson();
   } finally {
     a.busy = false;
     render();
   }
+}
+
+/** Who the backend says is signed in now; unchanged when it can't say. */
+export async function rereadPerson() {
+  person = await call<Person | null>("auth_person").catch(() => person ?? null);
+}
+
+/** The signed-in person after an edit to their own account; ignored once it is someone else. */
+export function personEdited(p: Person) {
+  if (person?.user_id === p.user_id) person = p;
 }
 
 export function openAccount(action: "remove" | "delete", owner: string) {
