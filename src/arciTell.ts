@@ -1,10 +1,11 @@
-import { call, state } from "./app";
+import { call, render, state } from "./app";
 import { tellAboutTask } from "./attention";
 import type { Bead } from "./boardLogic";
 import type { Member, MemberNames, MessageAuthor } from "./accountableLogic";
 import { changesBetween, hostHears, noticeFor, type ArciLists, type TaskChange } from "./arciNotice";
 import { isGuestIn } from "./role";
 import { signedInPerson } from "./signin";
+import { addTaskNews, pruneTaskNews } from "./taskNews";
 
 /** Project id → task id → its changes already told, so a list read late can't tell one twice. */
 const told = new Map<string, Map<string, Set<string>>>();
@@ -14,6 +15,7 @@ const told = new Map<string, Map<string, Set<string>>>();
  *  no one: `tellGuest` does. */
 export async function tellArci(projectId: string, before: readonly Bead[], after: readonly Bead[], messageAuthor?: MessageAuthor) {
   if (isGuestIn(projectId)) return;
+  if (pruneTaskNews(projectId, after)) render();
   const mine = told.get(projectId) ?? new Map<string, Set<string>>();
   // Only tasks still listed can change again; the rest are forgotten so the map stays small.
   const listed = new Set(after.map((b) => b.id));
@@ -37,6 +39,7 @@ export async function tellArci(projectId: string, before: readonly Bead[], after
     const why = b ? hostHears(b, byId, chosen ?? {}, lists ?? {}, typeof host === "string" ? host : "", members, messageAuthor, identity) : null;
     return why ? [{ change, why }] : [];
   });
+  if (addTaskNews(projectId, heard, Date.now())) render();
   tell(projectId, heard);
 }
 

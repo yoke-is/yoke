@@ -1,4 +1,4 @@
-import { call, render, select, setMode, state } from "../app";
+import { call, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -10,6 +10,8 @@ import { firstLine } from "../attention";
 import { showAnswerInChat, showInChat } from "./chatView";
 import { agentChatLogOpen } from "./agentChatLogPanel";
 import { isGuestIn, ownProjects, viewerIn } from "../role";
+import { landOn, openBead } from "../board";
+import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 
 /** The host's own name: who an @-mention names. Read again now and then, as the host may rename. */
 let myName: string | null = null;
@@ -91,7 +93,7 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox());
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length;
 }
 
 /** The project on screen in Chat has been seen up to its newest message. */
@@ -144,6 +146,46 @@ export function hasAgentTalk(project: string): boolean {
   return has;
 }
 
+/** Task news in the host's own projects on this Mac. */
+function taskNews(): TaskNews[] {
+  const here = new Set(ownProjects().filter((p) => !isRemoteAgent(p)).map((p) => p.id));
+  return readTaskNews().filter((n) => here.has(n.project));
+}
+
+/** Open the task's card on its project's Board; it has been seen. */
+function openTask(n: TaskNews) {
+  seenTaskNews([n]);
+  setMode({ kind: "view" });
+  const onBoard = state.selected === n.project && state.view === "board";
+  select(n.project);
+  // A Board on screen opens the card now; a new one opens it once it lists its tasks.
+  if (onBoard) openBead(n.id);
+  else landOn(n.id, false);
+  setView("board");
+}
+
+function tasksSection(news: TaskNews[], now: number): HTMLElement {
+  const title = "Tasks";
+  return h(
+    "section",
+    { class: "inbox-section", "aria-label": title },
+    h("h2", {}, title, news.length ? h("span", { class: "inbox-count" }, String(news.length)) : null),
+    news.length
+      ? h("ul", { class: "inbox-items" }, ...news.map((n) => {
+          const project = state.projects.find((p) => p.id === n.project)?.name ?? "";
+          const row = button([
+            h("span", { class: "inbox-project" }, project),
+            h("span", { class: "inbox-who" }, n.to === "blocked" ? "Blocked" : "Done"),
+            h("span", { class: "inbox-text" }, `${firstLine(n.title, 120)}. ${n.why === "accountable" ? "You're Accountable for it." : "You're on its Informed list."}`),
+            h("span", { class: "inbox-ago muted" }, ago(n.at, now)),
+          ], () => openTask(n), "inbox-item");
+          row.setAttribute("title", `Open in ${project}'s Board`);
+          return h("li", {}, row);
+        }))
+      : h("p", { class: "muted" }, "No task you're Accountable for or Informed on was blocked or done."),
+  );
+}
+
 function open(item: InboxItem, answer: boolean) {
   setMode({ kind: "view" });
   select(item.project);
@@ -184,9 +226,11 @@ function section(title: string, empty: string, items: InboxItem[], now: number, 
 export function inboxView(): HTMLElement {
   const now = Date.now();
   const inbox = currentInbox(now);
-  const unread = inbox.mentions.length + inbox.replies.length;
+  const news = taskNews();
+  const unread = inbox.mentions.length + inbox.replies.length + news.length;
   const markRead = button("Mark all read", () => {
     markSeen(savedThreads());
+    seenTaskNews(news);
     render();
   }, "link");
   markRead.disabled = !unread;
@@ -197,5 +241,6 @@ export function inboxView(): HTMLElement {
     section("Needs your answer", "Nothing is waiting on you.", inbox.answer, now, true),
     section("Mentions", nameKnown() ? "No new mentions of you." : "Mentions show once Yoke knows your name.", inbox.mentions, now),
     section("New in your threads", "No new replies to your messages.", inbox.replies, now),
+    tasksSection(news, now),
   );
 }

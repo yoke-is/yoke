@@ -4,7 +4,7 @@ import type { Bead } from "./boardLogic";
 const state = { role: "host", projects: [{ id: "p", name: "Proj" }] };
 const call = vi.fn();
 const tellAboutTask = vi.fn();
-vi.mock("./app", () => ({ state, call: (...a: unknown[]) => call(...a) }));
+vi.mock("./app", () => ({ state, call: (...a: unknown[]) => call(...a), render: vi.fn() }));
 vi.mock("./attention", () => ({ tellAboutTask: (...a: unknown[]) => tellAboutTask(...a) }));
 
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Ship it", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, created_by: "cl-106", ...over });
@@ -55,6 +55,32 @@ it("says nothing when someone else is Accountable and the host isn't Informed", 
     cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t2: "Ana" } : {});
   await tellArci("p", [bead({ id: "t2" })], [bead({ id: "t2", status: "blocked", updated_at: "u9" })]);
   expect(tellAboutTask).not.toHaveBeenCalled();
+});
+
+it("keeps what the host was told for the Inbox until the change no longer holds", async () => {
+  const { tellArci } = await import("./arciTell");
+  const { readTaskNews } = await import("./taskNews");
+  const open = [bead({ id: "n1" }), bead({ id: "n2", title: "Test it" })];
+  const changed = [bead({ id: "n1", status: "closed", closed_at: "c1" }), bead({ id: "n2", title: "Test it", status: "blocked", updated_at: "u5" })];
+  await tellArci("p", open, changed);
+  expect(readTaskNews().map((n) => [n.id, n.title, n.to, n.why])).toEqual(
+    expect.arrayContaining([["n1", "Ship it", "done", "accountable"], ["n2", "Test it", "blocked", "accountable"]]),
+  );
+  // Unblocked: that news no longer holds, and goes; the finished task's stays.
+  await tellArci("p", changed, [changed[0], bead({ id: "n2", title: "Test it", updated_at: "u6" })]);
+  expect(readTaskNews().map((n) => n.id)).toEqual(["n1"]);
+  // Gone from the list (deleted, or the project's tasks moved): it goes too.
+  await tellArci("p", changed, []);
+  expect(readTaskNews()).toEqual([]);
+});
+
+it("keeps nothing for the Inbox from a change that concerns someone else", async () => {
+  const { tellArci } = await import("./arciTell");
+  const { readTaskNews } = await import("./taskNews");
+  call.mockImplementation(async (cmd: string) =>
+    cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t3: "Ana" } : {});
+  await tellArci("p", [bead({ id: "t3" })], [bead({ id: "t3", status: "closed", closed_at: "c2" })]);
+  expect(readTaskNews()).toEqual([]);
 });
 
 describe("a guest", () => {
