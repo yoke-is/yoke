@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const facts = vi.hoisted(() => ({ text: "Guest one" }));
-vi.mock("../room", () => ({ prepareInvite: vi.fn(), shareClosed: vi.fn(), roomFacts: () => {
+vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => {
   const el = document.createElement("div");
   el.textContent = facts.text;
   return el;
@@ -45,27 +45,3 @@ it("creates a fresh Invite dialog after closing and reopening it", async () => {
   expect(dialogOverlay()).not.toBe(first);
 });
 
-it("tells sharing Share is closed when it closes, is replaced by another dialog, or its project is left", async () => {
-  const { openDialog, openInstructions, closeDialog, dialogOverlay } = await load();
-  const { shareClosed } = await import("../room");
-  const closed = vi.mocked(shareClosed);
-  closed.mockClear();
-  openDialog("invite", "p");
-  closeDialog();
-  expect(closed).toHaveBeenCalledTimes(1);
-  openDialog("invite", "p");
-  openDialog("bots", "p");
-  expect(closed).toHaveBeenCalledTimes(2);
-  openDialog("invite", "p");
-  openInstructions("p", "cook", "Cook", false);
-  expect(closed).toHaveBeenCalledTimes(3);
-  openDialog("invite", "p");
-  const { state } = await import("../app");
-  state.selected = "elsewhere";
-  dialogOverlay();
-  expect(closed).toHaveBeenCalledTimes(4);
-  // Closing another dialog says nothing about Share.
-  openDialog("bots", "elsewhere");
-  closeDialog();
-  expect(closed).toHaveBeenCalledTimes(4);
-});

@@ -670,9 +670,6 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
-    /// Moves whenever the room's invites may have changed (someone joined or left, a link or
-    /// invite was made, revoked or withdrawn), so the Share dialog reads them again only then.
-    invites_changed: u64,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -725,8 +722,6 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_budget: std::collections::HashMap::new(),
-            // From the clock, so a room opened again never repeats a count the window last saw.
-            invites_changed: crate::chat::now_ms(),
         })
     }
 
@@ -878,7 +873,6 @@ impl HostRoom {
         self.room.invites.push(id.into());
         self.room.invited_by.insert(id.into(), by);
         self.room.key_tokens.insert(id.into(), token.clone());
-        self.invites_changed += 1;
         // One save: the invite, its maker and its token are on disk together or not at all.
         self.persist();
         invite_link(&self.room, secret, &token)
@@ -951,8 +945,6 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    // Through some invite: its row in the history changes.
-                    self.invites_changed += 1;
                     if f.admitted == Some(true) && self.link_admits(role) {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
@@ -1828,22 +1820,8 @@ impl HostRoom {
 
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
-        let before: Vec<(String, RoomRole)> = self
-            .room
-            .members
-            .iter()
-            .map(|m| (m.id.clone(), m.role))
-            .collect();
         for m in list {
             self.joined(&m.id, &m.name, m.photo, m.role);
-        }
-        // Someone the host missed joining, or rejoining with another role, came through an invite.
-        if self.room.members.iter().any(|m| {
-            !before
-                .iter()
-                .any(|(id, role)| *id == m.id && *role == m.role)
-        }) {
-            self.invites_changed += 1;
         }
         self.persist();
     }
@@ -1882,15 +1860,8 @@ impl HostRoom {
         };
         self.room.invites.push(id);
         self.room.links.push(l.clone());
-        self.invites_changed += 1;
         self.persist();
         Ok((self.link_view(&l, Some(0)), true))
-    }
-
-    /// A count that changes whenever the room's invites may have: the window reads them again
-    /// when it differs from the last it saw.
-    pub fn invites_changed(&self) -> u64 {
-        self.invites_changed
     }
 
     /// The host's reusable links, with how many joined through each.
@@ -1953,7 +1924,6 @@ impl HostRoom {
         self.room.links.retain(|x| x.id != id);
         self.room.invites.retain(|x| x != id);
         self.keep_revoked(&l, Some(crate::chat::now_ms()), Some(by));
-        self.invites_changed += 1;
         self.persist();
         Ok(Some(l))
     }
@@ -1968,7 +1938,6 @@ impl HostRoom {
         members.drop_invite(id)?;
         self.room.invites.retain(|x| x != id);
         let used = self.room.key_tokens.remove(id).is_none();
-        self.invites_changed += 1;
         self.persist();
         Ok(Some(used))
     }
@@ -2286,15 +2255,10 @@ impl HostRoom {
         if self.member(id).is_some_and(|m| m.admitted) {
             return;
         }
-        let before = self.room.members.len();
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
-        // The relay forgets them, and with them which invite they came through.
-        if self.room.members.len() != before {
-            self.invites_changed += 1;
-        }
     }
 
     pub fn set_hold(&mut self, on: bool) {
@@ -5479,53 +5443,6 @@ pub(crate) mod tests {
         assert_eq!(got[0].revoked, None);
         let again = h.sharing(&relay, 0).unwrap().history;
         assert_eq!(again[0].revoked, None, "still unknown on a later read");
-    }
-
-    #[test]
-    fn the_invites_count_moves_only_when_invites_may_have_changed() {
-        let d = tempfile::tempdir().unwrap();
-        let relay = FakeLinks::default();
-        let sous = FakeSous::default();
-        let mut h = host_room(d.path());
-        let at = |h: &HostRoom| h.invites_changed();
-        let start = at(&h);
-        // From the clock: a room opened again never starts where an old one's count was.
-        assert!(start > 1_000_000_000_000, "{start}");
-        let (l, _) = h.link(RoomRole::Viewer, &relay).unwrap();
-        assert_eq!(at(&h), start + 1, "a link made");
-        h.link(RoomRole::Viewer, &relay).unwrap();
-        assert_eq!(at(&h), start + 1, "the same link shown again");
-        h.revoke_link(&l.id, &relay).unwrap();
-        assert_eq!(at(&h), start + 2, "a link revoked");
-        h.keyless_invite("i1", "s");
-        assert_eq!(at(&h), start + 3, "a single-use invite made");
-        h.withdraw("i1", &relay).unwrap();
-        assert_eq!(at(&h), start + 4, "a single-use invite withdrawn");
-        let joined = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada","role":"viewer"}"#;
-        h.on_frame(serde_json::from_str(joined).unwrap(), &sous, &relay);
-        assert_eq!(at(&h), start + 5, "someone joined through an invite");
-        h.sharing(&relay, 0).unwrap();
-        assert_eq!(at(&h), start + 5, "reading them changes nothing");
-        let left =
-            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m8","left":true}"#;
-        h.on_frame(serde_json::from_str(left).unwrap(), &sous, &relay);
-        assert_eq!(at(&h), start + 6, "someone waiting left");
-        h.merge(vec![Member {
-            id: "m9".into(),
-            name: "Bo".into(),
-            ..Default::default()
-        }]);
-        assert_eq!(
-            at(&h),
-            start + 7,
-            "a join the host missed, from the member list"
-        );
-        h.merge(vec![Member {
-            id: "m9".into(),
-            name: "Bo".into(),
-            ..Default::default()
-        }]);
-        assert_eq!(at(&h), start + 7, "the same list again");
     }
 
     #[test]

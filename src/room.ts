@@ -46,9 +46,6 @@ export interface RoomView {
   hold: boolean;
   members: Member[];
   held: Held[];
-  /** Changes whenever the room's invites may have (someone joined, a link or invite made or
-   *  revoked): an open Share dialog reads them again then. */
-  invites?: number;
 }
 
 /** Each project's room; null when it has none. */
@@ -57,9 +54,10 @@ const rooms = new Map<string, RoomView | null>();
  *  read of the old one goes too, and reads still out for it are discarded: a room made later
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
-  const was = rooms.get(id);
   rooms.set(id, view);
-  if (view && was && view.invites !== was.invites && sharingOpen?.id === id) void loadInvites(sharingOpen);
+  // Any change to the room may be someone joining, leaving or being removed, or an Owner making
+  // or revoking a link: the invites are read again the next time Share draws (only it reads them).
+  staleInvites.add(id);
   if (view) return;
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
@@ -161,7 +159,8 @@ const links = new Map<string, LinkView[]>();
 /** Each project's invite history, from the same read: every invite made, newest first. */
 const history = new Map<string, InviteView[]>();
 const loadingInvites = new Set<string>();
-/** Projects whose invites changed while a read was out: read again when it answers. */
+/** Projects whose invites may have changed since they were last read: Share reads them again
+ *  when it next draws, or, with a read out, once that read answers. */
 const staleInvites = new Set<string>();
 /** Why the last read of a project's invites failed. The cards keep the links last read; the
  *  history, which may be out of date, shows nothing until a read succeeds. */
@@ -171,13 +170,11 @@ const historyOpen = new Set<string>();
 /** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
 const linkEdits = new Map<string, number>();
 const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
-/** The project whose Share dialog is open: when its room says its invites changed, they are
- *  read again. */
-let sharingOpen: Project | null = null;
 
 /** The secret links and the invite history, from one read so the cards and history agree. */
 async function loadInvites(p: Project) {
   if (loadingInvites.has(p.id)) return void staleInvites.add(p.id);
+  staleInvites.delete(p.id);
   loadingInvites.add(p.id);
   const at = linkEdits.get(p.id) ?? 0;
   try {
@@ -192,13 +189,8 @@ async function loadInvites(p: Project) {
   } finally {
     loadingInvites.delete(p.id);
   }
-  if (staleInvites.delete(p.id)) return loadInvites(p);
+  // An open Share draws again, and reads again if they changed while this read was out.
   render();
-}
-
-/** The Share dialog closed: room changes stop reading its invites. */
-export function shareClosed() {
-  sharingOpen = null;
 }
 
 /** Try again after a failed read of the invites; "Trying…" until it answers. */
@@ -503,8 +495,6 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
 const creating = new Set<string>();
 /** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
-  // Open from here on, whether its room exists yet or is made below.
-  sharingOpen = p;
   try {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
@@ -566,7 +556,9 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
     return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so the people you invite can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
-  if (!links.has(p.id) && !loadingInvites.has(p.id) && !inviteErrors.has(p.id) && !r.cut_off) void loadInvites(p);
+  // Share owns the refreshes: it reads the invites when it has none yet, or when they may have
+  // changed (a failed read waits for Try again).
+  if (!r.cut_off && !loadingInvites.has(p.id) && (staleInvites.has(p.id) || (!links.has(p.id) && !inviteErrors.has(p.id)))) void loadInvites(p);
   // A held message from someone not listed yet: read who has joined, once per person.
   // Once listed, forget the ask: someone removed who writes again is read again.
   for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
