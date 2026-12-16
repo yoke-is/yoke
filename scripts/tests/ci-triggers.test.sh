@@ -63,17 +63,29 @@ git() {
   esac
 }
 export -f git
+# gh is a stub for the merge-queue check a scheduled run makes: $QUEUED is the count of merge-group
+# CI runs it reports for each status asked about, and "fail" makes the call fail.
+gh() {
+  case "$*" in
+    "api repos/yoke-is/yoke/actions/workflows/ci.yml/runs?event=merge_group&status="*" --jq .total_count")
+      [ "$QUEUED" = fail ] && { echo "gh: HTTP 502" >&2; return 1; }
+      echo "$QUEUED"
+      ;;
+    *) echo "unexpected gh $*" >&2; return 2 ;;
+  esac
+}
+export -f gh
 output=$(mktemp)
 fetched=$(mktemp)
 export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
 # Only a merge group diffs against its base, so only it fetches the base commit first.
-classify_case() { # event, changed paths, want macOS build, want app-bar fit
+classify_case() { # event, changed paths, want macOS build, want app-bar fit[, merge-group runs]
   : > "$output"
   : > "$fetched"
   want_fetch=""
   [ "$1" = merge_group ] && want_fetch='fetch --no-tags --depth=1 origin base123'
-  if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+  if BASE=base123 CHANGED="$2" QUEUED="${5:-0}" GITHUB_REPOSITORY=yoke-is/yoke GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
       bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output" &&
       [ "$(cat "$fetched")" = "$want_fetch" ]; then
     echo "ok   $1 [$2] macos=$3 app_bar_fit=$4 fetched=[${want_fetch:-nothing}]"
@@ -102,6 +114,11 @@ classify_case merge_group relay/src/worker.ts false false
 # Main runs seed caches, so they always run the macOS legs.
 classify_case workflow_dispatch src/main.ts true true
 classify_case schedule "" true true
+# GitHub starts scheduled runs hours late, often while the queue is busy; a scheduled run then
+# leaves the Macs to the merge queue. If the queue can't be read, it runs them as before.
+classify_case schedule "" false false 2
+classify_case schedule "" true true fail
+classify_case workflow_dispatch src/main.ts true true 2
 
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
