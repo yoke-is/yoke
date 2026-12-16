@@ -181,41 +181,26 @@ describe("an invite link Yoke was opened with", () => {
     const { hostInviteNotice, takeJoinLink } = await import("./guest");
     document.querySelectorAll(".toast").forEach((t) => t.remove());
     app.state.role = "host";
-    app.call.mockReset();
-    const browser = "https://app.test/join/abc#k=key&i=secret&n=Site&relay=https://relay.test";
-    let answer: (v: unknown) => void = () => {};
     // By command, so other calls along the way (a log line) don't take these answers.
-    const answers = (link: string, named: () => Promise<unknown>, full: () => Promise<unknown>) =>
-      app.call.mockImplementation((cmd: string, a?: { relay?: boolean }) =>
-        cmd === "take_join_link" ? Promise.resolve(link) : cmd !== "host_invite" ? Promise.resolve(undefined) : a?.relay ? full() : named(),
+    const answers = (link: string, project: () => Promise<unknown>) =>
+      app.call.mockReset().mockImplementation((cmd: string) =>
+        cmd === "take_join_link" ? Promise.resolve(link) : cmd === "host_invite" ? project() : Promise.resolve(undefined),
       );
-    answers("yoke://join/abc#k=key&i=secret&n=Site", () => Promise.resolve({ project: "Site", browser: null }), () => new Promise((r) => (answer = r)));
-    const taking = takeJoinLink();
-    // The name shows before the relay answers.
-    await vi.waitFor(() => expect(hostInviteNotice()?.textContent).toContain("You're invited to the Site project."));
-    expect([...hostInviteNotice()!.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open in browser");
-    answer({ project: "Site", browser });
-    await taking;
-    expect(app.call.mock.calls.filter((c) => c[0] === "host_invite")).toEqual([
-      ["host_invite", { link: "yoke://join/abc#k=key&i=secret&n=Site", relay: false }],
-      ["host_invite", { link: "yoke://join/abc#k=key&i=secret&n=Site", relay: true }],
-    ]);
+    answers("yoke://join/abc#k=key&i=secret&n=Site", () => Promise.resolve("Site"));
+    await takeJoinLink();
+    expect(app.call).toHaveBeenCalledWith("host_invite", { link: "yoke://join/abc#k=key&i=secret&n=Site" });
     vi.advanceTimersByTime(60_000);
     const notice = hostInviteNotice()!;
-    expect(notice.textContent).toContain("This Mac's Yoke hosts your projects, so it can't join someone else's here.");
+    expect(notice.textContent).toBe(
+      "You're invited to the Site project. This Mac's Yoke hosts your projects, so it can't join someone else's here.Join from another Mac, or from another user account on this one.",
+    );
     expect(document.querySelector(".toast")).toBeNull();
-    [...notice.querySelectorAll("button")].find((b) => b.textContent === "Open in browser")!.click();
-    expect(app.call).toHaveBeenLastCalledWith("open_url", { url: browser });
     notice.querySelector<HTMLButtonElement>("button[aria-label=Close]")!.click();
     expect(hostInviteNotice()).toBeNull();
-    // A link the browser can't open, from a relay that can't be read: the other way to join.
-    app.call.mockReset();
-    answers("yoke://join/abc#i=secret&w=token", () => Promise.reject(new Error("down")), () => Promise.reject(new Error("down")));
+    // A link that names no project, or one Yoke can't read: still the notice.
+    answers("yoke://join/abc#i=secret&w=token", () => Promise.reject(new Error("down")));
     await takeJoinLink();
-    const other = hostInviteNotice()!;
-    expect(other.textContent).toContain("You're invited to a Yoke project");
-    expect(other.textContent).toContain("Join from another Mac, or from another user account on this one.");
-    expect([...other.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open in browser");
+    expect(hostInviteNotice()!.textContent).toContain("You're invited to a Yoke project.");
     vi.useRealTimers();
   });
 

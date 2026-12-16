@@ -76,14 +76,8 @@ export async function takeJoinLink() {
   const log = (what: string) => void call("log_ui", { line: `invite link for room ${room}: ${what}` }).catch(() => {});
   if (state.role === "host") {
     log("refused, this Yoke hosts projects");
-    // The name at once; the browser join once the relay answers, unless the notice was closed.
-    const shown = (hostInvite = await call<HostInvite>("host_invite", { link, relay: false }).catch(() => ({ project: null, browser: null })));
+    hostInvite = { project: await call<string | null>("host_invite", { link }).catch(() => null) };
     render();
-    const full = await call<HostInvite>("host_invite", { link, relay: true }).catch(() => null);
-    if (full?.browser && hostInvite === shown) {
-      hostInvite = full;
-      render();
-    }
     return;
   }
   if (state.role === "guest") {
@@ -97,31 +91,22 @@ export async function takeJoinLink() {
   render();
 }
 
-/** An invite this hosting Yoke can't take: the project's name from the link, and its browser
- *  join when the link's relay offers one. */
-interface HostInvite {
-  project: string | null;
-  browser: string | null;
-}
-let hostInvite: HostInvite | null = null;
+/** An invite this hosting Yoke can't take, by the project's name from the link. */
+let hostInvite: { project: string | null } | null = null;
 
 /** What a hosting Yoke says about an invite it was opened with, until the person closes it. */
 export function hostInviteNotice(): HTMLElement | null {
-  const invite = hostInvite;
-  if (!invite) return null;
-  const close = () => {
-    hostInvite = null;
-    render();
-  };
-  const browser = invite.browser;
+  if (!hostInvite) return null;
+  const project = hostInvite.project;
   return h(
     "div",
-    { class: "update-prompt invite-notice", role: "dialog", "aria-label": "Invite" },
-    closeX(close),
-    h("p", {}, h("strong", {}, `You're invited to ${invite.project ? `the ${invite.project} project` : "a Yoke project"}.`), " This Mac's Yoke hosts your projects, so it can't join someone else's here."),
-    browser
-      ? h("div", { class: "actions" }, button("Open in browser", () => void call("open_url", { url: browser }).then(close, () => toast("Yoke couldn't open your browser. Try again.")), "btn primary"))
-      : h("p", {}, "Join from another Mac, or from another user account on this one."),
+    { class: "update-prompt", role: "dialog", "aria-label": "Invite" },
+    closeX(() => {
+      hostInvite = null;
+      render();
+    }),
+    h("p", {}, h("strong", {}, `You're invited to ${project ? `the ${project} project` : "a Yoke project"}.`), " This Mac's Yoke hosts your projects, so it can't join someone else's here."),
+    h("p", {}, "Join from another Mac, or from another user account on this one."),
   );
 }
 
