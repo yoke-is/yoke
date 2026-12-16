@@ -25,16 +25,22 @@ function backend(list: Bead[]) {
   const store = { list, comments: [{ author: "ops", text: "First note.", created_at: null }] };
   const queued: Record<string, Array<{ after?: number; fail?: unknown }>> = {};
   const next = (cmd: string, step: { after?: number; fail?: unknown }) => (queued[cmd] ??= []).push(step);
+  // An answer is what bd held when the call started, however long it then takes to arrive.
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     const step = queued[cmd]?.shift() ?? {};
+    let answer: unknown;
+    if (cmd === "beads_list") answer = store.list.map((b) => ({ ...b }));
+    else if (cmd === "bead_show") {
+      const bead = store.list.find((b) => b.id === args!.bead)!;
+      answer = { bead: { ...bead }, comments: [...store.comments] };
+    } else if (cmd === "bead_write") {
+      const w = args!.write as { kind: string; text?: string };
+      if (w.kind === "comment") store.comments.push({ author: "DROdio", text: w.text!, created_at: null });
+      answer = "DROdio";
+    } else throw new Error(cmd);
     if (step.after) await new Promise((ok) => setTimeout(ok, step.after));
     if (step.fail) throw step.fail;
-    if (cmd === "beads_list") return store.list.map((b) => ({ ...b }));
-    if (cmd === "bead_show") {
-      const bead = store.list.find((b) => b.id === args!.bead)!;
-      return { bead: { ...bead }, comments: [...store.comments] };
-    }
-    throw new Error(cmd);
+    return answer;
   });
   return { store, next, call };
 }
@@ -181,4 +187,31 @@ it("a task opened while another's read is still running is read too", async () =
   expect(el.querySelector(".drawer .task-updating")).toBeNull();
   // demo-1's read ends before the test does.
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS);
+});
+
+it("a slow read that answers after a newer one doesn't put its older copy back", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([first]);
+  const el = boardView(project(), b.call as never, false, async () => true);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (1)"));
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+
+  // Opened again from its last copy; bd's read of it takes 45 s.
+  b.next("bead_show", { after: SLOW_BD_MS });
+  void openBead("demo-1");
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-updating")).not.toBeNull());
+  // A comment posted meanwhile is read back at once.
+  const box = el.querySelector<HTMLTextAreaElement>(".drawer .comment-box textarea")!;
+  box.value = "Posted while bd was slow.";
+  box.dispatchEvent(new Event("input"));
+  el.querySelector<HTMLFormElement>(".drawer .comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(el.querySelector(".drawer")?.textContent).toContain("Comments (2)"));
+  // The 45 s read, started before the comment, answers last.
+  await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-updating")).toBeNull());
+  expect(el.querySelector(".drawer")!.textContent).toContain("Comments (2)");
 });
