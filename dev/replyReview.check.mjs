@@ -18,7 +18,10 @@ try {
   });
   await page.getByText('Reply review: waiting for its reviewer', { exact: true }).waitFor({ timeout: 30000 });
   const box = await page.getByText('Reply review: waiting for its reviewer', { exact: true }).boundingBox();
-  assert(box && box.y >= 0 && box.y + box.height <= 800, 'Held status must be visible without scrolling the history');
+  assert(box && box.y >= 0 && box.y + box.height <= page.viewportSize().height, 'Held status must be visible without scrolling the history');
+  const composer = await page.locator('.composer-wrap').boundingBox();
+  assert(composer && box.y + box.height <= composer.y, 'Status sits above the composer');
+  assert.equal(await page.getByText('Reply review: waiting for its reviewer', { exact: true }).evaluate(el => !!el.closest('.thread')), false);
   await page.screenshot({ path: join(out, 'reply-review-held.png') });
   console.log(`Visible held-review status: ${join(out, 'reply-review-held.png')}`);
 } finally { await browser.close(); }

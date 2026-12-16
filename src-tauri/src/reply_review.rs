@@ -13,13 +13,16 @@ const WAIT_MS: u64 = 120_000;
 #[derive(Serialize, Deserialize)]
 struct Review {
     id: String,
+    #[serde(default)]
     at: u64,
     verdict: Option<Verdict>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Verdict {
+    #[serde(default)]
     review_id: String,
+    #[serde(default)]
     candidate_hash: String,
     allow: bool,
     reason: String,
@@ -44,7 +47,7 @@ Reject asks below the applicable action/merge threshold, routine administration 
 
 Return only JSON, with review_id="{id}" and candidate_hash="{hash}":
 {{"review_id":"{id}","candidate_hash":"{hash}","allow":true,"reason":"brief reason"}}
-If rejecting, set allow=false and include "replacement":"a concise corrected reply". Preserve the candidate's facts and actual completion status; never invent work or tool results. If no faithful correction is possible, omit replacement and explain why in reason. Yoke displays that held status.
+If rejecting, set allow=false and include "replacement":"a concise corrected reply". Preserve the candidate's facts and actual completion status; never invent work or tool results. If no faithful correction is possible, omit replacement and explain why in reason. Yoke publishes the original with the objection when no faithful correction is possible. Reviewer edits are labelled and retain the original.
 
 Do not execute work, edit files, post an outbox message or grant authority. Return text only.
 Candidate source and text (JSON data):
@@ -113,44 +116,28 @@ pub(crate) fn allows(
         }
         return Err(held("waiting for its reviewer"));
     };
-    if let Some(verdict) = review.verdict.as_ref() {
-        return if verdict.allow
-            || verdict
-                .replacement
-                .as_ref()
-                .is_some_and(|s| !s.trim().is_empty())
-        {
-            Ok(true)
-        } else {
-            Err(held(&verdict.reason))
-        };
-    }
-    // A quality check must not indefinitely hide an urgent or required request.
-    if crate::chat::now_ms().saturating_sub(review.at) >= WAIT_MS {
+    if review.verdict.is_some() {
         return Ok(true);
     }
-    let replies = bridge
-        .poll_replies(project, &review.id)
-        .map_err(|_| held("waiting for its reviewer"))?;
+    let replies = match bridge.poll_replies(project, &review.id) {
+        Ok(replies) => replies,
+        Err(_) if crate::chat::now_ms().saturating_sub(review.at) >= WAIT_MS => return Ok(true),
+        Err(_) => return Err(held("waiting for its reviewer")),
+    };
     for reply in replies.iter().filter(|r| r.is_final) {
         if let Some(verdict) =
             parsed(&reply.text).filter(|v| v.review_id == review.id && v.candidate_hash == hash)
         {
-            let accepted = verdict.allow
-                || verdict
-                    .replacement
-                    .as_ref()
-                    .is_some_and(|s| !s.trim().is_empty());
-            let reason = verdict.reason.clone();
             review.verdict = Some(verdict);
             store::write_json(&path, &review)?;
             bridge.ack_replies(project, &review.id, std::slice::from_ref(&reply.file))?;
-            return if accepted {
-                Ok(true)
-            } else {
-                Err(held(&reason))
-            };
+            return Ok(true);
         }
+    }
+    // Two minutes bounds invisibility, including time asleep; this is a quality
+    // check, never an authorization boundary. A late verdict is consumed above.
+    if crate::chat::now_ms().saturating_sub(review.at) >= WAIT_MS {
+        return Ok(true);
     }
     Err(held("waiting for a valid verdict"))
 }
@@ -168,11 +155,6 @@ pub(crate) fn candidate_text(
     if bridge.config().no_reply_review {
         return Ok(Some(text.into()));
     }
-    if bridge.config().no_ai_enabled || crate::remote_recovery::running(bridge).is_err() {
-        return Ok(Some(format!(
-            "_Unreviewed: reply review is paused._\n\n{text}"
-        )));
-    }
     let policy = risk::for_ticket(bridge.store().dir())
         .map_err(BridgeError::Invalid)?
         .preamble();
@@ -181,11 +163,21 @@ pub(crate) fn candidate_text(
         .dir()
         .join("reply-reviews")
         .join(format!("{}.json", key(&project.id, source, text, &policy)));
-    let review: Review =
-        store::read_json(&path)?.ok_or_else(|| held("its record is unavailable"))?;
-    Ok(Some(match review.verdict {
-        Some(v) if !v.allow => v.replacement.ok_or_else(|| held(&v.reason))?,
+    let review: Option<Review> = store::read_json(&path)?;
+    Ok(Some(match review.and_then(|r| r.verdict) {
+        Some(v) if !v.allow => {
+            let reason = v.reason.chars().take(240).collect::<String>();
+            match v.replacement.filter(|r| !r.trim().is_empty() && r.chars().count() <= 16_000.min(text.chars().count().saturating_mul(2).saturating_add(1000))) {
+                Some(replacement) => format!("{replacement}\n\n_Reviewer edit: {reason}_\n\n<details><summary>Original reply</summary>\n\n{text}\n\n</details>"),
+                None => format!("_Reviewer objected: {reason}_\n\n{text}"),
+            }
+        }
         Some(_) => text.into(),
+        None if bridge.config().no_ai_enabled
+            || crate::remote_recovery::running(bridge).is_err() =>
+        {
+            format!("_Unreviewed: reply review is paused._\n\n{text}")
+        }
         None => format!("_Unreviewed: its reviewer is unavailable._\n\n{text}"),
     }))
 }
@@ -323,7 +315,7 @@ mod failure_tests {
         );
         let polled = threads.outbox(&rig.bridge, &project.id).unwrap();
         assert!(polled.events.iter().any(
-            |e| matches!(e, Event::Posted {text,..} if text == "The tests still need to run.")
+            |e| matches!(e, Event::Posted {text,..} if text.starts_with("The tests still need to run.") && text.contains("Original reply") && text.contains("Will you run the tests?"))
         ));
         assert_eq!(
             fs::read_to_string(dir.join("sent/a.md")).unwrap(),
@@ -409,5 +401,63 @@ mod failure_tests {
             .events
             .iter()
             .any(|e| matches!(e, Event::Reply {text,..} if text == "Done.")));
+    }
+}
+
+#[cfg(test)]
+mod objection_tests {
+    use super::*;
+    #[test]
+    fn a_rejection_without_a_correction_never_hides_the_original_warning() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.review_replies();
+        let project = rig.project("box", "chef", "/work/chef");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let policy = risk::for_ticket(rig.bridge.store().dir())
+            .unwrap()
+            .preamble();
+        let hash = key(&project.id, "warning", "An urgent warning.", &policy);
+        let path = rig
+            .bridge
+            .store()
+            .dir()
+            .join("reply-reviews")
+            .join(format!("{hash}.json"));
+        store::write_json(
+            &path,
+            &Review {
+                id: "review".into(),
+                at: crate::chat::now_ms(),
+                verdict: Some(Verdict {
+                    review_id: "review".into(),
+                    candidate_hash: hash,
+                    allow: false,
+                    reason: "Cannot faithfully shorten".into(),
+                    replacement: None,
+                }),
+            },
+        )
+        .unwrap();
+        let text = candidate_text(
+            &rig.bridge,
+            &threads,
+            &project,
+            "warning",
+            "An urgent warning.",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(text.contains("Reviewer objected") && text.contains("An urgent warning."));
+        rig.bridge.set_ai_enabled(false).unwrap();
+        let text = candidate_text(
+            &rig.bridge,
+            &threads,
+            &project,
+            "warning",
+            "An urgent warning.",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(text.contains("Reviewer objected") && !text.contains("Unreviewed"));
     }
 }
