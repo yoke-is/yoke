@@ -31,6 +31,7 @@ let notice: { fromStatus: boolean } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
 /** The audio output failed: each later reply would be charged and fail too, until a Listen plays. */
 let blockedByError = false;
+const ERROR_PAUSE = "New replies wait until Listen plays one or Speak is chosen again.";
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
 const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
@@ -121,8 +122,9 @@ function watch() {
       lease?.release(); lease = null;
     }
     const was = reading;
-    if (s.status === "playing") blockedByError = false;
-    if (s.status === "playing" && notice && !notice.fromStatus) say(null);
+    // A spoken word, not "playing" (which the Mac voice reports before any sound), shows the output works.
+    if (s.status === "playing" && s.word) blockedByError = false;
+    if (s.status === "playing" && notice && !notice.fromStatus && !blockedByError) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped && was) {
@@ -142,7 +144,8 @@ function watch() {
       // The reply was charged and couldn't play: read no more until a Listen plays.
       blockedByError = true;
       clearQueued();
-      say(s.notice, true);
+      say(`${s.notice} ${ERROR_PAUSE}`, true);
+      announce(`${s.notice} ${ERROR_PAUSE}`);
       return;
     }
     if (s.status !== "playing" && s.status !== "charging") queueMicrotask(next);

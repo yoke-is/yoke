@@ -291,16 +291,24 @@ it("stops charging queued replies when the audio output fails, until a Listen pl
   events.handlers.get("tts_error")?.({ payload: { id: spoken()[0].id, message: "no audio output" } }); await flush();
   expect(charges()).toBe(1);
   expect(spoken()).toHaveLength(1);
-  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt: Couldn't read this reply aloud.");
+  expect(document.querySelector(".speak-refusal")?.textContent).toContain("Last playback attempt: Couldn't read this reply aloud. New replies wait until Listen plays one or Speak is chosen again.");
   mod.readNewReply("p:c", Date.now() + 3, "c", () => body("Third reply.")); await flush();
   expect(charges()).toBe(1);
-  // A Listen that plays shows the output works again: new replies are read once more.
+  // A Listen that fails too proves nothing: the Mac voice says "playing" before any sound.
   const { shared } = await import("./listenButton");
   await shared().play("manual", body("Manual Listen.")); await flush();
+  events.handlers.get("tts_error")?.({ payload: { id: spoken().at(-1)!.id, message: "no audio output" } }); await flush();
+  mod.readNewReply("p:d", Date.now() + 4, "d", () => body("Fourth reply.")); await flush();
+  expect(charges()).toBe(2);
+  expect(document.querySelector(".speak-refusal")).not.toBeNull();
+  // A Listen that speaks a word shows the output works again: new replies are read once more.
+  await shared().play("manual", body("Manual Listen again.")); await flush();
+  expect(document.querySelector(".speak-refusal")).not.toBeNull();
+  events.handlers.get("tts_word")?.({ payload: { id: spoken().at(-1)!.id, start: 0, len: 6 } }); await flush();
   expect(document.querySelector(".speak-refusal")).toBeNull();
   finish(spoken().at(-1)!.id); await flush();
-  mod.readNewReply("p:d", Date.now() + 4, "d", () => body("Fourth reply.")); await flush();
-  expect(spoken().map(x => x.text)).toEqual(["First reply.", "Manual Listen.", "Fourth reply."]);
+  mod.readNewReply("p:e", Date.now() + 5, "e", () => body("Fifth reply.")); await flush();
+  expect(spoken().map(x => x.text)).toEqual(["First reply.", "Manual Listen.", "Manual Listen again.", "Fifth reply."]);
 });
 
 it("starts an already queued automatic reply after Escape ends a manual Listen", async () => {

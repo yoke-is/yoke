@@ -33,7 +33,7 @@ try {
   const charges = await log('tts_charge');
   console.log(`${tag}: ${charges} charge(s), notice: ${(await notice.count()) ? await notice.innerText() : 'none'}`);
   assert.equal(charges, 1, 'only the reply that failed is charged');
-  assert.match(await notice.innerText(), /Last playback attempt: Couldn't read this reply aloud\./);
+  assert.match(await notice.innerText(), /Last playback attempt: Couldn't read this reply aloud\. New replies wait until Listen plays one or Speak is chosen again\./);
   assert.deepEqual(errors, []);
   console.log('read-aloud failure check passed');
 } finally {
