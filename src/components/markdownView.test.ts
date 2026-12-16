@@ -83,3 +83,20 @@ describe("Markdown tables", () => {
     expect(host.lastElementChild?.textContent).toBe("After.");
   });
 });
+
+describe("ARCI letters in chat messages", () => {
+  it("draw [A], [R], [C] and [I] as coloured squares that say their role", async () => {
+    const { markdown } = await import("./markdownView");
+    const [p] = markdown("[A] @ana owns it, [R] @eng1 builds it. [C] Were you aware? [I] **[C]** not in `[R] code`");
+    const pills = [...p.querySelectorAll<HTMLElement>(".arci")];
+    expect(pills.map((x) => [x.textContent, x.className, x.title])).toEqual([
+      ["A", "arci arci-a", "Accountable"],
+      ["R", "arci arci-r", "Responsible"],
+      ["C", "arci arci-c", "Consulted"],
+      ["I", "arci arci-i", "Informed"],
+      ["C", "arci arci-c", "Consulted"],
+    ]);
+    expect(p.textContent).toContain("[R] code");
+    expect(p.textContent).toContain("@ana owns it");
+  });
+});
