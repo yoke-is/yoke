@@ -557,6 +557,26 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_conversation_is_distinguished_from_other_conflicts() {
+        for (code, expected) in [
+            (
+                "conflict.conversation_ended",
+                "Sparkle closed this conversation.",
+            ),
+            ("conflict.idempotency_key_conflict", "Sparkle answered 409."),
+        ] {
+            let (live, _) = fake(move |_| {
+                (
+                    409,
+                    JSON,
+                    serde_json::json!({"code": code, "detail": "private"}).to_string(),
+                )
+            });
+            assert_eq!(live.add("cnv_1", &[turn(0)]), Err(expected.into()));
+        }
+    }
+
+    #[test]
     fn library_receives_a_conversation_end_without_a_reason() {
         let (live, _) = fake(|_| {
             (
