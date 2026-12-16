@@ -244,7 +244,7 @@ export function guestFacts(p?: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`),
+    h("dd", {}, `${v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
