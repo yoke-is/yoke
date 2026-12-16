@@ -34,6 +34,7 @@ export interface Held {
   id: string;
   text: string;
   context?: string;
+  cook?: string;
 }
 export interface RoomView {
   online: boolean;
@@ -523,21 +524,22 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         )
       : null,
     // A room from before Hold left the dialog keeps holding until the host stops it here.
-    r.hold ? h("div", { class: "room-note" }, "Guest messages wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
-    ...r.held.map((x) =>
-      h(
+    r.hold ? h("div", { class: "room-note" }, "Messages from Owners and Collaborators wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
+    ...r.held.map((x) => {
+      const recipient = x.cook ? `@${x.cook}` : null;
+      return h(
         "div",
         { class: "room-held" },
-        h("b", {}, `${nameOf(x.member)}: `),
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
         x.text,
-        // What goes to the sous ahead of the text: the host approves all of it.
+        // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
+        admitted(x.member) ? button(recipient ? `Send to ${recipient}` : "Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
         " · ",
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
-      ),
-    ),
+      );
+    }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
   // A click anywhere but the role cards closes the open one.

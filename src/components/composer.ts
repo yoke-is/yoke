@@ -10,7 +10,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, mentionables, mentionAt, splitMentions } from "../thread";
+import { completions, cookMentionables, leadingMention, mentionables, mentionAt, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -396,10 +396,13 @@ function build(): Built {
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
       // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
       // A leading agent's name still says who it's for, so the references go after it.
-      const lead = references.length ? /^\s*@(\w(?:[\w.-]*\w)?)(?:\s+|$)/.exec(text) : null;
+      const lead = references.length ? leadingMention(text) : null;
       const agent = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead : null;
-      const words = references.reduceRight((w, id) => withRef(id, w), agent ? text.slice(agent[0].length) : text);
-      const outgoing = messageFor(p.id, withPastes([agent?.[0].trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+      const end = agent ? agent[0].length : 0;
+      const punctuation = agent ? text.slice(end).match(/^[.,:;!?]+/)?.[0] ?? "" : "";
+      const split = end + punctuation.length;
+      const words = references.reduceRight((w, id) => withRef(id, w), agent ? text.slice(split).trimStart() : text);
+      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };

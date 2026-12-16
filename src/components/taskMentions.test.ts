@@ -161,6 +161,8 @@ describe("task mentions in the composer", () => {
     ["host", "@app review", "@app re: yoke-msd7.1 review", "app"],
     ["guest", "@app review", "@app re: yoke-msd7.1 review", "app"],
     ["guest", "@app", "@app re: yoke-msd7.1", "app"],
+    ["guest", "@app: review", "@app: re: yoke-msd7.1 review", "app"],
+    ["guest", "@app, review", "@app, re: yoke-msd7.1 review", "app"],
     ["guest", "@nobody review", "re: yoke-msd7.1 @nobody review", undefined],
   ])("as %s, sends %s with a picked task to its agent, keeping the reference", async (role, draft, text, cook) => {
     const { box, type } = await load();
