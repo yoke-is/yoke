@@ -310,3 +310,19 @@ it("keeps history while manual Listen charges and clears it when that playback s
   expect(shared().state.status).toBe("playing");
   expect(document.querySelector(".speak-refusal")).toBeNull();
 });
+
+it("loads the saved voice and speed before Speak reads its first paragraph", async () => {
+  const mod = await load();
+  const { readAloudVoice } = await import("../voices");
+  (await import("../speech/playback")).setSpeakMode(true);
+  const answer = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (cmd: string) => {
+    // The saved preference arrives after the charge, so playback must wait for it.
+    if (cmd === "voices_get") return new Promise(r => setTimeout(r, 30)).then(() => ({ voices: { system: { default: "dan", agents: {} } }, speed: { default: 1.5, agents: {} } }));
+    if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+    return answer(cmd);
+  });
+  mod.readNewReply("p:voice", Date.now() + 1, "voice", () => body("First paragraph."), readAloudVoice);
+  await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+  expect(spoken()[0]).toMatchObject({ voice: "dan", rate: 1.5 });
+});
