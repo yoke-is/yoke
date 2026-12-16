@@ -81,9 +81,9 @@
 
 .vc-toggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--vc-muted); background: none; border: 0; padding: 0; }
 .vc-sw { width: 26px; height: 15px; border-radius: 4px; background: #d7d5cf; position: relative; }
-.vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3); transition: left 120ms; }
-.vc-toggle[aria-checked="true"] .vc-sw { background: var(--vc-ink); }
-.vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; }
+.vc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 2px; background: #fff; box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.3); transition: left 120ms; }
+.vc-toggle[aria-checked="true"] .vc-sw { background: #fff; box-shadow: inset 0 0 0 1px var(--vc-rule); }
+.vc-toggle[aria-checked="true"] .vc-sw::after { left: 13px; background: #77756c; }
 
 .vc-send { background: var(--vc-ink); color: #fff; font-weight: 600; padding: 6px 14px; border-radius: var(--radius-control, 6px); border: 0; }
 .vc-send:disabled { opacity: 0.4; }
