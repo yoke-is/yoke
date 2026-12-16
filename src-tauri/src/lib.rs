@@ -36,6 +36,7 @@ pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
 pub mod library;
+pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -247,10 +248,8 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
-    // A project's Library lives on the host's Mac; guests don't see it yet.
-    "library_list",
-    "library_add",
-    "library_content",
+    // Opening or downloading a Library file acts on the host's Mac; taking items out of a
+    // project's Library, and Undo, are the host's too.
     "library_open",
     "library_download",
     "library_remove",
@@ -333,6 +332,10 @@ const GUEST_SAFE: &[&str] = &[
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     "take_join_link",
+    // A guest's Library asks go to the host's app, which checks the guest's role.
+    "library_list",
+    "library_add",
+    "library_content",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -2724,15 +2727,51 @@ async fn set_sparkle_key(key: String) -> R<()> {
     from_room(r)
 }
 
-/// The project's Library, newest first.
+/// The project's Library, newest first. A guest's comes from the host's app over the room.
 #[tauri::command]
-async fn library_list(b: State<'_, Bridge>, id: String) -> R<Vec<library::Item>> {
+async fn library_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Vec<library::Item>> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(
+                g.library(&id, &library_room::Ask::List {}, &[])
+                    .and_then(|r| match r {
+                        (library_room::Reply::Items { items }, _) => Ok(items),
+                        _ => Err(library_room::OTHER_REPLY.into()),
+                    }),
+            )
+        })
+        .await;
+    }
     blocking(&b, move |b| Ok(project_library(b, &id)?.list()?)).await
 }
 
 /// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
 #[tauri::command]
-async fn library_add(b: State<'_, Bridge>, id: String, item: library::NewItem) -> R<library::Item> {
+async fn library_add(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: library::NewItem,
+) -> R<library::Item> {
+    // A guest's goes to the host's app, which adds it under the guest's name if their role may.
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room((|| {
+                let (ask, payload) = library_room::add_ask(item)?;
+                match g.library(&id, &ask, &payload)? {
+                    (library_room::Reply::Added { item }, _) => Ok(item),
+                    _ => Err(library_room::OTHER_REPLY.into()),
+                }
+            })())
+        })
+        .await;
+    }
     blocking(&b, move |b| {
         let by = b.host_author().name;
         Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
@@ -2742,7 +2781,31 @@ async fn library_add(b: State<'_, Bridge>, id: String, item: library::NewItem) -
 
 /// An item's saved content, for its preview.
 #[tauri::command]
-async fn library_content(b: State<'_, Bridge>, id: String, item: String) -> R<library::Content> {
+async fn library_content(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+) -> R<library::Content> {
+    if g.mode() != guest::Mode::Host {
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(
+                match g.library(&id, &library_room::Ask::Get { item }, &[]) {
+                    Err(e) => Err(e),
+                    Ok((library_room::Reply::Content { mime }, bytes)) => Ok(library::Content {
+                        mime,
+                        data: base64::Engine::encode(
+                            &base64::engine::general_purpose::STANDARD,
+                            bytes,
+                        ),
+                    }),
+                    _ => Err(library_room::OTHER_REPLY.into()),
+                },
+            )
+        })
+        .await;
+    }
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
@@ -4324,6 +4387,45 @@ pub fn run() {
             *last = error;
         })
     };
+    // Agents read Here/Away from `~/.yoke/presence.json` on their own Mac; its own loop, so an
+    // asleep Mac's SSH timeout never delays an Away copy.
+    let presence_for_agents = {
+        let (b, p) = (Arc::clone(&bridge), Arc::clone(&presence));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let copies = presence::AgentCopies::default();
+        let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
+        presence::PresenceLoop::new(presence::TICK_EVERY, move || {
+            if g.mode() != guest::Mode::Host || s.is_stopped() {
+                return;
+            }
+            let (snap, projects) = match (p.state(chat::now_ms(), false), b.store().load_projects())
+            {
+                (Ok(snap), Ok(projects)) => (snap, projects.unwrap_or_default()),
+                _ => return,
+            };
+            let json = presence::for_agents(&snap);
+            let hosts = projects.iter().map(|p| p.kitchen.host.as_str());
+            let now = std::time::Instant::now();
+            let go = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let outcomes = copies.publish(&json, hosts, now, go, |h, j| b.publish_presence(h, j));
+            // Logged once until that Mac's error changes or it is written again, not every retry.
+            let mut logged = logged.lock().unwrap_or_else(|e| e.into_inner());
+            for (host, outcome) in outcomes {
+                match outcome {
+                    Ok(()) => {
+                        logged.remove(&host);
+                    }
+                    Err(e) => {
+                        let e = e.to_string();
+                        if logged.get(&host) != Some(&e) {
+                            applog::write(&format!("Here/Away for agents on {host}: {e}"));
+                            logged.insert(host, e);
+                        }
+                    }
+                }
+            }
+        })
+    };
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
@@ -4405,6 +4507,8 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
+            presence_for_agents.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(

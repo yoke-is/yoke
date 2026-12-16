@@ -150,6 +150,17 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("update_restart");
   });
 
+  it("keys Check for updates and Update now alike, so focus stays on that place when one becomes the other", async () => {
+    checkOutcome = { kind: "ready", version: "0.3.0" };
+    const m = await launch();
+    const key = (label: string) => m.updateMenuItems(() => {}).find((el) => el.textContent === label)?.dataset.focusKey;
+    const before = key("Check for updates");
+    pick(m.updateMenuItems(() => {}), "Check for updates");
+    await vi.waitFor(() => expect(m.updateReady()).toBe(true));
+    expect(before).toBe("account-menu:update");
+    expect(key("Update now")).toBe(before);
+  });
+
   it("Install updates automatically is a checkbox kept across launches", async () => {
     const kept = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
