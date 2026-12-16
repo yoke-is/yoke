@@ -46,6 +46,9 @@ export interface RoomView {
   hold: boolean;
   members: Member[];
   held: Held[];
+  /** Changes whenever the room's invites may have (someone joined, a link or invite made or
+   *  revoked): an open Share dialog reads them again then. */
+  invites?: number;
 }
 
 /** Each project's room; null when it has none. */
@@ -54,7 +57,9 @@ const rooms = new Map<string, RoomView | null>();
  *  read of the old one goes too, and reads still out for it are discarded: a room made later
  *  starts empty. */
 function setRoom(id: string, view: RoomView | null) {
+  const was = rooms.get(id);
   rooms.set(id, view);
+  if (view && was && view.invites !== was.invites && sharingOpen?.id === id) void loadInvites(sharingOpen);
   if (view) return;
   edited(id);
   for (const m of [links, history, inviteErrors]) m.delete(id);
@@ -133,9 +138,6 @@ export function watchRooms() {
     const id = e.payload;
     replaceThread(id, await call<ChatEvent[]>("chat_history", { id }));
     await load(id);
-    // Someone joined, an Owner made or revoked a link: while Share is open, its cards and
-    // history read the invites again (one read, coalesced with any already out).
-    if (sharingOpen?.id === id && rooms.get(id)) void loadInvites(sharingOpen);
   });
 }
 
@@ -169,7 +171,8 @@ const historyOpen = new Set<string>();
 /** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
 const linkEdits = new Map<string, number>();
 const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
-/** The project whose Share dialog is open: a change to its room reads its invites again. */
+/** The project whose Share dialog is open: when its room says its invites changed, they are
+ *  read again. */
 let sharingOpen: Project | null = null;
 
 /** The secret links and the invite history, from one read so the cards and history agree. */
@@ -484,6 +487,8 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
 const creating = new Set<string>();
 /** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
+  // Open from here on, whether its room exists yet or is made below.
+  sharingOpen = p;
   try {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
@@ -498,7 +503,6 @@ export async function prepareInvite(p: Project) {
   if (rooms.get(p.id)) {
     // Opening the dialog reads who has joined and the links as they are now; the cards keep
     // showing the links last read until the new read answers.
-    sharingOpen = p;
     void loadInvites(p);
     void act(p, "refresh");
     return;
