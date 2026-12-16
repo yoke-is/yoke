@@ -421,7 +421,9 @@ pub enum OwnerAsk {
     Accountable {
         bead: String,
         name: String,
-        /// Undo's: change it only if the task's choice is still this ("" for the default).
+        /// Change it only if the task's choice is still this ("" for the default): what the
+        /// asker's window showed. A guest from before this field sends none, and is answered
+        /// as it expects (`Answer::Accountable`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
     },
@@ -446,8 +448,8 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
-    /// The host's Accountable picks after a change, as a host from before `AccountableChange`
-    /// answers; read, never sent.
+    /// The host's Accountable picks after a change: what a host from before `AccountableChange`
+    /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
     /// The task's Accountable choice before and after the change: the same when nothing changed.
     AccountableChange {
@@ -1010,10 +1012,19 @@ impl HostRoom {
                     if done.is_ok() {
                         self.room.snapshots.remove("beads");
                     }
-                    let done = done.map(|(before, after)| Answer::AccountableChange {
-                        bead: bead.clone(),
-                        before,
-                        after,
+                    let done = done.map(|(before, after)| match expect {
+                        Some(_) => Answer::AccountableChange {
+                            bead: bead.clone(),
+                            before,
+                            after,
+                        },
+                        // An older guest reads only the picks, and only those for shared tasks go.
+                        None => {
+                            let mut chosen = sous.accountable().map(|(_, c)| c).unwrap_or_default();
+                            let shared = self.beads.as_ref();
+                            chosen.retain(|b, _| shared.is_some_and(|s| s.contains(b)));
+                            Answer::Accountable(chosen)
+                        }
                     });
                     (Vec::new(), done)
                 }

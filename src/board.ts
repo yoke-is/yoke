@@ -580,9 +580,10 @@ class Board {
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
-  /** `expect` is Undo's: change it only if it's still that, so an Undo never takes away a
-   *  change someone made since. */
-  private async makeAccountable(b: Bead, to: string, expect?: string) {
+  /** The change goes through only if the task's choice is still what this window showed, so
+   *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes) takes away a change
+   *  someone made since. */
+  private async makeAccountable(b: Bead, to: string, undoOf?: string) {
     const before = this.accountable[b.id] ?? "";
     if (to === before || this.accounting.has(b.id)) return;
     const set = (who: string) => {
@@ -598,7 +599,7 @@ class Board {
     let ok = true;
     let done: { changed?: unknown; before?: unknown } | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, ...(expect === undefined ? {} : { expect }) });
+      done = await this.call<{ changed?: unknown; before?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(undoOf === undefined ? {} : { undo: true }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -611,7 +612,7 @@ class Board {
     this.render();
     if (!ok) {
       // Someone may have changed it since: show who it is now rather than this window's guess.
-      if (expect !== undefined) void (this.room ? this.loadRoomAccountable().then((c) => c && this.render()) : this.reloadAccountable());
+      void (this.room ? this.loadRoomAccountable().then((c) => c && this.render()) : this.reloadAccountable());
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.

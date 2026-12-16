@@ -403,6 +403,9 @@ const LIBRARY_OFFLINE: &str =
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+/// Why a guest's Undo of who is Accountable isn't sent to a host that can't check it first.
+const ACCOUNTABLE_UNDO_OLD_HOST: &str =
+    "The host's Yoke needs an update before this can be undone. Pick the person again instead.";
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 
@@ -1754,23 +1757,35 @@ impl Guest {
     /// for this Owner or Collaborator. The host's picks after it. Setting a name is safe to
     /// repeat, so an unanswered ask just says to try again.
     /// The task's choice before and after, or None from a host that answers only its picks.
-    /// `expect` is Undo's: change it only if it's still that.
+    /// `expect`, what this window showed, changes it only if it's still that. A host from
+    /// before that check refuses the field: a plain change is then asked again without it, as
+    /// that host knows it; an `undo` isn't, since it could take away a change made since.
     #[allow(clippy::type_complexity)]
     pub fn set_accountable(
         &self,
         bead: &str,
         name: &str,
         expect: Option<&str>,
+        undo: bool,
     ) -> Result<Option<(Option<String>, Option<String>)>, String> {
         if self.halted.load(Ordering::SeqCst) {
             return Err(ACCOUNTABLE_STOPPED.into());
         }
-        let ask = OwnerAsk::Accountable {
+        let ask = |expect: Option<&str>| OwnerAsk::Accountable {
             bead: bead.into(),
             name: name.into(),
             expect: expect.map(str::to_string),
         };
-        match self.ask_host(ask, ASK_WAIT)? {
+        let answer = match self.ask_host(ask(expect), ASK_WAIT) {
+            Err(e) if e == HOST_TOO_OLD && expect.is_some() && undo => {
+                return Err(ACCOUNTABLE_UNDO_OLD_HOST.into())
+            }
+            Err(e) if e == HOST_TOO_OLD && expect.is_some() => {
+                self.ask_host(ask(None), ASK_WAIT)?
+            }
+            other => other?,
+        };
+        match answer {
             Answer::AccountableChange {
                 bead: done,
                 before,
@@ -3998,7 +4013,7 @@ mod tests {
         g.connect(room);
         std::thread::scope(|s| {
             let started = Instant::now();
-            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None));
+            let change = s.spawn(|| g.set_accountable("demo-1", "Kim", None, false));
             wait_for("the change to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
             });
@@ -4008,7 +4023,7 @@ mod tests {
             assert!(started.elapsed() < ASK_WAIT);
         });
         assert_eq!(
-            g.set_accountable("demo-1", "Kim", None),
+            g.set_accountable("demo-1", "Kim", None, false),
             Err(super::ACCOUNTABLE_STOPPED.to_string())
         );
     }
@@ -4127,6 +4142,13 @@ mod tests {
         h.admit("m2", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Collaborator));
         let mut seq = 0;
+        // As a guest window that says what it showed.
+        let set_from = |name: &str, shown: &str| OwnerAsk::Accountable {
+            bead: "demo-1".into(),
+            name: name.into(),
+            expect: Some(shown.into()),
+        };
+        // As a guest from before that check.
         let set = |name: &str| OwnerAsk::Accountable {
             bead: "demo-1".into(),
             name: name.into(),
@@ -4139,7 +4161,7 @@ mod tests {
             Some(Err(format!("{}.", crate::room::NO_TASKS_YET)))
         );
         h.tick(&sous, true);
-        let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, set_from("kim", ""), &mut seq, &sous);
         let Some(Ok(Answer::AccountableChange {
             bead,
             before,
@@ -4156,7 +4178,14 @@ mod tests {
         // The next round sends the tasks again, though nothing else changed since the last.
         assert!(h.tick(&sous, true).iter().any(|f| f.kind == "beads"));
         // The same pick again changes nothing, and says so.
-        let (id, _) = ask_with(&mut h, &mut g, &relay, set("Kim"), &mut seq, &sous);
+        let (id, _) = ask_with(
+            &mut h,
+            &mut g,
+            &relay,
+            set_from("Kim", "kim"),
+            &mut seq,
+            &sous,
+        );
         assert!(matches!(
             g.answer(&id),
             Some(Ok(Answer::AccountableChange { before: Some(b), after: Some(a), .. })) if b == "Kim" && a == "Kim"
@@ -4183,8 +4212,25 @@ mod tests {
             g.answer(&id),
             Some(Ok(Answer::AccountableChange { after: None, .. }))
         ));
+        // A guest from before the check is answered with the picks, as it expects, and only
+        // those for tasks the host shares.
+        crate::accountable::set(
+            &picks,
+            "P",
+            "secret-2",
+            "Dan",
+            "Dan",
+            &["Dan".to_string()],
+            None,
+        )
+        .unwrap();
         let (id, _) = ask_with(&mut h, &mut g, &relay, set("kim"), &mut seq, &sous);
-        assert!(g.answer(&id).is_some_and(|a| a.is_ok()));
+        assert_eq!(
+            g.answer(&id),
+            Some(Ok(Answer::Accountable(
+                [("demo-1".to_string(), "Kim".to_string())].into()
+            )))
+        );
         // Logged under the asker's name from the host's own list.
         let log = std::fs::read_to_string(picks.join(crate::accountable::LOG)).unwrap();
         assert!(log.contains(r#""by":"Sam""#), "{log}");
