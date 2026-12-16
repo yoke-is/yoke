@@ -122,6 +122,8 @@ function draw() {
   soonTimer = 0;
   // A click in progress would be lost to a redraw: it runs right after the click instead.
   if (holdForPress(draw)) return;
+  // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
+  if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
   drewAt = performance.now();
   renderFn();
 }

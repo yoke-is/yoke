@@ -18,10 +18,15 @@ afterEach(() => {
 
 const fire = (type: string, id: string, x = 10, y = 10) =>
   document.getElementById(id)!.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+/** A press, and the task after it, when its hold begins. */
+const press = (id: string) => {
+  fire("pointerdown", id);
+  vi.advanceTimersByTime(0);
+};
 
 it("holds a redraw during a click on a button and runs it once, after the click", () => {
   const draw = vi.fn();
-  fire("pointerdown", "b");
+  press("b");
   expect(holdForPress(draw)).toBe(true);
   expect(holdForPress(draw)).toBe(true);
   fire("pointerup", "b");
@@ -33,13 +38,13 @@ it("holds a redraw during a click on a button and runs it once, after the click"
 });
 
 it("doesn't hold for a press on something that isn't clickable", () => {
-  fire("pointerdown", "d");
+  press("d");
   expect(holdForPress(vi.fn())).toBe(false);
 });
 
 it("lets a drag redraw at once", () => {
   const draw = vi.fn();
-  fire("pointerdown", "b");
+  press("b");
   expect(holdForPress(draw)).toBe(true);
   fire("pointermove", "b", 30, 10);
   expect(draw).toHaveBeenCalledTimes(1);
@@ -48,7 +53,7 @@ it("lets a drag redraw at once", () => {
 
 it("never holds redraws for good when a press doesn't end", () => {
   const draw = vi.fn();
-  fire("pointerdown", "b");
+  press("b");
   expect(holdForPress(draw)).toBe(true);
   now += PRESS_HOLD_MS;
   vi.advanceTimersByTime(PRESS_HOLD_MS);
@@ -57,7 +62,7 @@ it("never holds redraws for good when a press doesn't end", () => {
 });
 
 it("a press that has run out holds nothing", () => {
-  fire("pointerdown", "b");
+  press("b");
   now += PRESS_HOLD_MS + 1;
   expect(holdForPress(vi.fn())).toBe(false);
 });
@@ -66,12 +71,47 @@ it("render() waits for the click, then draws once", async () => {
   const { onRender, render } = await import("./app");
   const drawn = vi.fn();
   onRender(drawn);
-  fire("pointerdown", "b");
+  press("b");
   render();
   render();
   expect(drawn).not.toHaveBeenCalled();
   fire("pointerup", "b");
   vi.advanceTimersByTime(0);
   expect(drawn).toHaveBeenCalledTimes(1);
+  onRender(() => {});
+});
+
+it("doesn't hold what the press itself redraws, or a push-to-talk button's", () => {
+  const draw = vi.fn();
+  document.getElementById("b")!.addEventListener("pointerdown", () => expect(holdForPress(draw)).toBe(false), { once: true });
+  press("b");
+  resetPressHold();
+  document.body.innerHTML = `<button id="ptt" data-no-press-hold>Talk</button>`;
+  press("ptt");
+  expect(holdForPress(draw)).toBe(false);
+});
+
+it("a click handler's own render draws at once, with the new page there to focus", async () => {
+  const { onRender, render } = await import("./app");
+  let drawn = 0;
+  onRender(() => {
+    drawn++;
+    document.body.innerHTML = `<button id="b">Go</button><input id="next">`;
+  });
+  press("b");
+  render();
+  expect(drawn).toBe(0);
+  let found: Element | null = null;
+  document.getElementById("b")!.addEventListener("click", () => {
+    render();
+    found = document.getElementById("next");
+  }, { once: true });
+  fire("pointerup", "b");
+  document.getElementById("b")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(found).not.toBeNull();
+  expect(drawn).toBe(1);
+  // What waited was drawn by the handler's render: nothing more after.
+  vi.advanceTimersByTime(0);
+  expect(drawn).toBe(1);
   onRender(() => {});
 });
