@@ -164,7 +164,6 @@ export function chatView(p: Project): HTMLElement {
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
 }
 
-/** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
 /** The turns from `start` to `end`. A window that stops short of the end ends with `later`, and
  *  below it any turn of `waiting` past the window: a question still waiting on the person is
  *  never left undrawn. */
@@ -179,6 +178,7 @@ function windowed(p: Project, turns: Turn[], start: number, end: number, waiting
   return nodes;
 }
 
+/** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
 function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
   const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);

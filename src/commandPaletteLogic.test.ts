@@ -56,3 +56,12 @@ it("sees a thread that grew in place, and marks a match after a character outsid
   expect(messageMatches([{ id: "p" }], threads, "zebra").map((m) => m.key)).toEqual(["m9"]);
   expect(snippet("🦊 found the Fox", "fox")).toEqual({ before: "🦊 found the ", match: "Fox", after: "" });
 });
+it("never cuts a snippet inside a character outside the BMP", () => {
+  const text = `${"🦊".repeat(40)} needle ${"🦊".repeat(80)}`;
+  for (const width of [59, 60, 61, 62]) {
+    const cut = snippet(text, "needle", width);
+    const all = cut.before + cut.match + cut.after;
+    expect(cut.match).toBe("needle");
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(all)).toBe(false);
+  }
+});
