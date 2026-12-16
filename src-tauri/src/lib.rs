@@ -4754,15 +4754,22 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
         // Finish writing beside the destination before replacing anything.
-        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(&path))?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".yoke-export-");
+        // New exports use the same permissions and umask as an ordinary file save.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let mut file = builder.tempfile_in(path.parent().unwrap_or(&path))?;
         file.write_all(bytes)?;
-        let original = if has {
-            std::fs::metadata(&path).ok()
-        } else {
-            None
-        };
-        if let Some(original) = original {
-            file.as_file().set_permissions(original.permissions())?;
+        if has {
+            match std::fs::metadata(&path) {
+                Ok(original) => file.as_file().set_permissions(original.permissions())?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
         }
         file.as_file().sync_all()?;
         if has {
@@ -6217,9 +6224,13 @@ mod tests {
     #[test]
     fn replacing_a_png_publishes_a_complete_file_without_modifying_the_open_original() {
         use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selection.png");
         std::fs::write(&path, b"original").unwrap();
+        let normal_mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        let original_mode = normal_mode ^ 0o040;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(original_mode)).unwrap();
         let mut original = std::fs::File::open(&path).unwrap();
 
         super::export_to(&path, "png", b"replacement").unwrap();
@@ -6229,6 +6240,20 @@ mod tests {
         assert_eq!(contents, "original");
         assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode(),
+            original_mode
+        );
+
+        let fresh = dir.path().join("fresh");
+        super::export_to(&fresh, "png", b"new image").unwrap();
+        assert_eq!(
+            std::fs::metadata(fresh.with_extension("png"))
+                .unwrap()
+                .permissions()
+                .mode(),
+            normal_mode
+        );
     }
 
     #[test]
