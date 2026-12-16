@@ -198,6 +198,7 @@ mod tests {
             photo: None,
             admitted,
             role,
+            returning: false,
         }
     }
 
