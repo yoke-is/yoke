@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
@@ -334,6 +334,36 @@ describe("sign-in", () => {
     await loadRoom(null, "p4");
     click(roomFacts({ ...project, id: "p4" }), "Invite someone to this project");
     expect(signInOverlay()).not.toBeNull();
+  });
+
+  it("a Sign out that fails keeps showing the session the Mac still has, and says why", async () => {
+    await signInFrom(ANA, "p7");
+    app.state.role = "host";
+    app.showNotice.mockClear();
+    // The Keychain refuses: the backend still holds Ana's session.
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "keychain", message: "The Keychain didn't let Yoke remove the saved sign-in." };
+      return answer(cmd, ...rest);
+    });
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(personChip()).not.toBeNull();
+    expect(app.showNotice).toHaveBeenCalledWith("Couldn't sign out: The Keychain didn't let Yoke remove the saved sign-in.");
+    // A failure after the session was already gone signs out quietly.
+    app.call.mockImplementation(async (cmd: string, ...rest: unknown[]) => {
+      if (cmd === "auth_sign_out") throw { kind: "network", message: "offline" };
+      if (cmd === "auth_person") return null;
+      return answer(cmd, ...rest);
+    });
+    app.showNotice.mockClear();
+    openMenu();
+    click(personChip()!, "Sign out");
+    await settle();
+    expect(personChip()).toBeNull();
+    expect(app.showNotice).not.toHaveBeenCalled();
   });
 
   it("never shows the org's id when Clerk gave no name", async () => {
